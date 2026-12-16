@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import { useMemo, type ReactNode } from "react";
@@ -2117,6 +2118,109 @@ describe("<LandingTerminalPanel />", () => {
     expect(
       useSurfaceHostSelectionStore.getState().selections[COMPOSER_SURFACE],
     ).toBe("host-a");
+  });
+
+  describe("a deferred terminal request carrying a release proof", () => {
+    const NOT_CONFIRMED =
+      "Couldn't confirm the sandbox is ready. Try opening the terminal again.";
+    function readyOnHostB() {
+      const toastError = vi.spyOn(toast, "error").mockReturnValue("denied");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
+      mocks.activeHostId = "host-a";
+      mocks.clientActiveHostId = "host-a";
+      mocks.primaryWorkspacePath = "/workspace/project";
+      mocks.probeData = emptyList("/Users/dev");
+      mocks.freshProbeData = mocks.probeData;
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(COMPOSER_SURFACE, "host-a");
+      return toastError;
+    }
+
+    it("clears a denied request, then opens nothing when the proof later turns true, on rerender or remount", async () => {
+      const toastError = readyOnHostB();
+      let allowed = false;
+      const release = vi.fn(() => allowed);
+      const view = render(panelUi());
+
+      act(() => {
+        useLandingPanelStore
+          .getState()
+          .requestTerminal(COMPOSER_SURFACE, "host-b", release);
+      });
+      // The denied request is gone before the proof can recover.
+      await waitFor(() => {
+        expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      });
+      expect(
+        landingTerminalTabs(useLandingPanelStore.getState().tabs),
+      ).toHaveLength(0);
+      // The bound proof itself ran and denied it, and the notice was said once.
+      expect(release).toHaveBeenCalled();
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_CONFIRMED);
+      const asked = release.mock.calls.length;
+
+      allowed = true;
+      view.rerender(panelUi());
+      view.unmount();
+      render(panelUi());
+
+      expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      expect(
+        landingTerminalTabs(useLandingPanelStore.getState().tabs),
+      ).toHaveLength(0);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      // The denied request is never asked again, so nothing revives it.
+      expect(release).toHaveBeenCalledTimes(asked);
+
+      // A fresh press, with its own proof, opens exactly once on that host's home.
+      act(() => {
+        useLandingPanelStore
+          .getState()
+          .requestTerminal(COMPOSER_SURFACE, "host-b", () => true);
+      });
+      await waitFor(() => {
+        expect(
+          landingTerminalTabs(useLandingPanelStore.getState().tabs),
+        ).toHaveLength(1);
+      });
+      expect(
+        landingTerminalTabs(useLandingPanelStore.getState().tabs)[0],
+      ).toMatchObject({ hostId: "host-b", cwd: "/Users/dev" });
+      expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens a granted request exactly once, and not again on a rerender or remount", async () => {
+      const toastError = readyOnHostB();
+      const view = render(panelUi());
+
+      act(() => {
+        useLandingPanelStore
+          .getState()
+          .requestTerminal(COMPOSER_SURFACE, "host-b", () => true);
+      });
+      await waitFor(() => {
+        expect(
+          landingTerminalTabs(useLandingPanelStore.getState().tabs),
+        ).toHaveLength(1);
+      });
+      expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+      expect(
+        landingTerminalTabs(useLandingPanelStore.getState().tabs)[0],
+      ).toMatchObject({ hostId: "host-b", cwd: "/Users/dev" });
+      expect(toastError).not.toHaveBeenCalled();
+
+      view.rerender(panelUi());
+      view.unmount();
+      render(panelUi());
+
+      expect(
+        landingTerminalTabs(useLandingPanelStore.getState().tabs),
+      ).toHaveLength(1);
+    });
   });
 
   it("drops a requested terminal for another host once the composer is pinned elsewhere", () => {

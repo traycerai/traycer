@@ -400,8 +400,30 @@ class FakeMain {
     }
   }
 
+  private afterStrictObserve: (() => void) | null = null;
+
+  /** Runs `run` once, right after main answers the next strict observation as anything but held. */
+  onceAfterStrictObserve(run: () => void): void {
+    this.afterStrictObserve = run;
+  }
+
   /** The reply of `finishLandingReturn`, by kind. */
   finish(request: PendingLandingReturnSync): unknown {
+    const reply = this.finishReply(request);
+    if (
+      request.kind === "observe-driver" &&
+      request.strict === true &&
+      reply !== "held" &&
+      this.afterStrictObserve !== null
+    ) {
+      const run = this.afterStrictObserve;
+      this.afterStrictObserve = null;
+      run();
+    }
+    return reply;
+  }
+
+  private finishReply(request: PendingLandingReturnSync): unknown {
     this.recordSync(request);
     if (isDriverRequest(request)) return this.driverWrite(request);
     switch (request.kind) {

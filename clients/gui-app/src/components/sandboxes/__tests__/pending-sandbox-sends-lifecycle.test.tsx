@@ -18,6 +18,19 @@ import {
   answerHost,
   answerSandboxRows,
   answerScopedSandboxRows,
+  RETRY_GAP_CASES,
+  RETRY_ACCEPTANCE_CASES,
+  RETRY_LAUNCH_CASES,
+  RETRY_LAUNCH_BUDGET_MS,
+  advanceClock,
+  listedQueueRow,
+  launchRow,
+  failScopedList,
+  mountStripWithoutDriver,
+  publishScopedRows,
+  publishAtRetryAcknowledgement,
+  trackScopedCacheSubscriptions,
+  remountOnScopedList,
   RETRY_LEARNS_WAKE_CASES,
   CODEX_DOWNLOADING,
   CODEX_READY,
@@ -148,7 +161,11 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
-import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  dispatchRetryAccepted,
+  revokeDispatchRetry,
+  requestPendingDispatchRetry,
+} from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 
@@ -2432,6 +2449,14 @@ describe("a terminal ask at its handoff whose sandbox row changes under it", () 
     });
   }
 
+  /** The refusal the ask says once readiness was observed and did not match. */
+  async function expectTerminalRefused(): Promise<void> {
+    const notice = await screen.findByText(
+      "Terminal not opened. Couldn’t confirm the sandbox is ready.",
+    );
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+  }
+
   it.each([
     { row: "a fresh awake wake B", wake: { wakeOperationId: operationB } },
     { row: "an unnamed awake row", wake: {} },
@@ -2456,6 +2481,7 @@ describe("a terminal ask at its handoff whose sandbox row changes under it", () 
         return;
       }
       await polled();
+      await expectTerminalRefused();
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(mocks.createSandbox).not.toHaveBeenCalled();
@@ -2490,9 +2516,88 @@ describe("a terminal ask at its handoff whose sandbox row changes under it", () 
         return;
       }
       await polled();
+      await expectTerminalRefused();
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    },
+  );
+  it.each([
+    {
+      variant: "matches its stage",
+      stageEnv: PERSONAL_ENVIRONMENT_ID,
+      rowEnv: PERSONAL_ENVIRONMENT_ID,
+      opens: true,
+    },
+    {
+      variant: "is explicitly null like its stage",
+      stageEnv: null,
+      rowEnv: null,
+      opens: true,
+    },
+    {
+      variant: "names another environment than its stage",
+      stageEnv: PERSONAL_ENVIRONMENT_ID,
+      rowEnv: "env-other",
+      opens: false,
+    },
+    {
+      variant: "is explicitly null while its stage names one",
+      stageEnv: PERSONAL_ENVIRONMENT_ID,
+      rowEnv: null,
+      opens: false,
+    },
+    {
+      variant: "names one while its stage is explicitly null",
+      stageEnv: null,
+      rowEnv: PERSONAL_ENVIRONMENT_ID,
+      opens: false,
+    },
+  ] as const)(
+    "opens the restored terminal environment only after a reload when the row $variant",
+    async ({ stageEnv, rowEnv, opens }) => {
+      seed({
+        ...SEEDED,
+        send: { request: { kind: "terminal" }, text: "" },
+        phase: "handoff",
+        created: true,
+      });
+      useStagedSandboxStore.getState().report(SURFACE, {
+        createdEnvironmentId: stageEnv,
+        wakeOperationId: operationA,
+      });
+      await reloadPendingSandboxStores();
+      // The stored environment, explicit null included, survived the reload.
+      expect(readStagedSandbox(SURFACE)?.createdEnvironmentId).toBe(stageEnv);
+      const row = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+        environmentId: rowEnv,
+        wakeOperationId: operationA,
+        guestConfigured: true,
+      });
+      answerSandboxRows([row], FRESH);
+      mocks.issueRows = [row];
+      mount();
+
+      if (opens) {
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
+        await waitFor(() => {
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+        return;
+      }
+      await polled();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
@@ -3244,21 +3349,27 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       answerSandboxRows([queued], FRESH);
       mocks.issueRows = [queued];
       answerHost(SANDBOX_HOST, CODEX_READY);
+      const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
       mount();
       fireEvent.click(
         await screen.findByTestId("pending-sandbox-dispatch-retry"),
       );
+      // A malformed queue vetoes the capture: no request, no acknowledgement.
       await waitFor(() => {
-        expect(
-          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
-        ).toBeDefined();
+        expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
       });
+      const vetoed = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(vetoed.retryRequest).toBeUndefined();
+      expect(vetoed.retryHandledId).toBeUndefined();
 
       const following: SandboxSummary = {
         ...rowIn("awake"),
         wakeOperationId: operationB,
       };
-      mocks.issueRows = [following];
+      answerScopedSandboxRows([following]);
       answerSandboxRows([following], FRESH + 1);
       await waitFor(() => {
         expect(
@@ -3300,46 +3411,60 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   });
 
   it.each([
-    { after: "awake B", wake: { wakeOperationId: operationB } },
-    { after: "an unnamed awake row", wake: {} },
-  ])(
-    "keeps the claim uncertain and writes nothing for a Retry before the sandbox list is known, then queued A cancelled while unmounted and $after",
-    async ({ wake }) => {
+    { variant: "pending", failure: "pending" },
+    { variant: "error with rendered data", failure: "error" },
+  ] as const)(
+    "vetoes a Retry before the sandbox list is known ($variant): a toast, no request, and no write even once the list recovers",
+    async ({ failure }) => {
       const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
-      sandboxListState.pending = true;
-      mocks.issueRows = null;
-      mocks.sandboxes = [];
+      const rested: SandboxSummary = { ...supportedRest };
+      const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
+      if (failure === "pending") {
+        sandboxListState.pending = true;
+        mocks.issueRows = null;
+        mocks.sandboxes = [];
+      } else {
+        answerSandboxRows([rested], FRESH);
+        mocks.issueRows = [rested];
+      }
       answerHost(SANDBOX_HOST, CODEX_READY);
-      const view = mount();
+      mount();
+      if (failure === "error") await failScopedList();
+      const before = usePendingSandboxSendStore.getState().sends[SEND_ID];
       fireEvent.click(
         await screen.findByTestId("pending-sandbox-dispatch-retry"),
       );
+
       await waitFor(() => {
-        expect(
-          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
-        ).toBeDefined();
+        expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
       });
+      const refused = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(refused.retryRequest).toBeUndefined();
+      expect(refused.retryHandledId).toBeUndefined();
+      expect(refused).toEqual(before);
 
+      // Recovered: a known Awake row follows, and still nothing is written.
       sandboxListState.pending = false;
-      answerSandboxRows([queuedA], FRESH + 1);
-      view.unmount();
-      // A is cancelled while no window watches: the next row read is Awake.
-      const following: SandboxSummary = { ...rowIn("awake"), ...wake };
-      mocks.issueRows = [following];
-      answerSandboxRows([following], FRESH + 2);
+      sandboxListState.failed = false;
+      const awake = { ...rowIn("awake"), wakeOperationId: operationB };
+      cleanup();
+      mocks.issueRows = [awake];
+      answerSandboxRows([awake], FRESH + 1);
       mount();
-
       await waitFor(() => {
         expect(
-          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
-        ).toMatchObject({ status: "uncertain", input });
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          dispatch: { status: "uncertain", input },
+          text: "fix the login bug",
+        });
       });
       expect(createChatCalls()).toEqual([]);
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(mocks.stopSandbox).not.toHaveBeenCalled();
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID],
-      ).toMatchObject({ text: "fix the login bug" });
     },
   );
 
@@ -3415,11 +3540,571 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it.each([
+    { issue: "a bare row", tagged: false },
+    { issue: "wake B", tagged: true },
+  ])(
+    "Retry from a bare active row sends only while it stays bare at issue (tagged only at issue: $issue)",
+    async ({ tagged }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const bareAwake = rowIn("awake");
+      const bare: SandboxSummary = { ...bareAwake, state: "resuming" };
+      answerSandboxRows([bare], FRESH);
+      mocks.issueRows = [bare];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).toBeDefined();
+      });
+      // No queue was ever observed: the row is tagged only when the create
+      // issues, before any render sees the tag.
+      answerScopedSandboxRows([bareAwake]);
+      mocks.issueRows = [
+        tagged ? { ...bareAwake, wakeOperationId: operationB } : bareAwake,
+      ];
+      answerSandboxRows([bareAwake], FRESH + 1);
+
+      if (!tagged) {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ text: "fix the login bug" });
+    },
+  );
+
+  it.each(RETRY_GAP_CASES)(
+    "Retry gap: a queue $variant sends only for its own Awake",
+    async ({ unmount, final }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const bare: SandboxSummary = { ...rowIn("awake"), state: "resuming" };
+      const queued = (id: string): SandboxSummary => ({
+        ...queuedA,
+        wakeOperationId: id,
+        capacityWait: { operationId: id, since: FRESH },
+      });
+      const second = final === "A" ? operationA : operationB;
+      const publishQueues = () => {
+        answerScopedSandboxRows([queued(operationA)]);
+        answerScopedSandboxRows([queued(second)]);
+      };
+      answerSandboxRows([bare], FRESH);
+      mocks.issueRows = [bare];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      const cache = trackScopedCacheSubscriptions();
+      const published = unmount
+        ? null
+        : publishAtRetryAcknowledgement(publishQueues);
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      // Published before the render, the queue invalidates the claim at once:
+      // only the acknowledgement is waited for, not the transient sending.
+      await waitFor(() => {
+        const stored = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        expect(typeof stored.retryHandledId).toBe("string");
+        if (unmount) expect(stored.dispatch?.status).toBe("sending");
+      });
+      if (published !== null) expect(published.ran()).toBe(true);
+      if (unmount) {
+        view.unmount();
+        // The accepted claim is still sending: its subscription outlives the view.
+        expect(cache.open()).toBeGreaterThan(0);
+        publishQueues();
+        remountOnScopedList();
+      }
+      const awake = { ...rowIn("awake"), wakeOperationId: second };
+      answerScopedSandboxRows([awake]);
+      answerSandboxRows([awake], FRESH + 1);
+
+      if (final === "A") {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        // Delivered: the claim is over, so its subscription is too.
+        await waitFor(() => {
+          const send = usePendingSandboxSendStore.getState().sends[SEND_ID];
+          expect(
+            !Object.hasOwn(
+              usePendingSandboxSendStore.getState().sends,
+              SEND_ID,
+            ) || send.dispatch === null,
+          ).toBe(true);
+        });
+        cleanup();
+        expect(cache.open()).toBe(0);
+        return;
+      }
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ text: "fix the login bug" });
+      // Uncertain: the claim is held, not sending, so its subscription ends.
+      cleanup();
+      expect(cache.open()).toBe(0);
+    },
+  );
+
+  /** Retry accepted by the strip with no dispatch driver mounted: nothing owns the claim to consume it. */
+  async function acceptRetryWithoutDriver(
+    queued: SandboxSummary,
+  ): Promise<string> {
+    answerSandboxRows([queued], FRESH);
+    mocks.issueRows = [queued];
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mountStripWithoutDriver();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
+      ).toBeDefined();
+    });
+    const id =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest?.id;
+    if (id === undefined) throw new Error("the request was not recorded");
+    return id;
+  }
+
+  /** The owner mounts on the scoped list the absent driver's accepted Retry watched, now ending in `final`. */
+  function mountOwnerOn(final: SandboxSummary): void {
+    publishScopedRows([final], FRESH + 3);
+    cleanup();
+    answerSandboxRows([final], FRESH + 3);
+    remountOnScopedList();
+  }
+
+  async function expectRetryHeld(
+    requestId: string,
+    input: PendingSandboxSendDispatch["input"],
+  ): Promise<void> {
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({
+        retryHandledId: requestId,
+        dispatch: { status: "uncertain", input },
+        text: "fix the login bug",
+      });
+    });
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(mocks.stopSandbox).not.toHaveBeenCalled();
+  }
+
+  it.each(RETRY_ACCEPTANCE_CASES)(
+    "Retry acceptance with the driver absent: $variant",
+    async ({ scenario }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const base = rowIn("awake");
+      const awakeOf = (
+        wakeOperationId: string,
+        at: number,
+      ): SandboxSummary => ({
+        ...base,
+        wakeOperationId,
+        lastTransitionAt: at,
+      });
+      const requestId = await acceptRetryWithoutDriver(
+        listedQueueRow(base, operationA, FRESH, 1_000),
+      );
+      if (scenario === "remount hold") {
+        // An owner window comes and goes on queued A before B appears.
+        cleanup();
+        remountOnScopedList();
+        cleanup();
+      }
+      if (scenario === "cancelled then B") {
+        publishScopedRows(
+          [
+            {
+              ...base,
+              state: "suspended",
+              wakeOperationId: operationA,
+              capacityWaitSupported: true,
+              failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+              lastTransitionAt: 2_000,
+            },
+          ],
+          FRESH + 1,
+        );
+      }
+      const final =
+        scenario === "matching A"
+          ? awakeOf(operationA, 2_000)
+          : awakeOf(operationB, 3_000);
+      mountOwnerOn(final);
+
+      if (scenario === "matching A") {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      await expectRetryHeld(requestId, input);
+    },
+  );
+
+  async function seedLaunchClaim() {
+    const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+    // A persisted dispatch without an observation boundary cannot prove a
+    // fresh answer. Give the renewing and non-renewing cases the same one.
+    const { sends } = usePendingSandboxSendStore.getState();
+    usePendingSandboxSendStore.setState({
+      sends: {
+        ...sends,
+        [SEND_ID]: { ...sends[SEND_ID], observationRequestedAt: FRESH - 1 },
+      },
+    });
+    return input;
+  }
+
+  it.each(["republished cached queue", "new sequence with stale sentAt"])(
+    "Retry launch cannot renew from a %s",
+    async (answer) => {
+      const input = await seedLaunchClaim();
+      const base = rowIn("awake");
+      const queued = launchRow(base, operationA, FRESH, {
+        transitionAt: 1000,
+        queued: true,
+      });
+      const id = await acceptRetryWithoutDriver(queued);
+      advanceClock(RETRY_LAUNCH_BUDGET_MS * 0.6);
+      if (answer === "new sequence with stale sentAt") mocks.listReadSentAt = 1;
+      publishScopedRows(
+        [queued],
+        answer === "new sequence with stale sentAt" ? FRESH + 1 : FRESH,
+      );
+      mocks.listReadSentAt = null;
+      advanceClock(RETRY_LAUNCH_BUDGET_MS * 0.6);
+      mountOwnerOn({
+        ...base,
+        wakeOperationId: operationA,
+        lastTransitionAt: 4000,
+      });
+      await expectRetryHeld(id, input);
+    },
+  );
+
+  it.each(RETRY_LAUNCH_CASES)(
+    "Retry launch with the driver absent: $variant",
+    async ({ renews, queued }) => {
+      const input = await seedLaunchClaim();
+      const base = rowIn("awake");
+      const requestId = await acceptRetryWithoutDriver(
+        launchRow(base, operationA, FRESH, { transitionAt: 1_000, queued }),
+      );
+      advanceClock(RETRY_LAUNCH_BUDGET_MS * 0.6);
+      if (renews) {
+        // A fresh answer for the same queue renews the launch.
+        publishScopedRows(
+          [launchRow(base, operationA, FRESH, { transitionAt: 3_000, queued })],
+          FRESH + 1,
+        );
+        advanceClock(RETRY_LAUNCH_BUDGET_MS * 0.6);
+      } else {
+        advanceClock(RETRY_LAUNCH_BUDGET_MS);
+        // A late answer cannot keep an expired launch.
+        publishScopedRows(
+          [launchRow(base, operationA, FRESH, { transitionAt: 3_000, queued })],
+          FRESH + 1,
+        );
+      }
+      mountOwnerOn({
+        ...base,
+        wakeOperationId: operationA,
+        lastTransitionAt: 4_000,
+      });
+
+      if (renews) {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      await expectRetryHeld(requestId, input);
+    },
+  );
+
+  it.each([
+    { variant: "the same exact A", queuedFirst: true, issued: "A", writes: 1 },
+    {
+      variant: "origin retires the UUID after the consumer acknowledged it",
+      queuedFirst: true,
+      issued: "revoked-after-ack",
+      writes: 0,
+    },
+    {
+      variant: "A revoked by sign-out before transfer",
+      queuedFirst: true,
+      issued: "signed-out",
+      writes: 0,
+    },
+    {
+      variant: "A revoked by failed LIST before transfer",
+      queuedFirst: true,
+      issued: "failed-list",
+      writes: 0,
+    },
+    {
+      variant: "A revoked by B before transfer, then A",
+      queuedFirst: true,
+      issued: "revoked",
+      writes: 0,
+    },
+    {
+      variant: "B at the final issue",
+      queuedFirst: true,
+      issued: "B",
+      writes: 0,
+    },
+    {
+      variant: "a bare row with no observer",
+      queuedFirst: false,
+      issued: "bare",
+      writes: 0,
+    },
+  ] as const)(
+    "Retry transfer to a window with no observer: $variant",
+    async ({ queuedFirst, issued, writes }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const base = rowIn("awake");
+      const pressed = queuedFirst
+        ? listedQueueRow(base, operationA, FRESH, 1_000)
+        : { ...base, state: "resuming" as const };
+      answerSandboxRows([pressed], FRESH);
+      mocks.issueRows = [pressed];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mountStripWithoutDriver();
+      const cache = trackScopedCacheSubscriptions();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
+        ).toBeDefined();
+      });
+      const requestId =
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest?.id;
+      expect(cache.open()).toBeGreaterThan(0);
+      if (issued === "signed-out")
+        act(() => {
+          useAuthStore.getState().setSignedOut();
+          userSignedIn();
+        });
+      if (issued === "failed-list") await failScopedList();
+      if (issued === "revoked") {
+        publishScopedRows(
+          [
+            {
+              ...pressed,
+              state: "awake",
+              capacityWait: undefined,
+              wakeOperationId: operationB,
+              lastTransitionAt: 1500,
+            },
+          ],
+          Date.now() + 120_000,
+        );
+        expect(cache.open()).toBe(0);
+      }
+      if (issued === "A") revokeDispatchRetry(SEND_ID, "older-request");
+      // Only the serialized request crosses: the window's observer is retired.
+      await reloadPendingSandboxStores();
+      expect(cache.open()).toBe(0);
+
+      const awakeA: SandboxSummary = {
+        ...base,
+        ...(queuedFirst ? { wakeOperationId: operationA } : {}),
+        lastTransitionAt: 2_000,
+      };
+      answerSandboxRows([awakeA], FRESH + 1);
+      // A fresh consumer window, seeded with the Awake row.
+      mocks.issueRows = [awakeA];
+      const gate = Promise.withResolvers<void>();
+      onTestFinished(() => gate.resolve());
+      const atIssue = vi.fn(() => gate.promise);
+      if (issued === "revoked-after-ack") mocks.beforeIssue = atIssue;
+      mount();
+      if (issued === "revoked-after-ack") {
+        await waitFor(() => expect(atIssue).toHaveBeenCalledTimes(1));
+        const acknowledged =
+          usePendingSandboxSendStore.getState().sends[SEND_ID];
+        const id = acknowledged.retryHandledId;
+        if (!id) throw new Error("No Retry acknowledgement");
+        expect(id).toBe(acknowledged.retryRequest?.id);
+        expect(createChatCalls()).toHaveLength(0);
+        // Retire only the shared record. The consuming renderer still has
+        // matching A in its own cache and its in-memory proof is unchanged.
+        revokeDispatchRetry(SEND_ID, id);
+        gate.resolve();
+      }
+      if (issued === "B") {
+        // The scoped read the create writes at its final issue names B.
+        mocks.issueRows = [
+          { ...base, wakeOperationId: operationB, lastTransitionAt: 3_000 },
+        ];
+      }
+
+      if (writes === 1) {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      // The owner consumed the transferred request, and still holds the claim.
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          retryHandledId: requestId,
+          dispatch: { status: "uncertain", input },
+          text: "fix the login bug",
+        });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("Retry origin invalidates the persisted grant after learning of a remote acknowledgement", async () => {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const id = await acceptRetryWithoutDriver(
+      listedQueueRow(rowIn("awake"), operationA, FRESH, 1000),
+    );
+    const { sends } = usePendingSandboxSendStore.getState();
+    const send = sends[SEND_ID];
+    if (!send.dispatch) throw new Error("Missing claim");
+    const acknowledged = {
+      ...send,
+      retryHandledId: id,
+      dispatch: { ...send.dispatch, status: "sending" as const },
+    };
+    await act(() =>
+      usePendingSandboxSendStore.setState({
+        sends: { ...sends, [SEND_ID]: acknowledged },
+      }),
+    );
+    expect(dispatchRetryAccepted(SEND_ID, id)).toBe(true);
+    await failScopedList();
+    expect(dispatchRetryAccepted(SEND_ID, id)).toBe(false);
+    expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it("Retry rejects a newer rest already in cache before the click", async () => {
+    const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const rest = { ...supportedRest, lastTransitionAt: 5000 };
+    answerSandboxRows([rest], FRESH);
+    mocks.issueRows = [rest];
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mountStripWithoutDriver();
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    publishScopedRows([{ ...rest, lastTransitionAt: 5001 }], FRESH + 1);
+    fireEvent.click(retry);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID].retryRequest,
+    ).toBeUndefined();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch,
+    ).toMatchObject({ status: "uncertain", input });
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
+
+  it("Retry list error: a list error between the press and the consumer holds the claim even once the list recovers", async () => {
+    const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const base = rowIn("awake");
+    const requestId = await acceptRetryWithoutDriver(
+      listedQueueRow(base, operationA, FRESH, 1_000),
+    );
+    sandboxListState.failed = true;
+    await failScopedList();
+    sandboxListState.failed = false;
+    mountOwnerOn({
+      ...base,
+      wakeOperationId: operationA,
+      lastTransitionAt: 2_000,
+    });
+    await expectRetryHeld(requestId, input);
+  });
+
+  it.each([1000, 5001])(
+    "Retry invalidation at transition %i right after the observation boundary presses no wake and writes nothing",
+    async (lastTransitionAt) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const rest: SandboxSummary = {
+        ...supportedRest,
+        lastTransitionAt: 5_000,
+      };
+      answerSandboxRows([rest], FRESH);
+      mocks.issueRows = [rest];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const hold = usePendingSandboxSendStore.getInitialState().holdObservation;
+      const held = vi.fn<typeof hold>((id, plan) => {
+        const boundary = hold(id, plan);
+        // The launch is invalidated by a different resting transition, even if newer.
+        publishScopedRows([{ ...rest, lastTransitionAt }], FRESH + 1);
+        return boundary;
+      });
+      usePendingSandboxSendStore.setState({ holdObservation: held });
+      onTestFinished(() => {
+        usePendingSandboxSendStore.setState({ holdObservation: hold });
+      });
+      mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(held).toHaveBeenCalled();
+      });
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
-    "checks wake A at issue after reload (replaced at issue: %s)",
+    "checks wake A at issue after a same-window remount (replaced at issue: %s)",
     async (replaced) => {
       const { input, wake } = await startClaimedWake("chat", supportedRest);
-      await reloadPendingSandboxStores();
+      // The same window keeps the claim's reservation and its wake observer.
+      cleanup();
       mocks.issueRows = [
         {
           ...rowIn("awake"),
@@ -3452,6 +4137,32 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         });
       }
       expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([operationA, operationB])(
+    "holds a claim whose wake observer was lost to a full reload, even when the issue row is wake %s",
+    async (issued) => {
+      const { input, wake } = await startClaimedWake("chat", supportedRest);
+      await reloadPendingSandboxStores();
+      // The scoped evidence is already present on the remount: only the
+      // observer that proved the wake is gone.
+      const awake = { ...rowIn("awake"), wakeOperationId: issued };
+      mocks.issueRows = [awake];
+      answerSandboxRows([awake], FRESH + 1);
+      mount();
+      await act(async () => {
+        wake.resolve({ kind: "awake", wakeOperationId: operationA });
+        await wake.promise;
+      });
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
     },
   );
 
@@ -3585,10 +4296,11 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   }
 
   it.each(KINDS)(
-    "hands a %s claim's recorded Retry to the owner after a reload: it acknowledges the request and repeats the exact saved input once",
+    "hands a %s claim's recorded Retry to the owner after a reload: it acknowledges the request and holds the exact saved input, which a fresh press then repeats once",
     async (kind) => {
       const input = await seedClaim(kind, "uncertain", SANDBOX_ID);
-      answerSandboxRows([rowIn("awake")], FRESH);
+      const bare = rowIn("awake");
+      answerSandboxRows([bare], FRESH);
       answerHost(SANDBOX_HOST, CODEX_READY);
       const requestId = await requestClaimedRetryFromNonOwner();
       expect(createChatCalls()).toEqual([]);
@@ -3604,11 +4316,33 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest
             ?.id,
         ).toBe(requestId);
+        // The scoped evidence is present on the remount: only the observer
+        // that accepted the request in the lost window is absent.
+        mocks.issueRows = [bare];
         mount();
 
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID],
+          ).toMatchObject({
+            retryHandledId: requestId,
+            dispatch: { status: "uncertain", input },
+          });
+        });
+        expect(handled).toContain(requestId);
+        expect(createChatCalls()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
         await waitForCreateChats(1);
         expect(createChatCalls()[0]?.input).toEqual(input);
-        expect(handled).toContain(requestId);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).not.toBe(requestId);
+        expect(createChatCalls()).toHaveLength(1);
         expect(mocks.wake).not.toHaveBeenCalled();
       } finally {
         unsubscribe();
@@ -3661,7 +4395,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         );
 
       expect(
-        usePendingSandboxSendStore.getState().requestDispatchRetry(SEND_ID),
+        usePendingSandboxSendStore
+          .getState()
+          .requestDispatchRetry(SEND_ID, null),
       ).toBeNull();
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
@@ -3669,7 +4405,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
       userSignedIn();
       expect(
-        usePendingSandboxSendStore.getState().requestDispatchRetry("missing"),
+        usePendingSandboxSendStore
+          .getState()
+          .requestDispatchRetry("missing", null),
       ).toBeNull();
       // A settled record is no claim to replay.
       usePendingSandboxSendStore.setState((state) => ({
@@ -3688,7 +4426,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         },
       }));
       expect(
-        usePendingSandboxSendStore.getState().requestDispatchRetry(SEND_ID),
+        usePendingSandboxSendStore
+          .getState()
+          .requestDispatchRetry(SEND_ID, null),
       ).toBeNull();
     },
   );
@@ -3699,12 +4439,15 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const input = await seedClaim(kind, "sending", SANDBOX_ID);
       // Another window writes the shared Retry register without delivering a
       // storage event to this window.
-      const requestId = requestPendingDispatchRetry({
-        id: SEND_ID,
-        userId: "user-1",
-        chatId: input.chatId,
-        hostId: input.hostId,
-      });
+      const requestId = requestPendingDispatchRetry(
+        {
+          id: SEND_ID,
+          userId: "user-1",
+          chatId: input.chatId,
+          hostId: input.hostId,
+        },
+        null,
+      );
       if (requestId === null) throw new Error("the request was not recorded");
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,

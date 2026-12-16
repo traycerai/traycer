@@ -1568,6 +1568,8 @@ export async function ensureSandboxAwake(
     if (timeoutMs <= 0) return WAKE_TIMED_OUT;
     // Renewing observation must never extend the request itself, even if
     // the transport ignores its deadline. A lost reply cannot prove ownership.
+    const now = deps.limit.kind === "budget" ? deps.limit.now : Date.now;
+    const cutoff = now() + timeoutMs;
     const post = composeRequestAbort(wait.signal, timeoutMs);
     let result: WakeReply;
     try {
@@ -1582,6 +1584,8 @@ export async function ensureSandboxAwake(
     } finally {
       post.clear();
     }
+    // A suspended event loop can deliver the answer before the overdue timer.
+    if (now() >= cutoff) return waitForCapacity ? null : WAKE_TIMED_OUT;
     if (result.kind === "ok") {
       if (
         result.wakeOperationId !== undefined &&
@@ -1788,10 +1792,7 @@ function settledOutcome(facts: SandboxDialFacts): SandboxWakeOutcome | null {
   }
   switch (facts.state) {
     case "awake":
-      if (
-        facts.wakeOperationId !== undefined &&
-        !sandboxWakeReady(facts, facts.wakeOperationId)
-      )
+      if (!sandboxWakeReady(facts, facts.wakeOperationId))
         return WAKE_UNCONFIRMED;
       return facts.wakeOperationId === undefined
         ? { kind: "awake" }

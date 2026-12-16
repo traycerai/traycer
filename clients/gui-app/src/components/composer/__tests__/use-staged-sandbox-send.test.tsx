@@ -19,7 +19,7 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
-import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   afterEach,
@@ -30,7 +30,19 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useDraftSandboxStart } from "@/components/composer/use-draft-sandbox-start";
+import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
   QueryClient,
   QueryClientProvider,
@@ -53,6 +65,7 @@ import {
   type SandboxCatalogue,
   type SandboxCatalogueReadinessRequest,
   type SandboxCreateRequest,
+  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -71,6 +84,7 @@ import type {
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import {
   openLandingStagedTerminal,
+  stagedHandoffRetryBusy,
   startStagedTerminal,
   useStagedSandboxHandoff,
   useStagedSandboxRunner,
@@ -82,17 +96,20 @@ import {
   type StagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
 import {
+  handoffOwnerLive,
   ownerGoneOnUnmount,
   readStagedSandbox,
+  type StagedSandbox,
   stagedSandboxLineage,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import type {
-  StagedRunRequest,
-  StagedSandboxRunDeps,
+import {
+  STAGED_CREATE_BUDGET_MS,
+  type StagedRunRequest,
+  type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -180,6 +197,17 @@ const mocks = vi.hoisted(() => ({
       gesture: SandboxVerbGesture | null,
     ) => Promise<SandboxWakeOutcome | null>
   >(() => Promise.resolve({ kind: "failed", detail: "Test wake stopped" })),
+  /** Whether the fake control plane's transport can wait for capacity. */
+  capacitySupported: false,
+  /** The bounded wake an automatic, background setup is allowed to use. */
+  startFiniteSandboxWake: vi.fn<
+    (
+      client: QueryClient,
+      binding: unknown,
+      hostId: string,
+      gesture: SandboxVerbGesture | null,
+    ) => Promise<SandboxWakeOutcome | null>
+  >(() => Promise.resolve({ kind: "failed", detail: "Test wake stopped" })),
 }));
 
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
@@ -200,6 +228,7 @@ vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>()),
   startSandboxWake: mocks.startSandboxWake,
+  startFiniteSandboxWake: mocks.startFiniteSandboxWake,
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
@@ -229,6 +258,7 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
     auth: {
       getAccountGeneration: () => 0,
+      supportsCapacityWait: () => mocks.capacitySupported,
       createSandbox: mocks.createSandbox,
       listSandboxes: mocks.listSandboxes,
       getSandboxCatalogue: mocks.getSandboxCatalogue,
@@ -237,7 +267,11 @@ vi.mock("@/lib/host", () => ({
       runSandboxVerb: () =>
         Promise.reject(new Error("Unexpected sandbox lifecycle request")),
     } satisfies StagedSandboxRunDeps["auth"],
-    directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
+    directory: {
+      refresh: () => Promise.resolve(),
+      findById: mocks.findById,
+      onChange: () => ({ dispose: () => undefined }),
+    },
   }),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -469,6 +503,11 @@ beforeEach(() => {
   mocks.legacyMutate.mockReset();
   mocks.startSandboxWake.mockReset();
   mocks.startSandboxWake.mockResolvedValue({
+    kind: "failed",
+    detail: "Test wake stopped",
+  });
+  mocks.startFiniteSandboxWake.mockReset();
+  mocks.startFiniteSandboxWake.mockResolvedValue({
     kind: "failed",
     detail: "Test wake stopped",
   });
@@ -3111,5 +3150,892 @@ describe("useStagedSandboxHandoff for a sandbox started from a draft", () => {
     expect(accept).toHaveBeenCalledWith(NEW_HOST);
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A personal draft prepares its sandbox in the background, with no send. The
+ * real draft start, the real staged send hook, the real runner and the real
+ * handoff run over fake services, on a fake clock the tests advance. Each
+ * draft stages under its own landing-draft surface key, and the landing
+ * draft store names the active draft, as the start page does. `sent` is the
+ * one place a send can happen, so its length is the actual send count, and
+ * what it holds is the draft input the send carried.
+ */
+describe("a personal draft's background sandbox setup", () => {
+  const A = "draft-a";
+  /** An ordinary draft: nothing staged for it, and typing is still on. */
+  const B = "draft-b";
+  const KNOWN_HOST_OF_B = "host-of-b";
+  const QUEUE_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+  const STEP_MS = 500;
+  const BOUND_MS = 120_000;
+  const surfaceOf = landingDraftOwnSurfaceKey;
+  // A draft stays open across a switch, as its tab does: the watch is on the
+  // landing draft store, not on the composer mounting.
+  const watchA = watchLandingDraftOpen(A);
+  const watchB = watchLandingDraftOpen(B);
+
+  /** Each draft's own text, kept outside the components so a switch cannot reset it. */
+  const texts = new Map<string, string>();
+  const sent: string[] = [];
+  /** The issueCurrent the real handoff supplied at each submit, in order. */
+  let heldSubmit: PromiseWithResolvers<boolean> | null = null;
+  const issueCurrents: Array<() => boolean> = [];
+  const prepared: Array<{ readonly surface: string; readonly host: string }> =
+    [];
+  /** Every real run of the staged runner, and whether it has settled. */
+  const runs: Array<{ settled: boolean }> = [];
+  let latest: StagedSandboxSend | null = null;
+  /** The window's composer surface key, as the real hook reads it. */
+  let windowKey: string | null = null;
+  /** Releases the work A's live editor holds, which keeps A open. */
+  let releaseWorkOfA: (() => void) | null = null;
+
+  function row(overrides: Partial<SandboxSummary>): SandboxSummary {
+    return sandboxSummaryFixture({
+      id: "sbx-1",
+      hostId: NEW_HOST,
+      capacityWaitSupported: true,
+      ...overrides,
+    });
+  }
+
+  function accepted(sandbox: SandboxSummary): SandboxCreateFetchResult {
+    return {
+      kind: "ok",
+      accepted: { sandboxId: "sbx-1", hostId: NEW_HOST, sandbox },
+    };
+  }
+
+  function listing(...rows: SandboxSummary[]): SandboxListFetchResult {
+    return { kind: "ok", response: { sandboxes: rows } };
+  }
+
+  const awakeRow = (): SandboxSummary =>
+    row({ state: "awake", guestConfigured: true });
+
+  function selectionOfWindow(): string | null | undefined {
+    if (windowKey === null) throw new Error("no draft has mounted yet");
+    return useSurfaceHostSelectionStore.getState().selections[windowKey];
+  }
+
+  /** Moves the fake clock, and lets the effects and promises it wakes run. */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  /** Advances the fake clock in steps until `done`, failing at the bound. */
+  async function until(done: () => boolean, what: string): Promise<void> {
+    for (let waited = 0; !done(); waited += STEP_MS) {
+      if (waited >= BOUND_MS) throw new Error(`${what} did not happen`);
+      await advance(STEP_MS);
+    }
+  }
+
+  /** Every run the test started has answered, so a "never" is about a finished run. */
+  const settleRuns = (): Promise<void> =>
+    until(() => runs.every((run) => run.settled), "the runs to settle");
+
+  function BackgroundDraft(props: { readonly draft: string }) {
+    const { draft } = props;
+    const surfaceKey = surfaceOf(draft);
+    const [, rerender] = useState(0);
+    const key = useComposerSurfaceHostKey();
+    useEffect(() => {
+      windowKey = key;
+    }, [key]);
+    const send = useStagedSandboxSend({
+      surfaceKey,
+      terminal: null,
+      taskId: null,
+      ownerId: draft,
+      claimsSend: true,
+      chooseAnotherHostLabel: "Use This computer",
+    });
+    const start = useDraftSandboxStart({
+      surfaceKey,
+      ownerId: draft,
+      eligible: true,
+      hasDraft: (texts.get(draft) ?? "") !== "",
+      preparation: send.preparation,
+    });
+    useStagedSandboxHandoff({
+      surfaceKey,
+      resolvedHostId: NEW_HOST,
+      canSubmit: true,
+      submit: (_retry, _current, issueCurrent) => {
+        issueCurrents.push(issueCurrent);
+        sent.push(texts.get(draft) ?? "");
+        return heldSubmit?.promise ?? true;
+      },
+      prepareHandoff: (hostId: string) => {
+        prepared.push({ surface: surfaceKey, host: hostId });
+        return true;
+      },
+      ownerId: draft,
+      watchOwner: draft === A ? watchA : watchB,
+    });
+    useEffect(() => {
+      if (draft === A) latest = send;
+    }, [draft, send]);
+    return (
+      <>
+        <input
+          aria-label={`Draft ${draft}`}
+          value={texts.get(draft) ?? ""}
+          onChange={(event) => {
+            texts.set(draft, event.target.value);
+            rerender((count) => count + 1);
+            start.noteEdit();
+          }}
+        />
+        {send.line}
+        {start.line}
+      </>
+    );
+  }
+
+  /** The start page shows `draft`: it is the active one. */
+  function show(draft: string): void {
+    useLandingDraftStore.setState({ activeDraftId: draft });
+  }
+
+  function mountDraft(draft: string) {
+    const client = new QueryClient();
+    const view = (next: string) => (
+      <QueryClientProvider client={client}>
+        <BackgroundDraft draft={next} />
+      </QueryClientProvider>
+    );
+    show(draft);
+    const mounted = render(view(draft));
+    return {
+      client,
+      switchTo: (next: string) => {
+        show(next);
+        mounted.rerender(view(next));
+      },
+    };
+  }
+
+  function type(draft: string, text: string): void {
+    fireEvent.change(screen.getByLabelText(`Draft ${draft}`), {
+      target: { value: text },
+    });
+  }
+
+  /** The host answers as dialable the moment it is named. */
+  function dialable(): void {
+    mocks.findById.mockImplementation((hostId) => ({
+      hostId,
+      label: "api-refactor",
+      kind: "remote",
+      websocketUrl: "ws://sbx-host.test",
+      version: null,
+      transportDialability: "dialable",
+    }));
+  }
+
+  function installDraft(id: string): void {
+    const installed = useLandingDraftStore.getState().installLandingDraft({
+      id,
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "in-memory",
+    });
+    expect(installed).toBe(true);
+  }
+
+  beforeEach(async () => {
+    sent.length = 0;
+    issueCurrents.length = 0;
+    prepared.length = 0;
+    runs.length = 0;
+    texts.clear();
+    latest = null;
+    windowKey = null;
+    mocks.capacitySupported = true;
+    mocks.catalogue = LADDER;
+    mocks.user = userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [],
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    useSandboxShapeMemoryStore.setState({
+      autoStartByUser: { "user-a": true },
+    });
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    // The store keeps one draft open, and closes any other that has no work in
+    // flight. A holds its live editor's work, as a draft the person left in
+    // the middle of something does, so it stays open while B is in front.
+    installDraft(A);
+    releaseWorkOfA = draftRuntimeRegistry.attach(A)?.beginWork() ?? null;
+    expect(releaseWorkOfA).not.toBeNull();
+    const actual = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    mocks.runStagedSandbox.mockImplementation((...args) => {
+      const run = { settled: false };
+      runs.push(run);
+      return actual.runStagedSandbox(...args).finally(() => {
+        run.settled = true;
+      });
+    });
+    dialable();
+    // Only A holds a staged target; B is an ordinary draft.
+    useStagedSandboxStore.getState().stage(surfaceOf(A), STAGED_NEW_TARGET);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  });
+
+  afterEach(() => {
+    releaseWorkOfA?.();
+    releaseWorkOfA = null;
+    draftRuntimeRegistry.detach(A);
+    vi.useRealTimers();
+    mocks.capacitySupported = false;
+    useSandboxShapeMemoryStore.setState({ autoStartByUser: {} });
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("prepares a fresh Create once, creating to Awake, for the draft that is still current: it pins the window and hands off, with zero sends and zero wakes", async () => {
+    const creating = Promise.withResolvers<SandboxCreateFetchResult>();
+    mocks.createSandbox.mockReturnValue(creating.promise);
+    mocks.listSandboxes.mockResolvedValue(listing(awakeRow()));
+    mountDraft(A);
+    type(A, "hello");
+    await until(
+      () => mocks.createSandbox.mock.calls.length === 1,
+      "the create",
+    );
+    creating.resolve(accepted(row({ state: "creating" })));
+
+    await until(() => prepared.length === 1, "the preparation");
+    await settleRuns();
+
+    expect(prepared).toEqual([{ surface: surfaceOf(A), host: NEW_HOST }]);
+    expect(selectionOfWindow()).toBe(NEW_HOST);
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([]);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+    expect(mocks.startFiniteSandboxWake).not.toHaveBeenCalled();
+    expect(texts.get(A)).toBe("hello");
+  });
+
+  it.each(["stopped", "suspended"] as const)(
+    "never makes a capacity-capable wake of a repeated Create that returns a %s sandbox during a draft-only start",
+    async (state) => {
+      mocks.createSandbox.mockResolvedValue(accepted(row({ state })));
+      mocks.listSandboxes.mockResolvedValue(listing(row({ state })));
+      mountDraft(A);
+      type(A, "hello");
+      await until(() => runs.length === 1, "the run to start");
+      await settleRuns();
+
+      // Not a Send: the wake a person's Send makes is never made here.
+      expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+      expect(readStagedSandbox(surfaceOf(A))?.sendTaken).toBe(false);
+      expect(sent).toEqual([]);
+    },
+  );
+
+  it("never makes a capacity-capable wake for a retained resting sandbox when the draft start runs again", async () => {
+    const surface = surfaceOf(A);
+    // A create was accepted and the draft cancelled: staged again, ids kept.
+    useStagedSandboxStore.getState().begin(surface, false, Date.now(), false);
+    useStagedSandboxStore.getState().report(surface, {
+      createdSandboxId: "sbx-1",
+      createdHostId: NEW_HOST,
+      step: "creating",
+      ownerId: A,
+      draftStart: true,
+    });
+    useStagedSandboxStore.getState().cancel(surface);
+    expect(readStagedSandbox(surface)?.phase).toBe("staged");
+    mocks.listSandboxes.mockResolvedValue(listing(row({ state: "suspended" })));
+    mountDraft(A);
+    act(() => {
+      latest?.preparation?.run(false);
+    });
+    await until(() => runs.length === 1, "the run to start");
+    await settleRuns();
+
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("ends a draft-only start on an already queued A with the ordinary budget, still holding A, and makes no capacity-capable wake", async () => {
+    const queuedA = row({
+      state: "starting",
+      wakeOperationId: QUEUE_A,
+      capacityWait: { operationId: QUEUE_A, since: Date.now() },
+    });
+    mocks.createSandbox.mockResolvedValue(accepted(queuedA));
+    mocks.listSandboxes.mockResolvedValue(listing(queuedA));
+    mountDraft(A);
+    type(A, "hello");
+    await until(() => runs.length === 1, "the run to start");
+    await advance(STAGED_CREATE_BUDGET_MS + 60_000);
+    await settleRuns();
+
+    const stage = readStagedSandbox(surfaceOf(A));
+    expect(stage?.failure).toMatchObject({ kind: "timed-out" });
+    // The queue the create joined stays the stage's, even once it ends.
+    expect(stage?.wakeOperationId).toBe(QUEUE_A);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  /**
+   * A's queue is observed, the person moves on to B (current, with a host
+   * already chosen), and A's own wake goes Awake meanwhile. A's run is
+   * settled before this returns.
+   */
+  async function awayFromQueuedA(): Promise<{
+    readonly mounted: {
+      readonly client: QueryClient;
+      readonly switchTo: (next: string) => void;
+    };
+    readonly original: StagedSandbox | null;
+  }> {
+    const queuedA = row({
+      state: "starting",
+      wakeOperationId: QUEUE_A,
+      capacityWait: { operationId: QUEUE_A, since: Date.now() },
+    });
+    const finished = Promise.withResolvers<SandboxListFetchResult>();
+    mocks.createSandbox.mockResolvedValue(accepted(queuedA));
+    mocks.listSandboxes
+      .mockResolvedValueOnce(listing(queuedA))
+      .mockReturnValue(finished.promise);
+    const mounted = mountDraft(A);
+    type(A, "text of a");
+    await until(
+      () => readStagedSandbox(surfaceOf(A))?.wakeOperationId === QUEUE_A,
+      "the observed queue",
+    );
+    const original = readStagedSandbox(surfaceOf(A));
+    // B is the draft the person is on, with a computer already chosen.
+    if (windowKey === null) throw new Error("the window key was never read");
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(windowKey, KNOWN_HOST_OF_B);
+    installDraft(B);
+    mounted.switchTo(B);
+    type(B, "text of b");
+    // The swap's effects run before A's wake is allowed to finish.
+    await advance(0);
+    // Before A's wake finishes: B is current, A is open and live, B's host is
+    // the window's pin, and A's original request is there to be kept.
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(B);
+    expect(landingDraftOpen(A)).toBe(true);
+    expect(handoffOwnerLive(surfaceOf(A), A)).toBe(true);
+    expect(selectionOfWindow()).toBe(KNOWN_HOST_OF_B);
+    expect(original?.clientRequestId).not.toBeNull();
+    expect(original?.clientRequestId).toBeDefined();
+
+    // A's own wake is awake while B is current; A's run runs to its end.
+    finished.resolve(
+      listing(
+        row({
+          state: "awake",
+          guestConfigured: true,
+          wakeOperationId: QUEUE_A,
+        }),
+      ),
+    );
+    await settleRuns();
+    return { mounted, original };
+  }
+
+  it("leaves the window's host and the other draft alone when the first draft's observed queue goes Awake while another draft is current, and keeps A open for a later explicit action", async () => {
+    const { original } = await awayFromQueuedA();
+
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(B);
+    expect(sent).toEqual([]);
+    expect(prepared).toEqual([]);
+    expect(selectionOfWindow()).toBe(KNOWN_HOST_OF_B);
+    expect(texts.get(A)).toBe("text of a");
+    expect(texts.get(B)).toBe("text of b");
+    expect(readStagedSandbox(surfaceOf(B))).toBeNull();
+    // A stays open and keeps its operation and queue for its own explicit action.
+    expect(handoffOwnerLive(surfaceOf(A), A)).toBe(true);
+    const kept = readStagedSandbox(surfaceOf(A));
+    expect(kept?.phase).toBe("staged");
+    expect(kept?.clientRequestId).toBe(original?.clientRequestId);
+    expect(kept?.wakeOperationId).toBe(QUEUE_A);
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps A's request and queue through an explicit Send after switching back, and sends exactly once on the matching Awake A", async () => {
+    const { mounted, original } = await awayFromQueuedA();
+    mounted.switchTo(A);
+    await advance(0);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(A);
+    expect(selectionOfWindow()).toBe(KNOWN_HOST_OF_B);
+
+    let intercepted = false;
+    act(() => {
+      intercepted = latest?.intercept(null) ?? false;
+    });
+
+    // Evidence on what a fresh begin does to A's operation: it must keep A.
+    expect(intercepted).toBe(true);
+    const taken = readStagedSandbox(surfaceOf(A));
+    expect(taken?.clientRequestId).toBe(original?.clientRequestId);
+    expect(taken?.wakeOperationId).toBe(QUEUE_A);
+    expect(sent).toEqual([]);
+
+    await until(() => sent.length >= 1, "the send");
+    await settleRuns();
+
+    expect(sent).toEqual(["text of a"]);
+    expect(
+      mocks.createSandbox.mock.calls.every(
+        ([request]) => request.clientRequestId === original?.clientRequestId,
+      ),
+    ).toBe(true);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("does not send an explicit Send after switching back when the first list read shows B's Awake instead of A's", async () => {
+    const OTHER = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+    const { mounted, original } = await awayFromQueuedA();
+    mocks.listSandboxes.mockResolvedValue(
+      listing(
+        row({ state: "awake", guestConfigured: true, wakeOperationId: OTHER }),
+      ),
+    );
+    mounted.switchTo(A);
+    await advance(0);
+
+    act(() => {
+      latest?.intercept(null);
+    });
+    await settleRuns();
+
+    expect(sent).toEqual([]);
+    expect(prepared).toEqual([]);
+    expect(readStagedSandbox(surfaceOf(A))?.phase).not.toBe("handoff");
+    expect(readStagedSandbox(surfaceOf(A))?.clientRequestId).toBe(
+      original?.clientRequestId,
+    );
+  });
+
+  it("takes a later explicit Send over the pending Create and sends exactly once, with the original draft input", async () => {
+    const creating = Promise.withResolvers<SandboxCreateFetchResult>();
+    mocks.createSandbox.mockReturnValue(creating.promise);
+    mocks.listSandboxes.mockResolvedValue(listing(awakeRow()));
+    mountDraft(A);
+    type(A, "the original input");
+    await until(
+      () => mocks.createSandbox.mock.calls.length === 1,
+      "the create",
+    );
+    const original = readStagedSandbox(surfaceOf(A))?.clientRequestId;
+
+    let intercepted = false;
+    act(() => {
+      intercepted = latest?.intercept(null) ?? false;
+    });
+    expect(intercepted).toBe(true);
+    expect(readStagedSandbox(surfaceOf(A))?.clientRequestId).toBe(original);
+    expect(sent).toEqual([]);
+
+    creating.resolve(accepted(row({ state: "creating" })));
+    await until(() => sent.length >= 1, "the send");
+    await settleRuns();
+
+    expect(sent).toEqual(["the original input"]);
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+  });
+
+  describe("the issue gate the real handoff supplies at submit", () => {
+    const OTHER = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+
+    /**
+     * A's queue is observed, an explicit Send takes it over, A's own wake goes
+     * Awake, and the handoff submits. Returns before the submit's issueCurrent
+     * is called, with every run settled.
+     */
+    afterEach(async () => {
+      const held = heldSubmit;
+      heldSubmit = null;
+      if (held)
+        await act(async () => {
+          held.resolve(true);
+          await held.promise;
+        });
+    });
+    async function submittedOnMatchingA() {
+      heldSubmit = Promise.withResolvers<boolean>();
+      const queuedA = row({
+        state: "starting",
+        wakeOperationId: QUEUE_A,
+        capacityWait: { operationId: QUEUE_A, since: Date.now() },
+      });
+      const finished = Promise.withResolvers<SandboxListFetchResult>();
+      mocks.createSandbox.mockResolvedValue(accepted(queuedA));
+      mocks.listSandboxes
+        .mockResolvedValueOnce(listing(queuedA))
+        .mockReturnValue(finished.promise);
+      const mounted = mountDraft(A);
+      type(A, "the original input");
+      await until(
+        () => readStagedSandbox(surfaceOf(A))?.wakeOperationId === QUEUE_A,
+        "the observed queue",
+      );
+      act(() => {
+        latest?.intercept(null);
+      });
+      finished.resolve(
+        listing(
+          row({
+            state: "awake",
+            guestConfigured: true,
+            wakeOperationId: QUEUE_A,
+          }),
+        ),
+      );
+      await until(() => issueCurrents.length >= 1, "the submit");
+      await settleRuns();
+      return mounted.client;
+    }
+
+    /** The scoped sandbox list, as the handoff's own query cache holds it. */
+    function showInCache(client: QueryClient, found: SandboxSummary): void {
+      client.setQueriesData<SandboxListResponse | null>(
+        { queryKey: sandboxQueryKeys.listAll() },
+        (): SandboxListResponse => ({ sandboxes: [found] }),
+      );
+    }
+
+    it.each([
+      {
+        name: "a replacement wake B",
+        found: () =>
+          row({
+            state: "awake",
+            guestConfigured: true,
+            wakeOperationId: OTHER,
+          }),
+      },
+      {
+        name: "a guest setup reversal",
+        found: () =>
+          row({
+            state: "awake",
+            guestConfigured: false,
+            wakeOperationId: QUEUE_A,
+          }),
+      },
+    ])(
+      "refuses the issue when $name shows in the scoped cache after the last matching handoff and before issueCurrent runs",
+      async ({ found }) => {
+        const client = await submittedOnMatchingA();
+        expect(issueCurrents).toHaveLength(1);
+
+        showInCache(client, found());
+
+        expect(issueCurrents[0]?.()).toBe(false);
+        expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+        expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+      },
+    );
+
+    it("allows the issue once, with one create and no extra wake, when A is unchanged in the scoped cache", async () => {
+      const client = await submittedOnMatchingA();
+      expect(issueCurrents).toHaveLength(1);
+
+      showInCache(
+        client,
+        row({
+          state: "awake",
+          guestConfigured: true,
+          wakeOperationId: QUEUE_A,
+        }),
+      );
+
+      expect(issueCurrents[0]?.()).toBe(true);
+      expect(sent).toEqual(["the original input"]);
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+      expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+    });
+  });
+
+  it("takes a later explicit Send over an already queued A, keeping A and the request, joins it with no wake, and sends exactly once on A's Awake", async () => {
+    const queuedA = row({
+      state: "starting",
+      wakeOperationId: QUEUE_A,
+      capacityWait: { operationId: QUEUE_A, since: Date.now() },
+    });
+    const finished = Promise.withResolvers<SandboxListFetchResult>();
+    mocks.createSandbox.mockResolvedValue(accepted(queuedA));
+    mocks.listSandboxes
+      .mockResolvedValueOnce(listing(queuedA))
+      .mockReturnValue(finished.promise);
+    mountDraft(A);
+    type(A, "the original input");
+    await until(
+      () => readStagedSandbox(surfaceOf(A))?.wakeOperationId === QUEUE_A,
+      "the observed queue",
+    );
+    const before = readStagedSandbox(surfaceOf(A));
+
+    act(() => {
+      latest?.intercept(null);
+    });
+
+    // The takeover keeps the original operation and queue, and wakes nothing.
+    const taken = readStagedSandbox(surfaceOf(A));
+    expect(taken?.clientRequestId).toBe(before?.clientRequestId);
+    expect(taken?.wakeOperationId).toBe(QUEUE_A);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+
+    // Time passes while A is queued; then A's own wake is awake.
+    await advance(10_000);
+    expect(sent).toEqual([]);
+    finished.resolve(
+      listing(
+        row({
+          state: "awake",
+          guestConfigured: true,
+          wakeOperationId: QUEUE_A,
+        }),
+      ),
+    );
+    await until(() => sent.length >= 1, "the send");
+    await settleRuns();
+
+    expect(sent).toEqual(["the original input"]);
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+    expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * An explicit Retry on a handoff whose wake proof expires while the Retry
+ * still waits: on the handoff's own gate (`canSubmit` false), or on the
+ * owner's model read held open. The stage's own lineage carries the live
+ * release and the time it has left.
+ */
+describe("an explicit Retry whose handoff release expires first", () => {
+  const OWNER = "draft-a";
+
+  function RetryComposer(props: {
+    readonly canSubmit: boolean;
+    readonly retryHandoff: (() => Promise<void> | null) | undefined;
+    readonly submit: (
+      retry: StagedRetryAuthority | null,
+      current: () => boolean,
+      issueCurrent: () => boolean,
+    ) => StagedResubmit;
+  }) {
+    const takePress = useWritePress();
+    const send = useStagedSandboxSend({
+      surfaceKey: SURFACE,
+      terminal: null,
+      taskId: null,
+      ownerId: OWNER,
+      claimsSend: false,
+      chooseAnotherHostLabel: "Use This computer",
+      captureRetryAuthority: () => {
+        const press = takePress();
+        const accountId = signedInUserId();
+        return {
+          auth: null,
+          signIn: null,
+          press,
+          accountId,
+          lifetime: captureStagedHandoffLifetime(),
+          removal: null,
+          issueCurrent: () => !writePressEnded(press),
+          current: () => !writePressEnded(press),
+        };
+      },
+      ...(props.retryHandoff === undefined
+        ? {}
+        : { retryHandoff: props.retryHandoff, retryReadIdentity: "read-1" }),
+    });
+    useStagedSandboxHandoff({
+      surfaceKey: SURFACE,
+      resolvedHostId: NEW_HOST,
+      canSubmit: props.canSubmit,
+      submit: props.submit,
+      prepareHandoff: () => true,
+      ownerId: OWNER,
+      watchOwner: ownerGoneOnUnmount,
+      admissionStatus: "signed-in",
+      ...(props.retryHandoff === undefined
+        ? {}
+        : { retryHandoff: props.retryHandoff, retryReadIdentity: "read-1" }),
+    });
+    return <>{send.line}</>;
+  }
+
+  /** A handed-off stage whose Send was not sent, with a release that expires at `expiresAt`. */
+  function stageNotSent(expiresAt: number): void {
+    handoffWaitingOn(OWNER);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "not-sent" },
+    });
+    const stage = readStagedSandbox(SURFACE);
+    if (stage === null) throw new Error("the handoff is missing");
+    const { preparation } = stagedSandboxLineage(stage);
+    preparation.preparedHostId = NEW_HOST;
+    preparation.release = () => Date.now() < expiresAt;
+    preparation.remainingMs = () => Math.max(0, expiresAt - Date.now());
+  }
+
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  function mountRetry(props: Parameters<typeof RetryComposer>[0]) {
+    return render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RetryComposer {...props} />
+      </QueryClientProvider>,
+    );
+  }
+
+  /**
+   * What the explicit Retry left on the stage: nothing busy, nothing lost,
+   * and the failed wake's own Retry (a resuming target's) pressable.
+   */
+  function expectRetryReleased(
+    before: StagedSandbox | null,
+    submit: (
+      retry: StagedRetryAuthority | null,
+      current: () => boolean,
+      issueCurrent: () => boolean,
+    ) => StagedResubmit,
+  ): void {
+    expect(stagedHandoffRetryBusy(SURFACE)).toBe(false);
+    const stage = readStagedSandbox(SURFACE);
+    expect(stage?.clientRequestId).toBe(before?.clientRequestId);
+    expect(stage?.createdHostId).toBe(before?.createdHostId);
+    expect(stage?.ownerId).toBe(OWNER);
+    // The stage is back to creating with a failed wake, on a resuming target.
+    expect(stage).toMatchObject({
+      phase: "creating",
+      failure: { kind: "failed", code: "wake" },
+      target: { kind: "existing", verb: "resume" },
+    });
+    const retry = screen.getByTestId("sandbox-setup-retry");
+    expect(retry instanceof HTMLButtonElement && !retry.disabled).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+  }
+
+  /** The Retry is clickable, and pressing it submits nothing stale. */
+  function pressTheFailedWakeRetry(
+    submit: (
+      retry: StagedRetryAuthority | null,
+      current: () => boolean,
+      issueCurrent: () => boolean,
+    ) => StagedResubmit,
+  ): void {
+    mocks.runStagedSandbox.mockClear();
+    fireEvent.click(screen.getByTestId("sandbox-setup-retry"));
+    expect(mocks.runStagedSandbox).toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(stagedHandoffRetryBusy(SURFACE)).toBe(false);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("releases the Retry waiting on canSubmit when its release expires, keeping the key and host, with an enabled Retry and no delayed submit", async () => {
+    const submit = vi.fn<
+      (
+        retry: StagedRetryAuthority | null,
+        current: () => boolean,
+        issueCurrent: () => boolean,
+      ) => StagedResubmit
+    >(() => true);
+    stageNotSent(Date.now() + 5_000);
+    const before = readStagedSandbox(SURFACE);
+    const view = mountRetry({
+      canSubmit: false,
+      retryHandoff: undefined,
+      submit,
+    });
+
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+    await advance(0);
+    expect(stagedHandoffRetryBusy(SURFACE)).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+
+    // The release runs out while the Retry still cannot submit.
+    await advance(5_001);
+    expectRetryReleased(before, submit);
+    pressTheFailedWakeRetry(submit);
+
+    // Submitting becoming possible later sends nothing the Retry owed.
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <RetryComposer canSubmit retryHandoff={undefined} submit={submit} />
+      </QueryClientProvider>,
+    );
+    await advance(10_000);
+    expect(submit).not.toHaveBeenCalled();
+    expect(stagedHandoffRetryBusy(SURFACE)).toBe(false);
+  });
+
+  it("releases the Retry during its held model read, after not-sent, when the release expires, with no submit once the read finishes", async () => {
+    const submit = vi.fn<
+      (
+        retry: StagedRetryAuthority | null,
+        current: () => boolean,
+        issueCurrent: () => boolean,
+      ) => StagedResubmit
+    >(() => true);
+    const read = Promise.withResolvers<void>();
+    stageNotSent(Date.now() + 5_000);
+    const before = readStagedSandbox(SURFACE);
+    mountRetry({
+      canSubmit: true,
+      retryHandoff: () => read.promise,
+      submit,
+    });
+
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+    await advance(0);
+    expect(stagedHandoffRetryBusy(SURFACE)).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+
+    await advance(5_001);
+    read.resolve();
+    await advance(10_000);
+
+    expectRetryReleased(before, submit);
+    pressTheFailedWakeRetry(submit);
   });
 });

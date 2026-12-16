@@ -29,7 +29,19 @@ export interface PendingStageRetryRequest {
   readonly clientRequestId: string | null;
 }
 
+/** Only named wake evidence or an exact resting offer can cross windows. */
+export interface PendingRetryAcceptance {
+  readonly sandboxId: string;
+  readonly environmentId: string | null;
+  readonly operationId: string | null;
+  readonly resting: "stopped" | "suspended" | null;
+  readonly lastTransitionAt: number;
+  readonly deadline: number;
+  readonly allowance: number;
+}
+
 export interface PendingDispatchRetryRequest {
+  readonly accepted?: PendingRetryAcceptance;
   readonly id: string;
   readonly userId: string | null;
   readonly chatId: string;
@@ -157,42 +169,130 @@ export function createPendingSendStorage(
   ]);
 }
 
+function dispatchMailbox(id: string): string {
+  return recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    RETRY_REGISTER_PREFIX + id,
+  );
+}
+
+// Web Storage lacks compare-and-set. Each UUID has its own one-bit witness
+// so retiring a previous acceptance never rewrites a newer request.
+function witness(id: string): string {
+  return persistKey(STORE_KEYS.pendingSandboxSend) + ":active-retry:" + id;
+}
+
+export function dispatchRetryAccepted(id: string, retryId: string): boolean {
+  try {
+    const key = dispatchMailbox(id);
+    const desktop = desktopUndeliveredSends();
+    const request: unknown = parse(
+      desktop ? readUndeliveredSend(key) : localStorage.getItem(key),
+    );
+    return (
+      record(request) &&
+      request.id === retryId &&
+      record(request.accepted) &&
+      localStorage.getItem(witness(retryId)) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Retire independently of the main journal. Its last saved bytes may
+// still carry the original acceptance after a failed write or recovery.
+export function retireRetryWitness(id: string): void {
+  try {
+    localStorage.removeItem(witness(id));
+  } catch {
+    /* Reads without storage already refuse issue. */
+  }
+}
+
+/** Keep the UUID for acknowledgement, but remove its authority. Desktop
+ * compares the exact prior value and clear revision in the owning process. */
+export function revokeDispatchRetry(id: string, retryId: string): void {
+  try {
+    retireRetryWitness(retryId);
+    if (!desktopUndeliveredSends()) return;
+    const key = dispatchMailbox(id);
+    const { value, revision } = readUndeliveredSendAt(key);
+    const prior: unknown = parse(value);
+    if (!record(prior) || prior.id !== retryId || !record(prior.accepted))
+      return;
+    const { accepted: _accepted, ...held } = prior;
+    writeUndeliveredSends(
+      [{ kind: "put", key, expected: value, value: JSON.stringify(held) }],
+      revision,
+    );
+  } catch {
+    // Local authority is already retired. No failed write may trigger a retry.
+  }
+}
+
+function retirePreviousRetry(prior: unknown, id: string): void {
+  if (record(prior) && typeof prior.id === "string" && prior.id !== id)
+    retireRetryWitness(prior.id);
+}
+
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
-export function requestPendingDispatchRetry(input: {
-  readonly id: string;
-  readonly userId: string | null;
-  readonly chatId: string;
-  readonly hostId: string;
-}): string | null {
+export function requestPendingDispatchRetry(
+  input: {
+    readonly id: string;
+    readonly userId: string | null;
+    readonly chatId: string;
+    readonly hostId: string;
+  },
+  beforePublish:
+    | ((
+        request: PendingDispatchRetryRequest,
+      ) => PendingDispatchRetryRequest | null)
+    | null,
+): string | null {
   const name = persistKey(STORE_KEYS.pendingSandboxSend);
   const recordKey = recordMapStorageKey(name, input.id);
-  const request: PendingDispatchRetryRequest = { ...input, id: uuidv4() };
+  const allocated: PendingDispatchRetryRequest = { ...input, id: uuidv4() };
+  const request = beforePublish ? beforePublish(allocated) : allocated;
+  if (request === null) return null;
   const key = recordMapStorageKey(name, `${RETRY_REGISTER_PREFIX}${input.id}`);
-  if (desktopUndeliveredSends()) {
-    return writeRetryRequest(
-      {
-        kind: "put-retry",
-        key,
-        value: JSON.stringify(request),
-        guard: { kind: "dispatch", sendKey: recordKey },
-      },
-      request.id,
-    );
-  }
+  let published = false;
+  let prior: unknown;
   try {
+    const desktop = desktopUndeliveredSends();
+    prior = parse(
+      desktop ? readUndeliveredSend(key) : localStorage.getItem(key),
+    );
+    if (request.accepted) localStorage.setItem(witness(request.id), "1");
+    if (desktop) {
+      const written = writeRetryRequest(
+        {
+          kind: "put-retry",
+          key,
+          value: JSON.stringify(request),
+          guard: { kind: "dispatch", sendKey: recordKey },
+        },
+        request.id,
+      );
+      published = written !== null;
+      return written;
+    }
     const before: unknown = parse(localStorage.getItem(recordKey));
     if (!record(before) || !dispatchRetryHolds(before, request)) return null;
     localStorage.setItem(key, JSON.stringify(request));
     const saved: unknown = parse(localStorage.getItem(key));
     const after: unknown = parse(localStorage.getItem(recordKey));
-    return record(saved) &&
+    published =
+      record(saved) &&
       saved.id === request.id &&
       record(after) &&
-      dispatchRetryHolds(after, request)
-      ? request.id
-      : null;
+      dispatchRetryHolds(after, request);
+    return published ? request.id : null;
   } catch {
     return null;
+  } finally {
+    if (!published) retireRetryWitness(request.id);
+    else retirePreviousRetry(prior, request.id);
   }
 }
 

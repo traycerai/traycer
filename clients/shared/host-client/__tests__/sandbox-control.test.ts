@@ -3034,6 +3034,119 @@ describe("ensureSandboxAwake", () => {
         },
       );
 
+      describe("a queued POST cut off by its own request limit, on one fake clock", () => {
+        const CUTOFF_MS = SANDBOX_VERB_FETCH_TIMEOUT_MS;
+
+        /**
+         * One fake clock drives the POST's answer, its own cutoff, the poll
+         * sleeps and the list: the queue shows until `awakeAt`, A's Awake after.
+         */
+        async function onOneClock(postAt: number, awakeAt: number) {
+          vi.useFakeTimers();
+          try {
+            const startedAt = Date.now();
+            const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(
+              () =>
+                new Promise<
+                  SandboxVerbFetchResult & { wakeOperationId: string }
+                >((resolve) => {
+                  setTimeout(() => {
+                    resolve({
+                      kind: "ok",
+                      settled: false,
+                      wakeOperationId: WAKE_OPERATION_ID,
+                    });
+                  }, postAt);
+                }),
+            );
+            const base = deps({ initial: supported, wake, reads: [queued] });
+            const outcome = await ensureSandboxAwake({
+              ...untilStopped(base, new AbortController().signal),
+              readFacts: async () =>
+                Date.now() - startedAt >= awakeAt ? awakeBound : queued,
+              sleep: async (ms) => {
+                await vi.advanceTimersByTimeAsync(ms);
+              },
+              pollIntervalMs: POLL_MS,
+              supportsCapacityWait: true,
+            });
+            return { outcome, wake };
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+
+        it("hands off A when its POST proves A before the cutoff, though A's Awake reads after it", async () => {
+          const { outcome, wake } = await onOneClock(
+            CUTOFF_MS - 10_000,
+            CUTOFF_MS + 20_000,
+          );
+
+          expect(outcome).toEqual({
+            kind: "awake",
+            wakeOperationId: WAKE_OPERATION_ID,
+          });
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+
+        it("does not hand off A when its POST answers only after the cutoff, even once A's Awake reads", async () => {
+          const { outcome, wake } = await onOneClock(
+            CUTOFF_MS + 10_000,
+            CUTOFF_MS + 20_000,
+          );
+
+          expect(outcome.kind).not.toBe("awake");
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      describe("an unmarked Awake and the guest's setup verdict, through the observer", () => {
+        const unmarkedAwake = (
+          guestConfigured: boolean | null | undefined,
+        ): SandboxDialFacts => ({
+          ...awake,
+          lastTransitionAt: suspended.lastTransitionAt + 1,
+          guestConfigured,
+        });
+
+        it.each([null, undefined, true])(
+          "reads an unmarked Awake whose guest verdict is %s as ready",
+          async (verdict) => {
+            const wake = vi.fn(async () => ok);
+            const onCapacityWait = vi.fn();
+            const outcome = await ensureSandboxAwake({
+              ...deps({
+                initial: suspended,
+                wake,
+                reads: [unmarkedAwake(verdict)],
+              }),
+              onCapacityWait,
+            });
+
+            expect(outcome).toEqual({ kind: "awake" });
+            expect(wake).toHaveBeenCalledTimes(1);
+            expect(onCapacityWait).not.toHaveBeenCalled();
+          },
+        );
+
+        it("does not read an unmarked Awake whose guest setup explicitly failed as ready, with no second verb and nothing downstream", async () => {
+          const wake = vi.fn(async () => ok);
+          const onCapacityWait = vi.fn();
+          const outcome = await ensureSandboxAwake({
+            ...deps({
+              initial: suspended,
+              wake,
+              reads: [unmarkedAwake(false)],
+            }),
+            onCapacityWait,
+          });
+
+          expect(outcome.kind).not.toBe("awake");
+          expect(wake).toHaveBeenCalledTimes(1);
+          expect(onCapacityWait).not.toHaveBeenCalled();
+        });
+      });
+
       describe("the single initial allowance", () => {
         const initial: SandboxDialFacts = {
           ...supported,
@@ -3107,20 +3220,24 @@ describe("ensureSandboxAwake", () => {
         });
 
         it("grants one launch allowance through Awake A for an explicit matching supported claim just before expiry", async () => {
-          const held = heldPost(WAKE_OPERATION_ID);
-          const base = held.answerOnAwake(
-            deps({
-              initial,
-              wake: held.wake,
-              reads: [
-                queued,
-                ...repeat(nearExpiry - 1, quiet),
-                partial,
-                ...repeat(pollsIn(ALLOWANCE_MS / 2), claimed),
-                afterClaim,
-              ],
-            }),
-          );
+          // A's POST proves A at once, long before any polling nears the
+          // request's own 370s cutoff on this simulated clock.
+          const wake = vi.fn(async () => ({
+            ...ok,
+            settled: false,
+            wakeOperationId: WAKE_OPERATION_ID,
+          }));
+          const base = deps({
+            initial,
+            wake,
+            reads: [
+              queued,
+              ...repeat(nearExpiry - 1, quiet),
+              partial,
+              ...repeat(pollsIn(ALLOWANCE_MS / 2), claimed),
+              afterClaim,
+            ],
+          });
 
           const outcome = await ensureSandboxAwake({
             ...base,
@@ -3134,7 +3251,7 @@ describe("ensureSandboxAwake", () => {
           });
           // Past the first queue's own deadline, on the claim's allowance.
           expect(base.clock.t).toBeGreaterThan(ALLOWANCE_MS);
-          expect(held.wake).toHaveBeenCalledTimes(1);
+          expect(wake).toHaveBeenCalledTimes(1);
         });
 
         it("fails when the first observation is already a claimed launch and no queue follows", async () => {
@@ -3150,18 +3267,21 @@ describe("ensureSandboxAwake", () => {
         });
 
         it("renews for a first queue seen in time, then follows it to Awake", async () => {
-          const held = heldPost(WAKE_OPERATION_ID);
-          const base = held.answerOnAwake(
-            deps({
-              initial,
-              wake: held.wake,
-              reads: [
-                ...repeat(pollsIn(ALLOWANCE_MS - 60_000), launching),
-                ...repeat(pollsIn(ALLOWANCE_MS), queued),
-                awakeBound,
-              ],
-            }),
-          );
+          // A's POST proves A at once, before the long polling begins.
+          const wake = vi.fn(async () => ({
+            ...ok,
+            settled: false,
+            wakeOperationId: WAKE_OPERATION_ID,
+          }));
+          const base = deps({
+            initial,
+            wake,
+            reads: [
+              ...repeat(pollsIn(ALLOWANCE_MS - 60_000), launching),
+              ...repeat(pollsIn(ALLOWANCE_MS), queued),
+              awakeBound,
+            ],
+          });
 
           const outcome = await ensureSandboxAwake({
             ...base,
@@ -3174,7 +3294,7 @@ describe("ensureSandboxAwake", () => {
             wakeOperationId: WAKE_OPERATION_ID,
           });
           expect(base.clock.t).toBeGreaterThan(ALLOWANCE_MS);
-          expect(held.wake).toHaveBeenCalledTimes(1);
+          expect(wake).toHaveBeenCalledTimes(1);
         });
 
         it("does not renew from a first queue whose read only answers past the allowance, and sends no second verb or cancel", async () => {

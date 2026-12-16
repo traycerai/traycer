@@ -3,6 +3,10 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import {
+  releaseSandboxAction,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
@@ -15,7 +19,6 @@ import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
   sandboxWakeMatches,
-  sandboxWakeReady,
   sandboxWakeRenewal,
   sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
@@ -56,7 +59,12 @@ import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-cata
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
-import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  dialableHostEndpoint,
+  hostTransportKey,
+} from "@/lib/host/transport-key";
 import {
   authQueryKeys,
   sandboxMutationKeys,
@@ -94,6 +102,7 @@ import {
   trackStagedCreate,
   stagedSandboxMoveInFlight,
   stagedCreateKeySaved,
+  stagedSandboxLineage,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -458,12 +467,14 @@ function sandboxAlreadyMade(
   return {
     sandboxId: stage.createdSandboxId,
     hostId: stage.createdHostId,
+    environmentId: stage.createdEnvironmentId,
     missingRowAfter:
       stage.target.kind === "new" ? sandboxListReadBoundary() : null,
   };
 }
 
 interface StartedSandbox {
+  readonly environmentId?: string | null | undefined;
   readonly sandboxId: string;
   readonly hostId: string;
   readonly missingRowAfter: number | null;
@@ -491,6 +502,12 @@ function beginStageWake(
   const { surfaceKey, clientRequestId } = run;
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null || !stillCurrent(surfaceKey, clientRequestId)) return null;
+  // A draft can prepare a new sandbox, but only a later explicit action
+  // may wake one that has since come to rest.
+  if (preparingDraft(stage)) {
+    fail(surfaceKey, { kind: "rested" });
+    return null;
+  }
   const boundary = holdPendingSandboxStageObservation(surfaceKey);
   if (boundary === null || !stillCurrent(surfaceKey, clientRequestId))
     return null;
@@ -811,11 +828,17 @@ async function startTarget(
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
+    createdEnvironmentId: result.accepted.sandbox.environmentId,
     rateLimit: result.accepted.sandbox.rateLimit ?? null,
     step: "booting",
     stepAt: deps.now(),
   });
-  return { sandboxId, hostId, missingRowAfter };
+  return {
+    sandboxId,
+    hostId,
+    missingRowAfter,
+    environmentId: result.accepted.sandbox.environmentId,
+  };
 }
 
 /**
@@ -866,6 +889,7 @@ function retainAcceptedWake(
   useStagedSandboxStore.getState().report(run.surfaceKey, {
     createdSandboxId: accepted.sandboxId,
     createdHostId: accepted.hostId,
+    createdEnvironmentId: sandbox.environmentId,
   });
   return saveWakeIdentity(run, sandbox.wakeOperationId);
 }
@@ -1087,7 +1111,11 @@ interface SandboxSettlement {
  */
 function keepCancelledCreate(
   run: StagedRun,
-  accepted: { readonly sandboxId: string; readonly hostId: string },
+  accepted: {
+    readonly sandboxId: string;
+    readonly hostId: string;
+    readonly sandbox: SandboxSummary;
+  },
 ): void {
   const stage = readStagedSandbox(run.surfaceKey);
   if (
@@ -1099,11 +1127,13 @@ function keepCancelledCreate(
   useStagedSandboxStore.getState().report(run.surfaceKey, {
     createdSandboxId: accepted.sandboxId,
     createdHostId: accepted.hostId,
+    createdEnvironmentId: accepted.sandbox.environmentId,
   });
 }
 
 interface PendingSettlement extends SandboxSettlement {
   readonly expired: () => boolean;
+  readonly remainingMs: () => number;
 }
 
 /** A late read can time out its own stage only while the same account owns it. */
@@ -1131,20 +1161,27 @@ function stagedWakeClock(
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
     : null;
+  const initial = readStagedSandbox(surfaceKey);
   const bound =
-    typeof readStagedSandbox(surfaceKey)?.wakeOperationId === "string";
+    typeof initial?.wakeOperationId === "string" && !preparingDraft(initial);
   const start = bound && renew !== null ? deps.now() : budgetFrom;
   let deadline = start + budgetMs;
   let allowance: number | undefined;
   return {
     expired: () => deps.now() >= deadline,
+    remainingMs: () => Math.max(0, deadline - deps.now()),
     observe(row: SandboxSummary | null | undefined, awakened: boolean): void {
       if (awakened) {
         // A nested wake already observed its own budget. Leave time for configuration.
         deadline = deps.now() + budgetMs;
         return;
       }
+      // Draft preparation keeps the original Create deadline. A Send can
+      // take over that same run and join its already identified queue.
+      const current = readStagedSandbox(surfaceKey);
       if (
+        current === null ||
+        preparingDraft(current) ||
         renew === null ||
         !row?.capacityWaitSupported ||
         (row.state !== "starting" && row.state !== "resuming")
@@ -1173,7 +1210,11 @@ async function settle(
 ): Promise<void> {
   const { surfaceKey, started, deps } = input;
   const clock = stagedWakeClock(input, budgetFrom, budgetMs);
-  const pending = { ...input, expired: clock.expired };
+  const pending = {
+    ...input,
+    expired: clock.expired,
+    remainingMs: clock.remainingMs,
+  };
   while (!settlementEnded(pending)) {
     const row = await readRow(deps, started, surfaceKey);
     if (settlementEnded(pending)) return;
@@ -1232,16 +1273,7 @@ async function settleRow(
   row: SandboxSummary | null | undefined,
 ): Promise<"waiting" | "finished" | "awakened"> {
   const { surfaceKey, started, deps } = input;
-  if (
-    row &&
-    row.hostId !== started.hostId &&
-    row.wakeOperationId !== undefined
-  ) {
-    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
-    return "finished";
-  }
-  if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
-    return "finished";
+  if (!retainStageScope(input, row)) return "finished";
   if (row?.state === "suspended" || row?.state === "stopped") {
     // A run wakes once, for the person's action that started it: only at
     // `creating` has it not woken anything yet, which is how Cancel retains
@@ -1267,16 +1299,30 @@ async function settleRow(
   if (dialableHostEndpoint(deps.directory.findById(started.hostId)) === null) {
     return "waiting";
   }
-  return settleSettings(input);
+  if (row === null || row === undefined) return "waiting";
+  if (settlementEnded(input)) return "finished";
+  const release = stageRelease(input, row);
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage !== null) {
+    const preparation = stagedSandboxLineage(stage).preparation;
+    preparation.release = release;
+    preparation.remainingMs = input.remainingMs;
+  }
+  return settleSettings(input, release);
 }
 
 /** A connected host must prove configuration delivery before its message is handed off. */
 async function settleSettings(
   input: PendingSettlement,
+  release: () => boolean,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, started, deps } = input;
   const settings = await deps.readSettings(started.hostId);
   if (settlementEnded(input)) return "finished";
+  if (!release()) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return "finished";
+  }
   if (settings === null) return "waiting";
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
     fail(surfaceKey, {
@@ -1294,11 +1340,127 @@ async function settleSettings(
       !sandboxSettingsReady(settings.items))
   )
     return "waiting";
-  return finishConfiguredStage(input);
+  return finishConfiguredStage(input, release);
+}
+
+// A settings answer belongs to one uninterrupted route. Remember loss even
+// when the directory or lease recovers before the next read.
+function stageAttachment(directory: HostDirectoryService, hostId: string) {
+  const key = () => {
+    const entry = directory.findById(hostId);
+    return entry?.hostId === hostId ? hostTransportKey(entry) : null;
+  };
+  const original = key();
+  let attached = false;
+  let ready = false;
+  return () => {
+    const state = useSelectionAuthorityStore.getState();
+    const connected = state.leases.some(
+      (lease) => lease.hostId === hostId && lease.status === "ready",
+    );
+    if (
+      original === null ||
+      original !== key() ||
+      (attached && !state.attached) ||
+      (ready && !connected) ||
+      fleetConfirmsHostAbsent(state.fleetMembership, hostId)
+    )
+      return false;
+    attached = state.attached;
+    ready = connected;
+    return true;
+  };
+}
+
+const releaseObservers = new WeakMap<PendingSettlement, () => void>();
+
+/** Keep the original scope through workspace preparation, upload and submit. */
+function stageRelease(
+  input: PendingSettlement,
+  first: SandboxSummary,
+): () => boolean {
+  releaseObservers.get(input)?.();
+  const { deps, started, session, surfaceKey } = input;
+  const stage = readStagedSandbox(surfaceKey);
+  const attached = stageAttachment(deps.directory, started.hostId);
+  const action: SandboxAction | null =
+    stage === null || stage.wakeProofPending
+      ? null
+      : {
+          sandboxId: started.sandboxId,
+          hostId: started.hostId,
+          environmentId: first.environmentId,
+          operationId: stage.wakeOperationId ?? undefined,
+          current: () =>
+            sandboxSessionCurrent(session, deps.auth) && attached(),
+          expired: input.expired,
+        };
+  const queryKey = sandboxQueryKeys.list(deps.auth, deps.userId);
+  const { queryHash } = deps.queryClient.defaultQueryOptions({ queryKey });
+  const dispose: Array<() => void> = [];
+  let continuous = true;
+  const retire = () => {
+    continuous = false;
+    for (const stop of dispose.splice(0)) stop();
+    releaseObservers.delete(input);
+  };
+  const release = () => {
+    if (!continuous) return false;
+    const list = deps.queryClient.getQueryState<SandboxListResponse | null>(
+      queryKey,
+    );
+    const row = list?.data?.sandboxes.find(
+      (item) => item.id === started.sandboxId,
+    );
+    if (
+      list?.status !== "success" ||
+      row === undefined ||
+      row.lastTransitionAt < first.lastTransitionAt ||
+      !releaseSandboxAction(action, row)
+    )
+      retire();
+    return continuous;
+  };
+  releaseObservers.set(input, retire);
+  const check = () => {
+    if (!attached()) retire();
+  };
+  const subscription = deps.directory.onChange(check);
+  const timeout = setTimeout(retire, input.remainingMs());
+  dispose.push(
+    () => subscription.dispose(),
+    () => clearTimeout(timeout),
+    useSelectionAuthorityStore.subscribe(check),
+    deps.queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash !== queryHash) return;
+      if (event.type === "removed") retire();
+      if (
+        event.type === "updated" &&
+        (event.action.type === "error" || event.action.type === "success")
+      )
+        release();
+    }),
+    useStagedSandboxStore.subscribe(() => {
+      const current = readStagedSandbox(surfaceKey);
+      if (current === null && stage?.openTerminal) return;
+      if (
+        current?.clientRequestId !== input.clientRequestId ||
+        current.phase === "staged" ||
+        current.createdHostId !== started.hostId ||
+        current.createdSandboxId !== started.sandboxId ||
+        current.createdEnvironmentId !== first.environmentId ||
+        current.wakeOperationId !== stage?.wakeOperationId
+      )
+        retire();
+    }),
+  );
+  check();
+  return release;
 }
 
 async function finishConfiguredStage(
   input: PendingSettlement,
+  release: () => boolean,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, deps, started } = input;
   const operationId = readStagedSandbox(surfaceKey)?.wakeOperationId;
@@ -1313,23 +1475,13 @@ async function finishConfiguredStage(
     );
     if (settlementEnded(input)) return "finished";
     if (row === undefined) return "waiting";
-    if (
-      row === null ||
-      row.hostId !== started.hostId ||
-      !sandboxWakeReady(row, operationId) ||
-      settleVerdict(row)?.kind !== "awake"
-    ) {
-      fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
-      return "finished";
-    }
   }
   report(surfaceKey, "delivering", deps.now());
-  handOff(
-    surfaceKey,
-    started.hostId,
-    deps.windowSurfaceKey(),
-    input.session.lifetime,
-  );
+  if (!release()) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return "finished";
+  }
+  handOff(input, release);
   return "finished";
 }
 
@@ -1456,31 +1608,29 @@ export function settleVerdict(
  * with no other send claiming it since. A setup draft's own stage pins the
  * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
  */
-function handOff(
-  surfaceKey: string,
-  hostId: string,
-  windowSurfaceKey: string,
-  lifetime: AccountWriteLifetime,
-): void {
-  const pending = readStagedSandbox(surfaceKey);
-  if (pending !== null && preparingDraft(pending)) {
-    // A background create must not replace the computer of a newer draft.
-    // Retain its request key so this draft can explicitly resume it.
-    const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
-    const active = useLandingDraftStore.getState().activeDraftId;
-    if (
-      !handoffOwnerLive(surfaceKey, pending.ownerId) ||
-      (draftId !== null && active !== null && draftId !== active)
-    ) {
-      useStagedSandboxStore.getState().cancel(surfaceKey);
-      return;
-    }
-  }
+function handOff(input: PendingSettlement, release: () => boolean): void {
+  const {
+    surfaceKey,
+    started: { hostId },
+    session: { lifetime },
+  } = input;
+  const windowSurfaceKey = input.deps.windowSurfaceKey();
+  if (!draftCanHandOff(surfaceKey)) return;
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
+  if (settlementEnded(input)) return;
   applyAccountWrite(lifetime, () => {
-    useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
+    if (release())
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   });
+  if (settlementEnded(input)) return;
+  if (
+    !release() ||
+    useSurfaceHostSelectionStore.getState().selections[pinKey] !== hostId
+  ) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return;
+  }
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
@@ -1488,12 +1638,20 @@ function handOff(
       !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {
-      useLandingPanelStore.getState().requestTerminal(pinKey, hostId);
+      useLandingPanelStore.getState().requestTerminal(pinKey, hostId, release);
+      if (
+        readStagedSandbox(surfaceKey) !== stage ||
+        useSurfaceHostSelectionStore.getState().selections[pinKey] !== hostId ||
+        !release()
+      )
+        return;
     }
     useStagedSandboxStore.getState().clear(surfaceKey);
     return;
   }
   if (stage === null) return;
+  stagedSandboxLineage(stage).preparation.release = release;
+  stagedSandboxLineage(stage).preparation.remainingMs = input.remainingMs;
   useStagedSandboxStore.getState().report(surfaceKey, {
     phase: "handoff",
     handedOffSandboxId: stage.createdSandboxId,
@@ -1660,3 +1818,48 @@ function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
 onHandoffOwnerGone((surfaceKey) => {
   releaseOrphanedOwnStage(surfaceKey);
 });
+
+function retainStageScope(
+  input: PendingSettlement,
+  row: SandboxSummary | null | undefined,
+): boolean {
+  const { surfaceKey, started, deps } = input;
+  const saved = readStagedSandbox(surfaceKey)?.createdEnvironmentId;
+  const environment =
+    started.environmentId === undefined ? saved : started.environmentId;
+  if (
+    row &&
+    (row.hostId !== started.hostId ||
+      (environment !== undefined && row.environmentId !== environment))
+  ) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return false;
+  }
+  if (row && saved === undefined) {
+    useStagedSandboxStore
+      .getState()
+      .report(surfaceKey, { createdEnvironmentId: row.environmentId });
+    if (settlementEnded(input)) return false;
+  }
+  if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
+    return false;
+  return true;
+}
+
+function draftCanHandOff(surfaceKey: string): boolean {
+  const pending = readStagedSandbox(surfaceKey);
+  if (pending !== null && preparingDraft(pending)) {
+    // A background create must not replace the computer of a newer draft.
+    // Retain its request key so this draft can explicitly resume it.
+    const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+    const active = useLandingDraftStore.getState().activeDraftId;
+    if (
+      !handoffOwnerLive(surfaceKey, pending.ownerId) ||
+      (draftId !== null && active !== null && draftId !== active)
+    ) {
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+      return false;
+    }
+  }
+  return true;
+}

@@ -25,6 +25,10 @@ import {
   answerSandboxRows,
   sandboxListState,
   answerScopedSandboxRows,
+  RETRY_GAP_CASES,
+  publishAtRetryAcknowledgement,
+  trackScopedCacheSubscriptions,
+  remountInChatOnScopedList,
   RETRY_LEARNS_WAKE_CASES,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
@@ -3139,6 +3143,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         const restoreLocks = installImmediateExclusiveLocks();
         try {
           seedRefused(answers);
+          mocks.issueRows = mocks.sandboxes;
           mountInChat();
 
           const line = await refusalLine(failure);
@@ -3440,6 +3445,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.wake.mockResolvedValue({ kind: "awake" });
       mocks.listReadAt = FRESH;
       mocks.sandboxes = [rowIn("awake")];
+      mocks.issueRows = mocks.sandboxes;
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, CODEX_READY);
     }
@@ -3470,6 +3476,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.wake.mockResolvedValue({ kind: "awake" });
       mocks.listReadAt = FRESH;
       mocks.sandboxes = [rowIn("awake")];
+      mocks.issueRows = mocks.sandboxes;
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
       session.openAsOwner();
@@ -3726,10 +3733,53 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
     }
 
+    /** Counts the toasts a vetoed Retry may answer with. */
+    function spyFeedback(): { readonly shown: () => number } {
+      const warning = vi.spyOn(toast, "warning");
+      const error = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        warning.mockRestore();
+        error.mockRestore();
+      });
+      return {
+        shown: () => warning.mock.calls.length + error.mock.calls.length,
+      };
+    }
+
+    /**
+     * A Retry pressed before the sandbox list is known is vetoed: it says so,
+     * and publishes no acknowledgement (no wake id) for the message, which
+     * stays uncertain.
+     */
+    async function expectRetryVetoed(feedback: {
+      readonly shown: () => number;
+    }): Promise<void> {
+      await waitFor(() => {
+        expect(feedback.shown()).toBeGreaterThan(0);
+      });
+      const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(kept.retryHandledId).toBeUndefined();
+      expect(kept.dispatch).toMatchObject({ status: "uncertain" });
+    }
+
     it.each(unvalidatedQueues)(
       "keeps the message uncertain and sends nothing for a listed Retry wake validation of a queue with $row",
       async ({ queued }) => {
-        await retryMessageOn(queued);
+        const feedback = spyFeedback();
+        await seedUncertainMessageClaim();
+        answerSandboxRows([queued], FRESH);
+        mocks.issueRows = [queued];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        session.openAsOwner();
+        mountInChat();
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
+        // A malformed queue vetoes the capture: no request, no acknowledgement.
+        await expectRetryVetoed(feedback);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
+        ).toBeUndefined();
 
         const following: SandboxSummary = {
           ...rowIn("awake"),
@@ -3770,6 +3820,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     ])(
       "keeps the message uncertain and sends nothing for a Retry before the sandbox list is known, then queued A cancelled while unmounted and $after",
       async ({ wake }) => {
+        const feedback = spyFeedback();
         await seedUncertainMessageClaim();
         sandboxListState.pending = true;
         mocks.issueRows = null;
@@ -3780,12 +3831,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         fireEvent.click(
           await screen.findByTestId("pending-sandbox-dispatch-retry"),
         );
-        await waitFor(() => {
-          expect(
-            usePendingSandboxSendStore.getState().sends[SEND_ID]
-              ?.retryHandledId,
-          ).toBeDefined();
-        });
+        await expectRetryVetoed(feedback);
 
         sandboxListState.pending = false;
         answerSandboxRows(
@@ -3827,6 +3873,90 @@ describe("a message for an existing chat whose sandbox rests", () => {
         });
       },
     );
+
+    it.each([
+      {
+        capture: "missing",
+        setup: () => {
+          sandboxListState.pending = true;
+        },
+      },
+      {
+        capture: "failed",
+        setup: () => {
+          sandboxListState.failed = true;
+        },
+      },
+    ])(
+      "vetoes the wake id a Retry would publish when the scoped list capture at the press is $capture, keeping the message uncertain with feedback and writing nothing",
+      async ({ setup }) => {
+        const feedback = spyFeedback();
+        await seedUncertainMessageClaim();
+        setup();
+        mocks.issueRows = null;
+        mocks.sandboxes = [];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        session.openAsOwner();
+        mountInChat();
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
+        await expectRetryVetoed(feedback);
+
+        // The list becomes known afterwards and names A's own Awake: with no
+        // capture at the press, no wake id may be learned from it.
+        sandboxListState.pending = false;
+        sandboxListState.failed = false;
+        const awakeA: SandboxSummary = {
+          ...rowIn("awake"),
+          wakeOperationId: OPERATION_A,
+        };
+        answerScopedSandboxRows([awakeA]);
+        answerSandboxRows([awakeA], FRESH + 1);
+
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({ status: "uncertain" });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        expect(feedback.shown()).toBeGreaterThan(0);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).toBeUndefined();
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({ request: MESSAGE_REQUEST, delivery: null });
+      },
+    );
+
+    it("sends exactly once, with no verb, when the Retry's press captured a real scoped list naming queue A and A's own Awake follows", async () => {
+      const queuedA: SandboxSummary = {
+        ...rowIn("awake"),
+        state: "resuming",
+        wakeOperationId: OPERATION_A,
+        capacityWaitSupported: true,
+        capacityWait: { operationId: OPERATION_A, since: FRESH },
+      };
+      // retryMessageOn seeds the scoped cache before the press, successfully.
+      await retryMessageOn(queuedA);
+      expect(sendFrames()).toEqual([]);
+
+      const awakeA: SandboxSummary = {
+        ...rowIn("awake"),
+        wakeOperationId: OPERATION_A,
+      };
+      answerScopedSandboxRows([awakeA]);
+      answerSandboxRows([awakeA], FRESH + 1);
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+    });
 
     it.each(RETRY_LEARNS_WAKE_CASES)(
       "Retry learns a wake from the listed row and sends only for its own Awake ($variant)",
@@ -3891,6 +4021,145 @@ describe("a message for an existing chat whose sandbox rests", () => {
         expect(sendFrames()).toEqual([]);
         expect(mocks.wake).not.toHaveBeenCalled();
         expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { issue: "a bare row", tagged: false },
+      { issue: "wake B", tagged: true },
+    ])(
+      "Retry from a bare active row sends the message only while it stays bare at issue (tagged only at issue: $issue)",
+      async ({ tagged }) => {
+        const bareAwake = rowIn("awake");
+        await retryMessageOn({ ...bareAwake, state: "resuming" });
+        // No queue was ever observed, and no render or earlier read sees a
+        // tag: the scoped row is tagged only as the send takes its boundary.
+        answerScopedSandboxRows([bareAwake]);
+        // The genuine action, from the store's initial state: a store keeps a
+        // wrapper in every later state, so each case restores it by state.
+        const hold =
+          usePendingSandboxSendStore.getInitialState().holdObservation;
+        const held = vi.fn<typeof hold>((id, plan) => {
+          const boundary = hold(id, plan);
+          if (tagged)
+            answerScopedSandboxRows([
+              { ...bareAwake, wakeOperationId: OPERATION_B },
+            ]);
+          return boundary;
+        });
+        usePendingSandboxSendStore.setState({ holdObservation: held });
+        onTestFinished(() => {
+          usePendingSandboxSendStore.setState({ holdObservation: hold });
+        });
+        answerSandboxRows([bareAwake], FRESH + 1);
+
+        if (!tagged) {
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          expect(mocks.wake).not.toHaveBeenCalled();
+          expect(mocks.stopSandbox).not.toHaveBeenCalled();
+          return;
+        }
+        await waitFor(() => {
+          expect(held).toHaveBeenCalled();
+        });
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(RETRY_GAP_CASES)(
+      "Retry gap: a queue $variant sends the message only for its own Awake",
+      async ({ unmount, final }) => {
+        const bareAwake = rowIn("awake");
+        const queued = (id: string): SandboxSummary => ({
+          ...bareAwake,
+          state: "resuming",
+          wakeOperationId: id,
+          capacityWaitSupported: true,
+          capacityWait: { operationId: id, since: FRESH },
+        });
+        const second = final === "A" ? OPERATION_A : OPERATION_B;
+        const publishQueues = () => {
+          answerScopedSandboxRows([queued(OPERATION_A)]);
+          answerScopedSandboxRows([queued(second)]);
+        };
+        await seedUncertainMessageClaim();
+        const bare: SandboxSummary = { ...bareAwake, state: "resuming" };
+        answerSandboxRows([bare], FRESH);
+        mocks.issueRows = [bare];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        session.openAsOwner();
+        const view = mountInChat();
+        const cache = trackScopedCacheSubscriptions();
+        const published = unmount
+          ? null
+          : publishAtRetryAcknowledgement(publishQueues);
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
+        // Published before the render, the queue invalidates the claim at
+        // once: only the acknowledgement is waited for, not the transient sending.
+        await waitFor(() => {
+          const stored = usePendingSandboxSendStore.getState().sends[SEND_ID];
+          expect(typeof stored.retryHandledId).toBe("string");
+          if (unmount) expect(stored.dispatch?.status).toBe("sending");
+        });
+        if (published !== null) expect(published.ran()).toBe(true);
+        if (unmount) {
+          view.unmount();
+          // The accepted claim is still sending: its subscription outlives the view.
+          expect(cache.open()).toBeGreaterThan(0);
+          publishQueues();
+          remountInChatOnScopedList();
+        }
+        const awake = { ...bareAwake, wakeOperationId: second };
+        answerScopedSandboxRows([awake]);
+        answerSandboxRows([awake], FRESH + 1);
+
+        if (final === "A") {
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          expect(mocks.wake).not.toHaveBeenCalled();
+          expect(mocks.stopSandbox).not.toHaveBeenCalled();
+          // The send is still pending: its subscription lasts until delivery.
+          expect(cache.open()).toBeGreaterThan(0);
+          session.acknowledgeSend(onlyPendingActionId());
+          await waitFor(() => {
+            const { sends } = usePendingSandboxSendStore.getState();
+            expect(
+              Object.hasOwn(sends, SEND_ID) && sends[SEND_ID].delivery === null,
+            ).toBe(false);
+          });
+          cleanup();
+          expect(cache.open()).toBe(0);
+          return;
+        }
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        // Uncertain: the claim is held, not sending, so its subscription ends.
+        cleanup();
+        expect(cache.open()).toBe(0);
       },
     );
 
@@ -4190,6 +4459,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.wake.mockResolvedValue({ kind: "awake" });
       mocks.listReadAt = FRESH;
       mocks.sandboxes = [rowIn("awake")];
+      mocks.issueRows = mocks.sandboxes;
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       // Managed 1 is installed; the line a new chat would start on, Managed 2,
       // failed to set up. The chat itself is recorded on line 1.
@@ -4891,7 +5161,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     { issued: "configured", guestConfigured: true },
     { issued: "unconfigured", guestConfigured: false },
   ] as const)(
-    "writes the create after the image upload only while the newer scoped row is $issued",
+    "writes the create after the image upload only while the scoped row at issue is $issued",
     async ({ guestConfigured }) => {
       const hash = await putAndEnd(
         landingImageStore.startImageWrite(),
@@ -4906,18 +5176,23 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       recordNegotiatedHostManifest(SANDBOX_HOST, {
         "epic.createChat": { major: 1, minor: 2 },
       });
-      // The create is tied to wake A. The read it finds at issue is newer
-      // than the one that admitted it, names A still, and says the sandbox's
-      // setup was lost.
+      // The create is tied to wake A, configured in the rendered row and in
+      // the scoped list that admits it.
       useStagedSandboxStore
         .getState()
         .report(SURFACE, { wakeOperationId: WAKE_A });
-      mocks.sandboxes = [{ ...mocks.sandboxes[0], wakeOperationId: WAKE_A }];
-      mocks.issueRows = [
-        { ...mocks.sandboxes[0], wakeOperationId: WAKE_A, guestConfigured },
-      ];
+      const configuredA = {
+        ...mocks.sandboxes[0],
+        wakeOperationId: WAKE_A,
+        guestConfigured: true,
+      };
+      mocks.sandboxes = [configuredA];
+      mocks.issueRows = [configuredA];
       answerHost(SANDBOX_HOST, CODEX_READY);
       mount();
+      // Only the read the create writes at its final issue differs: it names
+      // A still, and says the sandbox's setup was lost after the upload.
+      mocks.issueRows = [{ ...configuredA, guestConfigured }];
 
       if (guestConfigured) {
         await untilLanded(() => createChatCalls().length > 0);
@@ -4927,6 +5202,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       await waitFor(() => {
         expect(mocks.wire).toContain(`drafts.putBlob:${hash}`);
       });
+      expect(
+        mocks.wire.filter((entry) => entry === `drafts.putBlob:${hash}`),
+      ).toHaveLength(1);
       await waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -4936,6 +5214,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       expect(mocks.wire.filter((entry) => entry === "epic.createChat")).toEqual(
         [],
       );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+      ).toEqual(withImage(hash));
     },
   );
 
@@ -4977,6 +5258,177 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     await untilLanded(() => createChatCalls().length > 0);
     expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
     expect(createChatCalls()).toHaveLength(1);
+  });
+
+  /**
+   * An unmarked pending send (no marker on the send) of an image to a
+   * wake-bound EXISTING remote sandbox, whose bytes read is held. The scoped
+   * list the create's issue check reads names wake A, configured, so the
+   * mocked create consults `issueCurrent` and writes only while it holds.
+   * Returns the open read and the driver's view, with the send in its handoff.
+   */
+  async function unmarkedImageSendHeldOnItsRead() {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<
+      Uint8Array<ArrayBuffer> | undefined
+    >();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return release.promise;
+    });
+    onTestFinished(() => {
+      release.resolve(undefined);
+      read.mockRestore();
+    });
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { content: withImage(hash) },
+      phase: "handoff",
+      created: true,
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { wakeOperationId: WAKE_A });
+    const configuredA = {
+      ...mocks.sandboxes[0],
+      wakeOperationId: WAKE_A,
+      guestConfigured: true,
+    };
+    mocks.sandboxes = [configuredA];
+    mocks.issueRows = [configuredA];
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const view = mount();
+    await started.promise;
+    return { hash, release, view };
+  }
+
+  /** Lets queued work run a bounded number of turns, touching no clock. */
+  async function turns(count: number): Promise<void> {
+    for (let turn = 0; turn < count; turn += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  it("never lets an unmarked image upload from a driver that lost ownership write the create, while a new driver delivers the send exactly once", async () => {
+    const { hash, release, view } = await unmarkedImageSendHeldOnItsRead();
+
+    // The first driver goes, and a new one takes the send under a new grant.
+    view.unmount();
+    mount();
+    release.resolve(IMAGE_BYTES);
+    await turns(20);
+
+    await untilLanded(() => createChatCalls().length > 0);
+    await turns(20);
+    // Awaited issue: one create in all, though two drivers saw the upload.
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      mocks.wire.filter((entry) => entry === "epic.createChat"),
+    ).toHaveLength(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+    ).toEqual(withImage(hash));
+  });
+
+  it("writes nothing when the send's reservation was lost before the awaited issue, and keeps the message as it was", async () => {
+    const { hash, release, view } = await unmarkedImageSendHeldOnItsRead();
+
+    // The reservation goes with the only driver that held it. The create's
+    // issue check is consulted on the wake-bound scoped row, so a write here
+    // would mean the lost driver's issueCurrent still held.
+    view.unmount();
+    release.resolve(IMAGE_BYTES);
+    await turns(40);
+
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.wire).not.toContain("epic.createChat");
+    const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    expect(kept.content).toEqual(withImage(hash));
+    expect(kept.delivery ?? null).toBeNull();
+  });
+
+  it("retires the unmarked owner after image preparation but before the issue callback", async () => {
+    const gate = Promise.withResolvers<void>();
+    onTestFinished(() => gate.resolve());
+    const beforeIssue = vi.fn(() => gate.promise);
+    mocks.beforeIssue = beforeIssue;
+    const { hash, release, view } = await unmarkedImageSendHeldOnItsRead();
+    release.resolve(IMAGE_BYTES);
+    await untilLanded(() => beforeIssue.mock.calls.length > 0);
+    expect(beforeIssue).toHaveBeenCalledTimes(1);
+    view.unmount();
+    gate.resolve();
+    await turns(40);
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.wire).not.toContain("epic.createChat");
+    const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    expect(kept.content).toEqual(withImage(hash));
+    expect(kept.delivery ?? null).toBeNull();
+  });
+
+  it.each(["acknowledged", "lost"])(
+    "issues once through image preparation with the same owner and the reply %s",
+    async (result) => {
+      const gate = Promise.withResolvers<void>();
+      onTestFinished(() => gate.resolve());
+      const beforeIssue = vi.fn(() => gate.promise);
+      mocks.beforeIssue = beforeIssue;
+      const { hash, release } = await unmarkedImageSendHeldOnItsRead();
+      release.resolve(IMAGE_BYTES);
+      await untilLanded(() => beforeIssue.mock.calls.length > 0);
+      expect(createChatCalls()).toHaveLength(0);
+      if (result === "lost")
+        mocks.createChatError = new Error("The reply was lost.");
+      gate.resolve();
+      await waitFor(() => {
+        expect(createChatCalls()).toHaveLength(1);
+        const saved = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        const input = createChatCalls()[0].input;
+        if (result === "lost") {
+          expect(saved.dispatch).toMatchObject({ status: "uncertain", input });
+          expect(saved.content).toEqual(withImage(hash));
+          expect(saved.delivery).toBeNull();
+        } else {
+          expect(saved.delivery).toMatchObject({
+            chatId: input.chatId,
+            hostId: SANDBOX_HOST,
+          });
+        }
+      });
+      expect(beforeIssue).toHaveBeenCalledTimes(1);
+      expect(mocks.wire).toEqual(["drafts.putBlob:" + hash, "epic.createChat"]);
+    },
+  );
+
+  it("lets a driver that lost ownership resend nothing once its create was held at the write, leaving the one create that went out", async () => {
+    const gate = Promise.withResolvers<void>();
+    mocks.createChatGate = gate.promise;
+    onTestFinished(() => gate.resolve());
+    const { release, view } = await unmarkedImageSendHeldOnItsRead();
+    release.resolve(IMAGE_BYTES);
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(createChatCalls()).toHaveLength(1);
+
+    // The create is held at its write when the driver loses the send.
+    view.unmount();
+    gate.resolve();
+    await turns(40);
+
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      mocks.wire.filter((entry) => entry === "epic.createChat"),
+    ).toHaveLength(1);
   });
 
   it("sends nothing and offers Retry when an image's bytes are nowhere on this device", async () => {

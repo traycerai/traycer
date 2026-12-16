@@ -4,11 +4,17 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  releaseSandboxAction,
+  sameSandboxRest,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
+import {
   ensureSandboxAwake,
   sandboxCapacityWait,
   isSandboxAsleep,
   isSandboxFrozenInEffect,
   SANDBOX_OUT_OF_CREDITS,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
   sandboxWakeCapacityRefusalMessage,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeBudget,
@@ -70,20 +76,26 @@ type WakeIdentityListener = (
  * account is fenced (see `readSandboxFacts`), so a caller signed in as someone
  * else never joins it and is never handed its outcome.
  */
-const wakesInFlight = new Map<
-  string,
-  {
-    readonly answer: Promise<SandboxWakeOutcome>;
-    readonly forHuman: (
-      answer: SandboxWakeOutcome,
-      listener: WakeIdentityListener | undefined,
-    ) => SandboxWakeOutcome;
-    readonly listen: (
-      listener: WakeIdentityListener | undefined,
-    ) => () => boolean;
-    readonly current: () => boolean;
-  }
->();
+const wakesInFlight = new Map<string, WakeFlight>();
+
+interface WakeFlight {
+  readonly answer: Promise<SandboxWakeOutcome>;
+  readonly forHuman: (
+    answer: SandboxWakeOutcome,
+    origin: WakeOrigin,
+  ) => SandboxWakeOutcome;
+  readonly listen: (origin: WakeOrigin) => (() => boolean) | null;
+  readonly observeFinite: (
+    current: () => boolean,
+  ) => Promise<SandboxWakeOutcome>;
+  readonly current: () => boolean;
+}
+
+interface WakeProgress {
+  initial: SandboxSummary | undefined;
+  row: SandboxSummary | null | undefined;
+  deadline: number;
+}
 
 function wakeKey(startedBy: string | null, hostId: string): string {
   return JSON.stringify([startedBy, hostId]);
@@ -166,7 +178,7 @@ async function readSandboxFacts(
 function startWakeAttempt(
   auth: AuthService,
   hostId: string,
-  origin: WakeOrigin,
+  origin: WakeOrigin & { readonly progress: WakeProgress },
   gesture: SandboxVerbGesture | null,
 ): SandboxWakeAttempt {
   let verbRequest: Promise<unknown> = Promise.resolve();
@@ -190,6 +202,7 @@ async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
   origin: WakeOrigin & {
+    readonly progress: WakeProgress;
     readonly gesture: SandboxVerbGesture | null;
     readonly onRequest: (
       request: Promise<SandboxLifecycleVerbFetchResult>,
@@ -217,13 +230,22 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
-  if (origin.acceptsPick?.(first.facts) === false) {
+  if (
+    first.facts.hostId !== hostId ||
+    !matchesTarget(origin.target, first.facts) ||
+    (origin.target !== undefined &&
+      !sameSandboxRest(origin.target, first.facts)) ||
+    origin.acceptsPick?.(first.facts) === false
+  ) {
     return {
       kind: "failed",
       detail: "the selected sandbox's wake terms changed",
     };
   }
   const initial = first.facts;
+  const { progress } = origin;
+  progress.initial = initial;
+  progress.row = initial;
   origin.onInitial?.(initial);
   const supportsCapacityWait =
     origin.automatic !== true &&
@@ -267,10 +289,12 @@ async function wakeSandboxHost(
       origin.onRequest(request);
       return request;
     },
-    readFacts: async () => {
+    readFacts: async (signal) => {
       if (list === null) {
         const read = await readSandboxFacts(auth, hostId, origin.current);
-        return read.kind === "unread" ? undefined : read.facts;
+        if (signal.aborted || read.kind === "unread") return undefined;
+        progress.row = read.facts;
+        return read.facts;
       }
       assertStillSignedIn(origin.current);
       const boundary = sandboxListReadBoundary();
@@ -279,12 +303,15 @@ async function wakeSandboxHost(
         .catch(() => undefined);
       assertStillSignedIn(origin.current);
       if (
+        signal.aborted ||
         answer === undefined ||
         answer === null ||
         (sandboxListReadSequence(answer) ?? 0) <= boundary
       )
         return undefined;
-      return answer.sandboxes.find((row) => row.hostId === hostId) ?? null;
+      progress.row =
+        answer.sandboxes.find((row) => row.hostId === hostId) ?? null;
+      return progress.row;
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
@@ -293,7 +320,10 @@ async function wakeSandboxHost(
       signal: controller.signal,
       timeoutMs: first.wakeBudgetMs,
       now: () => Date.now(),
-      startBudget,
+      startBudget: (ms) => {
+        progress.deadline = Date.now() + ms;
+        return startBudget(ms);
+      },
     },
   }).finally(unsubscribe);
 }
@@ -315,6 +345,7 @@ interface WakeOrigin {
   readonly onInitial?: (row: SandboxSummary) => void;
   readonly automatic?: boolean;
   readonly offered?: SandboxSummary;
+  readonly target?: SandboxSummary;
   readonly onWakeIdentity?: WakeIdentityListener;
   readonly client: QueryClient;
   readonly userId: string | null;
@@ -322,8 +353,36 @@ interface WakeOrigin {
   readonly acceptsPick: ((summary: SandboxSummary) => boolean) | null;
 }
 
+function matchesTarget(
+  target: SandboxSummary | undefined,
+  initial: SandboxSummary,
+): boolean {
+  return (
+    target === undefined ||
+    (target.id === initial.id &&
+      target.hostId === initial.hostId &&
+      target.environmentId === initial.environmentId &&
+      (carriesWake(target) || sameSandboxRest(target, initial)))
+  );
+}
+
+/** A resting row's last wake does not identify the new press. */
+function carriesWake(row: SandboxSummary): boolean {
+  return (
+    row.state === "starting" ||
+    row.state === "resuming" ||
+    row.state === "awake"
+  );
+}
+
 /** Every staged send sharing the flight must retain the same proof on reload. */
-function wakeIdentityListeners(automatic: boolean) {
+function wakeIdentityListeners(hostId: string, starter: WakeOrigin) {
+  const automatic = starter.automatic === true;
+  const progress: WakeProgress = {
+    initial: undefined,
+    row: undefined,
+    deadline: Infinity,
+  };
   const listeners = new Set<WakeIdentityListener>();
   // A person joining an automatic attempt has no proof yet. Persist that
   // distinction even when its first list read is still in flight.
@@ -337,58 +396,134 @@ function wakeIdentityListeners(automatic: boolean) {
     return listeners.size > 0;
   }
   return {
+    progress,
     record,
     initial: (row: SandboxSummary): void => {
       if (!automatic) return;
       legacy =
         row.capacityWaitSupported !== true && row.wakeOperationId === undefined;
-      if (
-        (row.state === "starting" ||
-          row.state === "resuming" ||
-          row.state === "awake") &&
-        row.wakeOperationId !== undefined
-      )
+      if (carriesWake(row) && row.wakeOperationId !== undefined)
         record(row.wakeOperationId);
     },
     forHuman: (
       answer: SandboxWakeOutcome,
-      listener: WakeIdentityListener | undefined,
+      origin: WakeOrigin,
     ): SandboxWakeOutcome => {
-      if (!automatic || answer.kind !== "awake") return answer;
-      // The finite observer can report an unrelated Awake after a conflict.
-      // Only an initial join or the POST itself can attribute a human action.
-      if (typeof identity === "string" && identity === answer.wakeOperationId)
-        return answer;
-      if (
-        legacy &&
-        identity === null &&
-        answer.wakeOperationId === undefined &&
-        listener?.(null, true) !== false
-      )
-        return answer;
-      return {
+      if (answer.kind !== "awake") return answer;
+      const { initial, row } = progress;
+      const target = origin.target ?? initial;
+      const unconfirmed: SandboxWakeOutcome = {
         kind: "failed",
         detail: "the sandbox wake could not be confirmed",
       };
+      // A finite observer can see an unrelated Awake after a conflict.
+      // Only an original active offer or the attributed reply can bind a send.
+      let action: SandboxAction | null = null;
+      if (initial && target && (identity !== null || legacy)) {
+        action = {
+          sandboxId: target.id,
+          hostId,
+          environmentId: target.environmentId,
+          operationId: carriesWake(target)
+            ? target.wakeOperationId
+            : (identity ?? undefined),
+          current: () =>
+            starter.current() &&
+            origin.current() &&
+            matchesTarget(target, initial),
+          expired: () => Date.now() >= progress.deadline,
+        };
+      }
+      if (!releaseSandboxAction(action, row)) return unconfirmed;
+      if (
+        legacy &&
+        identity === null &&
+        origin.onWakeIdentity?.(null, true) === false
+      )
+        return unconfirmed;
+      return answer;
     },
-    listen: (listener: WakeIdentityListener | undefined): (() => boolean) => {
+    listen: (origin: WakeOrigin): (() => boolean) | null => {
       // Each caller may withdraw independently, even if its persistence
       // refused the operation after the others had accepted the press.
-      const accept = (id: string | null): boolean => listener?.(id) !== false;
-      if (identity === undefined || accept(identity)) listeners.add(accept);
-      return () => listeners.has(accept);
+      const accept = (id: string | null): boolean => {
+        const { target } = origin;
+        if (!origin.current()) return false;
+        if (progress.initial && !matchesTarget(target, progress.initial))
+          return false;
+        if (
+          target &&
+          carriesWake(target) &&
+          id !== null &&
+          target.wakeOperationId !== id
+        )
+          return false;
+        return origin.onWakeIdentity?.(id) !== false;
+      };
+      if (identity !== undefined && !accept(identity)) return null;
+      listeners.add(accept);
+      return () => listeners.delete(accept);
     },
   };
 }
 
 async function forListener(
-  accepted: () => boolean,
-  answer: Promise<SandboxWakeOutcome>,
+  detach: (() => boolean) | null,
+  flight: WakeFlight,
+  origin: WakeOrigin,
   joined: boolean,
 ): Promise<SandboxWakeRun> {
-  if (!accepted()) return { outcome: { kind: "stopped" }, joined };
-  const outcome = await answer;
-  return { outcome: accepted() ? outcome : { kind: "stopped" }, joined };
+  if (detach === null) return { outcome: { kind: "stopped" }, joined };
+  let attached: boolean;
+  let outcome: SandboxWakeOutcome;
+  try {
+    outcome = await flight.answer;
+  } finally {
+    attached = detach();
+  }
+  if (!attached) return { outcome: { kind: "stopped" }, joined };
+  return {
+    outcome: origin.automatic ? outcome : flight.forHuman(outcome, origin),
+    joined,
+  };
+}
+
+/** A tile may stop watching without taking a person's renewable wait with it.
+ * Detach expired observers even when the shared promise stays pending.
+ */
+function finiteObservers(
+  answer: Promise<SandboxWakeOutcome>,
+  progress: WakeProgress,
+) {
+  const observers = new Set<(outcome: SandboxWakeOutcome) => void>();
+  let settled: SandboxWakeOutcome | undefined;
+  function finish(outcome: SandboxWakeOutcome): void {
+    settled = outcome;
+    for (const observe of observers) observe(outcome);
+  }
+  void answer.then(finish, () => finish({ kind: "stopped" }));
+  return (current: () => boolean): Promise<SandboxWakeOutcome> => {
+    if (settled !== undefined) return Promise.resolve(settled);
+    const ms = Math.max(WAKE_TIMEOUT_MS, progress.initial?.wakeBudgetMs ?? 0);
+    const deadline = Date.now() + ms;
+    return new Promise((resolve) => {
+      const timeout: SandboxWakeOutcome = {
+        kind: "failed",
+        detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+      };
+      const observe = (outcome: SandboxWakeOutcome): void => {
+        observers.delete(observe);
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(Date.now() >= deadline ? timeout : outcome);
+      };
+      const timer = setTimeout(() => observe(timeout), ms);
+      const unsubscribe = useAuthStore.subscribe(() => {
+        if (!current()) observe({ kind: "stopped" });
+      });
+      observers.add(observe);
+    });
+  };
 }
 
 async function runSharedWake(
@@ -402,20 +537,21 @@ async function runSharedWake(
   const key = wakeKey(userId, hostId);
   const running = wakesInFlight.get(key);
   if (running?.current()) {
-    const accepted = running.listen(origin.onWakeIdentity);
-    const run = await forListener(accepted, running.answer, true);
-    if (origin.automatic === true || !current()) return run;
-    return {
-      ...run,
-      outcome: running.forHuman(run.outcome, origin.onWakeIdentity),
-    };
+    if (origin.automatic)
+      return { outcome: await running.observeFinite(current), joined: true };
+    return forListener(running.listen(origin), running, origin, true);
   }
-  const identity = wakeIdentityListeners(origin.automatic === true);
-  const accepted = identity.listen(origin.onWakeIdentity);
+  const identity = wakeIdentityListeners(hostId, origin);
+  const detach = identity.listen(origin);
   const attempt = startWakeAttempt(
     auth,
     hostId,
-    { ...origin, onInitial: identity.initial, onWakeIdentity: identity.record },
+    {
+      ...origin,
+      progress: identity.progress,
+      onInitial: identity.initial,
+      onWakeIdentity: identity.record,
+    },
     gesture,
   );
   const flight = {
@@ -423,6 +559,7 @@ async function runSharedWake(
     current,
     listen: identity.listen,
     forHuman: identity.forHuman,
+    observeFinite: finiteObservers(attempt.outcome, identity.progress),
   };
   wakesInFlight.set(key, flight);
   void attempt.settled.then(() => {
@@ -430,7 +567,7 @@ async function runSharedWake(
       wakesInFlight.delete(key);
     }
   });
-  return forListener(accepted, attempt.outcome, false);
+  return forListener(detach, flight, origin, false);
 }
 
 /** `null`: nothing is said as the person's own credits. */
@@ -528,9 +665,11 @@ export function toastWakeFailed(): void {
 
 /** What a wake reads from the host runtime binding. */
 interface SandboxWakeBinding {
+  readonly actionCurrent?: () => boolean;
   readonly automatic?: boolean;
   readonly onWakeIdentity?: WakeIdentityListener;
   readonly offered?: SandboxSummary;
+  readonly target?: SandboxSummary;
   readonly auth: AuthService;
   readonly directory: HostDirectoryService;
 }
@@ -690,11 +829,18 @@ function runSandboxWake(input: {
   const chosen = auth.chosenSignIn();
   const startedBy = chosen.userId;
   const current = (): boolean =>
-    auth.signInCurrent(chosen) && input.onOriginSignIn?.() !== false;
+    auth.signInCurrent(chosen) &&
+    binding.actionCurrent?.() !== false &&
+    input.onOriginSignIn?.() !== false;
   const origin: WakeOrigin = {
     client,
     onWakeIdentity: binding.onWakeIdentity,
     offered: binding.offered,
+    target:
+      binding.offered ??
+      binding.target ??
+      input.pickedHost?.sandbox?.summary ??
+      undefined,
     automatic: binding.automatic,
     userId: startedBy,
     current,
@@ -833,9 +979,14 @@ export function wakeSandboxOnPickWithNotice(
   return startSandboxWakeWithNotice({
     client: queryClient,
     binding:
-      observation === "join" && binding !== null
-        ? { auth: binding.auth, directory: binding.directory, offered: sandbox }
-        : binding,
+      binding === null
+        ? null
+        : {
+            auth: binding.auth,
+            directory: binding.directory,
+            target: sandbox,
+            offered: observation === "join" ? sandbox : undefined,
+          },
     hostId: sandbox.hostId,
     gesture: null,
     pickedHost: null,

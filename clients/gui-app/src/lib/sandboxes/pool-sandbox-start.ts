@@ -1,5 +1,11 @@
-import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-control";
-import { sandboxWakeReady } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCreateAccepted,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  releaseSandboxAction,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
 import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -10,7 +16,10 @@ import {
   wakeSandboxOnPickWithNotice,
 } from "@/lib/sandboxes/sandbox-wake";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import {
+  dialableHostEndpoint,
+  hostTransportKey,
+} from "@/lib/host/transport-key";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -32,13 +41,51 @@ function ready(hostId: string): boolean {
     );
 }
 
+/** Losing and regaining the same host during a read still retires that read. */
+function watchAttachment(input: PoolSandboxStart) {
+  const { hostId } = input.accepted;
+  const transport = () => {
+    const entry = input.directory.findById(hostId);
+    return entry?.hostId === hostId ? hostTransportKey(entry) : null;
+  };
+  const original = transport();
+  let lost = false;
+  const current = () => {
+    const { attached, fleetMembership } = useSelectionAuthorityStore.getState();
+    return (
+      !lost &&
+      attached &&
+      ready(hostId) &&
+      !fleetConfirmsHostAbsent(fleetMembership, hostId) &&
+      original !== null &&
+      transport() === original
+    );
+  };
+  const change = watch<"detached">(
+    () => {
+      if (current()) return null;
+      lost = true;
+      return "detached";
+    },
+    (check) => {
+      const unsubscribe = useSelectionAuthorityStore.subscribe(check);
+      const subscription = input.directory.onChange(check);
+      return () => {
+        unsubscribe();
+        subscription.dispose();
+      };
+    },
+  );
+  return { ...change, current };
+}
+
 /** A ready lease can outlive the wake that made the host dialable. */
 function captureWakeHandoff(
   input: PoolSandboxStart,
   interrupted: Promise<"sign-in-ended" | (() => void)>,
-): ((operationId: string) => Promise<void>) | null {
+  expired: () => boolean,
+): ((operationId: string | undefined) => Promise<void>) | null {
   const { hostId, sandboxId, sandbox } = input.accepted;
-  if (sandbox.state === "creating") return null;
   const auth = getHostBindingSnapshot()?.auth;
   if (auth === undefined) return null;
   const chosen = auth.chosenSignIn();
@@ -48,30 +95,39 @@ function captureWakeHandoff(
     auth.signInCurrent(chosen);
   return async (operationId) => {
     if (!current()) return;
-    // Read after the connection wait, outside any list request already in flight.
-    const result = await Promise.race([
-      auth.listSandboxes().catch(() => null),
-      interrupted,
-    ]);
-    if (!current() || result === "sign-in-ended") return;
-    if (typeof result === "function") {
-      result();
-      return;
+    const attachment = watchAttachment(input);
+    const action: SandboxAction = {
+      sandboxId,
+      hostId,
+      environmentId: sandbox.environmentId,
+      operationId,
+      current: () => current() && attachment.current(),
+      expired,
+    };
+    try {
+      if (!action.current()) return;
+      // Read after the connection wait, outside any list request already in flight.
+      const result = await Promise.race([
+        auth.listSandboxes().catch(() => null),
+        interrupted,
+        attachment.answer,
+      ]);
+      if (!action.current() || typeof result === "string") return;
+      if (typeof result === "function") {
+        result();
+        return;
+      }
+      if (result?.kind !== "ok" || expired()) {
+        toastWakeFailed();
+        return;
+      }
+      const row = result.response.sandboxes.find(
+        (item) => item.id === sandboxId,
+      );
+      if (releaseSandboxAction(action, row)) input.onReady();
+    } finally {
+      attachment.stop();
     }
-    if (result?.kind !== "ok") return;
-    const row = result.response.sandboxes.find((item) => item.id === sandboxId);
-    const { fleetMembership } = useSelectionAuthorityStore.getState();
-    if (
-      row === undefined ||
-      row.hostId !== hostId ||
-      row.environmentId !== sandbox.environmentId ||
-      !sandboxWakeReady(row, operationId) ||
-      fleetConfirmsHostAbsent(fleetMembership, hostId) ||
-      !ready(hostId) ||
-      dialableHostEndpoint(input.directory.findById(hostId))?.hostId !== hostId
-    )
-      return;
-    input.onReady();
   };
 }
 
@@ -99,6 +155,17 @@ function acceptedHostMatches({
   return sandbox.id === sandboxId && sandbox.hostId === hostId;
 }
 
+/** Fresh Create and an already-running legacy host have no wake to observe. */
+function needsOnlyConnection(sandbox: SandboxSummary): boolean {
+  return (
+    sandbox.wakeOperationId === undefined &&
+    sandbox.capacityWait === undefined &&
+    !sandbox.frozen &&
+    (sandbox.state === "creating" ||
+      (sandbox.state === "awake" && sandbox.guestConfigured !== false))
+  );
+}
+
 export async function finishPoolSandboxStart(
   input: PoolSandboxStart,
 ): Promise<void> {
@@ -106,7 +173,7 @@ export async function finishPoolSandboxStart(
   const { hostId, sandbox } = accepted;
   const observation = poolWakeObservation(sandbox);
   if (!current() || !acceptedHostMatches(accepted)) return;
-  const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
+  const budgetMs = initialWakeBudget(sandbox);
   let expiresAt = Date.now() + budgetMs;
   const failure = Promise.withResolvers<() => void>();
   const startTimer = () =>
@@ -119,19 +186,22 @@ export async function finishPoolSandboxStart(
   let transport: AttributableDurableStreamTransport | null = null;
   try {
     const interrupted = Promise.race([failure.promise, signInEnded.answer]);
-    const handoff = captureWakeHandoff(input, interrupted);
+    const connectionOnly = needsOnlyConnection(sandbox);
+    const handoff = connectionOnly
+      ? null
+      : captureWakeHandoff(input, interrupted, () => Date.now() >= expiresAt);
     let wakeOperationId =
       sandbox.state === "awake" ? sandbox.wakeOperationId : undefined;
     // A repeated create can return a sleeping sandbox. Wake it before
     // waiting for a route, since a sleeping sandbox can have none.
-    let wakeRequested = wakeOperationId !== undefined;
+    let wakeRequested = connectionOnly || sandbox.state === "awake";
     let wakePending = false;
     let recheckRoute = (): void => undefined;
     const listed = watch<"dialable">(
       () => {
         const entry = directory.findById(hostId);
         if (entry === null && observation === null) return null;
-        if (!wakeRequested && (observation !== null || !ready(hostId))) {
+        if (!wakeRequested) {
           const wake = wakeSandboxOnPickWithNotice(
             entry,
             sandbox,
@@ -140,42 +210,36 @@ export async function finishPoolSandboxStart(
             },
             current,
           );
-          wakeRequested = wake !== null;
-          if (observation !== null && wake === null) {
+          wakeRequested = true;
+          wakePending = true;
+          if (wake === null) {
             failure.resolve(toastWakeFailed);
             return null;
           }
-          if (
-            wake !== null &&
-            (observation !== null || sandbox.capacityWaitSupported === true)
-          ) {
-            // The wake owns the queue and launch budgets. Only start timing
-            // the connection once it confirms the sandbox is awake.
-            wakePending = true;
-            clearTimeout(timer);
-            expiresAt = Infinity;
-            void wake.then((outcome) => {
-              if (
-                !current() ||
-                outcome?.kind !== "awake" ||
-                (observation === "join" &&
-                  sandbox.wakeOperationId !== undefined &&
-                  outcome.wakeOperationId !== sandbox.wakeOperationId) ||
-                (observation === "check" &&
-                  (outcome.wakeOperationId === undefined ||
-                    outcome.wakeOperationId === sandbox.wakeOperationId) &&
-                  getHostBindingSnapshot()?.auth.supportsCapacityWait() ===
-                    true)
-              ) {
-                failure.resolve(() => undefined);
-                return;
-              }
-              wakeOperationId = outcome.wakeOperationId;
-              wakePending = false;
-              timer = startTimer();
-              recheckRoute();
-            });
-          }
+          // The wake owns the queue and launch budgets. Only start timing
+          // the connection once it confirms the sandbox is awake.
+          clearTimeout(timer);
+          expiresAt = Infinity;
+          void wake.then((outcome) => {
+            if (
+              !current() ||
+              outcome?.kind !== "awake" ||
+              (observation === "join" &&
+                outcome.wakeOperationId !== sandbox.wakeOperationId) ||
+              (observation === "check" &&
+                (outcome.wakeOperationId === undefined ||
+                  outcome.wakeOperationId === sandbox.wakeOperationId) &&
+                getHostBindingSnapshot()?.auth.supportsCapacityWait() === true)
+            ) {
+              failure.resolve(() => undefined);
+              return;
+            }
+            wakeOperationId = outcome.wakeOperationId;
+            wakePending = false;
+            expiresAt = Date.now() + budgetMs;
+            timer = startTimer();
+            recheckRoute();
+          });
         }
         return wakePending ||
           entry === null ||
@@ -209,11 +273,15 @@ export async function finishPoolSandboxStart(
     );
     if (outcome === "sign-in-ended" || !current()) return;
     if (outcome !== "ready") outcome();
-    else if (wakeOperationId === undefined) input.onReady();
+    else if (connectionOnly) input.onReady();
     else await handoff?.(wakeOperationId);
   } finally {
     signInEnded.stop();
     clearTimeout(timer);
     transport?.close();
   }
+}
+
+function initialWakeBudget(sandbox: SandboxSummary) {
+  return Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
 }

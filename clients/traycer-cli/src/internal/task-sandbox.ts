@@ -15,7 +15,6 @@ import {
   ensureSandboxAwake,
   sandboxWakeCapacityRefusalMessage,
   sandboxCapacityWait,
-  sandboxWakeReady,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
@@ -26,6 +25,10 @@ import {
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  releaseSandboxAction,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
 import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { sandboxDefaultsOf } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
 import {
@@ -470,7 +473,7 @@ export async function readyTaskSandbox(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return connectedTaskSandbox(cloud, last, answer.wakeOperationId);
+      return connectedTaskSandbox(cloud, initial, last, answer.wakeOperationId);
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
         throw sandboxError("the wait for sandbox capacity was cancelled.");
@@ -507,11 +510,19 @@ export async function readyTaskSandbox(
 
 async function connectedTaskSandbox(
   cloud: TaskCloud,
+  initial: SandboxSummary,
   awake: SandboxSummary,
   operationId: string | undefined,
 ): Promise<TaskHost> {
-  const host = await waitForTaskHost(cloud, awake.hostId);
-  if (operationId === undefined) return host;
+  const action: SandboxAction = {
+    sandboxId: initial.id,
+    hostId: initial.hostId,
+    environmentId: initial.environmentId,
+    operationId,
+    current: () => cloud.environment.onOriginSignIn(),
+  };
+  if (!releaseSandboxAction(action, awake)) throw unreachableTaskHost();
+  const host = await waitForTaskHost(cloud, initial.hostId);
   // A lease is for the host. It cannot identify which wake now owns it.
   const confirmSandboxWake = async (
     signal: AbortSignal | null,
@@ -520,10 +531,8 @@ async function connectedTaskSandbox(
     const row = rows?.find((item) => item.id === awake.id);
     if (
       row === undefined ||
-      row.hostId !== awake.hostId ||
-      row.environmentId !== awake.environmentId ||
       row.lastTransitionAt < awake.lastTransitionAt ||
-      !sandboxWakeReady(row, operationId)
+      !releaseSandboxAction(action, row)
     )
       throw sandboxError("couldn't confirm the sandbox is still ready.");
   };

@@ -37,7 +37,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -371,6 +371,7 @@ const mocks = vi.hoisted(() => ({
   answerVersion: 0,
   createChatCalls: [] as unknown[],
   /** A list answer arriving after scheduling, just as the host would issue a frame. */
+  beforeIssue: null as (() => Promise<void>) | null,
   issueRows: null as SandboxSummary[] | null,
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
@@ -780,36 +781,40 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
         request: input,
         issueCurrent,
       }: PendingChatMutationInput) => {
-        if (mocks.issueRows !== null) {
-          queryClient.setQueryData(
-            sandboxQueryKeys.list(hostBinding.auth, ownerUserId),
-            { sandboxes: mocks.issueRows },
-          );
-          if (issueCurrent?.(client) === false)
-            return Promise.reject(new Error("create was no longer current"));
-        }
-        mocks.wire.push("epic.createChat");
-        mocks.createChatCalls.push({
-          clientHostId: client?.getActiveHostId() ?? null,
-          input,
-          issueGuarded: issueCurrent !== null,
-        });
-        if (mocks.createChatError !== null) {
-          return Promise.reject(mocks.createChatError);
-        }
-        if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
-        if (mocks.createChatGate !== null)
-          return mocks.createChatGate.then(() => ({
+        const issue = () => {
+          if (mocks.issueRows !== null) {
+            queryClient.setQueryData(
+              sandboxQueryKeys.list(hostBinding.auth, ownerUserId),
+              { sandboxes: mocks.issueRows },
+            );
+            if (issueCurrent?.(client) === false)
+              return Promise.reject(new Error("create was no longer current"));
+          }
+          mocks.wire.push("epic.createChat");
+          mocks.createChatCalls.push({
+            clientHostId: client?.getActiveHostId() ?? null,
+            input,
+            issueGuarded: issueCurrent !== null,
+          });
+          if (mocks.createChatError !== null) {
+            return Promise.reject(mocks.createChatError);
+          }
+          if (mocks.createChatDeferred !== null)
+            return mocks.createChatDeferred;
+          if (mocks.createChatGate !== null)
+            return mocks.createChatGate.then(() => ({
+              chatId: input.chatId,
+              initialTurnStarted: true,
+            }));
+          return Promise.resolve({
             chatId: input.chatId,
             initialTurnStarted: true,
-          }));
-        return Promise.resolve({
-          chatId: input.chatId,
-          initialTurnStarted: true,
-          ...(mocks.createChatRefusal === null
-            ? {}
-            : { refusal: mocks.createChatRefusal }),
-        });
+            ...(mocks.createChatRefusal === null
+              ? {}
+              : { refusal: mocks.createChatRefusal }),
+          });
+        };
+        return mocks.beforeIssue ? mocks.beforeIssue().then(issue) : issue();
       },
     };
   },
@@ -896,6 +901,7 @@ const hostBinding = vi.hoisted(() => {
     },
     directory: {
       refresh: () => Promise.resolve(),
+      onChange: () => ({ dispose: () => undefined }),
       findById: (hostId: string) => mocks.findById(hostId),
     },
     get hostClient() {
@@ -1029,6 +1035,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   },
   // The answered request's send time; an old fixture's read is sent when it arrives.
   sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
+  sandboxListReadSequence: () => mocks.listReadAt,
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
@@ -1185,6 +1192,17 @@ export function answerSandboxRows(
 
 export function notifyAnswerListeners(): void {
   mocks.answerVersion += 1;
+  // Without a deliberate `issueRows`, the scoped list follows the displayed
+  // rows, so a read after a wake is never stale behind a rest.
+  if (
+    scopedListClient !== null &&
+    mocks.issueRows === null &&
+    !sandboxListState.pending &&
+    !sandboxListState.failed
+  )
+    scopedListClient.setQueryData(scopedListKey(), {
+      sandboxes: mocks.sandboxes,
+    });
   act(() => {
     for (const listener of mocks.answerListeners) listener();
   });
@@ -1332,12 +1350,21 @@ function scopedListKey() {
 
 /** The read a dispatch checks at the frame: the signed-in account's scoped sandbox list, cached from `mocks.issueRows`. */
 function seedScopedSandboxList(client: QueryClient): void {
-  if (mocks.issueRows === null) return;
+  // A deliberate `issueRows` is the scoped list as given. Without one, a
+  // known list is what the displayed rows say; a pending or failed list has
+  // no live scoped capture at all.
+  const rows =
+    mocks.issueRows ??
+    (sandboxListState.pending || sandboxListState.failed
+      ? null
+      : mocks.sandboxes);
+  scopedListClient = client;
+  if (rows === null) return;
   const key = scopedListKey();
   // The mocked list hook mounts no observer, so gcTime 0 would drop the entry before the final issue check reads it.
-  client.setQueryDefaults(key, { gcTime: Infinity });
-  client.setQueryData(key, { sandboxes: mocks.issueRows });
-  scopedListClient = client;
+  // The real scoped list keeps its rows as answered, so a fresh queue stays apart from a replay.
+  client.setQueryDefaults(key, { gcTime: Infinity, structuralSharing: false });
+  client.setQueryData(key, { sandboxes: rows });
 }
 
 /**
@@ -1403,6 +1430,193 @@ export const RETRY_LEARNS_WAKE_CASES = [
   },
 ] as const;
 
+/**
+ * Where a bare active row's Retry can meet a queue: it is published inside the
+ * store's own notification that first shows the Retry acknowledged, before any
+ * render reads it, or while the window is gone after that acknowledgement and
+ * the same scoped list keeps seeing it. `final` is the Awake the list ends on.
+ */
+export const RETRY_GAP_CASES = [
+  {
+    variant: "published before the acknowledgement renders, then Awake B",
+    unmount: false,
+    final: "B",
+  },
+  {
+    variant:
+      "published before the acknowledgement renders, then matching Awake A",
+    unmount: false,
+    final: "A",
+  },
+  {
+    variant: "tracked while unmounted after the acknowledgement, then Awake B",
+    unmount: true,
+    final: "B",
+  },
+  {
+    variant:
+      "tracked while unmounted after the acknowledgement, then matching Awake A",
+    unmount: true,
+    final: "A",
+  },
+] as const;
+
+/** Runs `publish` synchronously inside the store notification that first shows a Retry acknowledged, ahead of the render that reads it. */
+export function publishAtRetryAcknowledgement(publish: () => void): {
+  readonly ran: () => boolean;
+} {
+  let ran = false;
+  const stop = usePendingSandboxSendStore.subscribe((state) => {
+    if (
+      !Object.values(state.sends).some(
+        (send) => send.retryHandledId !== undefined,
+      )
+    )
+      return;
+    stop();
+    ran = true;
+    publish();
+  });
+  onTestFinished(stop);
+  return { ran: () => ran };
+}
+
+/**
+ * Counts the scoped list's cache subscriptions opened and not yet closed from
+ * now on. A pending send keeps one while its claim is sending, mounted or not;
+ * the views' own passive hooks close theirs with the view.
+ */
+export function trackScopedCacheSubscriptions(): {
+  readonly open: () => number;
+} {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  const cache = scopedListClient.getQueryCache();
+  const subscribe = cache.subscribe.bind(cache);
+  let open = 0;
+  const spy = vi.spyOn(cache, "subscribe").mockImplementation((listener) => {
+    open += 1;
+    const unsubscribe = subscribe(listener);
+    let closed = false;
+    return () => {
+      if (!closed) open -= 1;
+      closed = true;
+      unsubscribe();
+    };
+  });
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  return { open: () => open };
+}
+
+/** The launch budget the listed rows below advertise, short enough to cross by moving the clock. */
+export const RETRY_LAUNCH_BUDGET_MS = 10_000;
+
+/** An active row that names its queue `wakeOperationId` since `since`, last changed at `transitionAt`. */
+export function listedQueueRow(
+  base: SandboxSummary,
+  wakeOperationId: string,
+  since: number,
+  transitionAt: number,
+): SandboxSummary {
+  return {
+    ...base,
+    state: "resuming",
+    wakeOperationId,
+    capacityWaitSupported: true,
+    capacityWait: { operationId: wakeOperationId, since },
+    lastTransitionAt: transitionAt,
+    wakeBudgetMs: RETRY_LAUNCH_BUDGET_MS,
+  };
+}
+
+/** A fresh answer for the scoped list alone, read at `readAt`: no render is notified. */
+export function publishScopedRows(
+  rows: SandboxSummary[],
+  readAt: number,
+): void {
+  mocks.listReadAt = readAt;
+  answerScopedSandboxRows(rows);
+}
+
+let clockSkew = 0;
+let restoreClock: (() => void) | null = null;
+
+/** Moves `Date.now` forward by `ms` for the rest of the test, with no sleep. */
+export function advanceClock(ms: number): void {
+  if (restoreClock === null) {
+    const read = Date.now;
+    Date.now = () => read() + clockSkew;
+    restoreClock = () => {
+      Date.now = read;
+      restoreClock = null;
+      clockSkew = 0;
+    };
+    onTestFinished(restoreClock);
+  }
+  clockSkew += ms;
+}
+
+/** How a Retry accepted with no driver meets the list before an owner mounts. */
+export const RETRY_ACCEPTANCE_CASES = [
+  {
+    variant: "A cancelled, then B, before the owner mounts",
+    scenario: "cancelled then B",
+  },
+  {
+    variant: "matching Awake A before the owner mounts",
+    scenario: "matching A",
+  },
+  {
+    variant: "B between two owner windows",
+    scenario: "remount hold",
+  },
+] as const;
+
+/** A launch that outlives its budget, listed with or without a queue, or one a fresh queue answer keeps alive. */
+export const RETRY_LAUNCH_CASES = [
+  { variant: "expires on a queued A", renews: false, queued: true },
+  {
+    variant: "expires on a listed active A without a queue",
+    renews: false,
+    queued: false,
+  },
+  { variant: "queue renewal keeps Awake A", renews: true, queued: true },
+] as const;
+
+/** The row a launch is listed on: a queue, or an active wake with none. */
+export function launchRow(
+  base: SandboxSummary,
+  wakeOperationId: string,
+  since: number,
+  { transitionAt, queued }: { transitionAt: number; queued: boolean },
+): SandboxSummary {
+  return queued
+    ? listedQueueRow(base, wakeOperationId, since, transitionAt)
+    : {
+        ...base,
+        state: "resuming",
+        wakeOperationId,
+        lastTransitionAt: transitionAt,
+        wakeBudgetMs: RETRY_LAUNCH_BUDGET_MS,
+      };
+}
+
+/** A list error on the scoped list, as the real query reports one, then back to what `rows` say. */
+export async function failScopedList(): Promise<void> {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  await scopedListClient
+    .fetchQuery({
+      queryKey: scopedListKey(),
+      queryFn: () => Promise.reject(new Error("The sandbox list failed.")),
+      retry: false,
+      staleTime: 0,
+    })
+    .catch(() => undefined);
+}
+
 /** A newer read of the scoped list than the one mounted with: the rows a dispatch finds at the frame from now on. */
 export function answerScopedSandboxRows(rows: SandboxSummary[]): void {
   if (scopedListClient === null)
@@ -1411,11 +1625,7 @@ export function answerScopedSandboxRows(rows: SandboxSummary[]): void {
   scopedListClient.setQueryData(scopedListKey(), { sandboxes: rows });
 }
 
-export function mount() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  seedScopedSandboxList(client);
+function renderStrip(client: QueryClient) {
   return render(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
@@ -1424,6 +1634,36 @@ export function mount() {
       </QueryClientProvider>
     </RunnerHostContext.Provider>,
   );
+}
+
+export function mount() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  seedScopedSandboxList(client);
+  return renderStrip(client);
+}
+
+/** The task strip alone, no dispatch driver: a Retry here is accepted with no owner to consume it. */
+export function mountStripWithoutDriver() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  seedScopedSandboxList(client);
+  return render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
+
+/** {@link mount} again on the scoped list the last mount seeded, which later answers kept updating. */
+export function remountOnScopedList() {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  return renderStrip(scopedListClient);
 }
 
 /** The app's driver alone: no task tab shows a strip. */
@@ -1545,11 +1785,7 @@ export function mountInTileBoundToWithBillingRuntime(tileHostId: string) {
 }
 
 /** The driver beside the setup line of the existing chat the message was sent in. */
-export function mountInChat() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  seedScopedSandboxList(client);
+function renderChat(client: QueryClient) {
   return render(
     <QueryClientProvider client={client}>
       <PendingSandboxSendsDriver />
@@ -1560,6 +1796,21 @@ export function mountInChat() {
       />
     </QueryClientProvider>,
   );
+}
+
+export function mountInChat() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  seedScopedSandboxList(client);
+  return renderChat(client);
+}
+
+/** {@link mountInChat} again on the scoped list the last mount seeded, which later answers kept updating. */
+export function remountInChatOnScopedList() {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  return renderChat(scopedListClient);
 }
 
 export function mountInChatWithBillingRuntime(chatId: string) {
@@ -1781,6 +2032,7 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  mocks.beforeIssue = null;
   mocks.issueRows = null;
   scopedListClient = null;
   mocks.createChatError = null;

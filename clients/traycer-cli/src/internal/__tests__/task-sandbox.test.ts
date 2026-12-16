@@ -573,10 +573,10 @@ describe("readyTaskSandbox", () => {
 
     await expect(
       readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), row.hostId, row, null),
-    ).resolves.toEqual(CONNECTABLE);
+    ).resolves.toMatchObject(CONNECTABLE);
     expect(verbMock).toHaveBeenCalledTimes(1);
-    // An untagged wake keeps its legacy reads: no reconfirming read.
-    expect(listMock).toHaveBeenCalledTimes(2);
+    // A legacy wake is reconfirmed too: one more read after the host wait.
+    expect(listMock).toHaveBeenCalledTimes(3);
   });
 
   it("keeps a different 409 wake refusal distinct from an in-progress wake", async () => {
@@ -691,8 +691,8 @@ describe("readyTaskSandbox", () => {
             row,
             null,
           ),
-        ).toEqual(CONNECTABLE);
-        expect(listMock).toHaveBeenCalledTimes(polls + 1);
+        ).toMatchObject(CONNECTABLE);
+        expect(listMock).toHaveBeenCalledTimes(polls + 2);
         expect(Date.now() - start).toBeGreaterThan(oldLimitMs);
         expect(verbMock).not.toHaveBeenCalled();
       },
@@ -762,7 +762,7 @@ describe("readyTaskSandbox", () => {
       ]);
       await expect(
         readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), row.hostId, row, null),
-      ).resolves.toEqual(CONNECTABLE);
+      ).resolves.toMatchObject(CONNECTABLE);
       expect(verbMock).toHaveBeenCalledTimes(1);
     });
 
@@ -927,6 +927,13 @@ describe("readyTaskSandbox", () => {
       );
 
       it("removes its signal listeners when the wait ends ready", async () => {
+        // The legacy wake is reconfirmed after the host wait: one more read.
+        listMock.mockResolvedValue({
+          kind: "ok",
+          response: {
+            sandboxes: [summary({ state: "awake", hostId: "host-sbx-1" })],
+          },
+        });
         const before = listenerCounts();
         await readyTaskSandbox(
           taskCloud(TASK_CLOUD_EMAIL),
@@ -1322,6 +1329,7 @@ describe("readyTaskSandbox", () => {
 
         it("stops waiting after the advertised allowance for an active row that never shows a queue, with one verb", async () => {
           vi.useFakeTimers();
+          const startedAt = Date.now();
           const ALLOWANCE_MS = 2_738_948;
           const initial = { ...supported, wakeBudgetMs: ALLOWANCE_MS };
           const active: SandboxSummary = {
@@ -1358,6 +1366,11 @@ describe("readyTaskSandbox", () => {
             ),
           );
 
+          // The wait lasted the row's own allowance: not less, and not a
+          // longer budget (one more poll at most).
+          const waited = Date.now() - startedAt;
+          expect(waited).toBeGreaterThanOrEqual(ALLOWANCE_MS);
+          expect(waited).toBeLessThan(ALLOWANCE_MS + 10_000);
           expect(error.message).toContain("stopped waiting");
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(waitMock).not.toHaveBeenCalled();
@@ -1503,6 +1516,13 @@ describe("readyTaskSandbox", () => {
       });
 
       it("reports nothing for a sandbox that is already awake", async () => {
+        // The legacy wake is reconfirmed after the host wait: one more read.
+        listMock.mockResolvedValue({
+          kind: "ok",
+          response: {
+            sandboxes: [summary({ state: "awake", hostId: "host-sbx-1" })],
+          },
+        });
         const messages = await messagesOf(() =>
           readyTaskSandbox(
             taskCloud(TASK_CLOUD_EMAIL),
@@ -1563,6 +1583,58 @@ describe("readyTaskSandbox", () => {
       afterWait([ready({})]);
 
       expect(await run()).toMatchObject(CONNECTABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(verbMock).not.toHaveBeenCalled();
+    });
+
+    /** `waitForTaskHost` stays open until the test releases it. */
+    function holdWait(
+      rows: () => SandboxSummary[],
+    ): PromiseWithResolvers<typeof CONNECTABLE> {
+      const held = Promise.withResolvers<typeof CONNECTABLE>();
+      waitMock.mockReturnValue(held.promise);
+      listMock.mockImplementation(async () => ({
+        kind: "ok",
+        response: { sandboxes: rows() },
+      }));
+      return held;
+    }
+
+    /** Lets everything already queued run, up to a bound, until `done`. */
+    async function flushUntil(done: () => boolean): Promise<void> {
+      for (let turns = 0; !done(); turns += 1) {
+        if (turns > 100) throw new Error("the wait was never reached");
+        await Promise.resolve();
+      }
+    }
+
+    it("reads the list only after the host wait ends, and returns A when the row is still A's", async () => {
+      let current: SandboxSummary[] = [ready({})];
+      const held = holdWait(() => current);
+
+      const result = run();
+      await flushUntil(() => waitMock.mock.calls.length === 1);
+      // While the wait is open, nothing has reconfirmed the row.
+      expect(listMock).not.toHaveBeenCalled();
+      current = [ready({ lastTransitionAt: ready({}).lastTransitionAt + 1 })];
+      held.resolve(CONNECTABLE);
+
+      expect(await result).toMatchObject(CONNECTABLE);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(verbMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects, having read nothing while the host wait was open, when B has taken the host by the time it ends", async () => {
+      let current: SandboxSummary[] = [ready({})];
+      const held = holdWait(() => current);
+
+      const result = rejection(run);
+      await flushUntil(() => waitMock.mock.calls.length === 1);
+      expect(listMock).not.toHaveBeenCalled();
+      current = [ready({ wakeOperationId: OPERATION_B })];
+      held.resolve(CONNECTABLE);
+
+      await result;
       expect(listMock).toHaveBeenCalledTimes(1);
       expect(verbMock).not.toHaveBeenCalled();
     });
@@ -1644,29 +1716,71 @@ describe("readyTaskSandbox", () => {
       expect(verbMock).not.toHaveBeenCalled();
     });
 
-    it("keeps an older server's unmarked Awake with an unknown guest ready", async () => {
-      afterWait([
+    describe("an older server's unmarked Awake", () => {
+      const bare = (overrides: Partial<SandboxSummary>): SandboxSummary =>
         summary({
           state: "awake",
           hostId: "host-sbx-1",
           guestConfigured: null,
-        }),
-      ]);
-
-      expect(
-        await readyTaskSandbox(
+          ...overrides,
+        });
+      const runBare = () =>
+        readyTaskSandbox(
           taskCloud(TASK_CLOUD_EMAIL),
           "host-sbx-1",
-          summary({ state: "awake", hostId: "host-sbx-1" }),
+          bare({}),
           null,
-        ),
-      ).toEqual(CONNECTABLE);
-      expect(verbMock).not.toHaveBeenCalled();
+        );
+
+      it("is reconfirmed after the host wait and returns with a final check, with an unknown guest still ready", async () => {
+        afterWait([bare({})]);
+
+        const placement = await runBare();
+
+        expect(placement).toMatchObject(CONNECTABLE);
+        expect(placement.confirmSandboxWake).toBeDefined();
+        expect(listMock).toHaveBeenCalledTimes(1);
+        expect(verbMock).not.toHaveBeenCalled();
+      });
+
+      it("is blocked once a replacement named B shows in the read after the host wait", async () => {
+        afterWait([bare({ wakeOperationId: OPERATION_B })]);
+
+        await rejection(runBare);
+
+        expect(listMock).toHaveBeenCalledTimes(1);
+        expect(verbMock).not.toHaveBeenCalled();
+      });
+
+      it("has a final check that holds for the matching bare row and fails for named B", async () => {
+        afterWait([bare({})]);
+        const placement = await runBare();
+        const confirm = placement.confirmSandboxWake;
+        if (confirm === undefined)
+          throw new Error("a legacy wake must hand back a final check");
+
+        listMock.mockResolvedValue({
+          kind: "ok",
+          response: { sandboxes: [bare({})] },
+        });
+        await expect(confirm(null)).resolves.toBeUndefined();
+
+        listMock.mockResolvedValue({
+          kind: "ok",
+          response: { sandboxes: [bare({ wakeOperationId: OPERATION_B })] },
+        });
+        await expect(confirm(null)).rejects.toBeInstanceOf(CliError);
+        expect(verbMock).not.toHaveBeenCalled();
+      });
     });
   });
 
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [accepted] },
+    });
     expect(
       await readyTaskSandbox(
         taskCloud(TASK_CLOUD_EMAIL),
@@ -1674,7 +1788,9 @@ describe("readyTaskSandbox", () => {
         accepted,
         SANDBOX_SELECTION,
       ),
-    ).toEqual(CONNECTABLE);
+    ).toMatchObject(CONNECTABLE);
+    // The reconfirming read after the host wait.
+    expect(listMock).toHaveBeenCalledTimes(1);
     expect(verbMock).not.toHaveBeenCalled();
     expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
@@ -1694,7 +1810,7 @@ describe("readyTaskSandbox", () => {
         kind: "ok",
         response: { sandboxes: [summary({ state: "resuming" })] },
       })
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [summary({ state: "awake" })] },
       });
@@ -1706,7 +1822,7 @@ describe("readyTaskSandbox", () => {
         accepted,
         SANDBOX_SELECTION,
       ),
-    ).toEqual(CONNECTABLE);
+    ).toMatchObject(CONNECTABLE);
     expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
     expect(verbMock).toHaveBeenCalledTimes(1);

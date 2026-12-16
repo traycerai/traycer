@@ -345,8 +345,8 @@ async function verifyTaskWake(
 
 type TaskSession = IRemoteSession<HostRpcRegistry, HostStreamRpcRegistry>;
 
-// Wait only for the dial this request joined. A failed first open must not
-// silently carry a create onto the session's automatic reconnect.
+// A dial can fail before the host is attached. Let the session redial
+// within this request's original budget, without issuing a host request.
 async function waitForTaskAttachment(
   session: TaskSession,
   signal: AbortSignal,
@@ -368,38 +368,46 @@ async function waitForTaskAttachment(
   }
 }
 
+// Start before dialing. A placement can span more than one RPC and a
+// settings read may be the only call that saw the original attachment.
+function observeTaskAttachment(session: TaskSession) {
+  let attached = session.isHostAttached();
+  let changed = false;
+  const stop = session.subscribeHostAttached(() => {
+    if (attached) {
+      changed = true;
+      stop();
+    }
+    attached = true;
+  });
+  return {
+    stop,
+    seen: () => attached,
+    current: () => !changed && session.isHostAttached(),
+  };
+}
+
 async function guardAttachedWake(
   session: TaskSession,
+  attachment: { readonly seen: () => boolean; readonly current: () => boolean },
   confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
   dispatch: AbortSignal,
-  dialFailed: AbortSignal,
-): Promise<() => void> {
+): Promise<void> {
   const signal = AbortSignal.any([
     dispatch,
-    dialFailed,
     AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
   ]);
-  // Even a masked resume is a new attachment. Keep the edge listener
-  // through the transport's last check before it seals the first frame.
-  let changed = false;
-  const unsubscribe = session.subscribeHostAttached(() => {
-    changed = true;
-  });
-  const current = () =>
-    !changed && !dialFailed.aborted && session.isHostAttached();
+  const current = () => !signal.aborted && attachment.current();
   try {
-    if (!session.isHostAttached()) {
-      await verifyTaskWake(confirm, signal);
-      await waitForTaskAttachment(session, signal);
-      changed = false;
+    if (!attachment.seen()) {
+      await untilAborted(confirm(signal), signal);
+      if (!attachment.seen()) await waitForTaskAttachment(session, signal);
     }
     if (!current()) throw unreachableTaskHost();
-    await verifyTaskWake(confirm, signal);
+    await untilAborted(confirm(signal), signal);
     if (!current()) throw unreachableTaskHost();
     guardHostDispatch(dispatch, current);
-    return unsubscribe;
   } catch (error) {
-    unsubscribe();
     throw markWroteNoRequest(error);
   }
 }
@@ -467,12 +475,6 @@ export async function openTaskPlacement(
     return present;
   };
   let liveEntry: RemoteHostDirectoryEntry | null = entry;
-  let dial = new AbortController();
-  const failedDial = () => {
-    const failed = dial;
-    dial = new AbortController();
-    failed.abort();
-  };
   const transport = createRemoteHostTransport({
     hostId: row.hostId,
     userId,
@@ -575,16 +577,7 @@ export async function openTaskPlacement(
     streamRegistry: hostStreamRpcRegistry,
     webSocketFactory: createCliStreamWebSocketFactory(),
     requestId: randomUUID,
-    evidence:
-      confirmSandboxWake === undefined
-        ? NO_TRANSPORT_EVIDENCE
-        : {
-            ...NO_TRANSPORT_EVIDENCE,
-            reportDialRefusal: failedDial,
-            reportDialIndeterminate: failedDial,
-            reportDialHostAbsent: failedDial,
-            reportDialTimeout: failedDial,
-          },
+    evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,
     proactiveWakeEligible: false,
   });
@@ -593,6 +586,10 @@ export async function openTaskPlacement(
     signIn.dispose();
     throw unreachableTaskHost();
   }
+  const attachment =
+    confirmSandboxWake === undefined
+      ? null
+      : observeTaskAttachment(transport.session);
   transport.session.start();
   return {
     hostId: row.hostId,
@@ -610,7 +607,6 @@ export async function openTaskPlacement(
         lifetime.signal,
         dispatch.signal ?? AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
       ]);
-      let releaseWake: (() => void) | undefined;
       const options = {
         authority: { endpoint: entry, bearer: signIn.lease, abortSignal },
         idempotencyKey: dispatch.idempotencyKey,
@@ -618,12 +614,12 @@ export async function openTaskPlacement(
         requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
       };
       try {
-        if (confirmSandboxWake !== undefined)
-          releaseWake = await guardAttachedWake(
+        if (confirmSandboxWake !== undefined && attachment !== null)
+          await guardAttachedWake(
             transport.session,
+            attachment,
             confirmSandboxWake,
             abortSignal,
-            dial.signal,
           );
         return await (dispatch.responseTimeoutMs === null
           ? transport.messenger.request(method, params, options)
@@ -645,12 +641,11 @@ export async function openTaskPlacement(
           throw changed;
         }
         throw error;
-      } finally {
-        releaseWake?.();
       }
     },
     close: () => {
       lifetime.abort();
+      attachment?.stop();
       transport.session.close();
       // This is the only remote session in the one-shot CLI process.
       retireAllRemoteSessions();

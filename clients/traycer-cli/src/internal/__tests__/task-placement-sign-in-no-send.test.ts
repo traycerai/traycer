@@ -498,7 +498,7 @@ describe("a remote task placement re-proves the sandbox wake before the first cr
     },
   );
 
-  it("keeps the dropped first attach terminal even for the matching ready wake A: no frame, a truthful no-request, and no resend", async () => {
+  it("redials within the original budget after the first attach drops before its openAck, for the matching ready wake A: zero frames on the first connection and exactly one, answered, on the second", async () => {
     const { relay, placement, proofs } = await openWakePlacement("held");
     try {
       const request = endedWith(
@@ -507,17 +507,104 @@ describe("a remote task placement re-proves the sandbox wake before the first cr
       await withinBound(proofs.completed.promise, "the first proof");
       await withinBound(relay.waitForOpenCount(1), "the held attach");
       relay.dropCurrentConnection();
+      await withinBound(relay.waitForOpenCount(2), "the second attach");
       const error = await request;
-      await withinBound(
-        relay.waitForOpenCount(2),
-        "the next open after the failure",
-      );
 
-      expectRejectedBeforeAnyFrame(relay, error);
-      expect(relay.unaryResponses).toEqual([]);
+      expect(error).toBeUndefined();
+      expect(createFrames(relay)).toBe(1);
+      // Connection indexes in the order they opened: none on the first.
+      expect(relay.unaryRequestConnectionIds).toEqual([1]);
+      expect(relay.unaryResponses).toEqual([
+        { method: "epic.create", error: null },
+      ]);
     } finally {
       placement.close();
     }
+  });
+
+  describe("a settings RPC succeeded on the placement, then the connection dropped and reattached while idle", () => {
+    const MODEL_REQUEST = {
+      epicId: null,
+      senderAgentId: null,
+      harnessId: "codex",
+    } as const;
+
+    /** The settings read answers; epic.create falls through to the relay's default. */
+    async function afterASettingsRead() {
+      const placed = await openWakePlacement("ready");
+      placed.relay.unaryResponseFor = () => ({
+        result: { harnessId: "codex", profileId: null, models: [] },
+        error: null,
+      });
+      await withinBound(
+        placed.placement.request(
+          "agent.listHarnessModels",
+          MODEL_REQUEST,
+          PLAIN_DISPATCH,
+        ),
+        "the settings read",
+      );
+      placed.relay.unaryResponseFor = null;
+      return placed;
+    }
+
+    /** The idle session's connection drops, and the reattachment has happened. */
+    async function afterAnIdleDrop() {
+      const placed = await afterASettingsRead();
+      placed.relay.dropCurrentConnection();
+      await withinBound(placed.relay.waitForOpenCount(2), "the reattachment");
+      return placed;
+    }
+
+    it("writes no create frame, and fails as a no-request, when replacement B shows by the time the reattached placement is used", async () => {
+      const { relay, placement, evidence } = await afterAnIdleDrop();
+      try {
+        const replacement = WAKE_CHANGES.find(
+          (change) => change.name === "a replacement wake B",
+        );
+        if (replacement === undefined) throw new Error("no replacement case");
+        evidence.current = replacement.row;
+
+        const error = await endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+
+        expectRejectedBeforeAnyFrame(relay, error);
+      } finally {
+        placement.close();
+      }
+    });
+
+    it("writes no create frame, and fails as a no-request, after a drop that followed an attachment, even though ready A still matches", async () => {
+      const { relay, placement } = await afterAnIdleDrop();
+      try {
+        const error = await endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+
+        expectRejectedBeforeAnyFrame(relay, error);
+      } finally {
+        placement.close();
+      }
+    });
+
+    it("sends exactly one create frame, answered, for matching ready A on an uninterrupted settings read then create", async () => {
+      const { relay, placement } = await afterASettingsRead();
+      try {
+        const error = await endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+
+        expect(error).toBeUndefined();
+        expect(createFrames(relay)).toBe(1);
+        expect(relay.unaryResponses).toContainEqual({
+          method: "epic.create",
+          error: null,
+        });
+      } finally {
+        placement.close();
+      }
+    });
   });
 
   it("writes no delayed frame when an un-negotiated host detach and reattach between the entry and the release of the held post-attach proof", async () => {

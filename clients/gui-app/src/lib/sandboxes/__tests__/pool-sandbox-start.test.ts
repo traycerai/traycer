@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostDirectoryListener } from "@/lib/host/host-directory-service";
 import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -9,10 +13,17 @@ import { WAKE_TIMEOUT_MS } from "@/lib/sandboxes/sandbox-wake";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
 
 const HOST_ID = "host-sbx-1";
+const OPERATION_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
 
 const mocks = vi.hoisted(() => ({
   wake: vi.fn(),
   toastWakeFailed: vi.fn(),
+  binding: null as FakeSandboxBinding | null,
+}));
+
+// The pool's handoff reads the sandbox list through the app-wide binding.
+vi.mock("@/lib/host/runtime", () => ({
+  getHostBindingSnapshot: () => mocks.binding,
 }));
 
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => {
@@ -41,6 +52,24 @@ function restingEntry(): RemoteHostDirectoryEntry {
 }
 
 function setup(wake: Promise<SandboxWakeOutcome | null>) {
+  const binding = createFakeSandboxBinding();
+  mocks.binding = binding;
+  binding.auth.supportsCapacityWait.mockReturnValue(true);
+  // Scoped to the accepted sandbox: A's own Awake once the wake lands.
+  binding.auth.listSandboxes.mockResolvedValue({
+    kind: "ok",
+    response: {
+      sandboxes: [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          state: "awake",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          guestConfigured: true,
+        }),
+      ],
+    },
+  });
   const authority = mountTestSelectionAuthority({
     hosts: [
       { hostId: HOST_ID, kind: "sandbox", teamOwned: false, route: "relay" },
@@ -92,6 +121,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  mocks.binding = null;
 });
 
 describe("finishPoolSandboxStart on a repeated create that returns a resting supported sandbox", () => {
@@ -103,7 +133,7 @@ describe("finishPoolSandboxStart on a repeated create that returns a resting sup
     expect(start.onReady).not.toHaveBeenCalled();
     expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
 
-    wake.resolve({ kind: "awake" });
+    wake.resolve({ kind: "awake", wakeOperationId: OPERATION_A });
     start.becomeReady();
     await start.finished;
 

@@ -24,6 +24,9 @@ import {
   vi,
 } from "vitest";
 import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxCatalogueFetchResult,
@@ -1627,7 +1630,8 @@ describe("runStagedSandbox settling", () => {
     await run(false, deps);
 
     expect(clock.sleeps).toBe(2);
-    expect(directory.lookups).toBe(3);
+    // The two empty polls and the dialable one, then the route is read again at the release.
+    expect(directory.lookups).toBeGreaterThan(3);
     expect(stageOf().phase).toBe("handoff");
   });
 
@@ -3623,6 +3627,182 @@ describe("a retained sandbox's wake identity", () => {
     });
   });
 
+  describe("retained wake route continuity", () => {
+    const MOVED: HostDirectoryEntry = {
+      ...DIALABLE,
+      websocketUrl: "ws://host-moved.test",
+    };
+    const awakeIn = (environmentId: string | null) =>
+      row({
+        state: "awake",
+        guestConfigured: true,
+        wakeOperationId: OPERATION_A,
+        environmentId,
+      });
+
+    /** A bound retained A with Awake A listed; `change` runs at the chosen step. */
+    function retained(
+      when: "settings" | "final list",
+      change: (d: ScriptedDirectory, deps: StagedSandboxRunDeps) => void,
+    ) {
+      retainCreating();
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        wakeOperationId: OPERATION_A,
+      });
+      const { deps, auth, directory } = supportedHarness([]);
+      let reads = 0;
+      vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+        reads += 1;
+        if (when === "final list" && reads === 2) change(directory, deps);
+        return Promise.resolve(listOf(awakeIn(null)));
+      });
+      const readSettings = vi.fn(() => {
+        if (when === "settings") change(directory, deps);
+        return Promise.resolve<"unsupported">("unsupported");
+      });
+      return { run: () => resumeRetained({ ...deps, readSettings }) };
+    }
+
+    it.each([{ when: "settings" as const }, { when: "final list" as const }])(
+      "hands off when the same route is notified again during the $when",
+      async ({ when }) => {
+        const flight = retained(when, (d) => d.moveRoute(DIALABLE));
+
+        await flight.run();
+
+        expect(stageOf()).toMatchObject({
+          phase: "handoff",
+          wakeOperationId: OPERATION_A,
+        });
+      },
+    );
+
+    it.each([
+      {
+        when: "settings" as const,
+        name: "a changed dialable endpoint",
+        change: (d: ScriptedDirectory) => d.moveRoute(MOVED),
+      },
+      {
+        when: "final list" as const,
+        name: "a changed dialable endpoint",
+        change: (d: ScriptedDirectory) => d.moveRoute(MOVED),
+      },
+      {
+        when: "settings" as const,
+        name: "the same endpoint removed and restored",
+        change: (d: ScriptedDirectory) => {
+          d.moveRoute(null);
+          d.moveRoute(DIALABLE);
+        },
+      },
+      {
+        when: "final list" as const,
+        name: "the same endpoint removed and restored",
+        change: (d: ScriptedDirectory) => {
+          d.moveRoute(null);
+          d.moveRoute(DIALABLE);
+        },
+      },
+    ])(
+      "keeps the action and hands nothing off after $name during the $when",
+      async ({ when, change }) => {
+        const flight = retained(when, change);
+
+        await flight.run();
+
+        expect(stageOf()).toMatchObject({
+          phase: "creating",
+          sendTaken: true,
+          handedOffSandboxId: null,
+          failure: { kind: "failed", code: "wake" },
+        });
+      },
+    );
+
+    it("keeps the action and hands nothing off when the same endpoint's ready lease is lost and recovers during settings", async () => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: NEW_HOST_ID,
+            kind: "sandbox",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      });
+      onTestFinished(() => useSelectionAuthorityStore.getState().reset());
+      // The lease is ready before the run captures its proof.
+      authority.connectComputer(NEW_HOST_ID);
+      const flight = retained("settings", () => {
+        authority.loseSession(NEW_HOST_ID);
+        authority.connectComputer(NEW_HOST_ID);
+      });
+
+      await flight.run();
+
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        sendTaken: true,
+        handedOffSandboxId: null,
+        failure: { kind: "failed", code: "wake" },
+      });
+    });
+
+    it("keeps the action and hands nothing off when the scoped list goes A, then B, then A again during settings", async () => {
+      const flight = retained("settings", (_directory, deps) => {
+        const key = sandboxQueryKeys.list(deps.auth, deps.userId);
+        deps.queryClient.setQueryData(key, {
+          sandboxes: [awakeWith(OPERATION_B)],
+        });
+        deps.queryClient.setQueryData(key, { sandboxes: [awakeIn(null)] });
+      });
+
+      await flight.run();
+
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        sendTaken: true,
+        handedOffSandboxId: null,
+        failure: { kind: "failed", code: "wake" },
+      });
+    });
+
+    it.each([
+      { name: "the saved environment", listed: "env-saved", handsOff: true },
+      { name: "a changed environment", listed: "env-other", handsOff: false },
+    ])(
+      "on reload, $name against the stage's createdEnvironmentId",
+      async ({ listed, handsOff }) => {
+        retainCreating();
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          wakeOperationId: OPERATION_A,
+          createdEnvironmentId: "env-saved",
+        });
+        const { deps, auth } = supportedHarness([]);
+        vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+          Promise.resolve(listOf(awakeIn(listed))),
+        );
+
+        await resumeRetained(deps);
+
+        if (handsOff) {
+          expect(stageOf()).toMatchObject({
+            phase: "handoff",
+            wakeOperationId: OPERATION_A,
+          });
+        } else {
+          expect(stageOf()).toMatchObject({
+            phase: "creating",
+            sendTaken: true,
+            handedOffSandboxId: null,
+            failure: { kind: "failed", code: "wake" },
+          });
+        }
+      },
+    );
+  });
+
   describe("a bound retained wake that sees Awake A just before it expires", () => {
     const LATE_MS = 1_000;
 
@@ -4757,6 +4937,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
           listOf(
             row({
               id: RESTING.sandboxId,
+              hostId: RESTING.hostId,
               state: "awake",
               guestConfigured: false,
             }),

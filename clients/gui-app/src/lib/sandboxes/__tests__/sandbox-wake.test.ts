@@ -1264,6 +1264,55 @@ describe("startSandboxWake reporting the wake's identity", () => {
     return { binding, wired: { ...runtime, onWakeIdentity } };
   }
 
+  it.each([
+    { state: "suspended", lastTransitionAt: 5001, presses: 0 },
+    { state: "stopped", lastTransitionAt: 5000, presses: 0 },
+    { state: "suspended", lastTransitionAt: 5000, presses: 1 },
+  ] as const)(
+    "uses only the accepted resting offer on the first read ($state at $lastTransitionAt)",
+    async ({ state, lastTransitionAt, presses }) => {
+      const { binding, wired } = supportedBinding(() => true);
+      const target = sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        state: "suspended",
+        lastTransitionAt: 5000,
+        capacityWaitSupported: true,
+      });
+      binding.auth.listSandboxes
+        .mockImplementationOnce(listOf({ ...target, state, lastTransitionAt }))
+        .mockImplementation(
+          listOf({
+            ...target,
+            state: "awake",
+            lastTransitionAt: 6000,
+            wakeOperationId: OPERATION_A,
+          }),
+        );
+      binding.auth.runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      });
+      const wake = startSandboxWake(
+        queryClient,
+        { ...wired, target },
+        HOST_ID,
+        "send",
+      );
+      await settleWake();
+      const outcome = await wake;
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(presses);
+      if (presses === 1)
+        expect(outcome).toMatchObject({
+          kind: "awake",
+          wakeOperationId: OPERATION_A,
+        });
+      else expect(outcome?.kind).not.toBe("awake");
+    },
+  );
+
   it("reports a pending proof before the supported press goes out, then the id its reply proves", async () => {
     const events: (string | null)[] = [];
     const { binding, wired } = supportedBinding((id) => {
@@ -1575,4 +1624,273 @@ describe("a human wake joining an automatic finite flight", () => {
     expect(flight.events.filter((id) => id !== null)).toEqual([OPERATION_A]);
     expect(flight.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
+});
+
+describe("an automatic caller joining a person's renewable flight, and the cutoff clock", () => {
+  const SINCE = 1_791_000_010_000;
+  const queued = (operationId: string): Partial<SandboxSummary> => ({
+    state: "starting",
+    capacityWaitSupported: true,
+    wakeOperationId: operationId,
+    lastTransitionAt: SINCE + 1,
+    capacityWait: { operationId, since: SINCE },
+  });
+
+  /** A capable binding whose first read is a resting capable row and whose later reads follow `rows`. */
+  function capable(rows: () => Partial<SandboxSummary>) {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const runtime = getHostBindingSnapshot();
+    if (runtime === null) throw new Error("Missing test host binding");
+    binding.auth.listSandboxes
+      .mockImplementationOnce(
+        listOf({ state: "stopped", capacityWaitSupported: true }),
+      )
+      .mockImplementation(() => listOf(rows())());
+    return { binding, runtime };
+  }
+
+  it.each([
+    {
+      name: "a queue that outlasts the finite limit",
+      awakeAt: 3 * WAKE_BUDGET_MS,
+      finiteAwake: false,
+    },
+    { name: "a flight that ends in time", awakeAt: 30_000, finiteAwake: true },
+  ])(
+    "gives the joining automatic caller its own finite limit over $name, while the person's wait still succeeds",
+    async ({ awakeAt, finiteAwake }) => {
+      const begin = Date.now();
+      const { binding, runtime } = capable(() =>
+        Date.now() - begin < awakeAt
+          ? queued(OPERATION_A)
+          : {
+              state: "awake",
+              wakeOperationId: OPERATION_A,
+              lastTransitionAt: SINCE + 2,
+            },
+      );
+      binding.auth.runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      });
+      const resolvedAt: Record<"human" | "finite", number> = {
+        human: Infinity,
+        finite: Infinity,
+      };
+      const human = startSandboxWake(
+        queryClient,
+        runtime,
+        HOST_ID,
+        "send",
+      ).then((outcome) => {
+        resolvedAt.human = Date.now() - begin;
+        return outcome;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const finite = startFiniteSandboxWake(
+        queryClient,
+        { auth: runtime.auth, directory: runtime.directory },
+        HOST_ID,
+        "send",
+      ).then((outcome) => {
+        resolvedAt.finite = Date.now() - begin;
+        return outcome;
+      });
+      await vi.advanceTimersByTimeAsync(4 * WAKE_BUDGET_MS);
+      const [humanOutcome, finiteOutcome] = await Promise.all([human, finite]);
+
+      expect(humanOutcome).toEqual({
+        kind: "awake",
+        wakeOperationId: OPERATION_A,
+      });
+      expect(finiteOutcome?.kind === "awake").toBe(finiteAwake);
+      if (!finiteAwake) {
+        // It waited out its own whole budget from the join, not a refusal at once.
+        expect(resolvedAt.finite).toBeGreaterThanOrEqual(
+          10_000 + WAKE_BUDGET_MS,
+        );
+        expect(resolvedAt.finite).toBeLessThan(
+          10_000 + WAKE_BUDGET_MS + 10_000,
+        );
+        expect(resolvedAt.finite).toBeLessThan(resolvedAt.human);
+      }
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a late POST answer past the original request cutoff as proof of A, even while its queue renews", async () => {
+    let awake = false;
+    const { binding, runtime } = capable(() =>
+      awake
+        ? {
+            state: "awake",
+            wakeOperationId: OPERATION_A,
+            lastTransitionAt: SINCE + 2,
+          }
+        : queued(OPERATION_A),
+    );
+    const post = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(post.promise);
+    const proofs: (string | null)[] = [];
+
+    const human = startSandboxWake(
+      queryClient,
+      {
+        ...runtime,
+        onWakeIdentity: (id) => {
+          proofs.push(id);
+          return true;
+        },
+      },
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    // The wall clock passes the first request's cutoff before any timer runs.
+    vi.setSystemTime(Date.now() + WAKE_BUDGET_MS - 10_000 + 1);
+    post.resolve({
+      kind: "ok",
+      settled: false,
+      state: null,
+      wakeOperationId: OPERATION_A,
+    });
+    awake = true;
+    await vi.advanceTimersByTimeAsync(2 * WAKE_BUDGET_MS);
+    const outcome = await human;
+
+    expect(outcome?.kind).not.toBe("awake");
+    expect(proofs).not.toContain(OPERATION_A);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("does not release a supported press whose final Awake A row changed environment", async () => {
+    const { binding, runtime } = capable(() => ({}));
+    binding.auth.listSandboxes.mockReset();
+    binding.auth.listSandboxes
+      .mockImplementationOnce(
+        listOf({
+          state: "stopped",
+          capacityWaitSupported: true,
+          environmentId: "env-offered",
+        }),
+      )
+      .mockImplementation(
+        listOf({
+          state: "awake",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          lastTransitionAt: SINCE + 2,
+          environmentId: "env-changed",
+        }),
+      );
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: null,
+      wakeOperationId: OPERATION_A,
+    });
+
+    const human = startSandboxWake(queryClient, runtime, HOST_ID, "send");
+    await settleWake();
+    const outcome = await human;
+
+    expect(outcome?.kind).not.toBe("awake");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("denies a human who joins offering a different wake B while the original flight's A succeeds, with one verb", async () => {
+    const OPERATION_B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+    let awake = false;
+    const { binding, runtime } = capable(() =>
+      awake
+        ? {
+            state: "awake",
+            wakeOperationId: OPERATION_A,
+            lastTransitionAt: SINCE + 2,
+          }
+        : queued(OPERATION_A),
+    );
+    const post = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(post.promise);
+    const offered = (operationId: string) =>
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        ...queued(operationId),
+      });
+
+    const original = startSandboxWake(queryClient, runtime, HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(0);
+    const joinedA = startSandboxWake(
+      queryClient,
+      { ...runtime, offered: offered(OPERATION_A) },
+      HOST_ID,
+      "send",
+    );
+    const joinedB = startSandboxWake(
+      queryClient,
+      { ...runtime, offered: offered(OPERATION_B) },
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    post.resolve({
+      kind: "ok",
+      settled: false,
+      state: null,
+      wakeOperationId: OPERATION_A,
+    });
+    awake = true;
+    await settleWake();
+    const [first, withA, withB] = await Promise.all([
+      original,
+      joinedA,
+      joinedB,
+    ]);
+
+    expect(first).toEqual({ kind: "awake", wakeOperationId: OPERATION_A });
+    expect(withA).toEqual({ kind: "awake", wakeOperationId: OPERATION_A });
+    expect(withB?.kind).not.toBe("awake");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "settings not applied", guestConfigured: false, awake: false },
+    {
+      name: "settings delivery unreported",
+      guestConfigured: null,
+      awake: true,
+    },
+  ])(
+    "judges an Awake row with no wake id and $name",
+    async ({ guestConfigured, awake }) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      binding.auth.listSandboxes.mockImplementation(() =>
+        listOf({
+          state:
+            binding.auth.runSandboxVerb.mock.calls.length > 0
+              ? "awake"
+              : "stopped",
+          guestConfigured,
+        })(),
+      );
+      const runtime = getHostBindingSnapshot();
+      if (runtime === null) throw new Error("Missing test host binding");
+
+      const wake = startSandboxWake(queryClient, runtime, HOST_ID, "send");
+      await settleWake();
+      const outcome = await wake;
+
+      expect(outcome?.kind === "awake").toBe(awake);
+    },
+  );
 });

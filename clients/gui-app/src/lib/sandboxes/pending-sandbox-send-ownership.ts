@@ -217,6 +217,13 @@ export function ownsPendingSandboxSendExclusively(id: string): boolean {
   return ownership?.granted === true && ownership.exclusive;
 }
 
+/** Unmarked deliveries also work in shells without Web Locks. A new grant
+ * in the same window must never revive an upload from an older driver. */
+export function capturePendingDelivery(id: string): () => boolean {
+  const owner = ownerships.get(id);
+  return () => owner?.granted === true && ownerships.get(id) === owner;
+}
+
 /** Capture this exact granted reservation; a replacement never inherits it. */
 export function capturePendingSandboxSendReservation(
   id: string,

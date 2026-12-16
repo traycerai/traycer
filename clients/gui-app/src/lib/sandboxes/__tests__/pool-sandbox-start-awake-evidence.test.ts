@@ -24,6 +24,7 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { WAKE_TIMEOUT_MS } from "@/lib/sandboxes/sandbox-wake";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
 
 const HOST_ID = "host-sbx-1";
@@ -33,9 +34,12 @@ const BASE = 1_791_000_010_000;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
+  toastError: vi.fn(),
 }));
 
-vi.mock("sonner", () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { warning: vi.fn(), error: mocks.toastError },
+}));
 vi.mock("@/lib/host/runtime", () => ({
   getHostBindingSnapshot: () => mocks.binding,
 }));
@@ -81,6 +85,8 @@ interface Start {
   cancel(): void;
   leaveFleet(): void;
   loseSession(): void;
+  /** Runs the whole fake budget out and waits for the pool's finish. */
+  end(): Promise<void>;
 }
 
 /**
@@ -90,14 +96,16 @@ interface Start {
  */
 function startOnAwake(
   accepted: SandboxSummary,
-  listed: () => SandboxListFetchResult,
+  listed: (() => SandboxListFetchResult) | null,
 ): Start {
   const binding = createFakeSandboxBinding();
   mocks.binding = binding;
   binding.auth.supportsCapacityWait.mockReturnValue(true);
-  binding.auth.listSandboxes.mockImplementation(() =>
-    Promise.resolve(listed()),
-  );
+  if (listed !== null) {
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve(listed()),
+    );
+  }
   const authority = mountTestSelectionAuthority({
     hosts: [
       { hostId: HOST_ID, kind: "sandbox", teamOwned: false, route: "relay" },
@@ -113,7 +121,7 @@ function startOnAwake(
     hostId: HOST_ID,
     sandbox: accepted,
   };
-  void finishPoolSandboxStart({
+  const finished = finishPoolSandboxStart({
     accepted: acceptedCreate,
     directory: {
       findById: () => entry,
@@ -141,6 +149,10 @@ function startOnAwake(
     },
     leaveFleet: () => void authority.publishFleet([], null),
     loseSession: () => void authority.loseSession(HOST_ID),
+    end: async () => {
+      await vi.advanceTimersByTimeAsync(WAKE_TIMEOUT_MS + 60_000);
+      await finished;
+    },
   };
 }
 
@@ -154,6 +166,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  mocks.binding = null;
 });
 
 describe("finishPoolSandboxStart on a create that returned Awake A, after its connection wait", () => {
@@ -202,13 +215,6 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
       name: "a sandbox whose settings did not apply",
       read: listOf(row({ guestConfigured: false })),
     },
-    {
-      name: "a list that cannot be read",
-      read: (): SandboxListFetchResult => ({
-        kind: "network-error",
-        detail: "offline",
-      }),
-    },
   ])(
     "never opens the pool when the fresh read shows $name",
     async ({ read }) => {
@@ -217,9 +223,43 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
 
       start.connect();
       await vi.advanceTimersByTimeAsync(10_000);
+      await start.end();
 
       expect(start.onReady).not.toHaveBeenCalled();
       expect(start.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      name: "an error answer",
+      arrange: (start: Start) =>
+        start.binding.auth.listSandboxes.mockResolvedValue({
+          kind: "network-error",
+          detail: "offline",
+        }),
+    },
+    {
+      name: "a rejected read",
+      arrange: (start: Start) =>
+        start.binding.auth.listSandboxes.mockRejectedValue(
+          new Error("offline"),
+        ),
+    },
+  ])(
+    "visibly fails the handoff, and never opens, when the final read is $name",
+    async ({ arrange }) => {
+      const start = startOnAwake(row({}), null);
+      await vi.advanceTimersByTimeAsync(1_000);
+      arrange(start);
+
+      start.connect();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const shown = mocks.toastError.mock.calls.length;
+      await start.end();
+
+      expect(shown).toBeGreaterThanOrEqual(1);
+      expect(start.onReady).not.toHaveBeenCalled();
     },
   );
 
@@ -260,11 +300,31 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
       lose(start);
       held.resolve({ kind: "ok", response: { sandboxes: [row({})] } });
       await vi.advanceTimersByTimeAsync(10_000);
+      await start.end();
 
       expect(start.onReady).not.toHaveBeenCalled();
       expect(start.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
     },
   );
+
+  it("never opens the pool when the ready attachment is lost and re-established while the final read is in flight", async () => {
+    const start = startOnAwake(row({}), listOf(row({})));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const held = start.hold();
+    const before = start.reads();
+    start.connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(start.reads()).toBe(before + 1);
+
+    start.loseSession();
+    start.connect();
+    held.resolve({ kind: "ok", response: { sandboxes: [row({})] } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await start.end();
+
+    expect(start.onReady).not.toHaveBeenCalled();
+    expect(start.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
 
   it.each([
     { name: "the same Awake A", later: row({}), opens: 1 },
@@ -293,6 +353,7 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
       listed = later;
       start.connect();
       await vi.advanceTimersByTimeAsync(10_000);
+      await start.end();
 
       expect(start.onReady).toHaveBeenCalledTimes(opens);
       expect(start.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
@@ -304,28 +365,27 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
       capacityWaitSupported: undefined,
       wakeOperationId: undefined,
     });
-    const start = startOnAwake(legacy, listOf(legacy));
+    const start = startOnAwake(legacy, null);
     await vi.advanceTimersByTimeAsync(1_000);
 
     start.connect();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(start.onReady).toHaveBeenCalledTimes(1);
+    expect(start.reads()).toBe(0);
     expect(start.binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
-  it("keeps a fresh Create, accepted still creating, opening once its row reads awake", async () => {
+  it("keeps a fresh Create, accepted still creating, connection-only: it opens on the lease without reading the list", async () => {
     const creating = row({ state: "creating", wakeOperationId: undefined });
-    const start = startOnAwake(
-      creating,
-      listOf(row({ wakeOperationId: undefined })),
-    );
+    const start = startOnAwake(creating, null);
     await vi.advanceTimersByTimeAsync(1_000);
 
     start.connect();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(start.onReady).toHaveBeenCalledTimes(1);
+    expect(start.reads()).toBe(0);
   });
 });
 
@@ -358,7 +418,7 @@ describe("finishPoolSandboxStart on a repeated Create that returns a supported r
     const entry = sandboxHostEntry(HOST_ID, null);
     binding.directory.findById.mockImplementation(() => entry);
     const onReady = vi.fn<() => void>();
-    void finishPoolSandboxStart({
+    const finished = finishPoolSandboxStart({
       accepted: { sandboxId: resting.id, hostId: HOST_ID, sandbox: resting },
       directory: {
         findById: () => entry,
@@ -371,6 +431,10 @@ describe("finishPoolSandboxStart on a repeated Create that returns a supported r
     return {
       binding,
       onReady,
+      end: async () => {
+        await vi.advanceTimersByTimeAsync(WAKE_TIMEOUT_MS + 60_000);
+        await finished;
+      },
       release: () =>
         firstRead.resolve({
           kind: "ok",
@@ -419,6 +483,7 @@ describe("finishPoolSandboxStart on a repeated Create that returns a supported r
 
       start.release();
       await vi.advanceTimersByTimeAsync(30_000);
+      await start.end();
 
       expect(openedWhileHeld).toBe(0);
       expect(start.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
