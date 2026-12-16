@@ -1,3 +1,4 @@
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { FACTORY_WORK_LABEL_FILTER_MAX } from "@traycer/protocol/host/factory-dashboard";
@@ -49,7 +50,6 @@ interface FactoryDashboardProps {
   /** `null` while the task's configuration is unread or unreadable. */
   readonly config: FactoryDashboardConfig | null;
   readonly widgets: readonly FactoryWidget[];
-  readonly resetSupported: boolean;
   readonly itemsSupported: boolean;
   /** `host.work.items.attention`: the queue of what needs the owners. */
   readonly attentionSupported: boolean;
@@ -120,7 +120,7 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
         <RestoreDefaults
           client={props.client}
           config={props.config}
-          supported={props.resetSupported}
+          hostId={props.hostId}
         />
       </div>
       {props.attentionSupported ? (
@@ -330,12 +330,16 @@ function PrimaryUsageWidget(
 function RestoreDefaults(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly config: FactoryDashboardConfig | null;
-  readonly supported: boolean;
+  readonly hostId: string | null;
 }): ReactNode {
   const { config } = props;
+  const supported = useHostSupportsMethod(
+    props.hostId,
+    "host.factory.dashboard.reset",
+  );
   if (
     config === null ||
-    !props.supported ||
+    !supported ||
     config.overriddenWidgetIds.length === 0
   ) {
     return null;

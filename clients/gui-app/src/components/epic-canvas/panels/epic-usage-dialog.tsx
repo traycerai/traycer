@@ -464,7 +464,6 @@ function EpicUsageOverview(
       windowDays={props.windowDays}
       config={work.config}
       widgets={work.widgets}
-      resetSupported={work.resetSupported}
       itemsSupported={work.itemsSupported}
       attentionSupported={work.attentionSupported}
       readSupported={work.readSupported}
