@@ -112,6 +112,30 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema UNPAIRED_SURROGATE.test (protocol/src/host/environment/configuration-contracts.ts)",
+    {
+      count: 1,
+      reason:
+        "The guide refinement runs at parse time. Its regex has neither the global nor sticky flag, so testing a guide does not advance lastIndex.",
+    },
+  ],
+  [
+    "method-on-non-schema utf8.encode (protocol/src/host/environment/configuration-contracts.ts)",
+    {
+      count: 1,
+      reason:
+        "The guide refinement uses a stateless TextEncoder at parse time and reads the byte length of the fresh output.",
+    },
+  ],
+  [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/a2a-review/schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "The comment refinement calls protocol/utils/text/utf8.ts outside the scanned src tree. It only measures a fresh TextEncoder result at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,
