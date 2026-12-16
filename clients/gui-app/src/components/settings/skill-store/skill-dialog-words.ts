@@ -74,8 +74,25 @@ export function widenDescription(to: SkillWidening, personal: boolean): string {
   }
 }
 
-export const FROZEN_SWITCH_TOOLTIP =
-  "Agents' changes need an admin's approval.";
+/** The opened skill's lock, one pair of words for both its states. */
+export const SELF_EVOLVING = "Self-evolving";
+export const FROZEN = "Frozen";
+
+/** The lock's information mark: what each state does, or for a member, who decides. */
+export const LOCK_TOOLTIP_ADMIN =
+  "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
+export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
+
+/** The marks beside a built-in's name, with their tooltips. */
+export const BUILT_IN_MARK = {
+  label: "Built-in",
+  tooltip: "Shipped with the app.",
+} as const;
+export const CUSTOMIZED_MARK = {
+  label: "Customized",
+  tooltip: "This environment has its own version. Traycer's updates wait for approval.",
+} as const;
+export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
@@ -86,7 +103,7 @@ export function removeTitle(name: string): string {
 }
 
 export const REMOVE_DESCRIPTION =
-  "Agents stop using it. Restore it from Deleted.";
+  "Agents stop using it. It stays under Deleted.";
 
 /**
  * What Remove will do, from the skill as the row shows it: a member's removal

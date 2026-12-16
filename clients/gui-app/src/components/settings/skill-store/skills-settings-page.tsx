@@ -50,6 +50,7 @@ import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import type {
   DeletedSkill,
   ListedSkill,
+  SkillDerivation,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   hasSkillRow,
@@ -188,6 +189,14 @@ export function SkillsSettingsPage(props: {
               version: change.version,
             })
           }
+          openSource={(source) =>
+            sourceOpener(
+              list.data?.skills ?? [],
+              source,
+              openSkill,
+              openManually,
+            )
+          }
         />
       ) : null}
       {shown?.kind === "review" ? (
@@ -203,6 +212,27 @@ export function SkillsSettingsPage(props: {
       ) : null}
     </SettingsPanelShell>
   );
+}
+
+/**
+ * What opens a copy's source over the list, as its own row opens it: a skill
+ * the list holds, or a built-in, which the Built-in tab lists by name even
+ * with nothing in the store. A skill the list no longer holds (removed, or
+ * not this person's to see) has nothing to open.
+ */
+function sourceOpener(
+  skills: readonly ListedSkill[],
+  source: SkillDerivation,
+  openSkill: (skill: ListedSkill) => void,
+  openManually: (selection: OpenOverList) => void,
+): (() => void) | null {
+  const listed =
+    source.kind === "skill"
+      ? skills.find((skill) => skill.skillId === source.skillId)
+      : skills.find((skill) => skill.builtIn?.name === source.name);
+  if (listed !== undefined) return () => openSkill(listed);
+  if (source.kind === "skill") return null;
+  return () => openManually({ kind: "built-in", name: source.name });
 }
 
 function ReviewBack(props: { readonly onClose: () => void }): ReactNode {

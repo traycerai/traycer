@@ -3,8 +3,11 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { decodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import {
+  SKILL_ENTRY_FILE,
+  parseSkillMarkdown,
+} from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   textOf,
@@ -73,16 +76,13 @@ export function BuiltInFollowingDialog(props: {
       reviewer={props.reviewer}
       frozen={frozen}
       waiting={props.skill?.waiting.at(0)}
-      status={
-        <TooltipWrapper
-          label="Updates with the app."
-          side="top"
-          sideOffset={undefined}
-          align="center"
-        >
-          <span>Follows Traycer</span>
-        </TooltipWrapper>
+      description={
+        read.data?.outcome === "read"
+          ? shippedDescription(read.data.files)
+          : null
       }
+      marks={{ builtIn: "as-shipped", derivedFrom: null }}
+      placeChip={null}
       pending={following.writing}
       freezePending={freezing}
       canAct={
@@ -117,6 +117,15 @@ export function BuiltInFollowingDialog(props: {
       onReset={null}
     />
   );
+}
+
+/** The description in the front matter of the app's `SKILL.md`. */
+function shippedDescription(
+  files: readonly { readonly path: string; readonly content: string }[],
+): string | null {
+  const entry = files.find((file) => file.path === SKILL_ENTRY_FILE);
+  const text = entry === undefined ? null : textOf(decodeBase64(entry.content));
+  return text === null ? null : parseSkillMarkdown(text).description;
 }
 
 function followingHistory(

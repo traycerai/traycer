@@ -18,11 +18,14 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** The frozen lock's tooltip, on a row and in a skill's header. */
+/** The frozen lock's tooltip, on a row. */
 export const FROZEN_LOCK_TOOLTIP =
   "Frozen. Agents' changes need an admin's approval.";
 
-/** Beside View, where the person is not the reviewer, on a strip line, in a skill and in a review. */
+/** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
+export const RESET_TO_TRAYCERS = "Reset to Traycer's";
+
+/** Beside View, where the person is not the reviewer, on a strip line and in a review. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**

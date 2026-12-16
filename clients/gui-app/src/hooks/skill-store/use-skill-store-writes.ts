@@ -37,7 +37,10 @@ import {
   type SkillStoreCaller,
   type SkillStoreWriteAnswer,
 } from "@/lib/skill-store/skill-store-call";
-import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
+import {
+  RESET_TO_TRAYCERS,
+  sayChangedWhileLooking,
+} from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
   useSkillStoreViewer,
@@ -390,6 +393,39 @@ export function useSkillRestore(
       }),
       otherSkillId: null,
       onWritten,
+    },
+  );
+}
+
+/**
+ * Reset a customized built-in to Traycer's text: a restore of the version it
+ * last settled against, offered only to its reviewer, so it is never held for
+ * approval.
+ */
+export function useSkillReset(
+  environmentId: string,
+  skill: ChangeableSkill,
+  onWritten: () => void,
+): UseMutationResult<SkillWriteResult, Error, string> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "restore"),
+    {
+      failure: () => `Couldn't reset ${skill.name}.`,
+      prepare: (_caller, traycersVersion: string) => ({
+        operation: {
+          kind: "restore",
+          skillId: skill.skillId,
+          base: skill.base,
+          version: traycersVersion,
+          reason: RESET_TO_TRAYCERS,
+        },
+        notice: (answer) =>
+          answer.outcome === "live" ? RESET_TO_TRAYCERS : null,
+      }),
+      otherSkillId: null,
+      onWritten: () => onWritten(),
     },
   );
 }
