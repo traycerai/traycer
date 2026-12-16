@@ -1,6 +1,13 @@
 import { Profiler, type ProfilerOnRenderCallback } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as portal from "@/components/ui/portal-concealment-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StatusBarResourceSegment } from "@/components/layout/status-bar/status-bar-resource-segment";
 import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
@@ -136,6 +143,7 @@ describe("StatusBarResourceSegment render stability", () => {
       holdsGlobalResourceLease = false;
     }
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -184,6 +192,51 @@ describe("StatusBarResourceSegment render stability", () => {
       screen.getByTestId("status-bar-resource-metric-cpu").textContent,
     ).toContain("3.5%");
     expect(commits).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates the live number without rendering an unchanged tooltip, then refreshes the open detail", async () => {
+    // TooltipContent reads this context on every render, even when the
+    // Radix portal is closed. Observe the real hook without replacing it.
+    const reads = vi.spyOn(portal, "usePortalConcealed");
+    const getMetrics = vi
+      .fn<() => Promise<DesktopProcessMetricsSnapshot>>()
+      .mockResolvedValueOnce(processMetrics(11))
+      .mockResolvedValueOnce(processMetrics(12))
+      .mockResolvedValueOnce(processMetrics(23));
+    vi.stubGlobal("runnerHost", { platform: { diagnostics: { getMetrics } } });
+    publishHostProjection(HOST_PROJECTION);
+    renderSegment(vi.fn());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const metric = screen.getByTestId("status-bar-resource-metric-cpu");
+    expect(metric.textContent).toContain("11%");
+    expect(reads).toHaveBeenCalled();
+    reads.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(metric.textContent).toContain("12%");
+    expect(reads).not.toHaveBeenCalled();
+
+    fireEvent.focus(metric);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("0.1 of 1 cores");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(metric.textContent).toContain("23%");
+    expect(screen.getByRole("tooltip")).toBe(tooltip);
+    expect(tooltip.textContent).toContain("0.2 of 1 cores");
+    expect(
+      screen
+        .getByTestId("status-bar-resource-segment")
+        .getAttribute("aria-label"),
+    ).toContain("cpu 23% (0.2 of 1 cores)");
+    expect(getMetrics).toHaveBeenCalledTimes(3);
   });
 
   it("updates CPU warning color at 85% even when the displayed percentage is unchanged", async () => {

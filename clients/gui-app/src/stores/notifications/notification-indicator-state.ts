@@ -1,6 +1,6 @@
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  parseKnownHostNotificationPayloadForKind,
   type HostNotificationCloudEntryV210,
   type HostNotificationsCloudFeedRowV110,
   type HostNotificationsEntityRef,
@@ -571,10 +571,7 @@ function indicatorContribution(
 
 /** A request row whose kind this build cannot read counts as a question. */
 function isQuestionRequest(entry: HostNotificationCloudEntryV210): boolean {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
+  const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
 }
 

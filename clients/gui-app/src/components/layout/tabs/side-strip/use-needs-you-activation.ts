@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useNotificationActivation } from "@/hooks/notifications/use-notification-activation";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
 import {
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -14,7 +14,7 @@ import {
  */
 export function useNeedsYouActivation(): (row: MergedNotificationRow) => void {
   const { activate } = useNotificationActivation();
-  const { markAsRead } = useMergedNotificationsActions();
+  const { markAsRead } = useNotificationReadActions();
   return useCallback(
     (row: MergedNotificationRow) => {
       if (row.payload === null) return;

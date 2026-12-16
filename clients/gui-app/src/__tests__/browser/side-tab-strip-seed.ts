@@ -18,16 +18,17 @@ import {
   FIXTURE_ORGANIZATION_OWNER_ID,
   organizationCustomization,
   organizationGroup,
+  seedTaskLabelColors,
 } from "./organization-seed";
 
 /**
  * The tabs the real-Chrome side-strip fixtures open, written through the
  * product's own stores the way a restored window holds them: six task tabs,
  * one of them a split pair, three of them in one named group, three with a
- * tab colour, and one with an unread failure so a status badge sits on its
+ * label colour, and one with an unread failure so a status badge sits on its
  * tile. The canvas fixture adds the layout session's own tab and makes it the
- * active one, which is what a session holds. The group and every appearance
- * are the account's, stamped as the organization projection stamps them
+ * active one, which is what a session holds. The group and every label are the
+ * account's, stamped as the organization projection stamps them
  * (`organization-seed.ts`), because that is the only kind the strip draws.
  *
  * Nothing here draws a row: every row, tile, badge and group block the drivers
@@ -84,27 +85,14 @@ export function seedSideStripTabs(sessionTab: boolean): void {
   ];
   if (sessionTab) items.push(loneItem(SAMPLE_WORKSPACE_REF));
   const customizations: TabCustomizations = {
-    [tabRefKey(alpha)]: organizationCustomization({
-      color: "#81c995",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(beta)]: organizationCustomization({
-      color: null,
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(gamma)]: organizationCustomization({
-      color: "#c58af9",
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(delta)]: organizationCustomization({
-      color: "#fcad70",
-      icon: null,
-      groupId: null,
-    }),
+    [tabRefKey(alpha)]: organizationCustomization({ groupId: SEED_GROUP_ID }),
+    [tabRefKey(beta)]: organizationCustomization({ groupId: SEED_GROUP_ID }),
+    [tabRefKey(gamma)]: organizationCustomization({ groupId: SEED_GROUP_ID }),
+    [tabRefKey(delta)]: organizationCustomization({ groupId: null }),
   };
+  seedTaskLabelColors(alpha, ["#81c995"]);
+  seedTaskLabelColors(gamma, ["#c58af9"]);
+  seedTaskLabelColors(delta, ["#fcad70"]);
   useTabsStore.setState({
     version: 2,
     items,
@@ -233,8 +221,8 @@ function feedRow(input: {
  * approval and a reply), one finished and one failed and unread, three working
  * (the current one, one with two agents, one with one) and three idle. The
  * "Work" group holds Host watcher fix (working) and Layout persist schema and
- * Launch notes (idle), so it is split across Working and Idle; Launch has an
- * icon and a colour of its own, and the group's colour is the one it draws.
+ * Launch notes (idle), so it is split across Working and Idle; Launch has a
+ * label colour of its own, and the group's colour is the one it draws.
  * Written through the product's own stores, as `seedSideStripTabs` is: the
  * strip draws all of it, reading the cloud feed, so the fixture mounts it in
  * the `cloud` feed mode. With `longTitles`, Staging's title and the agent its
@@ -268,27 +256,15 @@ export function seedSideStripSections(longTitles: boolean): void {
     react,
   ];
   const customizations: TabCustomizations = {
-    [tabRefKey(gui)]: organizationCustomization({
-      color: "#f07a6a",
-      icon: null,
-      groupId: null,
-    }),
+    [tabRefKey(gui)]: organizationCustomization({ groupId: null }),
     [tabRefKey(hostWatcher)]: organizationCustomization({
-      color: null,
-      icon: null,
       groupId: SEED_GROUP_ID,
     }),
-    [tabRefKey(layout)]: organizationCustomization({
-      color: null,
-      icon: null,
-      groupId: SEED_GROUP_ID,
-    }),
-    [tabRefKey(launch)]: organizationCustomization({
-      color: "#3fb8a8",
-      icon: "🚀",
-      groupId: SEED_GROUP_ID,
-    }),
+    [tabRefKey(layout)]: organizationCustomization({ groupId: SEED_GROUP_ID }),
+    [tabRefKey(launch)]: organizationCustomization({ groupId: SEED_GROUP_ID }),
   };
+  seedTaskLabelColors(gui, ["#f07a6a"]);
+  seedTaskLabelColors(launch, ["#3fb8a8"]);
   useTabsStore.setState({
     version: 2,
     items: refs.map(loneItem),
@@ -380,8 +356,6 @@ export function seedSideStripIdleGroup(): void {
       refs.map((ref) => [
         tabRefKey(ref),
         organizationCustomization({
-          color: null,
-          icon: null,
           groupId: ref === gui ? SEED_GROUP_ID : null,
         }),
       ]),

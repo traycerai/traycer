@@ -1,5 +1,3 @@
-import type { AppearanceAction } from "@/hooks/organization/organization-context";
-import type { WritePress } from "@/hooks/use-write-press";
 import {
   act,
   cleanup,
@@ -20,7 +18,6 @@ import type {
   LabelDefinition,
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
-import { TaskAppearancePicker } from "@/components/organization/task-appearance-picker";
 import {
   HistoryOrganizationDropdown,
   HistoryTaskOrganizationMenu,
@@ -45,9 +42,7 @@ const state = vi.hoisted(() => {
   const view: OrganizationView = {
     catalog: [],
     groups: { version: "0", groups: [], memberships: [] },
-    appearances: [
-      { taskId: "task-1", version: "0", color: "#445566", icon: "API" },
-    ],
+    appearances: [],
     taskLabels: { "task-1": { labels: [], removed: [] } },
     ready: true,
     authenticationRequired: false,
@@ -57,9 +52,6 @@ const state = vi.hoisted(() => {
   const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
     Promise.resolve(),
   );
-  const editAppearance = vi.fn<
-    (action: AppearanceAction, press: WritePress) => Promise<void>
-  >(() => Promise.resolve());
   const organization = {
     supported: true,
     hostSupport: true as boolean | null,
@@ -71,7 +63,6 @@ const state = vi.hoisted(() => {
     ),
     openDialog: vi.fn(),
     command,
-    editAppearance,
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
@@ -90,7 +81,6 @@ const state = vi.hoisted(() => {
   } = { current: null };
   return {
     command,
-    editAppearance,
     collaboratorRows,
     organization,
     override,
@@ -138,7 +128,7 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
 
 // The Factory row reads the task list and the host's methods, which this file
 // does not stand up; its own cases are in use-epic-get-task-contexts-query.test.tsx.
-// Here it only marks where the submenu puts it, in the menu it is drawn in.
+// Here it only marks where the panel puts it, in the menu it is drawn in.
 vi.mock("@/components/task-bots/factory-label", async () => {
   const { ContextMenuCheckboxItem } =
     await import("@/components/ui/context-menu");
@@ -151,18 +141,15 @@ vi.mock("@/components/task-bots/factory-label", async () => {
         : ContextMenuCheckboxItem;
       return <CheckboxItem checked={false}>Factory</CheckboxItem>;
     },
+    FactoryLabelSheetRow: () => <button type="button">Factory</button>,
   };
 });
 
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly onChange: (color: string | null) => void;
-    readonly onDefault?: () => void;
   }) => (
     <div>
-      <button type="button" aria-label="Default" onClick={props.onDefault}>
-        Default
-      </button>
       <button
         type="button"
         aria-label="Choose color"
@@ -204,17 +191,12 @@ function resetOrganization(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
-  state.editAppearance.mockReset();
-  state.editAppearance.mockImplementation(() => Promise.resolve());
   state.view.catalog = [];
   state.view.groups = {
     version: "0",
     groups: [],
     memberships: [],
   };
-  state.view.appearances = [
-    { taskId: "task-1", version: "0", color: "#445566", icon: "API" },
-  ];
   state.view.taskLabels = {
     "task-1": { labels: [], removed: [] },
   };
@@ -230,64 +212,6 @@ afterEach(() => {
 });
 
 describe("organization Revision 2", () => {
-  it("saves the icon on blur and patches Default color independently", async () => {
-    const user = userEvent.setup();
-    render(<TaskAppearancePicker taskId="task-1" />);
-
-    const icon = screen.getByLabelText("Icon");
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    fireEvent.blur(icon);
-
-    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledOnce());
-    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      icon: "UI",
-    });
-
-    await user.click(screen.getByRole("button", { name: "Default" }));
-    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledTimes(2));
-    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      color: null,
-    });
-  });
-
-  it("keeps the appearance submenu usable from the real task dropdown", async () => {
-    const user = userEvent.setup();
-    render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
-
-    const launcher = screen.getByRole("button", { name: "Organize Task" });
-    await user.click(launcher);
-    await user.click(screen.getByRole("menuitem", { name: "Task appearance" }));
-    const icon = screen.getByLabelText("Icon");
-    expect(icon).toBeTruthy();
-
-    await user.clear(icon);
-    expect(icon.isConnected).toBe(true);
-    expect(document.activeElement).toBe(icon);
-    await user.type(icon, "UI");
-    expect(icon.isConnected).toBe(true);
-    expect(document.activeElement).toBe(icon);
-    expect(screen.getByDisplayValue("UI")).toBe(icon);
-    await user.keyboard("{ArrowLeft}");
-    expect(icon.isConnected).toBe(true);
-    expect(document.activeElement).toBe(icon);
-    await user.keyboard("{Enter}");
-
-    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledOnce());
-    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      icon: "UI",
-    });
-
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(launcher));
-  });
-
   it("moves a closed task without reopening retained tabs, but opens a live group member", async () => {
     const user = userEvent.setup();
     const closedMemberTabId = useEpicCanvasStore
@@ -306,10 +230,6 @@ describe("organization Revision 2", () => {
         { taskId: "closed-member", groupId: "group-1", position: 0 },
       ],
     };
-    state.view.appearances = [
-      { taskId: "closed-member", version: "0", color: null, icon: null },
-      { taskId: "closed-task", version: "0", color: null, icon: null },
-    ];
 
     render(
       <TaskOrganizationDropdown
@@ -350,10 +270,6 @@ describe("organization Revision 2", () => {
     state.view.groups.memberships = [
       { taskId: "open-member", groupId: "group-1", position: 0 },
     ];
-    state.view.appearances = [
-      { taskId: "open-member", version: "0", color: null, icon: null },
-      { taskId: "closed-again", version: "0", color: null, icon: null },
-    ];
 
     render(
       <TaskOrganizationDropdown
@@ -378,94 +294,6 @@ describe("organization Revision 2", () => {
         closedAgainTabId,
       ]),
     );
-  });
-
-  it("enters the appearance submenu through keyboard navigation", async () => {
-    const user = userEvent.setup();
-    render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
-
-    const launcher = screen.getByRole("button", { name: "Organize Task" });
-    launcher.focus();
-    await user.keyboard("{Enter}");
-    await user.keyboard("{ArrowDown}");
-    await user.keyboard("{ArrowRight}");
-
-    const icon = screen.getByLabelText("Icon");
-    await waitFor(() => expect(document.activeElement).toBe(icon));
-    await user.clear(icon);
-    await user.type(icon, "K");
-    expect(document.activeElement).toBe(icon);
-    expect(screen.getByDisplayValue("K")).toBe(icon);
-
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(launcher));
-  });
-
-  it("keeps a context-menu picker connected and focused after a deferred icon save", async () => {
-    const user = userEvent.setup();
-    let resolveSave: (() => void) | undefined;
-    state.editAppearance.mockImplementation((action) => {
-      if (action.icon !== undefined) {
-        return new Promise<void>((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return Promise.resolve();
-    });
-    render(
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <button type="button">Task row</button>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <TaskOrganizationMenu
-            taskId="task-1"
-            canEdit
-            title="Task"
-            rightsUnknown={false}
-            onEditGroup={null}
-          />
-        </ContextMenuContent>
-      </ContextMenu>,
-    );
-
-    const taskRow = screen.getByRole("button", { name: "Task row" });
-    fireEvent.contextMenu(taskRow);
-    await user.click(screen.getByRole("menuitem", { name: "Task appearance" }));
-    const icon = screen.getByLabelText("Icon");
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    await user.keyboard("{Enter}");
-
-    await waitFor(() => expect(resolveSave).toBeDefined());
-    if (icon instanceof HTMLInputElement && icon.disabled) {
-      // Browsers dispatch focusout when disabling the focused input; jsdom's
-      // disabled blur is a no-op, so model that native transition explicitly.
-      icon.disabled = false;
-      icon.blur();
-      expect(document.activeElement).toBe(document.body);
-      icon.disabled = true;
-    }
-    const resolve = resolveSave;
-    if (resolve === undefined) throw new Error("Expected pending icon save");
-    await act(async () => {
-      resolve();
-      await Promise.resolve();
-    });
-
-    if (!(icon instanceof HTMLInputElement)) {
-      throw new Error("Expected icon input");
-    }
-    await waitFor(() => {
-      expect(icon.readOnly).toBe(false);
-      expect(icon.disabled).toBe(false);
-    });
-    expect(icon.isConnected).toBe(true);
-    expect(document.activeElement).toBe(icon);
-    await user.clear(icon);
-    await user.type(icon, "NEXT");
-    expect(document.activeElement).toBe(icon);
-    expect(screen.getByDisplayValue("NEXT")).toBe(icon);
   });
 
   it("keeps an applied label checkbox focused across a deferred Space toggle", async () => {
@@ -593,157 +421,6 @@ describe("organization Revision 2", () => {
       await Promise.resolve();
     });
     expect(document.activeElement).toBe(search);
-  });
-
-  it("resets both personal appearance fields only when an override exists", async () => {
-    const user = userEvent.setup();
-    render(<TaskAppearancePicker taskId="task-1" />);
-
-    const icon = screen.getByLabelText("Icon");
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    await user.click(screen.getByRole("button", { name: "Reset" }));
-
-    await waitFor(() => expect(state.editAppearance).toHaveBeenCalledTimes(2));
-    expect(state.editAppearance.mock.calls[0]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      icon: "UI",
-    });
-    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      color: null,
-      icon: null,
-    });
-  });
-
-  it("stops every edit in a picker that is already open when the host stops taking organization commands", async () => {
-    const user = userEvent.setup();
-    const rendered = render(<TaskAppearancePicker taskId="task-1" />);
-    const icon = screen.getByLabelText("Icon");
-    // An edit begun while the host could take it, and not yet saved.
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    expect(icon.hasAttribute("disabled")).toBe(false);
-
-    // Radix keeps an open submenu mounted when its trigger is disabled, so
-    // the picker sees only the new context, with the same cached view.
-    state.override.current = { ...state.organization, supported: false };
-    rendered.rerender(
-      withQueryClient(<TaskAppearancePicker taskId="task-1" />),
-    );
-
-    expect(screen.getByLabelText("Icon").hasAttribute("disabled")).toBe(true);
-    const colorControls = screen
-      .getByRole("button", { name: "Default" })
-      .closest("fieldset");
-    expect(colorControls?.hasAttribute("disabled")).toBe(true);
-    expect(
-      screen.getByRole("button", { name: "Reset" }).hasAttribute("disabled"),
-    ).toBe(true);
-
-    // And nothing gets through when it is tried: the drafted icon's save, the
-    // colour buttons, and Reset.
-    fireEvent.submit(screen.getByRole("form", { name: "Task appearance" }));
-    await user.click(screen.getByRole("button", { name: "Default" }));
-    await user.click(screen.getByRole("button", { name: "Choose color" }));
-    await user.click(screen.getByRole("button", { name: "Reset" }));
-    expect(state.editAppearance).not.toHaveBeenCalled();
-    expect(state.command).not.toHaveBeenCalled();
-  });
-
-  it("does not offer Reset when the task has no personal override", () => {
-    state.view.appearances = [
-      { taskId: "task-1", version: "0", color: null, icon: null },
-    ];
-    render(<TaskAppearancePicker taskId="task-1" />);
-
-    expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
-  });
-
-  it("keeps the drafted icon visible and read-only until its save is acknowledged", async () => {
-    const user = userEvent.setup();
-    let resolveSave: (() => void) | undefined;
-    state.editAppearance.mockImplementation((action) => {
-      if (action.icon !== undefined) {
-        return new Promise<void>((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return Promise.resolve();
-    });
-    render(<TaskAppearancePicker taskId="task-1" />);
-
-    const icon = screen.getByLabelText("Icon");
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    fireEvent.blur(icon);
-
-    await waitFor(() => expect(resolveSave).toBeDefined());
-    expect(screen.getByDisplayValue("UI")).toBeTruthy();
-    expect(icon.getAttribute("readonly")).not.toBeNull();
-    expect(icon.getAttribute("disabled")).toBeNull();
-    await user.type(icon, "X");
-    expect(screen.getByDisplayValue("UI")).toBeTruthy();
-
-    const resolve = resolveSave;
-    if (resolve === undefined) throw new Error("Expected pending icon save");
-    await act(async () => {
-      resolve();
-      await Promise.resolve();
-    });
-  });
-
-  it("does not reclaim focus from Default after an icon save started by Enter", async () => {
-    const user = userEvent.setup();
-    let resolveIconSave: (() => void) | undefined;
-    state.editAppearance.mockImplementation((action) => {
-      if (action.icon !== undefined) {
-        return new Promise<void>((resolve) => {
-          resolveIconSave = resolve;
-        });
-      }
-      return Promise.resolve();
-    });
-    render(<TaskAppearancePicker taskId="task-1" />);
-
-    const icon = screen.getByLabelText("Icon");
-    await user.clear(icon);
-    await user.type(icon, "UI");
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(resolveIconSave).toBeDefined());
-
-    const defaultButton = screen.getByRole("button", { name: "Default" });
-    await user.click(defaultButton);
-    expect(state.editAppearance.mock.calls[1]?.[0]).toEqual({
-      kind: "appearance",
-      taskId: "task-1",
-      color: null,
-    });
-    const resolve = resolveIconSave;
-    if (resolve === undefined) throw new Error("Expected pending icon save");
-    await act(async () => {
-      resolve();
-      await Promise.resolve();
-    });
-
-    expect(document.activeElement).toBe(defaultButton);
-  });
-
-  it("keeps picker keyboard input inside the submenu while allowing Escape out", () => {
-    const parentKeyDown = vi.fn();
-    render(
-      <div role="toolbar" tabIndex={-1} onKeyDown={parentKeyDown}>
-        <TaskAppearancePicker taskId="task-1" />
-      </div>,
-    );
-    const icon = screen.getByLabelText("Icon");
-
-    fireEvent.keyDown(icon, { key: "ArrowDown" });
-    expect(parentKeyDown).not.toHaveBeenCalled();
-    fireEvent.keyDown(icon, { key: "Escape" });
-    expect(parentKeyDown).toHaveBeenCalledOnce();
   });
 
   it("renders one searchable owned catalog with assignment checkboxes", async () => {
@@ -944,6 +621,7 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
   function groupedView(): OrganizationView {
     return {
       ...state.view,
+      catalog: [label({ ownerId: "user-1", labelId: "mine", name: "Mine" })],
       groups: {
         version: "0",
         groups: [
@@ -1019,9 +697,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
-        .getByRole("menuitem", { name: "Manage labels…" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
   });
 
   it("enables the same commands once the host is ready", async () => {
@@ -1043,9 +722,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
-        .getByRole("menuitem", { name: "Manage labels…" })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
   });
 });
 
@@ -1092,21 +772,22 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists Factory, the person's own labels and Manage labels…, and not other people's or system labels", () => {
+  it("lists the person's own labels, then Factory, and not other people's or system labels", () => {
     ownAndOthers();
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Mine", "Factory"]);
   });
 
-  it("offers only Factory and Manage labels… when the person has no labels", () => {
+  it("offers Factory and a New label row when the person has no labels", () => {
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory"]);
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
   });
 
   it("attaches an unticked label with its id, and keeps the menu open", async () => {
@@ -1156,7 +837,7 @@ describe("a task's Labels submenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
     const mine = screen.getByRole("menuitemcheckbox", { name: "Mine" });
 
-    expect(mine.getAttribute("aria-disabled")).toBe("true");
+    expect(mine.hasAttribute("disabled")).toBe(true);
     fireEvent.click(mine);
     expect(state.command).not.toHaveBeenCalled();
   });
@@ -1170,25 +851,11 @@ describe("a task's Labels submenu", () => {
     expect(
       screen
         .getByRole("menuitemcheckbox", { name: "Mine" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
-  it("opens the labels window for the task from Manage labels…", () => {
-    renderMenu(true);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-
-    expect(state.organization.openDialog).toHaveBeenCalledWith({
-      kind: "labels",
-      taskId: "task-1",
-      canEdit: true,
-      poolFallback: false,
-    });
-  });
-
-  it("draws the same submenu, Factory first, in the phone dropdown", async () => {
+  it("draws the same panel in the dropdown", async () => {
     ownAndOthers();
     render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
     await userEvent
@@ -1197,7 +864,7 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Mine", "Factory"]);
   });
 });
 
@@ -1252,6 +919,25 @@ describe("a History row's organize menus and their last row", () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
     return openMenu();
   }
+
+  it.each([
+    ["the ⋯ dropdown", openDropdown],
+    ["the right-click menu", () => Promise.resolve(renderRightClick())],
+  ] as const)(
+    "opens the Labels panel, with no Manage labels…, from %s",
+    async (_title, open) => {
+      await open();
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+      expect(
+        screen.getByRole("textbox", { name: "Search labels" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
+    },
+  );
 
   it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
     const menu = await openDropdown();

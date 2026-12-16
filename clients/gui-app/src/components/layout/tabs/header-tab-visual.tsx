@@ -88,7 +88,7 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
     useTitleTaskId(props.tab),
   );
   const activityStatus = useEpicActivityStatus(epicId);
-  const color = props.appearance?.color ?? null;
+  const color = props.appearance?.colors.at(0) ?? null;
   const sessionColor = props.tab.kind === "sample-workspace" ? color : null;
   const badge = railBadgeOf(props.indicatorState);
   const agents = useSideTabLiveAgents(epicId);
@@ -118,7 +118,6 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
         >
           <TabLeadingIcon
             icon={props.tab.icon}
-            identity={props.appearance}
             titleGenerationPending={titleGenerationPending}
             activityStatus={activityStatus}
             indicatorState={props.indicatorState}

@@ -81,7 +81,11 @@ function holdsAnchor(message: OpenMessage, anchorMessageId: string): boolean {
   );
 }
 
-/** The bot message's text: a send's message, or a text block's text. */
+/**
+ * The bot message's text: a send's message, a text block's text, or, for a
+ * thread Cross Question started on a question, the question asked, one line
+ * each.
+ */
 export function anchorTextIn(
   messages: ReadonlyArray<OpenMessage>,
   anchorMessageId: string,
@@ -96,7 +100,20 @@ export function anchorTextIn(
     if (block.type === "tool_call") {
       return block.agentMessageSend?.message ?? null;
     }
+    if (block.type === "interview") {
+      return interviewAnchorText(block.questions);
+    }
     return null;
   }
   return null;
+}
+
+/** A question card's questions, one line each; `null` when none has text. */
+export function interviewAnchorText(
+  questions: ReadonlyArray<{ readonly question: string }>,
+): string | null {
+  const lines = questions
+    .map((question) => question.question.replace(/\s+/g, " ").trim())
+    .filter((line) => line.length > 0);
+  return lines.length === 0 ? null : lines.join("\n");
 }

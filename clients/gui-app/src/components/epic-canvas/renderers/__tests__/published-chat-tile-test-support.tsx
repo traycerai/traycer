@@ -1636,6 +1636,7 @@ export function mountPublishedChatCanvas() {
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   }

@@ -39,6 +39,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  labelsView,
+  organizationContextOf,
+  ownTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
@@ -92,6 +98,9 @@ vi.mock(
     return {
       ...actual,
       useMergedNotificationRows: () => PENDING_PROMPT_ROWS,
+      useMergedNotificationSelector: (
+        select: (rows: readonly MergedNotificationRow[]) => unknown,
+      ) => select(PENDING_PROMPT_ROWS),
     };
   },
 );
@@ -344,8 +353,8 @@ describe("<TabStrip /> - Home placement", () => {
         },
       },
       customizations: {
-        "epic:e-a": { groupId: "g1", color: null, icon: null },
-        "draft:draft-1": { groupId: "g1", color: null, icon: null },
+        "epic:e-a": { groupId: "g1" },
+        "draft:draft-1": { groupId: "g1" },
       },
     });
     const router = buildRouter("/epics/e-a/e-a");
@@ -399,7 +408,7 @@ describe("<TabStrip /> - Home placement", () => {
     expect(useNeedsYouTaskCountStore.getState().count).toBe(0);
   });
 
-  it("draws no appearance of its own while every other tab carries one", async () => {
+  it("draws no colour of its own while every other tab carries one", async () => {
     setHomeTabEnabled(true);
     openEpicFixture("e-a", "Alpha");
     const refEpic: TabRef = { kind: "epic", id: "e-a" };
@@ -409,19 +418,29 @@ describe("<TabStrip /> - Home placement", () => {
       activeItemId: tabItemId(refEpic),
       stripOrder: [refEpic],
       systemTabs: { history: null, settings: null },
-      customizations: {
-        "epic:e-a": { groupId: null, color: "#ff0000", icon: null },
-      },
     });
     const router = buildRouter("/epics/e-a/e-a");
-    render(<RouterProvider router={router} />);
+    render(
+      <OrganizationContext
+        value={organizationContextOf(
+          labelsView({ "e-a": [ownTaskLabel("Red", "#ff0000")] }),
+        )}
+      >
+        <RouterProvider router={router} />
+      </OrganizationContext>,
+    );
 
     const homeTab = await screen.findByTestId("tab-home");
-    // A manual colour paints an inline `--swatch`; Home renders none, because
-    // `TabStripHomeItem` passes `color={null}` and has no menu that could set
-    // one. `--swatch`, not `background-color`: the inline-style
-    // migration moved it, and a negative assertion against the property it
-    // used to set passes whatever the component does.
+    // A task's label colour paints an inline `--swatch`; Home renders none,
+    // because it has no task to carry a label. `--swatch`, not
+    // `background-color`: the inline-style migration moved it, and a negative
+    // assertion against the property it used to set passes whatever the
+    // component does.
+    expect(
+      screen
+        .getByTestId("tab-chrome-box")
+        .style.getPropertyValue("--swatch-border"),
+    ).toBe("#ff0000");
     expect(homeTab.querySelector('[style*="--swatch"]')).toBeNull();
   });
 });

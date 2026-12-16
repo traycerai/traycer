@@ -364,13 +364,23 @@ export class ChatSessionRegistry {
     hostId: string,
     handle: ChatSessionStoreHandle,
   ): void {
+    // React releases the outgoing tile before acquiring the incoming one.
+    // At a full warm cap the oldest entry can be that incoming chat. Let it
+    // reclaim its live stream before choosing which idle session to evict.
+    if (typeof chat === "string") {
+      this.sessions.releaseHandle(
+        chatSessionKey(epicId, chat, hostId),
+        handle,
+        "warm-defer-cap",
+      );
+      return;
+    }
     // Keep the terminal off-switch verdict while the canvas shows its copy.
     // A new tile instance gets its own slot and attempts the windows again.
     this.sessions.releaseHandle(
       chatSessionKey(epicId, chat, hostId),
       handle,
-      typeof chat === "string" ||
-        handle.store.getState().fatalClose?.code === "CHAT_INDEX_UNAVAILABLE"
+      handle.store.getState().fatalClose?.code === "CHAT_INDEX_UNAVAILABLE"
         ? "warm"
         : "dispose",
     );

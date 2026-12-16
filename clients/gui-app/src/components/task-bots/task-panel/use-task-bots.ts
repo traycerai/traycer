@@ -107,9 +107,11 @@ function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
-  const prompts = useNeedsYouPrompts();
+  const prompts = useNeedsYouPrompts(taskId);
   return useMemo(() => {
-    if (rows.length === 0) return NO_NEEDS_YOU;
+    // Empty prompts are shared for the lifetime of the window. Never
+    // accumulate task ids under that permanent key.
+    if (rows.length === 0 || prompts.length === 0) return NO_NEEDS_YOU;
     let byTask = needsYouByPrompts.get(prompts);
     if (byTask === undefined) {
       byTask = new Map();

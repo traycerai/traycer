@@ -208,6 +208,7 @@ function createConsumerHarness(): ConsumerHarness {
         requestTranscriptRange: (request) =>
           streamClient.requestTranscriptRange(request),
         requestResnapshot: () => streamClient.requestResnapshot(),
+        heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           streamClient.interviewSettlementActionsProtocolSupported(),
         close: () => streamClient.close(),

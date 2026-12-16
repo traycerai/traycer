@@ -233,6 +233,7 @@ export function installNewTaskRealScreen(input: {
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
       draftBlobBridgeSupported: () => false,
+      heldRecordsLine: () => null,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
       close: () => undefined,

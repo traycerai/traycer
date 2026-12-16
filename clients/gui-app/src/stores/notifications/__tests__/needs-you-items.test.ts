@@ -279,7 +279,7 @@ describe("useNeedsYouItems (cloud store wiring)", () => {
       });
     });
 
-    const { result } = renderHook(() => useNeedsYouItems(), {
+    const { result } = renderHook(() => useNeedsYouItems("all"), {
       wrapper: (props: { readonly children: React.ReactNode }) =>
         createElement(
           NotificationFeedModeContext.Provider,

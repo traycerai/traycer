@@ -75,11 +75,7 @@ describe("closed header placement history", () => {
     const ref = { kind: "epic" as const, id: "placement-epic" };
     const placement = {
       split: placementSplit(),
-      customization: {
-        color: "#f28b82",
-        icon: "★",
-        groupId: "placement-group",
-      },
+      customization: { groupId: "placement-group" },
       group: {
         name: "Placement group",
         color: "#8ab4f8",

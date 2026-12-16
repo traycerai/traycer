@@ -11,7 +11,11 @@ import {
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { describe, expect, it, vi } from "vitest";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useSetupTerminalListRefreshDriver } from "@/hooks/chats/use-setup-terminal-list-refresh-driver";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -410,6 +414,7 @@ function createHarnessWith(
         requestResnapshot: () => {
           resnapshots += 1;
         },
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -558,6 +563,73 @@ function windowedSnapshot(input: {
 }
 
 describe("windowed snapshot with a hydrated tail", () => {
+  it("keeps the setup terminal reader idle when only the transcript changes", () => {
+    const harness = createWindowedHarness();
+    const client = new QueryClient();
+    const publish = (
+      tailMessages: OpenMessage[],
+      workspaceMode: "folderless" | "inherit",
+    ) => {
+      const frame = windowedSnapshot({
+        epoch: 4,
+        rowCount: tailMessages.length,
+        tailFromOrdinal: 0,
+        tailMessages,
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          worktreeBinding: { workspaceMode, entries: [] },
+        },
+      });
+    };
+    const initial = userMessage("before", 1);
+    const appended = [initial, userMessage("after", 2)];
+    publish([initial], "folderless");
+    const { handle } = harness;
+    const renders = vi.fn();
+    const reader = renderHook(
+      () => {
+        useSetupTerminalListRefreshDriver({ handle });
+        renders();
+      },
+      {
+        wrapper: ({ children }) =>
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(
+              TabHostContext.Provider,
+              { value: "host-a" },
+              children,
+            ),
+          ),
+      },
+    );
+    try {
+      renders.mockClear();
+      const paths = handle.store.getState().missingWorktreePaths;
+      act(() => publish(appended, "folderless"));
+      expect(handle.store.getState().messages[1].messageId).toBe("after");
+      expect(renders).not.toHaveBeenCalled();
+      expect(handle.store.getState().missingWorktreePaths).toBe(paths);
+
+      handle.store.getState().refreshMissingWorktreePaths(["/missing"]);
+      act(() => publish(appended, "inherit"));
+      expect(handle.store.getState().missingWorktreePaths).toEqual([]);
+      expect(renders).toHaveBeenCalled();
+      expect(handle.store.getState().worktreeBinding?.workspaceMode).toBe(
+        "inherit",
+      );
+    } finally {
+      reader.unmount();
+      client.clear();
+      handle.dispose();
+    }
+  });
+
   it("applies the shared fold immediately and publishes the tail", () => {
     const harness = createWindowedHarness();
     try {

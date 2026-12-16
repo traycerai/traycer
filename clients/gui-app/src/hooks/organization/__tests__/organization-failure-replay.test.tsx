@@ -1,4 +1,3 @@
-import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -47,12 +46,7 @@ const state = vi.hoisted(() => {
       // A null host view is the host refusing the refresh.
       if (hostView.current === null)
         return Promise.reject(new Error("organization refresh unavailable"));
-      const ids = new Set(params.taskIds);
-      const view = structuredClone(hostView.current);
-      return Promise.resolve({
-        ...view,
-        appearances: view.appearances.filter((row) => ids.has(row.taskId)),
-      });
+      return Promise.resolve(structuredClone(hostView.current));
     },
   };
   return { client, identity, hostView, refreshes, gate, mutateAsync };
@@ -149,10 +143,7 @@ function viewWithFailures(
   return {
     catalog: [],
     groups: { version: "1", groups: [], memberships: [] },
-    appearances: [
-      { taskId: "task-a", version: "0", color: null, icon: null },
-      { taskId: "task-b", version: "0", color: null, icon: null },
-    ],
+    appearances: [],
     taskLabels: {},
     ready: true,
     authenticationRequired: false,
@@ -197,10 +188,11 @@ function CommandProbe() {
     <button
       type="button"
       onClick={() =>
-        void organization?.editAppearance(
-          { kind: "appearance", taskId: "task-a", color: null },
-          shownWritePress(),
-        )
+        void organization?.command({
+          kind: "labels",
+          taskId: "task-a",
+          operations: [{ operation: "attach", labelId: "label-1" }],
+        })
       }
     >
       send command

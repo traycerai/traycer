@@ -2259,6 +2259,31 @@ function LiveChatComposer(props: {
         ?.quote ?? null,
     [model.queue.editingItem],
   );
+  // Status leaves subscribe to the chat directly. Keep their slot stable
+  // when the surrounding surface updates for an unrelated turn change.
+  const topSlot = useMemo(
+    () => (
+      <>
+        <div hidden={focusLayout} className="contents">
+          <TeamEpicPersonalLine
+            epicId={model.composer.currentEpicId}
+            tabHostId={tabHostId}
+            onContinue={model.composer.onContinueOnTeamHosts}
+          />
+        </div>
+        <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
+        <ChatComposerOpencodeLineHeld />
+        <ChatRetirementHoldBanner />
+      </>
+    ),
+    [
+      focusLayout,
+      model.composer.currentEpicId,
+      model.composer.onContinueOnTeamHosts,
+      sandboxSays,
+      tabHostId,
+    ],
+  );
   const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
@@ -2307,22 +2332,7 @@ function LiveChatComposer(props: {
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}
-      // This chat's own stream and delivery state, held beside the composer
-      // for as long as it is true rather than behind a tooltip.
-      topSlot={
-        <>
-          <div hidden={focusLayout} className="contents">
-            <TeamEpicPersonalLine
-              epicId={model.composer.currentEpicId}
-              tabHostId={tabHostId}
-              onContinue={model.composer.onContinueOnTeamHosts}
-            />
-          </div>
-          <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
-          <ChatComposerOpencodeLineHeld />
-          <ChatRetirementHoldBanner />
-        </>
-      }
+      topSlot={topSlot}
       restingSandbox={model.access.restingSandbox ?? null}
     />
   );

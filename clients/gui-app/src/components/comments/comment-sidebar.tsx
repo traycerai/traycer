@@ -24,6 +24,10 @@ import {
   type CommentThreadStatusFilter,
   type SortedThread,
 } from "@/lib/comments/comment-filter-utils";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
 
 export interface CommentSidebarProps {
@@ -300,8 +304,62 @@ function SidebarBody(props: SidebarBodyProps) {
     );
   }
   return (
+    <ThreadList
+      key={JSON.stringify([props.epicId, props.artifactId])}
+      {...props}
+    />
+  );
+}
+
+function ThreadList(props: SidebarBodyProps) {
+  const viewTabId = useEpicViewTabId();
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [filter, setFilter] = useState(props.filter);
+  if (filter !== props.filter) {
+    setFilter(props.filter);
+    setSelection(new Set());
+  }
+  const groups = groupThreadsByLocation(props.sorted, props.artifactType);
+  const available = groups.flatMap((group) =>
+    group.threads.filter(({ thread }) => thread.comments.length > 0),
+  );
+  const multiple = viewTabId !== null && available.length > 1;
+  const selected = multiple
+    ? available
+        .filter(({ thread }) => selection.has(thread.threadId))
+        .map(({ thread }) => thread)
+    : [];
+  const allSelected = selected.length === available.length;
+  return (
     <div className="flex flex-col gap-3">
-      {groupThreadsByLocation(props.sorted, props.artifactType).map((group) => (
+      {multiple ? (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              setSelection(
+                allSelected
+                  ? new Set()
+                  : new Set(available.map(({ thread }) => thread.threadId)),
+              )
+            }
+          >
+            {allSelected ? "Clear selection" : "Select all"}
+          </Button>
+          {selected.length > 0 ? (
+            <CommentThreadSendToChat
+              epicId={props.epicId}
+              artifactId={props.artifactId}
+              artifactKind={props.artifactType}
+              threads={selected}
+              onQuoted={() => setSelection(new Set())}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {groups.map((group) => (
         <section key={group.key} className="flex flex-col gap-1.5">
           {group.heading === null ? null : (
             <h3 className="truncate text-ui-xs font-medium text-muted-foreground">
@@ -310,24 +368,42 @@ function SidebarBody(props: SidebarBodyProps) {
           )}
           <ul className="flex flex-col gap-2">
             {group.threads.map(({ thread, anchorPosition }) => (
-              <li key={thread.threadId}>
-                <CommentThreadCard
-                  epicId={props.epicId}
-                  hostClient={props.hostClient}
-                  artifactType={props.artifactType}
-                  artifactId={props.artifactId}
-                  thread={thread}
-                  currentUserId={props.currentUserId}
-                  canModerate={props.canModerate}
-                  isExpanded={props.activeThreadId === thread.threadId}
-                  hasAnchor={anchorPosition !== null}
-                  onExpandedChange={(next) =>
-                    props.onExpandedChange(thread.threadId, next)
-                  }
-                  onActivateAnchor={() =>
-                    props.onActivateThread(thread.threadId)
-                  }
-                />
+              <li key={thread.threadId} className="flex items-start gap-2">
+                {multiple && thread.comments.length > 0 ? (
+                  <Checkbox
+                    className="mt-3"
+                    aria-label={`Select thread: ${threadQuotedText(props.artifactType, thread) || thread.threadId}`}
+                    checked={selection.has(thread.threadId)}
+                    onCheckedChange={(checked) =>
+                      setSelection((current) => {
+                        const next = new Set(current);
+                        if (checked === true) next.add(thread.threadId);
+                        else next.delete(thread.threadId);
+                        return next;
+                      })
+                    }
+                  />
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  <CommentThreadCard
+                    epicId={props.epicId}
+                    hostClient={props.hostClient}
+                    artifactType={props.artifactType}
+                    artifactId={props.artifactId}
+                    thread={thread}
+                    currentUserId={props.currentUserId}
+                    canModerate={props.canModerate}
+                    selecting={selected.length > 0}
+                    isExpanded={props.activeThreadId === thread.threadId}
+                    hasAnchor={anchorPosition !== null}
+                    onExpandedChange={(next) =>
+                      props.onExpandedChange(thread.threadId, next)
+                    }
+                    onActivateAnchor={() =>
+                      props.onActivateThread(thread.threadId)
+                    }
+                  />
+                </div>
               </li>
             ))}
           </ul>

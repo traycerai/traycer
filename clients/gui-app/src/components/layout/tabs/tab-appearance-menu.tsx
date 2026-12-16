@@ -5,26 +5,13 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
-  findCachedTaskContext,
-  subscribeToTaskContextsCaches,
-} from "@/lib/cloud-epic-tasks-query/cache";
-import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
-import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { CSSProperties } from "react";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useId } from "react";
 import { Check, Pipette } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -33,33 +20,14 @@ import { TAB_COLORS } from "@/stores/tabs/tab-groups";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { cn } from "@/lib/utils";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useTabTaskRights } from "./tab-task-rights";
 
 export function TabColorPicker(props: {
   readonly menu: boolean;
   readonly color: string | null;
   readonly onChange: (color: string) => void;
-  readonly onDefault?: () => void;
-  /**
-   * When set, the native picker reports each color it passes over here and
-   * `onChange` once, when it commits. Without it every color goes to
-   * `onChange`.
-   */
-  readonly onCustomPreview?: (color: string) => void;
 }) {
   const customColorId = useId();
-  const customInputRef = useRef<HTMLInputElement>(null);
-  const { onChange, onCustomPreview } = props;
-  const commitsOnce = onCustomPreview !== undefined;
-  // React's `onChange` is the DOM `input` event, which a color control fires
-  // for every color passed over. Its commit is the DOM `change` event, which
-  // React does not expose.
-  useEffect(() => {
-    const input = customInputRef.current;
-    if (!commitsOnce || input === null) return;
-    const commit = (): void => onChange(input.value);
-    input.addEventListener("change", commit);
-    return () => input.removeEventListener("change", commit);
-  }, [commitsOnce, onChange]);
   const selectedColor = props.color?.toLowerCase() ?? null;
   const customColor =
     selectedColor !== null &&
@@ -67,39 +35,15 @@ export function TabColorPicker(props: {
   const customInput = (
     <input
       id={customColorId}
-      ref={customInputRef}
       type="color"
       aria-label="Custom tab color"
       value={props.color ?? TAB_COLORS[1].value}
-      onChange={(event) =>
-        (onCustomPreview ?? onChange)(event.currentTarget.value)
-      }
+      onChange={(event) => props.onChange(event.currentTarget.value)}
       className="absolute inset-0 size-full min-w-0 cursor-pointer appearance-none rounded-full border-0 p-0 opacity-0"
     />
   );
   return (
     <div role="group" aria-label="Color" className="flex flex-wrap gap-1 p-1">
-      {props.onDefault ? (
-        <button
-          type="button"
-          aria-label="Default"
-          aria-pressed={selectedColor === null}
-          onClick={props.onDefault}
-          className={cn(
-            "flex size-6 items-center justify-center rounded-full border border-input bg-popover text-foreground ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            selectedColor === null && "ring-2 ring-ring",
-          )}
-        >
-          {selectedColor === null ? (
-            <Check className="size-3.5" aria-hidden />
-          ) : (
-            <span
-              className="size-3 rounded-full border border-current"
-              aria-hidden
-            />
-          )}
-        </button>
-      ) : null}
       {TAB_COLORS.map(({ name, value }) => {
         const button = (
           <button
@@ -181,8 +125,8 @@ export function TabAppearanceMenu(props: { readonly tab: HeaderTab }) {
  * The lookup used to choose between two menus, and a task whose context had
  * not landed - or had landed as local-homed - got a separate menu over a
  * separate, machine-local set of groups. There is one set of groups now, the
- * account's, so the lookup decides nothing but whether the Labels window may
- * be edited; a task created moments ago is offered the same groups as any
+ * account's, so the lookup decides nothing but whether the task's labels may
+ * be changed; a task created moments ago is offered the same groups as any
  * other, and the host holds the assignment until the task reaches the cloud.
  */
 function EpicOrganizationMenu(props: {
@@ -190,37 +134,23 @@ function EpicOrganizationMenu(props: {
 }) {
   const epicId = props.tab.epicId;
   const organization = useOrganization();
-  const context = useTabTaskContext(epicId, organization);
-  const task = context.task;
+  const rights = useTabTaskRights(epicId);
   if (organization === null) return null;
-  // A lookup that FAILED is worth a retry; one that has not answered yet, or
-  // answered local-homed, is not an error and must not displace the menu.
-  // Failed, the menu stays, read-only until the person's rights are known.
-  const failed =
-    task === undefined && context.error !== null && !context.localHomed;
   return (
     <>
-      {failed ? (
+      {rights.rightsUnknown ? (
         <OrganizationContextRetryMenu
           organization={organization}
           taskId={epicId}
-          isFetching={context.isFetching}
+          isFetching={rights.isFetching}
         />
       ) : null}
       <TaskOrganizationMenu
         taskId={epicId}
         poolLabelFallback
-        rightsUnknown={failed}
+        rightsUnknown={rights.rightsUnknown}
         title={props.tab.name}
-        canEdit={
-          // A task still on this machine was created by this account here, so
-          // it is this account's to label. Anything the cloud knows about is
-          // the cloud's call.
-          !failed &&
-          (context.localHomed ||
-            task?.epic?.light?.createdBy === organization.userId ||
-            isEditableRole(grantedRole(task?.epic?.permission?.role ?? null)))
-        }
+        canEdit={rights.canEdit}
         onEditGroup={(anchorId) =>
           useGroupEditorStore.getState().request(anchorId)
         }
@@ -229,65 +159,6 @@ function EpicOrganizationMenu(props: {
   );
 }
 
-/**
- * The tab's task context, which decides whether the Labels window is
- * editable.
- *
- * The tab strip already resolved every open tab's context when it mounted.
- * Standing in with that answer until this tab's own lookup first answers puts
- * the organization items in the menu the moment it opens, instead of after a
- * round trip to the cloud. From then on only the own answer is read, even
- * while it refreshes, so a task deleted since the strip's batch stays without
- * its items.
- */
-function useTabTaskContext(
-  epicId: string,
-  organization: OrganizationContextValue | null,
-) {
-  const userId = organization?.userId ?? null;
-  const queryClient = useQueryClient();
-  const contexts = useEpicGetTaskContexts([epicId], userId, {
-    enabled: organization?.supported ?? false,
-  });
-  // Only the host this tab's own lookup asks, as the retry item below keys it:
-  // another host's batch can disagree about whether the task is local-homed.
-  const hostId = useRequesterHostId(organization?.client ?? null);
-  // The strip's batch is another cache entry that can land at any time while
-  // the own lookup is pending, so the stand-in is read through the change
-  // channel of the batches it scans, one stable value per store.
-  const readStandIn = () =>
-    userId === null || hostId === null || !contexts.isPending
-      ? null
-      : findCachedTaskContext(queryClient, { hostId, userId }, epicId);
-  const subscribeToBatches = useCallback(
-    (onStoreChange: () => void) =>
-      userId === null || hostId === null
-        ? () => undefined
-        : subscribeToTaskContextsCaches(
-            queryClient,
-            { hostId, userId },
-            onStoreChange,
-          ),
-    [queryClient, hostId, userId],
-  );
-  const standInTask = useSyncExternalStore(
-    subscribeToBatches,
-    () => readStandIn()?.task,
-  );
-  const standInLocalHomed = useSyncExternalStore(
-    subscribeToBatches,
-    () => readStandIn()?.localHomed === true,
-  );
-  const answered = contexts.tasksById.get(epicId);
-  return {
-    task: answered ?? standInTask,
-    localHomed:
-      contexts.localHomedTaskIds.has(epicId) ||
-      (answered === undefined && standInLocalHomed),
-    error: contexts.error,
-    isFetching: contexts.isFetching,
-  };
-}
 function OrganizationContextRetryMenu(props: {
   readonly organization: OrganizationContextValue;
   readonly taskId: string;

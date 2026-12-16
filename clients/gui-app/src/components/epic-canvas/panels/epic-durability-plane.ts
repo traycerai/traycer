@@ -7,7 +7,10 @@ import {
   type EpicDurabilityView,
 } from "@/lib/epic-selectors";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { formatCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
+import {
+  formatCompactRelativeTime,
+  useSampledNowForDisplay,
+} from "@/lib/relative-time";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   EpicDurabilityPauseReasonV15,
@@ -74,10 +77,7 @@ export interface EpicDurabilityPlane {
  * The composed durability reading for the open epic, or `null` when there is
  * nothing to say.
  *
- * Subscribes to the shared 60s clock for the "synced 3d" stamp. That clock
- * tick re-renders the caller, so call this from the status row rather than
- * from the shell - the row is a handful of controls and a minute is a long
- * time.
+ * Only the "synced 3d" stamp needs the shared minute sample.
  */
 export function useEpicDurabilityPlane(): EpicDurabilityPlane | null {
   const view = useEpicDurabilityView();
@@ -85,7 +85,9 @@ export function useEpicDurabilityPlane(): EpicDurabilityPlane | null {
   const freshness = useEpicCloudFreshnessView();
   const pauseReason = useEpicDurabilityPauseReason();
   const promotionState = useEpicDurabilityPromotionState();
-  const now = useSampledNow();
+  const reconciledAt =
+    cloudFreshnessCopy(freshness)?.reconciledAtEpochMs ?? null;
+  const now = useSampledNowForDisplay(reconciledAt !== null);
   return deriveEpicDurabilityPlane({
     view,
     freshness,

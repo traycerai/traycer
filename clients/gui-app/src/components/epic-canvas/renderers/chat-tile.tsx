@@ -583,7 +583,10 @@ import {
   composerHasBlockingApprovals,
 } from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
-import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import {
+  useSurfaceViewStore,
+  type SurfaceView,
+} from "@/stores/chats/surface-view-store";
 import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
@@ -2079,7 +2082,7 @@ function transcriptJumpCardKind(
   return backgroundItemCardKind(item.kind);
 }
 
-function useComposerNavigationHighlight(): {
+function useComposerNavigationHighlight(shown: boolean): {
   readonly blockId: string | null;
   readonly generation: number;
   readonly highlightComposerBlock: (blockId: string) => void;
@@ -2092,9 +2095,6 @@ function useComposerNavigationHighlight(): {
   // The ring's time runs only while the card can paint: a jump can land while
   // this tile is kept mounted under `display:none` and shown a moment later,
   // and the CSS animation only starts then too.
-  const paneVisible = usePaneVisible();
-  const tabSelected = useTabBodySelected();
-  const shown = paneVisible && tabSelected;
   useEffect(() => {
     if (composerHighlight === null || !shown) return;
     const timer = window.setTimeout(() => {
@@ -2128,6 +2128,16 @@ function useComposerNavigationHighlight(): {
  * why the host holds the chat on that line, for the composer's line.
  */
 export function ChatTileSessionView(props: ChatTileSessionViewProps) {
+  // Hiding or revealing a transcript updates its snapshot during render.
+  // Keep the retry here so the session body runs with the settled snapshot.
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const surfaceVisible = paneVisible && tabSelected;
+  const surfaceView = useSurfaceViewStore(
+    props.handle.store,
+    surfaceVisible,
+    TRANSCRIPT_VIEW_POLICY,
+  );
   const tileChatKind = useChatTitleKind(props.node.id);
   const opencodeLine = useStore(props.handle.store, (s) =>
     s.chat === null ? null : chatOpencodeLine(s.chat),
@@ -2145,7 +2155,11 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
         <ChatRetirementHoldContext value={retirementHeld}>
           <ChatTitleKindContext value={tileChatKind}>
-            <ChatTileSessionViewBody {...props} />
+            <ChatTileSessionViewBody
+              {...props}
+              surfaceView={surfaceView}
+              surfaceVisible={surfaceVisible}
+            />
           </ChatTitleKindContext>
         </ChatRetirementHoldContext>
       </ChatOpencodeLineHeldContext.Provider>
@@ -2275,13 +2289,18 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
-function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
+interface ChatTileSessionBodyProps extends ChatTileSessionViewProps {
+  readonly surfaceView: SurfaceView<ChatSessionState>;
+  readonly surfaceVisible: boolean;
+}
+
+function ChatTileSessionViewBody(props: ChatTileSessionBodyProps) {
   const {
     blockId: composerHighlightBlockId,
     generation: composerHighlightGeneration,
     highlightComposerBlock,
     clearComposerHighlight,
-  } = useComposerNavigationHighlight();
+  } = useComposerNavigationHighlight(props.surfaceVisible);
   const view = useChatTileSessionViewModel(
     props,
     composerHighlightBlockId,
@@ -3776,7 +3795,7 @@ function selectTranscriptFields(session: ChatSessionState) {
 
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
-  props: ChatTileSessionViewProps,
+  props: ChatTileSessionBodyProps,
   composerHighlightBlockId: string | null,
   composerHighlightGeneration: number,
 ) {
@@ -3911,10 +3930,9 @@ function useChatTileSessionViewModel(
   // focus (`isActive`'s `globallyActive` half) is deliberately excluded - an
   // unfocused split pane is still visible. The same chat rendered by several
   // surfaces rolls up to visible-if-any inside the handle.
-  const paneVisible = usePaneVisible();
+  const { surfaceView, surfaceVisible } = props;
   const paneFocused = usePaneFocused();
   const tabSelected = useTabBodySelected();
-  const surfaceVisible = paneVisible && tabSelected;
   const surfaceFocused = chatTileCatalogActivity(
     paneFocused,
     tabSelected,
@@ -3989,7 +4007,7 @@ function useChatTileSessionViewModel(
   const currentUserId = profile?.userId ?? null;
   // The `/btw` side chat's create, on this tab's own host client: the fork is
   // bound to the source's host for life, like the source itself.
-  const createSideChat = useEpicCreateChatForHost();
+  const { mutateAsync: createSideChat } = useEpicCreateChatForHost();
   const localSnapshotClearMarker = useLocalSnapshotClearStore((store) =>
     localSnapshotsClearedAt(
       store.clearedAtByScope,
@@ -4044,11 +4062,6 @@ function useChatTileSessionViewModel(
   // The handoff state is owned by `useInitialChatHandoffDriver` below;
   // this component does not subscribe to the handoff store to avoid
   // re-rendering the entire tile whenever the handoff transitions.
-  const surfaceView = useSurfaceViewStore(
-    handle.store,
-    surfaceVisible,
-    TRANSCRIPT_VIEW_POLICY,
-  );
   const transcriptLayoutHandleRef = useRef<ChatTranscriptLayoutHandle | null>(
     null,
   );
@@ -5314,7 +5327,7 @@ function useChatTileSessionViewModel(
       node.id,
       node.name,
       profile,
-      state.chat,
+      state.chat?.title,
     ],
   );
 
@@ -5815,7 +5828,7 @@ function useChatTileSessionViewModel(
         ),
         placement: sideChatPlacementForTile(viewTabId, node.id),
         createChat: (request, callbacks) => {
-          void createSideChat.mutateAsync(request).then((result) => {
+          void createSideChat(request).then((result) => {
             // Consume the captured queue edit only after the fork exists;
             // a failed create must leave the original queued prompt intact.
             if (
@@ -5877,7 +5890,8 @@ function useChatTileSessionViewModel(
       node.id,
       profile,
       queueEditWorkspace,
-      state.chat,
+      state.chat?.title,
+      state.chat?.userId,
       state.worktreeBinding,
       viewTabId,
     ],

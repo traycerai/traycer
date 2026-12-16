@@ -29,10 +29,7 @@ function layoutWith(collapsed: boolean): PersistedTabStripLayout {
     activeItemId: null,
     systemTabs: { history: null, settings: null },
     customizations: Object.fromEntries(
-      ["m", "r"].map((id) => [
-        tabRefKey(ref(id)),
-        { color: null, icon: null, groupId: "h" },
-      ]),
+      ["m", "r"].map((id) => [tabRefKey(ref(id)), { groupId: "h" }]),
     ),
     groups: { h: group(collapsed) },
   };
@@ -91,7 +88,7 @@ describe("moveStripItem", () => {
       ...layoutWith(true),
       items: ["l", "m", "x"].map(item),
       customizations: {
-        [tabRefKey(ref("m"))]: { color: null, icon: null, groupId: "h" },
+        [tabRefKey(ref("m"))]: { groupId: "h" },
       },
     };
 

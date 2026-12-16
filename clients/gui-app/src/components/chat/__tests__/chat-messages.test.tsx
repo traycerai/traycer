@@ -7855,6 +7855,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9013,6 +9014,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9101,6 +9103,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9192,6 +9195,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9307,6 +9311,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9585,6 +9590,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9725,6 +9731,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9907,6 +9914,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10236,6 +10244,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10344,6 +10353,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -10496,6 +10506,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10604,6 +10615,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10723,6 +10735,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
