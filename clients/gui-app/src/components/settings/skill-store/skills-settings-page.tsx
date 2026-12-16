@@ -247,14 +247,21 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
   // A skill asked for by itself (a chat's skill card) opens as its row opens
-  // it: a built-in with nothing in use opens as Traycer's, on Built-in.
+  // it: on Built-in, a built-in with nothing in use opens its newest waiting
+  // change as the Needs approval strip does (the catalog leaves out a removed
+  // one), or else as Traycer's.
   const showSkill = (skill: ListedSkill): void => {
     if (skill.builtIn !== null) setTab("built-in");
-    setOpen(
-      skill.builtIn === null || skill.inUse !== null
-        ? { kind: "skill", skillId: skill.skillId }
-        : { kind: "built-in", name: skill.builtIn.name },
-    );
+    const waiting = skill.waiting.at(-1);
+    if (skill.builtIn === null || skill.inUse !== null)
+      setOpen({ kind: "skill", skillId: skill.skillId });
+    else if (waiting !== undefined)
+      setOpen({
+        kind: "built-in-waiting",
+        skillId: skill.skillId,
+        version: waiting.version,
+      });
+    else setOpen({ kind: "built-in", name: skill.builtIn.name });
   };
   const { confirmed, clearReview } = useBellReview(
     environmentId,
