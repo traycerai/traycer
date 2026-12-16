@@ -22,8 +22,11 @@ describe("a Backspace made after a reconnect, before B, with no letter typed", (
     "grant",
   ];
   const [translated] = PRESS_KINDS;
-  const unitsOf = (world: ScheduleWorld): string[] =>
-    parseWire(wireOf(world)).units.map((unit) => unit.identity);
+  const unitsOf = (world: ScheduleWorld): string[] => {
+    const parsed = parseWire(wireOf(world));
+    expect(parsed.faults).toEqual([]);
+    return parsed.units.map((unit) => unit.identity);
+  };
 
   it("goes before B when the host honours the resume", () => {
     const { world } = runSchedule(translated, "honoured", ORDER);

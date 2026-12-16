@@ -2514,6 +2514,37 @@ describe("remote text field mirror", () => {
     },
   );
 
+  it("pastes nothing and says so when a tap may move focus while the clipboard is being read", () => {
+    const { controller, imeInput, overlay, sent } = readyMirroredField();
+    controller.notePresentedFrame(presentedAt(7));
+    const paste = controller.preparePaste();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const afterTap = sent.length;
+    paste("clipboard text");
+    const probe = sent.findLast((frame) => frame.kind === "textRead");
+    if (probe?.kind !== "textRead") throw new Error("the tap sent no probe");
+    controller.noteTextField(
+      field({
+        targetToken: "field-2",
+        appliedSeq: probe.editSeq,
+        sampleSeq: 1,
+      }),
+    );
+
+    expect(
+      sent
+        .slice(afterTap)
+        .filter(
+          (frame) => frame.kind === "textEdit" || frame.kind === "insertText",
+        ),
+    ).toEqual([]);
+    expect(imeInput.value).toBe("");
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "The field changed, so nothing was pasted.",
+    );
+  });
+
   it("pastes into the same field after the arm changes while the clipboard is being read", () => {
     const { controller, sent } = readyMirroredField();
     const paste = controller.preparePaste();
@@ -4306,7 +4337,7 @@ describe("remote text field mirror", () => {
 
       mounted.controller.noteTextField(
         field({
-          text: "ax",
+          text: "aX",
           selectionStart: 2,
           selectionEnd: 2,
           appliedSeq: 1,

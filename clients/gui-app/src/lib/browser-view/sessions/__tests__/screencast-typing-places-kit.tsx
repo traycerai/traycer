@@ -683,12 +683,14 @@ export const BASE_TEXT: Readonly<Record<string, string>> = {
 /** The text a field holds once every key sent before `read` has landed in it. */
 export function textAfterKeys(
   world: ScheduleWorld,
-  read: { readonly targetToken: string },
+  read: Extract<BrowserScreencastClientFrame, { kind: "textRead" }>,
 ): string {
   const base = BASE_TEXT[read.targetToken] ?? "";
+  // The read saw only what was on the wire ahead of it.
+  const prefix = wireOf(world).slice(0, wireOf(world).indexOf(read));
   // A field B takes only the characters typed after the press that focused it.
-  const from = read.targetToken === "field-1" ? -1 : lastPressEnd(world);
-  const typed = wireOf(world).flatMap((frame, index) =>
+  const from = read.targetToken === "field-1" ? -1 : lastPressEnd(prefix);
+  const typed = prefix.flatMap((frame, index) =>
     index > from && frame.kind === "keyboard" && frame.type === "char"
       ? [frame.code.slice(3).toLowerCase()]
       : [],
@@ -818,8 +820,8 @@ function isAnswered(world: ScheduleWorld, operation: SentOperation): boolean {
 }
 
 /** The wire index where the latest press that landed ended: -1 when none did. */
-function lastPressEnd(world: ScheduleWorld): number {
-  return parseWire(wireOf(world)).units.reduce(
+function lastPressEnd(wire: readonly BrowserScreencastClientFrame[]): number {
+  return parseWire(wire).units.reduce(
     (end, unit) =>
       isPress(unit.input) && unit.focuses ? Math.max(end, unit.end) : end,
     -1,
@@ -835,7 +837,7 @@ function firstRefusedOperation(
   world: ScheduleWorld,
   token: string,
 ): number | null {
-  const landed = lastPressEnd(world);
+  const landed = lastPressEnd(wireOf(world));
   // With no press behind it, the page's own script moved focus at a moment the
   // wire does not show, so no operation is known to have followed it.
   if (landed < 0) return null;
@@ -843,6 +845,7 @@ function firstRefusedOperation(
     (operation) =>
       operation.index > landed &&
       operation.targetToken !== token &&
+      operation.armEpoch === world.mounted.controller.activeArmEpoch() &&
       !isAnswered(world, operation),
   );
   return first === undefined ? null : first.editSeq;
@@ -853,7 +856,7 @@ function firstRefusedOperation(
  * sent ahead of the press since the numbering last started, on this arm.
  */
 function appliedBeforePress(world: ScheduleWorld): number {
-  const landed = lastPressEnd(world);
+  const landed = lastPressEnd(wireOf(world));
   const restart = world.answers.findLast((answer) => answer.refused !== null);
   const from = restart === undefined ? 0 : restart.at;
   const arm = world.mounted.controller.activeArmEpoch();
@@ -1203,7 +1206,9 @@ export function readTouch(
     open.inert = true;
     closePress(reading, index);
   } else if (frame.type === "touchEnd") {
-    open.fingers -= 1;
+    if (!open.touchIds.delete(touchId))
+      reading.faults.push(`touchEnd for a finger not down at ${index}`);
+    open.fingers = open.touchIds.size;
     if (open.fingers === 0) closePress(reading, index);
   }
 }
@@ -1253,6 +1258,8 @@ export function readKey(
     else reading.keysDown.set(frame.code, chars + 1);
   } else if (!reading.keysDown.delete(frame.code)) {
     reading.faults.push(`${frame.code} released with no down at ${index}`);
+  } else if (chars === 0 && inputOfCode(frame.code) === "letter") {
+    reading.faults.push(`${frame.code} released with no char at ${index}`);
   }
 }
 
@@ -1490,6 +1497,15 @@ export function expectOneOrder(
   order: readonly NamedEvent[],
   run: ScheduleRun,
 ): void {
+  expectOrderOnWire(order, run);
+  expectFreshTapGoes(run.world);
+}
+
+/** The order checks on the wire as it stands: they send nothing, so they can run again after the wire is changed. */
+export function expectOrderOnWire(
+  order: readonly NamedEvent[],
+  run: ScheduleRun,
+): void {
   const { world } = run;
   const made = order.flatMap((event) => {
     const input = personInputOf(event);
@@ -1562,7 +1578,6 @@ export function expectOneOrder(
       ),
     ).toEqual([]);
   }
-  expectFreshTapGoes(world);
 }
 
 /** Every frame the page received, a press and a read named by what it targets. */
@@ -2026,18 +2041,25 @@ export function plainScheduleRows(): ScheduleRow[] {
 }
 
 /**
- * Orders over the generic alphabet that reconnect, on every answer: which
- * orders a declined resume changes is not decided here.
+ * Orders over the generic alphabet that reconnect: the translated tap on every
+ * answer (which orders a declined resume changes is not decided here), and
+ * each contact that cannot tap where the host honours the resume.
  */
 export function redialScheduleRows(): ScheduleRow[] {
   const [translated] = PRESS_KINDS;
   return orderRows(scheduleOrders())
     .filter(({ order }) => order.includes("reconnect"))
-    .flatMap(({ name, order }) =>
-      HOST_ANSWERS.map((answer) =>
+    .flatMap(({ name, order }) => [
+      ...HOST_ANSWERS.map((answer) =>
         scheduleRowOf(translated, answer, name, order),
       ),
-    );
+      // A contact that cannot tap never moves the page's focus to B.
+      ...(order.includes("sampleB")
+        ? []
+        : INERT_NATIVE_KINDS.map((kind) =>
+            scheduleRowOf(kind, "honoured", name, order),
+          )),
+    ]);
 }
 
 /** Orders where access falls to none and may return. */
@@ -2082,10 +2104,14 @@ export function expectNoTypingLostToInertContact(
   order: readonly NamedEvent[],
   world: ScheduleWorld,
 ): void {
-  const claimEnd = order.includes("streamLoss")
+  const afterGrant =
+    order.includes("streamLoss") || order.includes("reconnect");
+  const claimEnd = afterGrant
     ? order.indexOf("grant")
     : order.indexOf("urlUpdate");
-  const owed = order.slice(claimEnd + 1).flatMap((event) => {
+  const owed = (
+    afterGrant && claimEnd === -1 ? [] : order.slice(claimEnd + 1)
+  ).flatMap((event) => {
     const character = LETTER_CHARACTER[event];
     return character === undefined ? [] : [`letter:${character}`];
   });

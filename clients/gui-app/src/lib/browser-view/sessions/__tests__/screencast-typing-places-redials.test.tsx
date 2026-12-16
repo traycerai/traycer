@@ -1,10 +1,12 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, describe, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   expectNoTypingLostToInertContact,
   expectOneOrder,
+  parseWire,
   redialScheduleRows,
   runSchedule,
+  wireOf,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
 describe("the page receives what the person did, in the order they did it, across a reconnect", () => {
@@ -22,7 +24,7 @@ describe("the page receives what the person did, in the order they did it, acros
   )("$name: the contact costs no typing", ({ kind, answer, order }) => {
     const run = runSchedule(kind, answer, order);
     expectNoTypingLostToInertContact(order, run.world);
-    expectOneOrder(order, run);
+    expect(parseWire(wireOf(run.world)).faults).toEqual([]);
   });
 });
 afterEach(() => {

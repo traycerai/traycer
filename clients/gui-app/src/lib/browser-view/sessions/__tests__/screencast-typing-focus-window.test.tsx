@@ -262,10 +262,19 @@ describe("the press then a letter, with nothing held and with a read pending", (
           ({ type: typeN, wire }) => {
             const mounted = kind.phone();
             if (pending) hardLetter(mounted, "x", "KeyX");
+            const xRead = pending ? lastRead(mounted) : null;
             const pressAt = mounted.sent.length;
             kind.press(mounted, SECOND_TAP);
             type(mounted);
-            if (pending) pageAnswers(mounted, lastRead(mounted), "ax");
+            if (xRead !== null) {
+              pageAnswers(mounted, xRead, "ax");
+              // x's answer leaves the press's window open: q is still unbound.
+              const answered = mounted.sent.length;
+              softLetter(mounted, "q");
+              expect(pageFrames(mounted.sent.slice(answered))).toEqual([
+                "text q",
+              ]);
+            }
             const afterPress = pageFrames(mounted.sent.slice(pressAt));
             for (const mark of reaches) expect(afterPress).toContain(mark);
             expect(readsOf(mounted, pressAt, "field-1")).toHaveLength(1);
@@ -706,11 +715,14 @@ function expectProbeWindowsQuiet(world: ScheduleWorld): void {
     (unit) =>
       (isPress(unit.input) && unit.focuses) || unit.identity === "nontext:Tab",
   );
-  for (const input of inputs) {
+  inputs.forEach((input, at) => {
+    const nextStart = inputs.at(at + 1)?.start ?? wire.length;
     const probeAt = wire.findIndex(
-      (frame, index) => index >= input.end && probeFrames.has(frame),
+      (frame, index) =>
+        index > input.start && index < nextStart && probeFrames.has(frame),
     );
-    // A press that landed or a Tab on a mirrored field is always probed.
+    // A press that landed or a Tab on a mirrored field is probed before the
+    // next press or Tab begins.
     expect(probeAt).toBeGreaterThanOrEqual(0);
     const operation = sentOperations(wire).find(
       (sent) => sent.index === probeAt,
@@ -728,7 +740,7 @@ function expectProbeWindowsQuiet(world: ScheduleWorld): void {
           (frame.kind === "textRead" && !probeFrames.has(frame)),
       ),
     ).toEqual([]);
-  }
+  });
 }
 
 describe("the focus window across orders of presses, Tabs, typing and a held picture", () => {
@@ -747,8 +759,8 @@ describe("the focus window across orders of presses, Tabs, typing and a held pic
     ),
   )("$name", ({ kind, order }) => {
     const run = runSchedule(kind, "honoured", order);
-    expectOneOrder(order, run);
     expectProbeWindowsQuiet(run.world);
+    expectOneOrder(order, run);
   });
 });
 

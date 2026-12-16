@@ -1,5 +1,5 @@
 import { fireEvent } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   browserScreencastClientFrameSchema,
   type BrowserScreencastClientFrame,
@@ -1042,6 +1042,10 @@ describe("screencast input transport", () => {
         frame.type === "touchMove" ? [Math.round(frame.normalizedY * 600)] : [],
       ),
     ).toEqual([304, 310, 330, 380]);
+    const sequence = pointerFrames.map((frame) => frameSeq(frame));
+    sequence.slice(1).forEach((seq, index) => {
+      expect(seq).toBeGreaterThan(sequence[index]);
+    });
   });
 
   it("sends two native fingers as two contacts with their own ids and releases each by itself", () => {
@@ -1206,4 +1210,104 @@ it("replays the whole held video drag on the mux as well as the reliable channel
     "pointer:up",
   ]);
   expect(sent.slice(1)).toEqual(channels.sends.map((send) => send.frame));
+});
+
+describe("input queued before access narrows to navigation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Animation frames run only when the test says. */
+  function heldAnimationFrames(): () => void {
+    const callbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callbacks.push(callback);
+      return callbacks.length;
+    });
+    return () => {
+      for (const callback of callbacks.splice(0)) callback(0);
+    };
+  }
+
+  function armedOnMux(native: boolean): MountedController {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => native,
+    });
+    paintVideo(mounted, 4);
+    armViaGesture(mounted, 1);
+    return mounted;
+  }
+
+  it.each([
+    ["all", ["pointer:wheel"]],
+    ["navigation", []],
+  ] as const)(
+    "a wheel waiting for its animation frame when access becomes %s sends %j",
+    (access, expected) => {
+      const runAnimationFrames = heldAnimationFrames();
+      const { controller, overlay, sent } = armedOnMux(false);
+      const before = sent.length;
+      controller.handleWheel(
+        new WheelEvent("wheel", { ...CLICK_POINT, deltaY: 40 }),
+        overlay,
+      );
+
+      controller.setInputAccess(access);
+      runAnimationFrames();
+
+      expect(kinds(sent.slice(before))).toEqual(expected);
+    },
+  );
+
+  it("a wheel over no picture still takes control at its animation frame when access becomes navigation", () => {
+    const runAnimationFrames = heldAnimationFrames();
+    const { controller, overlay, sent } = armedOnMux(false);
+    controller.setFrameSize(null);
+    const before = sent.length;
+    controller.handleWheel(
+      new WheelEvent("wheel", { ...CLICK_POINT, deltaY: 40 }),
+      overlay,
+    );
+
+    controller.setInputAccess("navigation");
+    runAnimationFrames();
+
+    expect(sent.slice(before)).toMatchObject([
+      {
+        kind: "pointer",
+        type: "wheel",
+        castSequence: null,
+        viewportEpoch: null,
+      },
+    ]);
+  });
+
+  it("a translated swipe lifted after access narrows sends no scroll for its last segment", () => {
+    const runAnimationFrames = heldAnimationFrames();
+    const { controller, overlay, sent } = armedOnMux(false);
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 360, buttons: 1 });
+    runAnimationFrames();
+    const narrowed = sent.length;
+
+    controller.setInputAccess("navigation");
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 420, buttons: 0 });
+    runAnimationFrames();
+
+    expect(kinds(sent.slice(narrowed))).toEqual([]);
+  });
+
+  it("a native swipe begun with full access and lifted after access narrows sends no move and ends as cancelled", () => {
+    const { controller, overlay, sent } = armedOnMux(true);
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    const narrowed = sent.length;
+
+    controller.setInputAccess("navigation");
+    touchAt(overlay, "pointerMove", { clientX: 200, clientY: 340, buttons: 1 });
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 340, buttons: 0 });
+
+    expect(kinds(sent.slice(0, narrowed))).toEqual(["pointer:touchStart"]);
+    expect(kinds(sent.slice(narrowed))).toEqual(["pointer:touchCancel"]);
+  });
 });

@@ -50,7 +50,7 @@ import {
   SCHEDULE_ACTIONS,
   parseWire,
   runSchedule,
-  expectOneOrder,
+  expectOrderOnWire,
   pageFrames,
   singlePressMarks,
   aEditsOf,
@@ -2242,7 +2242,7 @@ describe("typing held for a field whose target changes", () => {
       wordUpdate(mounted, "漢");
       fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
 
-      expect(textEditsOf(mounted)).toEqual([]);
+      expect(typingFrames(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(1);
       noticeStaysOnce(mounted.fieldConflicts);
     });
@@ -2255,7 +2255,7 @@ describe("typing held for a field whose target changes", () => {
       wordUpdate(mounted, "漢");
       fireEvent.compositionEnd(mounted.imeInput, { data: "漢" });
 
-      expect(textEditsOf(mounted)).toEqual([]);
+      expect(typingFrames(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(1);
       noticeStaysOnce(mounted.fieldConflicts);
     });
@@ -2265,7 +2265,7 @@ describe("typing held for a field whose target changes", () => {
       mounted.controller.noteTextField(FIELD_B);
       fireEvent.compositionEnd(mounted.imeInput, { data: "" });
 
-      expect(textEditsOf(mounted)).toEqual([]);
+      expect(typingFrames(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
 
@@ -2367,7 +2367,7 @@ describe("typing held for a field whose target changes", () => {
           data: started === "" ? "" : "漢",
         });
 
-        expect(textEditsOf(mounted)).toEqual([]);
+        expect(typingFrames(mounted.sent)).toEqual([]);
         expect(timesTold(mounted.fieldConflicts)).toBe(told);
       },
     );
@@ -2515,6 +2515,7 @@ describe("the order check", () => {
 
   it("passes a recorded schedule and fails the same trace with a duplicate char frame appended", () => {
     const run = runSchedule(PRESS_KINDS[0], "honoured", order);
+    expectOrderOnWire(order, run);
     const { sent } = run.world.mounted;
     const char = sent.findLast(
       (frame) => frame.kind === "keyboard" && frame.type === "char",
@@ -2523,7 +2524,7 @@ describe("the order check", () => {
     expect(parseWire(wireOf(run.world)).faults).toEqual([]);
     sent.push(char);
     expect(parseWire(wireOf(run.world)).faults).not.toEqual([]);
-    expect(() => expectOneOrder(order, run)).toThrow();
+    expect(() => expectOrderOnWire(order, run)).toThrow();
   });
 });
 
@@ -2549,6 +2550,7 @@ describe("the order check by identity", () => {
     "a recorded k, answer, m, tap trace with its complete key groups swapped to $name fails",
     ({ first, second }) => {
       const run = runSchedule(PRESS_KINDS[0], "honoured", order);
+      expectOrderOnWire(order, run);
       const { sent } = run.world.mounted;
       const base = run.world.baseline;
       expect(parseWire(wireOf(run.world)).faults).toEqual([]);
@@ -2565,7 +2567,7 @@ describe("the order check by identity", () => {
         ...inSlot(groups[second], groups[1]),
       );
       expect(parseWire(wireOf(run.world)).faults).toEqual([]);
-      expect(() => expectOneOrder(order, run)).toThrow();
+      expect(() => expectOrderOnWire(order, run)).toThrow();
     },
   );
 });
@@ -3370,10 +3372,20 @@ describe("a same-document URL update with a native tap held", () => {
           acknowledgedEdits,
           settle,
         ]);
-        const marks = pageFrames(wireOf(world));
-        expect(marks.indexOf("pointer down")).toBeGreaterThan(
-          marks.indexOf("textEdit field-1"),
+        const wire = wireOf(world);
+        const marks = pageFrames(wire);
+        const yAt = wire.findIndex(
+          (frame) =>
+            frame.kind === "textEdit" &&
+            frame.targetToken === "field-1" &&
+            frame.text === "y",
         );
+        expect(yAt).toBeGreaterThanOrEqual(0);
+        expect(
+          wire.findIndex(
+            (frame) => frame.kind === "pointer" && frame.type === "down",
+          ),
+        ).toBeGreaterThan(yAt);
         expect(pointersOf(world)).toEqual(["B"]);
         expect(marks.slice(-1)).toEqual(["text k"]);
         expect(

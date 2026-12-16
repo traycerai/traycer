@@ -1297,7 +1297,7 @@ describe("a press ends the keyboard's composition", () => {
   });
 });
 
-describe("a desktop word when the picture is retired", () => {
+describe("a desktop word when access narrows to navigation", () => {
   function wordSentAs(text: string) {
     const mounted = mountController(undefined);
     const { controller, imeInput } = mounted;
@@ -1325,7 +1325,6 @@ describe("a desktop word when the picture is retired", () => {
           : [],
       );
 
-    controller.setCaptureMode("jpeg");
     controller.setInputAccess("navigation");
     expect(cancels()).toHaveLength(1);
     expect(told(fieldConflicts)).toBe(0);
@@ -1343,7 +1342,6 @@ describe("a desktop word when the picture is retired", () => {
   it("never sends the commit when the stream is lost first, and tells once", () => {
     const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
 
-    controller.setCaptureMode("jpeg");
     controller.setInputAccess("navigation");
     controller.noteStreamLost(true);
     fireEvent.compositionEnd(imeInput, { data: "cat" });

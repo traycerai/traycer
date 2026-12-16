@@ -3058,28 +3058,36 @@ describe("injected browser field reader", () => {
   });
 
   describe("caret line", () => {
+    /** Where the element is drawn; its layout box is 200 by 80. */
     function placeBox(
       element: HTMLElement,
-      box: { readonly x: number; readonly y: number },
+      box: {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      },
     ): void {
+      Object.defineProperty(element, "offsetWidth", { value: 200 });
+      Object.defineProperty(element, "offsetHeight", { value: 80 });
       element.getBoundingClientRect = () => ({
         ...box,
-        width: 200,
-        height: 80,
         top: box.y,
         left: box.x,
-        right: box.x + 200,
-        bottom: box.y + 80,
+        right: box.x + box.width,
+        bottom: box.y + box.height,
         toJSON: () => ({}),
       });
     }
+
+    const UNSCALED = { width: 200, height: 80 } as const;
 
     it("reports a contenteditable caret from the last client rect of the collapsed range", () => {
       const window = page('<div id="editor" contenteditable>hello</div>');
       installReader(window);
       const editor = window.document.querySelector<HTMLElement>("#editor");
       if (editor === null) throw new Error("missing editor");
-      placeBox(editor, { x: 10, y: 20 });
+      placeBox(editor, { x: 10, y: 20, ...UNSCALED });
       editor.focus();
       const selection = window.getSelection();
       if (selection === null) throw new Error("missing selection");
@@ -3115,9 +3123,11 @@ describe("injected browser field reader", () => {
       readonly attributes: string;
       readonly style: string;
       readonly value: string;
+      readonly drawn: { readonly width: number; readonly height: number };
+      readonly parentStyle: string;
     }): BrowserFieldReaderSample["caret"] {
       const window = page(
-        `<textarea id="entry" ${input.attributes} style="padding: 10px; line-height: 20px; font-size: 16px; ${input.style}"></textarea>`,
+        `<div style="${input.parentStyle}"><textarea id="entry" ${input.attributes} style="padding: 10px; line-height: 20px; font-size: 16px; ${input.style}"></textarea></div>`,
       );
       Object.defineProperty(window, "OffscreenCanvas", {
         configurable: true,
@@ -3134,7 +3144,7 @@ describe("injected browser field reader", () => {
       const field =
         window.document.querySelector<HTMLTextAreaElement>("#entry");
       if (field === null) throw new Error("missing field");
-      placeBox(field, { x: 10, y: 50 });
+      placeBox(field, { x: 10, y: 50, ...input.drawn });
       Object.defineProperty(field, "clientWidth", { value: 200 });
       Object.defineProperty(field, "scrollTop", { value: 6 });
       field.value = input.value;
@@ -3151,8 +3161,31 @@ describe("injected browser field reader", () => {
 
     it("places a textarea caret on its wrapped line, below the padding and above the scroll", () => {
       expect(
-        textareaCaret({ attributes: "", style: wrapping, value: wrapped }),
+        textareaCaret({
+          attributes: "",
+          style: wrapping,
+          value: wrapped,
+          drawn: UNSCALED,
+          parentStyle: "",
+        }),
       ).toEqual({ x: 10, y: 50 + 10 + 3 * 20 - 6, width: 200, height: 20 });
+    });
+
+    it("scales a textarea's line metrics with the element when it is drawn at twice its size", () => {
+      expect(
+        textareaCaret({
+          attributes: 'wrap="off"',
+          style: "",
+          value: "first\nsecond",
+          drawn: { width: 400, height: 160 },
+          parentStyle: "",
+        }),
+      ).toEqual({
+        x: 10,
+        y: 50 + (10 + 20 - 6) * 2,
+        width: 400,
+        height: 40,
+      });
     });
 
     it.each([
@@ -3166,6 +3199,8 @@ describe("injected browser field reader", () => {
             attributes,
             style,
             value: "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee",
+            drawn: UNSCALED,
+            parentStyle: "",
           }),
         ).toEqual({ x: 10, y: 50 + 10 - 6, width: 200, height: 20 });
       },
@@ -3182,7 +3217,55 @@ describe("injected browser field reader", () => {
     ])(
       "does not place a caret it cannot measure: $name",
       ({ style, value }) => {
-        expect(textareaCaret({ attributes: "", style, value })).toBeNull();
+        expect(
+          textareaCaret({
+            attributes: "",
+            style,
+            value,
+            drawn: UNSCALED,
+            parentStyle: "",
+          }),
+        ).toBeNull();
+      },
+    );
+
+    it.each([
+      {
+        name: "the field turned half a turn",
+        style: "transform: matrix(-1, 0, 0, -1, 0, 0);",
+        parentStyle: "",
+        drawn: UNSCALED,
+      },
+      {
+        name: "a parent flipped upside down",
+        style: "",
+        parentStyle: "transform: matrix(1, 0, 0, -1, 0, 0);",
+        drawn: UNSCALED,
+      },
+      {
+        name: "a parent turned a quarter",
+        style: "",
+        parentStyle: "transform: matrix(0, 1, -1, 0, 0, 0);",
+        drawn: { width: 80, height: 200 },
+      },
+      {
+        name: "the field scaled to nothing",
+        style: "",
+        parentStyle: "",
+        drawn: { width: 0, height: 0 },
+      },
+    ])(
+      "does not place a caret where the line cannot be mapped: $name",
+      ({ style, parentStyle, drawn }) => {
+        expect(
+          textareaCaret({
+            attributes: 'wrap="off"',
+            style,
+            value: "first\nsecond",
+            drawn,
+            parentStyle,
+          }),
+        ).toBeNull();
       },
     );
   });
