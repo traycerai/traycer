@@ -47,7 +47,10 @@ import {
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import {
+  editorOf,
+  typeInto,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
@@ -1059,7 +1062,7 @@ describe("mounted landing editor host body updates", () => {
       ).toMatchObject({ hostRevision: 2, content: bodyB, generation: 0 });
       await waitFor(() => expect(editorDocument()).toEqual(bodyB));
 
-      await userEvent.type(editor, " typed");
+      typeInto(editor, " typed");
       act(() => draftRuntimeRegistry.flush(draftId));
       const visibleDocument = editorDocument();
       expect(
