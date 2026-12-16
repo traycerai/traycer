@@ -928,7 +928,12 @@ function rowsServedAsHeld(
     const saved = persistedState.drafts[key];
     if (saved === undefined) continue;
     const read = readRows.get(key);
-    if (read !== undefined && read.draft === draft && read.raw === saved) {
+    // A late open replays the exact pending write locally, including its
+    // proposed stamp. Keep the live paste and proposal until main replies.
+    if (
+      (read !== undefined && read.draft === draft && read.raw === saved) ||
+      saved === savedRow(draft)
+    ) {
       kept[key] = draft;
       continue;
     }

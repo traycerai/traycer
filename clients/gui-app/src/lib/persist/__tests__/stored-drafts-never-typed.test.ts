@@ -816,6 +816,17 @@ it.each([false, true])(
         .getState()
         .setSnapshot(address, paste(count), { from: 2, to: 2 });
       await main.flush();
+      if (count === 1) {
+        const observer = await harness.openRenderer(main, ledger, "w5");
+        const first = observer.composer.readComposerDraftSnapshot(address);
+        observer.composer.composerDraftRememberSynced(
+          "successor",
+          1,
+          first.generation,
+          identity.hostId,
+        );
+        await main.flush();
+      }
     }
     await release();
     const reopened = await harness.openRenderer(main, ledger, "w3");
@@ -826,6 +837,27 @@ it.each([false, true])(
         chatTitle: "Chat",
       });
     }
+    expect(reopened.composer.composerDraftIsDirty("successor")).toBe(true);
+    // The image bytes have already reached the host. Exercise collection
+    // and the upsert itself with just blob transfer stubbed out.
+    const transport = await import("../../drafts/draft-blob-transport");
+    const upload = vi
+      .spyOn(transport, "putDraftBlobsForWrite")
+      .mockResolvedValue([]);
+    harness.cleanup.push(() => upload.mockRestore());
+    reopened.mirror.bindComposerDraftHost(address, identity.hostId);
+    harness.cleanup.push(() =>
+      reopened.mirror.unbindComposerDraftHost(address, identity.hostId),
+    );
+    const host = mountEchoHost(reopened, identity.hostId);
+    harness.cleanup.push(() =>
+      reopened.mirror.releaseDraftMirrorSession(identity.hostId),
+    );
+    await host.subscribed;
+    await act(() => host.session.flush(null));
+    expect(host.upserts).toMatchObject([
+      { draftId: "successor", portable: { content: paste(2) } },
+    ]);
   },
 );
 
@@ -860,3 +892,56 @@ it.each(["before", "after"])(
     ).toEqual(content);
   },
 );
+
+it("keeps the live paste while a late preference open replays an unconfirmed input", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+  );
+  const { launchDesktopDraftWindowAttachingLate } =
+    await import("./desktop-draft-window");
+  const late = await launchDesktopDraftWindowAttachingLate(
+    main,
+    "w2",
+    () => undefined,
+  );
+  const port = await import("../landing-sends-port");
+  port.installDesktopLandingSends(ledger.openWindow("w2").landingSends);
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: identity.userId,
+      userName: "tester",
+      email: "tester@example.test",
+    },
+  });
+  const composer = await import("@/stores/composer/composer-draft-store");
+  const content = imageDocument({ b64content: "pending" });
+  const selection = { from: 2, to: 2 };
+  ledger.loseNextReply("w2", "author-composer-draft");
+  composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    content,
+    selection,
+  );
+  await late.attach(COMPOSER_KEY);
+  expect(composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content,
+    selection,
+  });
+  const hashed = imageDocument({ hash: "b".repeat(64) });
+  composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, hashed, selection);
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    hashed,
+  );
+});

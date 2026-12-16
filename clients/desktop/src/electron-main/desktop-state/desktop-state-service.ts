@@ -5213,6 +5213,17 @@ function resolvePendingComposerWrite(
   )
     merged.revision =
       current.revision + Math.max(0, moved.revision - original.revision);
+  // Reopening a row normalizes its generation. An ACK from that window
+  // covers the document before this write, never the next image hash.
+  if (
+    !jsonValuesEqual(current.content, moved.content) &&
+    typeof current.generation === "number" &&
+    typeof current.syncedGeneration === "number"
+  ) {
+    merged.generation =
+      Math.max(current.generation, current.syncedGeneration) + 1;
+    merged.syncedGeneration = current.syncedGeneration;
+  }
   return { ...merged, draftEditId: slot.editId };
 }
 
