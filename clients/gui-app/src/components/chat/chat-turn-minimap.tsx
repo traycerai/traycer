@@ -42,6 +42,9 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 
+/** The current turn of a list at its end, whatever turns it holds. */
+const LAST_TURN = "last";
+
 export interface ChatTurnMinimapProps {
   readonly ref?: Ref<HTMLDivElement>;
   /** Every row of the chat, so the rail lists every turn. On the windowed
@@ -163,7 +166,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     mobileViewport,
     shown,
   });
-  const [currentIndex, setCurrentIndex] = useState(0);
+  // A list opens at its end, on its last turn, and follows a turn added there.
+  const [currentIndex, setCurrentIndex] = useState<number | typeof LAST_TURN>(
+    LAST_TURN,
+  );
   const [cursorIndex, setCursorIndex] = useState(0);
   const [hitStripWidth, setHitStripWidth] = useState<number | null>(null);
   const [maxVisibleItems, setMaxVisibleItems] = useState(2);
@@ -255,44 +261,54 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   // Only the rail consumes this geometry, so it runs only where the rail
   // paints: `getBoundingClientRect` on the transcript container forces a
   // layout of the virtualized rows inside it, and on a phone that buys
-  // nothing.
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!railActive || viewport === null) return;
-    const measure = (): void => {
-      const viewportRect = viewport.getBoundingClientRect();
-      // The rows centre in the list's width less its scrollbar, whose gutter
-      // is always reserved (`chat-timeline.tsx`), so the bar's side is not
-      // the only side it moves.
-      const scroller = listRef.current?.getScrollableNode() ?? null;
-      const scrollbarWidth =
-        scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
-      const width = resolveChatTurnMinimapHitStripWidth({
-        rootFontSize: uiFontSize,
-        viewportWidth: viewportRect.width - scrollbarWidth,
-        contentMaxWidth: readingWidthMaxPx({
+  // nothing. Measured before the first paint, so the rail is drawn in the
+  // frame its conversation first is: at once, or where the container holds
+  // the rail and both mount in one commit, which attaches the container only
+  // after this runs, in the frame's callbacks, still before its paint.
+  useLayoutEffect(() => {
+    if (!railActive) return;
+    let observer: ResizeObserver | null = null;
+    const start = (): void => {
+      const viewport = viewportRef.current;
+      if (viewport === null) return;
+      const measure = (): void => {
+        const viewportRect = viewport.getBoundingClientRect();
+        // The rows centre in the list's width less its scrollbar, whose gutter
+        // is always reserved (`chat-timeline.tsx`), so the bar's side is not
+        // the only side it moves.
+        const scroller = listRef.current?.getScrollableNode() ?? null;
+        const scrollbarWidth =
+          scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
+        const width = resolveChatTurnMinimapHitStripWidth({
           rootFontSize: uiFontSize,
-          windowWidth: window.innerWidth,
-        }),
-      });
-      setHitStripWidth(width);
-      setMaxVisibleItems(
-        resolveMinimapVisibleItemCapacity(
-          Math.max(0, viewportRect.height - bottomInset),
-        ),
-      );
-      if (width === 0) {
-        setOpen(false);
-        hitStripRef.current?.blur();
-      }
-      refreshCurrentRef.current();
+          viewportWidth: viewportRect.width - scrollbarWidth,
+          contentMaxWidth: readingWidthMaxPx({
+            rootFontSize: uiFontSize,
+            windowWidth: window.innerWidth,
+          }),
+        });
+        setHitStripWidth(width);
+        setMaxVisibleItems(
+          resolveMinimapVisibleItemCapacity(
+            Math.max(0, viewportRect.height - bottomInset),
+          ),
+        );
+        if (width === 0) {
+          setOpen(false);
+          hitStripRef.current?.blur();
+        }
+        refreshCurrentRef.current();
+      };
+      measure();
+      observer = new ResizeObserver(measure);
+      observer.observe(viewport);
     };
-    const frame = requestAnimationFrame(measure);
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
+    const frame =
+      viewportRef.current === null ? requestAnimationFrame(start) : null;
+    if (frame === null) start();
     return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer?.disconnect();
     };
   }, [
     bottomInset,
@@ -314,7 +330,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   }, [drawsTurns, onRailDrawsChange]);
   useLayoutEffect(() => () => onRailDrawsChange(false), [onRailDrawsChange]);
   const isInert = hitStripWidth === null || hitStripWidth <= 0;
-  const resolvedCurrentIndex = clampIndex(currentIndex, items.length);
+  const resolvedCurrentIndex =
+    currentIndex === LAST_TURN
+      ? Math.max(0, items.length - 1)
+      : clampIndex(currentIndex, items.length);
   const resolvedCursorIndex = clampIndex(cursorIndex, items.length);
 
   const selectByIndex = useCallback(

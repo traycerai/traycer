@@ -10,14 +10,16 @@ import {
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   selectNewTaskHandoff,
+  selectOpeningHandoff,
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
   type InitialChatHandoffScope,
   type RegisterInitialChatHandoffInput,
 } from "../initial-chat-handoff-store";
 
+const HOST_ID = "host-1";
 const SCOPE: InitialChatHandoffScope = {
-  hostId: "host-1",
+  hostId: HOST_ID,
   userId: "user-1",
   epicId: "epic-1",
 };
@@ -406,6 +408,75 @@ describe("a registered handoff's content is a GC root for its images", () => {
     useInitialChatHandoffStore.getState().consume(SCOPE);
 
     expect(landingLiveImageRootHashes().has(IMAGE_HASH)).toBe(false);
+  });
+});
+
+describe("selectOpeningHandoff", () => {
+  const CHAT = {
+    userId: SCOPE.userId,
+    hostId: HOST_ID,
+    epicId: SCOPE.epicId,
+    chatId: CHAT_ID,
+  };
+
+  function openingOf(chat: {
+    readonly userId: string | null;
+    readonly hostId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+  }) {
+    return selectOpeningHandoff(useInitialChatHandoffStore.getState(), chat);
+  }
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  it("returns the handoff of a new task for the chat it was sent to", () => {
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
+
+    expect(openingOf(CHAT)?.messageId).toBe("msg-1");
+  });
+
+  it("is null for a handoff that opens no new task", () => {
+    register();
+
+    expect(openingOf(CHAT)).toBeNull();
+  });
+
+  it("is null once the handoff failed", () => {
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
+    useInitialChatHandoffStore.getState().markFailed(SCOPE, "boom");
+
+    expect(openingOf(CHAT)).toBeNull();
+  });
+
+  it("is null for another host, chat, or account, and for a signed-out one", () => {
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
+
+    expect(openingOf({ ...CHAT, hostId: "host-2" })).toBeNull();
+    expect(openingOf({ ...CHAT, chatId: "chat-2" })).toBeNull();
+    expect(openingOf({ ...CHAT, userId: "user-2" })).toBeNull();
+    expect(openingOf({ ...CHAT, userId: null })).toBeNull();
+  });
+
+  it("is null for a new task's saved first message that this window did not send, after a restart", () => {
+    // A record the store holds without this window's mark, as a restart leaves it.
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ opensNewTask: true }));
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.opensNewTask,
+    ).toBe(true);
+
+    expect(openingOf(CHAT)).toBeNull();
+
+    // The same record, sent from this window, is drawn.
+    useInitialChatHandoffStore.getState().resetForTests();
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
+
+    expect(openingOf(CHAT)?.messageId).toBe("msg-1");
   });
 });
 

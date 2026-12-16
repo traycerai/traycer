@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { RefObject } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
@@ -450,6 +450,109 @@ describe("ChatTurnMinimap", () => {
     await flushFrame();
 
     expect(activeTickMessageId()).toBe("message-4");
+  });
+});
+
+/** The minimap inside the container it measures, both mounted by one render. */
+function MinimapInsideItsContainer(): ReactNode {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div
+      ref={(element) => {
+        if (element !== null) {
+          element.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 600);
+        }
+        viewportRef.current = element;
+      }}
+    >
+      <ChatTurnMinimap
+        bottomInset={0}
+        inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
+        listRef={makeListRef({ scroll: 1050, scrollLength: 160 })}
+        atEndRef={{ current: false }}
+        rows={transcriptListRows({
+          window: null,
+          rendered: makeTranscript(12),
+          splitLongTurns: true,
+          oldHistory: null,
+        })}
+        transcriptWindow={null}
+        senderFirst={false}
+        onRailDrawsChange={() => undefined}
+        onSelect={() => undefined}
+        shown
+        side="right"
+        topOffsetAdjustmentRef={{ current: 0 }}
+        viewportRef={viewportRef}
+      />
+    </div>
+  );
+}
+
+describe("ChatTurnMinimap at the end of its list", () => {
+  function atEnd(turnCount: number): ReactNode {
+    return (
+      <ChatTurnMinimap
+        bottomInset={0}
+        inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
+        listRef={{ current: null }}
+        atEndRef={{ current: true }}
+        rows={transcriptListRows({
+          window: null,
+          rendered: makeTranscript(turnCount),
+          splitLongTurns: true,
+          oldHistory: null,
+        })}
+        transcriptWindow={null}
+        senderFirst={false}
+        onRailDrawsChange={() => undefined}
+        onSelect={() => undefined}
+        shown
+        side="right"
+        topOffsetAdjustmentRef={{ current: 0 }}
+        viewportRef={{ current: attachedViewport() }}
+      />
+    );
+  }
+
+  function attachedViewport(): HTMLDivElement {
+    const viewport = document.createElement("div");
+    viewport.getBoundingClientRect = () =>
+      ({ width: 1200, height: 600, top: 0, left: 0 }) as DOMRect;
+    document.body.append(viewport);
+    return viewport;
+  }
+
+  function activeIsLast(): boolean {
+    const ticks = screen.getAllByTestId("chat-turn-minimap-tick");
+    return ticks[ticks.length - 1].getAttribute("data-active") === "true";
+  }
+
+  it("marks the last turn at first render with no list attached, and follows a turn added at the end", () => {
+    const view = render(atEnd(3));
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(3);
+    expect(activeIsLast()).toBe(true);
+
+    view.rerender(atEnd(4));
+
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(4);
+    expect(activeIsLast()).toBe(true);
+  });
+});
+
+describe("ChatTurnMinimap in the commit that mounts its container", () => {
+  it("draws the rail in that commit's frame, which attaches the container after the rail's own effects", async () => {
+    render(<MinimapInsideItsContainer />);
+    await flushFrame();
+
+    expect(
+      screen.getByRole("group", { name: "Message minimap controls" }),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByTestId("chat-turn-minimap-tick").length,
+    ).toBeGreaterThan(0);
   });
 });
 

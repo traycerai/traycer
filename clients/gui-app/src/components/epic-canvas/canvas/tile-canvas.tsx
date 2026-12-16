@@ -68,6 +68,11 @@ export function TileCanvas(props: TileCanvasProps) {
   // leaves the canvas on its ordinary loading path. Adding a chat to an
   // existing task still uses its active handoff.
   const renderLive = snapshotLoaded || hasActiveHandoff;
+  // Once the task's records are in, its canvas is drawn from them alone: a
+  // first chat the person closed leaves the task's own empty canvas.
+  const newTaskSent = useNewTaskHandoff(epicId) !== null;
+  const holdsForEagerTab = hasActiveHandoff && !newTaskSent;
+  const openingTask = newTaskSent && !snapshotLoaded;
   return (
     <div
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"
@@ -84,7 +89,8 @@ export function TileCanvas(props: TileCanvasProps) {
           tabId={tabId}
           snapshotFetchError={snapshotFetchError}
           renderLive={renderLive}
-          hasActiveHandoff={hasActiveHandoff}
+          hasActiveHandoff={holdsForEagerTab}
+          openingTask={openingTask}
         />
       </div>
       <EpicCanvasDragInteractionShield />
@@ -98,6 +104,7 @@ function TileCanvasBody(props: {
   readonly snapshotFetchError: SnapshotFetchError | null;
   readonly renderLive: boolean;
   readonly hasActiveHandoff: boolean;
+  readonly openingTask: boolean;
 }) {
   if (props.snapshotFetchError !== null) {
     return (
@@ -113,6 +120,7 @@ function TileCanvasBody(props: {
         epicId={props.epicId}
         tabId={props.tabId}
         hasActiveHandoff={props.hasActiveHandoff}
+        openingTask={props.openingTask}
       />
     );
   }
@@ -138,6 +146,7 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
         <TileCanvasLive
           {...props}
           hasActiveHandoff={false}
+          openingTask={false}
           restoreGeometryOnly
         />
       </div>
@@ -148,10 +157,12 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
 function TileCanvasLive(
   props: TileCanvasProps & {
     hasActiveHandoff: boolean;
+    /** A task this window just sent, whose first chat it places itself. */
+    openingTask: boolean;
     restoreGeometryOnly?: boolean;
   },
 ) {
-  const { epicId, tabId, hasActiveHandoff } = props;
+  const { epicId, tabId, hasActiveHandoff, openingTask } = props;
   // Subscribe to `root` and `sizesByGroupId` separately (NOT the whole
   // canvas state): tile-payload churn in `tilesByInstanceId` (rename, diff
   // view state) must not re-render the layout layer - per-pane views
@@ -163,7 +174,6 @@ function TileCanvasLive(
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
   const restoredOnly = props.restoreGeometryOnly === true;
-  const openingTask = useNewTaskHandoff(epicId) !== null;
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
     markOpenGate(epicId, tabId, "canvasLiveMs");

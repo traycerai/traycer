@@ -21,6 +21,7 @@ import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
+import { Fragment, Slice } from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -338,6 +339,11 @@ export interface ComposerPromptEditorHandle {
    * sequential segments append cleanly.
    */
   readonly insertDictatedText: (text: string) => void;
+  /**
+   * Insert `text` at the caret as typed, one paragraph per line, with nothing
+   * read into it: no markup, link, mention, path or attachment.
+   */
+  readonly insertPlainText: (text: string) => void;
   /**
    * Fully exit whichever `@`/`/` suggestion picker is currently open (clearing
    * the plugin's active range/decoration and closing the picker menu), and
@@ -1286,6 +1292,35 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [editor],
   );
 
+  const insertPlainText = useCallback(
+    (text: string) => {
+      if (editor === null || editor.isDestroyed || text.length === 0) return;
+      authorComposerCommand(editor, () =>
+        editor
+          .chain()
+          .focus()
+          .command(({ tr, state }) => {
+            if (tr.selection.$from.parent.type.spec.code === true) {
+              tr.insertText(text);
+              return true;
+            }
+            const lines = text.split(/\r\n?|\n/);
+            const paragraphs = lines.map((line) =>
+              state.schema.nodes.paragraph.create(
+                null,
+                line === "" ? null : state.schema.text(line),
+              ),
+            );
+            tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1));
+            tr.scrollIntoView();
+            return true;
+          })
+          .run(),
+      );
+    },
+    [editor],
+  );
+
   const dismissActiveSuggestion = useCallback((): boolean => {
     if (editor === null || editor.isDestroyed) return false;
     // The store's `open` flips with the suggestion plugin's active state (the
@@ -1333,6 +1368,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       settleFileAttachment,
       rewriteImageAttachmentHashById,
       insertDictatedText,
+      insertPlainText,
       dismissActiveSuggestion,
     }),
     [
@@ -1348,6 +1384,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       insertImageAttachments,
       insertMentionAttachment,
       insertDictatedText,
+      insertPlainText,
       insertFileAttachment,
       isEmpty,
       isReady,

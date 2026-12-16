@@ -11,6 +11,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createStore } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSubmissionAttempt } from "./draft-runtime-registry";
 
@@ -153,6 +154,7 @@ export function clearTaskReservations(): void {
   tabReleases.clear();
   for (const release of releases) release();
   heldTexts.clear();
+  heldSelections.clear();
   taskReservations.setState(new Map(), true);
 }
 
@@ -260,9 +262,26 @@ export function pendingTaskText(epicId: string): JsonContent | null {
   return heldTexts.get(epicId) ?? null;
 }
 
+/** Where the caret is in each held text, by epic id, kept with the text. */
+const heldSelections = new Map<string, DraftSelection>();
+
+/** Keeps where the caret is in the box's text while the create is pending. */
+export function holdPendingTaskSelection(
+  epicId: string,
+  selection: DraftSelection,
+): void {
+  if (isTaskCreatePending(epicId)) heldSelections.set(epicId, selection);
+}
+
+/** Where the caret was in `pendingTaskText`. */
+export function pendingTaskSelection(epicId: string): DraftSelection | null {
+  return heldSelections.get(epicId) ?? null;
+}
+
 function takeHeldText(epicId: string): JsonContent | null {
   const held = heldTexts.get(epicId) ?? null;
   heldTexts.delete(epicId);
+  heldSelections.delete(epicId);
   return held;
 }
 
@@ -525,8 +544,10 @@ export class PendingTask {
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
     from.stores.moveTask(from, ids);
+    const selection = pendingTaskSelection(from.ids.epicId);
     const held = takeHeldText(from.ids.epicId);
     if (held !== null) heldTexts.set(ids.epicId, held);
+    if (selection !== null) heldSelections.set(ids.epicId, selection);
     this.unshow(from);
     this.hold({ ...from, ids, tab: from.stores.reserveTab(ids) });
     return true;

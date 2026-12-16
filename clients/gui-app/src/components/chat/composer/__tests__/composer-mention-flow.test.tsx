@@ -74,6 +74,24 @@ function pressKey(editor: Editor, key: string): void {
 }
 
 describe("composer mention flow", () => {
+  it("opens no menu for @ while the box takes text only, and opens it for the next @ once it takes more", async () => {
+    const { editor, pickerStore } = makeFixture();
+    pickerStore.getState().setTextOnly(true);
+
+    editor.commands.insertContent("@");
+    await flush();
+
+    expect(pickerStore.getState().open).toBe(false);
+    expect(editor.getText()).toBe("@");
+
+    pickerStore.getState().setTextOnly(false);
+    editor.commands.insertContent(" @");
+    await flush();
+
+    expect(pickerStore.getState().open).toBe(true);
+    expect(pickerStore.getState().kind).toBe("mention");
+  });
+
   it("opens picker when user types @ and tracks query updates", async () => {
     const { editor, pickerStore } = makeFixture();
     editor.commands.insertContent("@");

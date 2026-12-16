@@ -1,0 +1,159 @@
+/**
+ * A hosted chat record drawn before its task opens: a new task's first chat,
+ * whose slot publishes geometry while the task's session handle is still on
+ * its way (`TileSurfaceSlot`). The record draws the first message, the
+ * message box and the chat's chrome from the handoff Send saved, and the live
+ * chat takes each over as it draws its own: the box in place, the rest in
+ * the commit the live chat first draws it in.
+ */
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  OpeningChatComposerOwner,
+  type OpeningComposerPreLive,
+} from "@/components/chat/composer/restored-chat-composer";
+import {
+  OpeningBotContext,
+  useIsCourierChat,
+} from "@/components/courier/use-courier-chat";
+import {
+  queueOpeningFollowUp,
+  useChatTileOpening,
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import {
+  namesOpeningTile,
+  type OpeningRecord,
+} from "@/components/epic-canvas/surface-host/opening-record";
+import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import {
+  holdPendingTaskSelection,
+  holdPendingTaskText,
+  pendingTaskSelection,
+  isTaskCreatePending,
+  pendingTaskText,
+  subscribeTaskReservations,
+  taskReservationsSnapshot,
+  useTaskCreatePending,
+} from "@/stores/home/pending-task";
+
+interface OpeningChatRecordDockProps {
+  readonly opening: OpeningRecord;
+  readonly environment: TileSurfaceEnvironment;
+  readonly presented: boolean;
+  readonly focused: boolean;
+  readonly composing: boolean;
+  readonly children: ReactNode;
+}
+
+export function OpeningChatRecordDock(
+  props: OpeningChatRecordDockProps,
+): ReactNode {
+  const { chatId, hostId } = props.opening.chat;
+  const openingBot = useMemo(() => ({ chatId, hostId }), [chatId, hostId]);
+  return (
+    <OpeningBotContext value={openingBot}>
+      <OpeningChatDockOwner {...props} />
+    </OpeningBotContext>
+  );
+}
+
+function OpeningChatDockOwner(props: OpeningChatRecordDockProps): ReactNode {
+  const { opening, environment, focused } = props;
+  const { chat, tile } = opening;
+  const settings = useChatTileOpening(chat, true)?.settings ?? null;
+  // A bot's working line stands on the box (`OpeningChatTranscript`).
+  const lineDrawn = useIsCourierChat(chat.chatId);
+  const unsent = useUnsentOpeningDraft(chat.epicId);
+  // The box's own settings, folders and Enter, from the first message, until
+  // the live chat's composer takes the box over.
+  const preLive = useMemo<OpeningComposerPreLive | null>(
+    () =>
+      settings === null
+        ? null
+        : {
+            isActive: focused,
+            settingsSeed: settings,
+            workspaceControls: (
+              <OpeningWorkspaceControls
+                chat={chat}
+                viewTabId={tile.viewTabId}
+              />
+            ),
+            onSubmitMessage: (input) => queueOpeningFollowUp(chat, input),
+            topSpacing: lineDrawn ? "connected" : "normal",
+            restoredDraft: unsent,
+          },
+    [chat, focused, lineDrawn, settings, tile.viewTabId, unsent],
+  );
+  return (
+    <OpeningChatComposerOwner
+      tile={tile}
+      hostId={chat.hostId}
+      preLive={preLive}
+      routeMatches={namesOpeningTile(environment, tile)}
+      presented={props.presented}
+      liveReadOnly={environment?.presentation.readOnly === true}
+      composing={props.composing}
+    >
+      {props.children}
+    </OpeningChatComposerOwner>
+  );
+}
+
+const mayAlwaysEdit = (): boolean => true;
+
+/**
+ * The box's draft while the task's create is out: nothing names the task to
+ * a host or stores anything under it, so the text lives in the editor and in
+ * the Send's own memory (`holdPendingTaskText`), which a quit loses. The
+ * answer makes it the chat's draft (the Send writes it before the box hears),
+ * in the same editor; a Send that ends without the task takes it back.
+ * `undefined` once the create is answered.
+ */
+function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
+  const pending = useTaskCreatePending(epicId);
+  const confirmRef = useRef<(() => void) | null>(null);
+  const draft = useMemo<RestoredChatDraft>(
+    () => ({
+      mayEdit: mayAlwaysEdit,
+      onConfirmation: (confirm) => {
+        confirmRef.current = confirm;
+        return () => {
+          if (confirmRef.current === confirm) confirmRef.current = null;
+        };
+      },
+      unsent: {
+        start: pendingTaskText(epicId),
+        startSelection: pendingTaskSelection(epicId),
+        hold: (content) => {
+          holdPendingTaskText(epicId, content);
+        },
+        holdSelection: (selection) => {
+          holdPendingTaskSelection(epicId, selection);
+        },
+      },
+    }),
+    [epicId],
+  );
+  // Heard as the reservation turns from "reserved" to "adopted", before the
+  // box re-renders out of this mode; a released one was not answered.
+  useLayoutEffect(() => {
+    let wasPending = isTaskCreatePending(epicId);
+    return subscribeTaskReservations(() => {
+      const nowPending = isTaskCreatePending(epicId);
+      if (wasPending && !nowPending && createAnswered(epicId))
+        confirmRef.current?.();
+      wasPending = nowPending;
+    });
+  }, [epicId]);
+  return pending ? draft : undefined;
+}
+
+function createAnswered(epicId: string): boolean {
+  for (const reservation of taskReservationsSnapshot().values()) {
+    if (reservation.epicId === epicId && reservation.state === "adopted")
+      return true;
+  }
+  return false;
+}

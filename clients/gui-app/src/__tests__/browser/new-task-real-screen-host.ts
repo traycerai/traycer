@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -14,11 +15,20 @@ import type {
   EpicStreamClientFactory,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import {
+  subscribeTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { fixtureTreeSlice } from "./chat-tree-fixture-session";
 
 /**
@@ -35,7 +45,9 @@ import { fixtureTreeSlice } from "./chat-tree-fixture-session";
  *   it adopts the warm handle. It refuses to grant a claim that has not
  *   arrived, so an early claim cannot be answered ahead of its time;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
- *   no artifacts.
+ *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`;
+ *
+ * The bot's chat is the spec's too (`window.__newTaskChat`).
  *
  * Nothing else about the task is answered, so until the grant the tab has no
  * session handle.
@@ -54,9 +66,29 @@ export interface NewTaskRealScreenApi {
   readonly deliverSnapshot: () => void;
 }
 
+/**
+ * The new task's bot chat, as the spec drives it:
+ *
+ * - `deliverChatSnapshot()` opens the chat: no messages yet, idle, and the
+ *   person may act. Every message the chat is asked to send is accepted at
+ *   once;
+ * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
+ *   for each time its stream opens, `chat.snapshot` where its snapshot was
+ *   delivered, and `chat.send <text>` for each message it was asked to send,
+ *   one line per paragraph, an empty one a blank line;
+ * - `storeChatDraft(text)` stores a draft for the chat, as another window
+ *   would.
+ */
+export interface NewTaskChatApi {
+  readonly deliverChatSnapshot: () => void;
+  readonly transport: () => readonly string[];
+  readonly storeChatDraft: (text: string) => void;
+}
+
 declare global {
   interface Window {
     __newTaskRealScreen?: NewTaskRealScreenApi;
+    __newTaskChat?: NewTaskChatApi;
   }
 }
 
@@ -79,12 +111,37 @@ export function stackTerminalsUnderBots(): void {
     .setRegionValues("railTerminals", { shown: "shown" });
 }
 
+/** The one artifact a first snapshot holds under `&artifact=1`. */
+export const SNAPSHOT_ARTIFACT_ID = "new-task-artifact";
+
+/**
+ * `priorDraft` (`&prior=<text>`): another window stores this draft for the
+ * new task's chat as the Send reserves it, so it is there before the task's
+ * message box is drawn.
+ */
 export function installNewTaskRealScreen(input: {
   readonly hostId: string;
   readonly userId: string;
+  readonly snapshotArtifact: boolean;
+  readonly priorDraft: string | null;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
+  const { priorDraft } = input;
+  if (priorDraft !== null) {
+    const stop = subscribeTaskReservations(() => {
+      const [reserved = null] = taskReservationsSnapshot().values();
+      if (reserved === null) return;
+      stop();
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          { epicId: reserved.epicId, chatId: reserved.chatId },
+          { type: "doc", content: plainTextParagraphs(priorDraft) },
+          null,
+        );
+    });
+  }
   const acknowledged = Promise.withResolvers<void>();
   const granted = Promise.withResolvers<void>();
   let answered = false;
@@ -148,6 +205,40 @@ export function installNewTaskRealScreen(input: {
     return created;
   };
 
+  const chatTransport: string[] = [];
+  let chatCallbacks: ChatStreamCallbacks | null = null;
+  __setChatStreamClientFactoryForTests((epicId, chatId, callbacks) => {
+    chatTransport.push("stream:chat.subscribe");
+    chatCallbacks = callbacks;
+    return {
+      sendAction: (frame) => {
+        if (frame.kind !== "send") return;
+        chatTransport.push(`chat.send ${sentLines(frame.content)}`);
+        queueMicrotask(() => {
+          callbacks.onActionAck({
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            epicId,
+            chatId,
+            clientActionId: frame.clientActionId,
+            action: "send",
+            status: "accepted",
+            reason: null,
+            code: null,
+            backgroundStopTaskIds: [],
+            token: null,
+          });
+        });
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      queuedWorktreeIntentProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      close: () => undefined,
+    };
+  });
+
   window.__newTaskRealScreen = {
     created: () => created,
     acknowledge: () => {
@@ -171,10 +262,29 @@ export function installNewTaskRealScreen(input: {
       const { epicId, chatId } = requireCreated();
       if (session === null) throw new Error("the session is not open");
       const now = Date.now();
+      session.callbacks.onConnectionStatus("open", null, false, null);
       session.callbacks.onSnapshot(
         snapshotMeta(epicId, input.userId),
         Y.encodeStateAsUpdate(new Y.Doc()),
       );
+      const artifacts: ReadonlyArray<ArtifactProjection> =
+        input.snapshotArtifact
+          ? [
+              {
+                id: SNAPSHOT_ARTIFACT_ID,
+                kind: "spec",
+                title: "Project plan",
+                layout: "file",
+                folderName: SNAPSHOT_ARTIFACT_ID,
+                parentId: null,
+                artifactRoomId: `${SNAPSHOT_ARTIFACT_ID}-room`,
+                createdAt: now,
+                updatedAt: now,
+                status: null,
+                createdManually: false,
+              },
+            ]
+          : [];
       session.handle.store.setState({
         tree: fixtureTreeSlice([
           {
@@ -185,8 +295,21 @@ export function installNewTaskRealScreen(input: {
             createdAt: now,
             updatedAt: now,
           },
+          ...artifacts.map((artifact) => ({
+            id: artifact.id,
+            parentId: null,
+            title: artifact.title,
+            type: artifact.kind,
+            createdAt: now,
+            updatedAt: now,
+          })),
         ]),
-        artifacts: { allIds: [], byId: {} },
+        artifacts: {
+          allIds: artifacts.map((artifact) => artifact.id),
+          byId: Object.fromEntries(
+            artifacts.map((artifact) => [artifact.id, artifact]),
+          ),
+        },
         chats: {
           allIds: [chatId],
           byId: {
@@ -200,12 +323,94 @@ export function installNewTaskRealScreen(input: {
               ownedByViewer: true,
               hostId: input.hostId,
               isTitleEditedByUser: false,
+              // A task's first chat is its bot, as the host that made it says.
+              chatKind: "bot",
               docResident: false,
               pendingMove: false,
               archivedAt: null,
               settings: null,
             },
           },
+        },
+      });
+    },
+  };
+
+  window.__newTaskChat = {
+    transport: () => chatTransport,
+    storeChatDraft: (text) => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          requireCreated(),
+          { type: "doc", content: plainTextParagraphs(text) },
+          null,
+        );
+    },
+    deliverChatSnapshot: () => {
+      const { epicId, chatId } = requireCreated();
+      if (chatCallbacks === null) throw new Error("the chat has no stream");
+      chatTransport.push("chat.snapshot");
+      const now = Date.now();
+      chatCallbacks.onConnectionStatus("open", null, null, null);
+      chatCallbacks.onSnapshot({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        epicId,
+        chatId,
+        snapshot: {
+          chat: {
+            id: chatId,
+            parentId: null,
+            userId: input.userId,
+            hostId: input.hostId,
+            title: "Inspect project",
+            createdAt: now,
+            updatedAt: now,
+            isTitleEditedByUser: false,
+            settings: null,
+            activeSessionChain: null,
+            claudePendingWakes: [],
+            messages: [],
+            events: [],
+            archivedAt: null,
+            pinnedUserProviderHandle: null,
+          },
+          access: { role: "owner", ownerUserId: input.userId, canAct: true },
+          queue: { status: "idle", items: [] },
+          runStatus: "idle",
+          turnInProgress: false,
+          sendWouldQueue: false,
+          activeTurn: null,
+          pendingApprovals: [],
+          pendingInterviews: [],
+          pendingRequests: [],
+          // The folder the Start Page sent the task with.
+          worktreeBinding: {
+            entries: [
+              {
+                workspacePath: "/home/fixture/project",
+                mode: "local",
+                worktreePath: null,
+                repoIdentifier: null,
+                branch: null,
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
+          },
+          missingWorktreePaths: [],
+          pendingFileEditApprovals: [],
+          accumulatedFileChanges: [],
+          managedCommands: [],
+          heldUpdates: [],
+          portForwards: [],
         },
       });
     },
@@ -252,4 +457,16 @@ function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
       String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
     ),
   };
+}
+
+/** A sent document's text, one line per paragraph, an empty one included. */
+function sentLines(content: JsonContent): string {
+  return (content.content ?? [])
+    .map((block) =>
+      extractPlainTextFromComposerJSONContent({
+        type: "doc",
+        content: [block],
+      }),
+    )
+    .join("\n");
 }

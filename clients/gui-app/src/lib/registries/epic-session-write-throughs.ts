@@ -1,5 +1,5 @@
 /**
- * The cache write-throughs a LIVE epic session owns: what the session knows
+ * The three write-throughs a LIVE epic session owns: what the session knows
  * that lives somewhere a session is not read from.
  *
  *  - the TAB NAME: the canvas store's tab record mirrors the session's title,
@@ -17,10 +17,7 @@
  * (`lib/registries/epic-session-controller.ts`), which owns WHEN; this module
  * owns WHAT, and nothing else writes a tab name from a session.
  *
- * The first snapshot and its matching chat also retire the local new-task
- * presentation, even when its panel is hidden.
- *
- * Every cache write re-checks two things first.
+ * Every write re-checks two things first.
  *
  * `isCurrent`: the subscriptions are torn down on every path that drops the
  * handle, but a store or Query-cache notification already in flight when that
@@ -38,11 +35,6 @@
  * facts live in the same store, so the transition back to live is itself a
  * store notification and the store halves flush whatever changed meanwhile.
  */
-import {
-  selectNewTaskHandoff,
-  retireNewTaskOpening,
-  useInitialChatHandoffStore,
-} from "@/stores/epics/initial-chat-handoff-store";
 import type {
   Query,
   QueryCacheNotifyEvent,
@@ -448,29 +440,6 @@ export function attachEpicSessionWriteThroughs(
 ): EpicSessionWriteThroughs {
   const tabNames = attachTabNameSync(spec);
   const writers: AttachedWriter[] = [tabNames];
-  const opening = selectNewTaskHandoff(
-    useInitialChatHandoffStore.getState(),
-    spec.epicId,
-    spec.handle.userId,
-  );
-  if (opening !== null && opening.chatId !== null) {
-    const chatId = opening.chatId;
-    const retire = () => {
-      const state = spec.handle.store.getState();
-      if (!state.snapshotLoaded || !Object.hasOwn(state.chats.byId, chatId))
-        return;
-      detach();
-      if (
-        spec.isCurrent() &&
-        useInitialChatHandoffStore.getState().newTaskOpenings.get(spec.epicId)
-          ?.clientActionId === opening.clientActionId
-      )
-        retireNewTaskOpening(spec.epicId);
-    };
-    const detach = spec.handle.store.subscribe(retire);
-    writers.push({ flush: retire, detach });
-    retire();
-  }
   const { cacheUserId, queryClient } = spec;
   if (queryClient !== null && cacheUserId !== null) {
     writers.push(attachTitleCacheSync(spec, queryClient, cacheUserId));
