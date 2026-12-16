@@ -144,17 +144,11 @@ function viewportFrames(
   );
 }
 
-/**
- * Mounts the hook with a real DOM tile: `viewportRef`'s element is stubbed to
- * report a nonzero `clientWidth`/`clientHeight` (jsdom has no layout, so both
- * default to 0) via a callback ref that runs at commit - before any passive
- * effect, including the viewport bridge's - so the bridge's first-measurement
- * check sees real dimensions on the very first render.
- */
 function Harness(props: {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
 }): React.JSX.Element {
   const session = useScreencastSession({
+    captureArea: { width: 1272, height: 800 },
     client: props.client,
     scope: epicScope("epic-1"),
     hostId: "host-1",
@@ -183,21 +177,7 @@ function Harness(props: {
   return (
     <div ref={tileRef}>
       <span data-testid="lifecycle">{session.lifecycle}</span>
-      <div
-        ref={(el) => {
-          viewportRef.current = el;
-          if (el !== null) {
-            Object.defineProperty(el, "clientWidth", {
-              configurable: true,
-              value: 1272,
-            });
-            Object.defineProperty(el, "clientHeight", {
-              configurable: true,
-              value: 800,
-            });
-          }
-        }}
-      >
+      <div ref={viewportRef}>
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the video plane's paint surface, not media content. */}
         <video ref={videoRef} />
         <img

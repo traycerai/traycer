@@ -28,6 +28,7 @@ import type {
 export function BrowserViewportFrame({
   viewport,
   surfaceRef,
+  controlsDisabled,
   notice,
   children,
   focusRect,
@@ -37,6 +38,7 @@ export function BrowserViewportFrame({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
+  readonly controlsDisabled: boolean;
   readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
@@ -232,7 +234,7 @@ export function BrowserViewportFrame({
       data-browser-viewport-area
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <fieldset className="min-w-0 shrink-0" disabled={controller?.disabled}>
+      <fieldset className="min-w-0 shrink-0" disabled={controlsDisabled}>
         <BrowserViewportToolbar controller={controller} />
       </fieldset>
       {notice}

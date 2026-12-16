@@ -756,27 +756,30 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         browserView={attachedBrowserView}
         tileKey={tileKey}
       />
-      <BrowserTileToolbar
-        controller={{
-          ...chromeController,
-          disabled: viewport.watchOnly,
-          computerName: remoteComputerName,
-          viewport: viewport.controller,
-        }}
-        loading={effectiveStatus === "loading"}
-        pictureInPicture={{
-          disabled: props.onConvertToPip === null,
-          convert: () => props.onConvertToPip?.(),
-        }}
-      />
+      <div className="flex min-w-0 items-center border-b border-border">
+        <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&>div]:border-b-0">
+          <BrowserTileToolbar
+            controller={{
+              ...chromeController,
+              disabled: viewport.watchOnly,
+              computerName: remoteComputerName,
+              viewport: viewport.controller,
+            }}
+            loading={effectiveStatus === "loading"}
+            pictureInPicture={{
+              disabled: props.onConvertToPip === null,
+              convert: () => props.onConvertToPip?.(),
+            }}
+          />
+        </div>
+        <BrowserReleaseButton
+          shown={viewport.canRelease}
+          onRelease={viewport.release}
+        />
+      </div>
       <BrowserViewportFrame
         viewport={viewport}
-        notice={
-          <BrowserReleaseButton
-            shown={viewport.canRelease}
-            onRelease={viewport.release}
-          />
-        }
+        controlsDisabled={false}
         surfaceRef={surfaceRef}
         registrationId={registrationId}
       >

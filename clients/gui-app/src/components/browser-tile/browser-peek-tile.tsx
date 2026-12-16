@@ -393,6 +393,7 @@ function viewportSnapshotKey(viewport: BrowserViewportPresentation): string {
     control?.resizeScale,
     control?.fitOwnedHere,
     control?.pending,
+    control?.resetsToFit,
     control?.disabled,
     control?.error,
   ]);
@@ -503,7 +504,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   );
   const session = useScreencastSession({
     client,
-    captureAreaRef: viewport.areaRef,
+    captureArea: viewport.captureArea,
     scope: props.scope,
     onRequestNewTab: props.onRequestNewTab,
     onRequestCloseTab: props.onRequestCloseTab,
@@ -771,6 +772,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         />
       )}
       <BrowserViewportFrame
+        controlsDisabled={inputDisabled}
         notice={props.notice}
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}

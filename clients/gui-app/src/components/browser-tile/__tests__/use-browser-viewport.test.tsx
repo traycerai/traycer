@@ -28,7 +28,10 @@ import {
   BrowserReleaseButton,
   BrowserViewportFrame,
 } from "../browser-viewport-frame";
-import { BrowserTileToolbarCompact } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import {
+  BrowserTileToolbar,
+  BrowserTileToolbarCompact,
+} from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import type {
   TileChromeCapabilities,
   TileController,
@@ -601,6 +604,7 @@ function NativeFrameProbe(input: {
   return (
     <div data-testid="native-frame-root">
       <BrowserViewportFrame
+        controlsDisabled={false}
         viewport={viewport}
         surfaceRef={null}
         focusRect={input.focusRect}
@@ -2927,6 +2931,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   const LOCAL = {
     agentDriven: false,
     agentOpened: false,
+    notice: false,
     native: true,
     focused: true,
   };
@@ -2965,9 +2970,9 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     const has = (selector: string): boolean =>
       document.querySelector(selector) !== null;
     return (
-      (has('button[aria-label="Reset to Fit"]') ? ROW : 0) +
+      (has("fieldset > [data-viewport-controls]") ? ROW : 0) +
       (has('[role="alert"]') ? ALERT : 0) +
-      (has('[data-testid="notice"] button') ? NOTICE : 0)
+      (has('[data-testid="notice"]') ? NOTICE : 0)
     );
   }
 
@@ -3006,8 +3011,10 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     };
   }
 
-  /** The real trigger, frame and row; Release rides in the frame's notice slot. */
-  function ChromeTile(props: { readonly native: boolean }): ReactElement {
+  function ChromeTile(props: {
+    readonly native: boolean;
+    readonly notice: boolean;
+  }): ReactElement {
     const viewport = useBrowserViewport({
       hostId: "host-1",
       sessionId: "session-1",
@@ -3038,25 +3045,36 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
           onFocusCapture={viewport.onInteraction}
           onPointerDownCapture={viewport.onInteraction}
         >
-          <BrowserTileToolbarCompact
-            controller={tileController(controller)}
-            loading={false}
-            openOnPhone={null}
-          />
+          <div className="flex">
+            {props.native ? (
+              <BrowserTileToolbar
+                controller={tileController(controller)}
+                loading={false}
+                pictureInPicture={null}
+              />
+            ) : (
+              <BrowserTileToolbarCompact
+                controller={tileController(controller)}
+                loading={false}
+                openOnPhone={null}
+              />
+            )}
+            <BrowserReleaseButton
+              shown={viewport.canRelease}
+              onRelease={viewport.release}
+            />
+          </div>
           <BrowserViewportFrame
+            controlsDisabled={!props.native && viewport.inputDisabled}
             viewport={viewport}
             surfaceRef={surface}
             notice={
-              <div data-testid="notice">
-                <BrowserReleaseButton
-                  shown={viewport.canRelease}
-                  disabled={false}
-                  onRelease={viewport.release}
-                />
-              </div>
+              props.notice ? (
+                <div data-testid="notice">Continuing streamed</div>
+              ) : null
             }
           >
-            <div />
+            <div data-testid="page" />
           </BrowserViewportFrame>
           <output data-testid="scale">
             {controller?.previewScale ?? "none"}
@@ -3149,7 +3167,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
               epicId="epic-1"
               isActive
             >
-              <ChromeTile native={setup.native} />
+              <ChromeTile native={setup.native} notice={setup.notice} />
             </TileFindScope>
           </PaneSurfaceActivityContext.Provider>
         </BrowserSessionsContext.Provider>
@@ -3222,6 +3240,19 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     await settle();
   }
 
+  /** Chooses an entry of the real dimensions menu. */
+  function pickFromMenu(item: RegExp | string): void {
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Viewport dimensions" }),
+        { button: 0 },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    });
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     layout.width = FULL.width;
@@ -3258,7 +3289,9 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
 
       await openRow();
 
-      expect(screen.getByRole("button", { name: "Reset to Fit" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Close size controls" }),
+      ).toBeTruthy();
       expect(calls.setViewport).not.toHaveBeenCalled();
       expect(reports()).toEqual([]);
       // The box left by the row and padding; the scaled page fits inside it.
@@ -3279,16 +3312,20 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   );
 
   it.each([true, false])(
-    "dismisses Reset to Fit locally while already Fit at 373x632 (holder %s)",
+    "dismisses a settled Fit row locally with Close size controls at 373x632 (holder %s)",
     async (holder) => {
       const { calls, reports } = await mount(fitState(holder, 1), LOCAL);
       calls.reportViewport.mockClear();
       await openRow();
 
-      fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
       await settle();
 
-      expect(screen.queryByRole("button", { name: "Reset to Fit" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
       expect(scale()).toBe(1);
       expect(calls.setViewport).not.toHaveBeenCalled();
       expect(reports()).toEqual([]);
@@ -3338,15 +3375,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       calls.reportViewport.mockClear();
       await openRow();
 
-      act(() => {
-        fireEvent.pointerDown(
-          screen.getByRole("button", { name: "Viewport dimensions" }),
-          { button: 0 },
-        );
-      });
-      act(() => {
-        fireEvent.click(screen.getByRole("menuitem", { name: /iPhone SE/ }));
-      });
+      pickFromMenu(/iPhone SE/);
       await settle();
 
       expect(calls.setViewport).toHaveBeenCalledTimes(1);
@@ -3448,19 +3477,19 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     expect(calls.setViewport).not.toHaveBeenCalled();
   });
 
-  it("releases an agent's tab from the notice, and the page regrows when Release goes", async () => {
+  it("releases an agent's tab without changing the open preview scale", async () => {
     const agent = { ...LOCAL, agentOpened: true };
     const { calls, reports, rerender } = await mount(fitState(true, 1), agent);
     calls.reportViewport.mockClear();
     await openRow();
-    const withNotice = scale();
+    const withRelease = scale();
 
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
     expect(calls.releaseTab).toHaveBeenCalledWith("session-1", "tab-1", VIEWER);
     await rerender({ ...fitState(false, 2), fitOwnerId: null }, 1, agent);
 
     expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
-    expect(scale()).toBeGreaterThan(withNotice);
+    expect(scale()).toBe(withRelease);
     expect(calls.setViewport).not.toHaveBeenCalled();
     expect(reports()).toEqual([]);
   });
@@ -3506,14 +3535,15 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   ])(
     "changes only the preview when a notice comes and goes over $name",
     async ({ state }) => {
-      const { calls, reports, rerender } = await mount(state, LOCAL);
+      const stream = { ...LOCAL, native: false };
+      const { calls, reports, rerender } = await mount(state, stream);
       const without = scale();
 
-      await rerender(state, 1, { ...LOCAL, agentOpened: true });
-      expect(screen.getByRole("button", { name: "Release" })).toBeTruthy();
+      await rerender(state, 1, { ...stream, notice: true });
+      expect(screen.getByTestId("notice")).toBeTruthy();
       expect(scale()).toBeLessThan(without);
 
-      await rerender(state, 1, LOCAL);
+      await rerender(state, 1, stream);
       expect(scale()).toBe(without);
       expect(calls.setViewport).not.toHaveBeenCalled();
       expect(reports()).toHaveLength(1);
@@ -3593,7 +3623,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
 
       if (setup.agentDriven)
         fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-      else fireEvent.pointerDown(screen.getByTestId("notice"));
+      else fireEvent.pointerDown(screen.getByTestId("page"));
       await settle();
 
       expect(reports().filter((report) => report.claim)).toMatchObject([
@@ -3640,7 +3670,116 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
           guestHeight: pane.height,
         });
     }
-    expect(screen.getByTestId("guest").textContent).toBe("317x666");
-    expect(scale()).toBeCloseTo((pane.height - NOTICE) / pane.height);
+    expect(scale()).toBe(1);
+    expect(screen.getByTestId("guest").textContent).toBe("none");
+  });
+
+  const IPHONE_SE = { mode: "fixed", width: 375, height: 667 };
+
+  it("keeps the previous holder's guest through a follower's preset claim and the holder echo", async () => {
+    layout.width = 301;
+    const previous = fitState(false, 1);
+    const { calls, reports, rerender } = await mount(previous, LOCAL);
+    const held = Promise.withResolvers<void>();
+    calls.setViewport.mockImplementation(() => held.promise);
+    await openRow();
+
+    pickFromMenu(/iPhone SE/);
+    await settle();
+    // The host publishes the holder before it applies the fixed size.
+    await rerender({ ...previous, fitOwnerId: VIEWER, revision: 2 }, 1, LOCAL);
+
+    expect(reports().filter((report) => report.claim)).toMatchObject([
+      { geometry: { width: 301 } },
+    ]);
+    expect(calls.setViewport).toHaveBeenCalledWith(
+      "session-1",
+      "tab-1",
+      IPHONE_SE,
+    );
+    const guests = layout.log
+      .slice(layout.log.indexOf("claim") + 1)
+      .flatMap((entry) => (entry === "claim" ? [] : [entry.guest]));
+    expect(guests.length).toBeGreaterThan(0);
+    for (const guest of guests) expect(guest).toBe(FULL.width);
+
+    held.resolve();
+    await rerender(fixedState(true, 3, { width: 375, height: 667 }), 1, LOCAL);
+    expect(screen.getByTestId("guest").textContent).toBe("375x667");
+  });
+
+  it.each(["Fit to pane", "Reset to Fit"])(
+    "sends %s after an earlier preset whose reply is still pending",
+    async (choice) => {
+      const setup = { ...LOCAL, native: false };
+      const { calls, rerender } = await mount(fitState(true, 1), setup);
+      const preset = Promise.withResolvers<void>();
+      const fit = Promise.withResolvers<void>();
+      calls.setViewport
+        .mockReturnValueOnce(preset.promise)
+        .mockReturnValueOnce(fit.promise);
+      await openRow();
+      pickFromMenu(/iPhone SE/);
+      await settle();
+
+      if (choice === "Fit to pane") pickFromMenu(choice);
+      else fireEvent.click(screen.getByRole("button", { name: choice }));
+      await settle();
+      expect(
+        calls.setViewport.mock.calls.map(([, , intent]) => intent),
+      ).toEqual([IPHONE_SE, { mode: "fit" }]);
+
+      preset.resolve();
+      await rerender(
+        fixedState(true, 2, { width: 375, height: 667 }),
+        1,
+        setup,
+      );
+      fit.resolve();
+      await rerender(fitState(true, 3), 1, setup);
+      expect(
+        screen.queryByRole("button", { name: "Viewport dimensions" }),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps preview controls usable on a watch-only fixed tab and scales locally", async () => {
+    const { calls, reports } = await mount(
+      fixedState(false, 1, { width: 390, height: 844 }),
+      { ...LOCAL, agentDriven: true },
+    );
+    calls.reportViewport.mockClear();
+
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    for (const name of [
+      "Preview scale",
+      "Viewport dimensions",
+      "Lock aspect ratio",
+    ])
+      expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(
+        false,
+      );
+    expect(
+      screen
+        .getByRole("spinbutton", { name: "Viewport width" })
+        .matches(":disabled"),
+    ).toBe(true);
+
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Preview scale" }),
+        {
+          button: 0,
+        },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "50%" }));
+    });
+    await settle();
+
+    expect(scale()).toBe(0.5);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
   });
 });

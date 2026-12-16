@@ -42,6 +42,10 @@ import type { TileController } from "@/components/epic-canvas/renderers/tile-con
 import type { UseElectronTabChromeArgs } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { BROWSER_VIEW_CERTIFICATE_ERROR_REASON } from "@traycer-clients/shared/platform/browser-view";
 import type {
@@ -762,6 +766,30 @@ describe("ElectronTabSurface", () => {
       );
     },
   );
+
+  it("puts Release on the toolbar beside Responsive viewport, outside the viewport area, for a held agent tab", () => {
+    state.sessions = {
+      ...startPageSessions(JSON.stringify(["window-a", NODE.instanceId])),
+      items: [
+        sessionInfo({
+          openedBy: "agent",
+          sessionId: "session-1",
+          hostId: "host-1",
+          tabs: [tabInfo({ tabId: "tab-1" })],
+        }),
+      ],
+    };
+    renderTile(createRecordingBinding());
+
+    const release = screen.getByRole("button", { name: /^Release/ });
+    const responsive = screen.getByRole("button", {
+      name: "Responsive viewport",
+    });
+    expect(release.closest("[data-browser-viewport-area]")).toBeNull();
+    expect(release.parentElement?.parentElement?.contains(responsive)).toBe(
+      true,
+    );
+  });
 
   /**
    * An annotation is captured into a chat in an epic, so a placement that names

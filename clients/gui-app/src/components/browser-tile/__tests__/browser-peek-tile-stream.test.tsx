@@ -50,6 +50,8 @@ import {
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { isMac } from "@/lib/keybindings/platform";
+import { setMobileApp } from "@/lib/mobile-app";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -209,6 +211,10 @@ class ControllableResizeObserver implements ResizeObserver {
 
 /** Delivers one size to every observer of `target`; returns how many saw it. */
 function emitResize(target: Element, width: number, height: number): number {
+  Object.defineProperties(target, {
+    clientWidth: { configurable: true, value: width },
+    clientHeight: { configurable: true, value: height },
+  });
   const observers = controllableResizeObservers.filter((candidate) =>
     candidate.observed.has(target),
   );
@@ -679,6 +685,7 @@ describe("BrowserPeekTile", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
     clearPeekFrameCache();
     hookState.streamClientFactory = null;
     coarsePointerSnapshot.value = false;
@@ -2971,9 +2978,19 @@ describe("BrowserPeekTile", () => {
       });
       const target = viewportArea(surface);
 
-      expect(emitResize(target, 320, 240)).toBeGreaterThan(0);
-      emitResize(target, 640, 360);
-      emitResize(target, 720, 400);
+      act(() => {
+        expect(emitResize(target, 320, 240)).toBeGreaterThan(0);
+      });
+      expect(framesOfKind(stream, "viewport")).toMatchObject([
+        { width: 320, height: 240 },
+      ]);
+      stream.sentFrames.length = 0;
+      act(() => {
+        emitResize(target, 640, 360);
+      });
+      act(() => {
+        emitResize(target, 720, 400);
+      });
       expect(
         stream.sentFrames.filter((frame) => frame.kind === "viewport"),
       ).toEqual([]);
@@ -3028,7 +3045,9 @@ describe("BrowserPeekTile", () => {
     emitResize(picture, 322, 546);
     await act(() => vi.advanceTimersByTimeAsync(250));
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close size controls" }),
+    );
     emitResize(picture, 373, 632);
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(framesOfKind(stream, "viewport")).toEqual([]);
@@ -3059,7 +3078,9 @@ describe("BrowserPeekTile", () => {
       });
       const target = viewportArea(surface);
 
-      expect(emitResize(target, 1272, 800)).toBeGreaterThan(0);
+      act(() => {
+        expect(emitResize(target, 1272, 800)).toBeGreaterThan(0);
+      });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(200);
       });
@@ -3086,6 +3107,123 @@ describe("BrowserPeekTile", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["native", "web", "web without native shape support"])(
+    "keeps capture and page geometry stable through %s keyboard show and hide",
+    async (shell) => {
+      vi.useFakeTimers();
+      coarsePointerSnapshot.value = true;
+      const native = shell === "native";
+      const keyboard = Object.assign(new EventTarget(), {
+        boundingRect: { height: 0 },
+        overlaysContent: false,
+      });
+      const original = Object.getOwnPropertyDescriptor(
+        navigator,
+        "virtualKeyboard",
+      );
+      const width = 390;
+      let height = 720;
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
+        width,
+      );
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+        () => height,
+      );
+      try {
+        setMobileApp(native);
+        if (!native)
+          Object.defineProperty(navigator, "virtualKeyboard", {
+            configurable: true,
+            value: keyboard,
+          });
+        const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+        const sessions = peerOwnedNonAgentSessions(reportViewport);
+        const fit = sessions.viewports[PEEK_NODE.tabId];
+        if (!fit) throw new Error("expected a Fit viewport");
+        renderPeekTile(
+          <BrowserSessionsContext.Provider
+            value={{
+              ...sessions,
+              supportsNativeBrowserShape:
+                shell !== "web without native shape support",
+              viewports: {
+                [PEEK_NODE.tabId]: {
+                  ...fit,
+                  applied: { width, height, dpr: 1 },
+                  fitOwnerId: JSON.stringify([
+                    browserTabId(),
+                    PEEK_NODE.instanceId,
+                  ]),
+                  touch: true,
+                },
+              },
+            }}
+          >
+            {peekTileElement()}
+          </BrowserSessionsContext.Provider>,
+        );
+        const stream = liveStream();
+        const surface = screen.getByRole("button", {
+          name: "Browser screencast controls",
+        });
+        const area = viewportArea(surface);
+        const scroll = surface.closest(".overflow-auto");
+        if (!scroll) throw new Error("expected a viewport scroller");
+        await act(() => vi.advanceTimersByTimeAsync(350));
+        expect(framesOfKind(stream, "viewport")).toMatchObject([
+          { width, height },
+        ]);
+        expect(reportViewport).toHaveBeenCalledOnce();
+
+        // The shell shrinks both boxes. The painted page stays at 390 × 720.
+        const resize = async (next: number): Promise<void> => {
+          height = next;
+          act(() => {
+            expect(emitResize(area, width, height)).toBeGreaterThan(0);
+            expect(emitResize(scroll, width, height)).toBeGreaterThan(0);
+          });
+          await act(() => vi.advanceTimersByTimeAsync(1_000));
+        };
+        if (native) {
+          act(() =>
+            setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300),
+          );
+          await resize(420);
+          act(() =>
+            setNativeKeyboardSnapshot(
+              { open: true, transitioning: false },
+              300,
+            ),
+          );
+          act(() =>
+            setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0),
+          );
+        } else {
+          await resize(560);
+          keyboard.boundingRect.height = 300;
+          act(() => {
+            keyboard.dispatchEvent(new Event("geometrychange"));
+          });
+          await resize(420);
+          keyboard.boundingRect.height = 0;
+          act(() => {
+            keyboard.dispatchEvent(new Event("geometrychange"));
+          });
+        }
+        await resize(720);
+        expect(framesOfKind(stream, "viewport")).toHaveLength(1);
+        expect(reportViewport).toHaveBeenCalledOnce();
+      } finally {
+        cleanup();
+        setMobileApp(false);
+        setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+        if (original)
+          Object.defineProperty(navigator, "virtualKeyboard", original);
+        else Reflect.deleteProperty(navigator, "virtualKeyboard");
+      }
+    },
+  );
 });
 
 describe("BrowserPeekTile quiet stream status", () => {
