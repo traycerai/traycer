@@ -10200,8 +10200,18 @@ const attentionClientFrameSchema = lazySchema(() =>
     attending: z.boolean(),
   }),
 );
+// Older readers strip this optional hint. An unmarked stop can also be
+// the first step of closing a background session.
+const [sendV147, deleteV147, editV147, stopV147, ...afterStopV147] =
+  chatSubscribeClientFrameSchemaOptionsV147;
 const chatSubscribeClientFrameSchemaOptionsV154 = [
-  ...chatSubscribeClientFrameSchemaOptionsV147,
+  sendV147,
+  deleteV147,
+  editV147,
+  lazySchema(() =>
+    stopV147.extend({ fromStopButton: z.literal(true).optional() }),
+  ),
+  ...afterStopV147,
   requestAnswerClientFrameSchema,
   requestDecideClientFrameSchema,
   requestInterruptNowClientFrameSchema,
