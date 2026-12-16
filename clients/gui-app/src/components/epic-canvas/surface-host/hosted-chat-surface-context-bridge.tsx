@@ -9,6 +9,8 @@ import {
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useTabSessionSnapshot } from "@/hooks/epic/use-tab-session-snapshot";
 import {
   BrowserOpenSessionsProvider,
   BrowserSessionsHostProvider,
@@ -40,6 +42,11 @@ export function HostedChatSurfaceContextBridge(props: {
   const hostId = getEpicSessionHandleHostId(
     environment.services.openEpicHandle,
   );
+  // Read off the tab's own session, which the published services do not carry.
+  const { artifactIndexSession } = useTabSessionSnapshot(
+    environment.placement.epicId,
+    environment.placement.viewTabId,
+  );
   return (
     <EpicSessionContext.Provider value={environment.services.openEpicHandle}>
       {/* The session's reads (task hosts, collaborators) key on its host; a
@@ -47,52 +54,54 @@ export function HostedChatSurfaceContextBridge(props: {
       <EpicSessionHostClientContext.Provider
         value={environment.services.hostClient}
       >
-        <EpicViewTabContext.Provider value={environment.placement.viewTabId}>
-          <PaneSurfaceActivityContext.Provider value={activity}>
-            <PaneVisibilityContext.Provider value={topLevelVisible}>
-              <BrowserSessionsHostProvider
-                hostId={hostId}
-                hostClient={environment.services.hostClient}
-                scope={{ kind: "epic", epicId: environment.placement.epicId }}
-              >
-                <BrowserOpenSessionsProvider
-                  epicId={environment.placement.epicId}
-                  tabId={environment.placement.viewTabId}
+        <ArtifactIndexSessionContext.Provider value={artifactIndexSession}>
+          <EpicViewTabContext.Provider value={environment.placement.viewTabId}>
+            <PaneSurfaceActivityContext.Provider value={activity}>
+              <PaneVisibilityContext.Provider value={topLevelVisible}>
+                <BrowserSessionsHostProvider
+                  hostId={hostId}
+                  hostClient={environment.services.hostClient}
+                  scope={{ kind: "epic", epicId: environment.placement.epicId }}
                 >
-                  <PaneActivationFocusIntentContext.Provider
-                    value={environment.paneActivation.focusIntent}
+                  <BrowserOpenSessionsProvider
+                    epicId={environment.placement.epicId}
+                    tabId={environment.placement.viewTabId}
                   >
-                    <PaneFocusProbeContext.Provider
-                      value={environment.services.isPaneFocusedNow}
+                    <PaneActivationFocusIntentContext.Provider
+                      value={environment.paneActivation.focusIntent}
                     >
-                      <PanePortalContainerContext.Provider
-                        value={environment.services.panePortalContainer}
+                      <PaneFocusProbeContext.Provider
+                        value={environment.services.isPaneFocusedNow}
                       >
-                        <TabBodySelectedContext.Provider value={tabSelected}>
-                          <MobileTileOpenTargetContext
-                            value={environment.services.mobileOpenTarget}
-                          >
-                            <MobileHeaderChatContext
-                              value={environment.services.mobileHeaderChatId}
+                        <PanePortalContainerContext.Provider
+                          value={environment.services.panePortalContainer}
+                        >
+                          <TabBodySelectedContext.Provider value={tabSelected}>
+                            <MobileTileOpenTargetContext
+                              value={environment.services.mobileOpenTarget}
                             >
-                              <HostedChatSurfaceBody
-                                instanceId={environment.identity.instanceId}
-                                viewTabId={environment.placement.viewTabId}
-                                tileId={environment.placement.paneId}
-                                epicId={environment.placement.epicId}
-                                active={active}
-                              />
-                            </MobileHeaderChatContext>
-                          </MobileTileOpenTargetContext>
-                        </TabBodySelectedContext.Provider>
-                      </PanePortalContainerContext.Provider>
-                    </PaneFocusProbeContext.Provider>
-                  </PaneActivationFocusIntentContext.Provider>
-                </BrowserOpenSessionsProvider>
-              </BrowserSessionsHostProvider>
-            </PaneVisibilityContext.Provider>
-          </PaneSurfaceActivityContext.Provider>
-        </EpicViewTabContext.Provider>
+                              <MobileHeaderChatContext
+                                value={environment.services.mobileHeaderChatId}
+                              >
+                                <HostedChatSurfaceBody
+                                  instanceId={environment.identity.instanceId}
+                                  viewTabId={environment.placement.viewTabId}
+                                  tileId={environment.placement.paneId}
+                                  epicId={environment.placement.epicId}
+                                  active={active}
+                                />
+                              </MobileHeaderChatContext>
+                            </MobileTileOpenTargetContext>
+                          </TabBodySelectedContext.Provider>
+                        </PanePortalContainerContext.Provider>
+                      </PaneFocusProbeContext.Provider>
+                    </PaneActivationFocusIntentContext.Provider>
+                  </BrowserOpenSessionsProvider>
+                </BrowserSessionsHostProvider>
+              </PaneVisibilityContext.Provider>
+            </PaneSurfaceActivityContext.Provider>
+          </EpicViewTabContext.Provider>
+        </ArtifactIndexSessionContext.Provider>
       </EpicSessionHostClientContext.Provider>
     </EpicSessionContext.Provider>
   );
