@@ -13,6 +13,7 @@ import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import { flattenStripItemRefs, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
+import { recordOrganizationCommand } from "./organization-fixture-commands";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 
 /**
@@ -50,7 +51,10 @@ export function FixtureOrganizationContext(props: {
       // The account accepts what the drop sends. The move itself is written
       // to the tabs store by the drop, which is what the drivers read; this
       // is the report the guard insists on being able to make.
-      command: () => Promise.resolve(undefined),
+      command: (action) => {
+        recordOrganizationCommand(action);
+        return Promise.resolve(undefined);
+      },
       editAppearance: () => Promise.resolve(undefined),
       refresh: () => Promise.resolve(undefined),
       openDialog: () => undefined,

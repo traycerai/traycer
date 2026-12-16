@@ -41,6 +41,7 @@ import {
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -104,6 +105,8 @@ const state = vi.hoisted(() => {
     }>,
     mobile: false,
     setTaskKind: vi.fn<(request: unknown) => Promise<void>>(),
+    /** What a press on the command row beside the task's rows would run. */
+    closeTab: vi.fn<() => void>(),
     /** A tab's rights to its task, as the sheet reads them while it is open. */
     tabRights: {
       read: (): TabRights => tabRights,
@@ -440,6 +443,7 @@ beforeEach(() => {
   state.openDialog.mockReset();
   state.supported = true;
   state.setTaskKind.mockReset();
+  state.closeTab.mockReset();
   // A refused write settles the Factory row at once, so no pressed state
   // outlives the case that pressed it.
   state.setTaskKind.mockImplementation(() =>
@@ -488,6 +492,9 @@ function renderContextMenu(options: MenuOptions): void {
           rightsUnknown={false}
           onEditGroup={null}
         />
+        <ContextMenuItem onSelect={() => state.closeTab()}>
+          Close Tab
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>,
     null,
@@ -735,7 +742,7 @@ describe("the Labels panel in a task's menu", () => {
       expect(document.activeElement).toBe(searchField());
     });
 
-    it("keeps the panel and the draft of a label being edited while the pointer crosses the menu beside it, and gives the name field focus back on return", async () => {
+    it("keeps the panel, the draft and the keyboard of a label being edited while the pointer crosses the menu beside it", async () => {
       const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chor");
@@ -749,8 +756,8 @@ describe("the Labels panel in a task's menu", () => {
         coords: { clientX: 60, clientY: 45 },
       });
 
-      expect(document.activeElement).toBe(taskAppearance);
       expect(editorForm("New label")).toBe(form);
+      expect(document.activeElement).toBe(nameField(form));
       expect(nameField(form).value).toBe("Chor");
 
       await user.pointer({
@@ -760,6 +767,55 @@ describe("the Labels panel in a task's menu", () => {
 
       expect(document.activeElement).toBe(nameField(form));
       expect(nameField(form).value).toBe("Chor");
+    });
+
+    it("types into a label being edited, and Enter creates it, while the pointer rests on a command row of the menu beside the panel", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+      await user.type(nameField(form), "Park");
+      layOutMenu();
+
+      await user.pointer({
+        target: screen.getByRole("menuitem", { name: "Close Tab" }),
+        coords: { clientX: 60, clientY: 200 },
+      });
+      expect(document.activeElement).toBe(nameField(form));
+      await user.keyboard("ed draft{Enter}");
+
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: NEW_LABEL_ID,
+            name: "Parked draft",
+            color: GREEN,
+          },
+        },
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: NEW_LABEL_ID }],
+        },
+      ]);
+      expect(state.closeTab).not.toHaveBeenCalled();
+      expect(screen.queryByRole("form")).toBeNull();
+      expect(searchField()).toBeTruthy();
+    });
+
+    it("steps the editor back on an Escape pressed while the pointer rests on the menu beside the panel", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Bug");
+      layOutMenu();
+
+      await user.pointer({
+        target: screen.getByRole("menuitem", { name: "Task appearance" }),
+        coords: { clientX: 60, clientY: 45 },
+      });
+      await user.keyboard("{Escape}");
+
+      expect(form.isConnected).toBe(false);
+      expect(searchField()).toBeTruthy();
     });
   });
 
@@ -1605,18 +1661,6 @@ describe("the Labels panel in a task's menu", () => {
 
       expect(form.textContent).not.toContain("from every task?");
       expect(editorForm("Edit Bug")).toBe(form);
-    });
-
-    it("steps the panel back from an Escape pressed in the menu beside it", async () => {
-      const user = openPanel(EDITOR);
-      const form = await openLabelEditor(user, "Bug");
-      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
-
-      await user.keyboard("{Escape}");
-
-      expect(form.isConnected).toBe(false);
-      expect(searchField()).toBeTruthy();
-      expect(screen.getAllByRole("menu").length).toBeGreaterThan(0);
     });
 
     it("steps back from the panel to Labels, not out of the menu, in the dropdown too", async () => {

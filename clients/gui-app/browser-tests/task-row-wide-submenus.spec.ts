@@ -180,6 +180,71 @@ test.describe("at a desktop width", () => {
   });
 });
 
+test.describe("at a desktop width, in a task's own menu", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("a label being typed keeps the keyboard while the pointer rests on a row of the menu beside the panel, and Enter creates it instead of running the row", async ({
+    page,
+  }) => {
+    await page.goto(fixture("task-labels-menu"));
+    await page.waitForFunction("window.__taskLabelsMenuProbe?.ready === true");
+    await nextFrames(page, 4);
+    await page.getByRole("button", { name: "Task row" }).click({
+      button: "right",
+    });
+    const menu = page.getByRole("menu").first();
+    await menu.getByRole("menuitem", { name: "Labels", exact: true }).hover();
+    await expect(page.getByRole("menu")).toHaveCount(2);
+    await page.getByRole("button", { name: "New label" }).click();
+    const name = page.getByRole("textbox", { name: "Name of the new label" });
+    await expect(name).toBeFocused();
+    await page.keyboard.type("Park");
+
+    // The pointer comes to rest on "Close Tab". Radix focuses each row the
+    // pointer rests on, which would take the keyboard: the typing would land
+    // in the menu, and Enter would close the tab.
+    const closeTab = await menu
+      .getByRole("menuitem", { name: "Close Tab" })
+      .boundingBox();
+    if (closeTab === null) throw new Error("no Close Tab row");
+    await page.mouse.move(
+      closeTab.x + closeTab.width / 2,
+      closeTab.y + closeTab.height / 2,
+      { steps: 8 },
+    );
+    await nextFrames(page, 4);
+    await expect(name).toBeFocused();
+    await page.keyboard.type("ed draft");
+    await page.keyboard.press("Enter");
+
+    // What Enter on Create leaves: the editor closed, the search focused.
+    await expect(
+      page.getByRole("textbox", { name: "Search labels" }),
+    ).toBeFocused();
+    await expect(name).toBeHidden();
+    expect(
+      await page.evaluate("window.__taskLabelsMenuProbe.ranCommands()"),
+    ).toEqual([]);
+    const sent = await page.evaluate(
+      "window.__taskLabelsMenuProbe.organizationCommands()",
+    );
+    expect(sent).toEqual([
+      {
+        kind: "catalog",
+        command: expect.objectContaining({
+          operation: "create",
+          name: "Parked draft",
+        }),
+      },
+      {
+        kind: "labels",
+        taskId: "fixture-task",
+        operations: [expect.objectContaining({ operation: "attach" })],
+      },
+    ]);
+  });
+});
+
 test.describe("on touch", () => {
   test.use({ hasTouch: true, isMobile: true });
 
