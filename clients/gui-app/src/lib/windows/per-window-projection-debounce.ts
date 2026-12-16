@@ -188,16 +188,12 @@ export function createDesktopPerWindowProjectionBridge(
   const receipts = (reason: Drain) =>
     reason === "batch" ? [...inFlight, ...settling] : inFlight;
 
-  // An unapplied edit must be retried at the original flush boundary,
-  // before any newer edit can settle. Draft and lineage operations form
-  // one sequence even when an undo restores a draft under a different ID.
+  // Only later, replaceable values can wait for another receipt. Draft
+  // and lineage operations must retry at the original boundary, before a
+  // new edit or an undo under a different ID can overtake them.
   const canJoinLater = (through: number): boolean => {
-    let operation: number | null = null;
     for (const entry of owed.values()) {
-      if (entry.send <= through) return false;
-      if (!("patch" in entry.value)) continue;
-      if (operation !== null && entry.send !== operation) return false;
-      operation = entry.send;
+      if (entry.send <= through || "patch" in entry.value) return false;
     }
     return true;
   };
@@ -205,7 +201,6 @@ export function createDesktopPerWindowProjectionBridge(
   const retryOwed = (
     through: number,
     admission: number | null,
-    requestWrite: () => void,
   ): Promise<void> | null => {
     if (owed.size === 0 && unwrittenSend === null) return null;
     const entries = [...owed.entries()].filter(
@@ -216,7 +211,6 @@ export function createDesktopPerWindowProjectionBridge(
     // Newer in-flight edits alone cannot hide a failed save.
     if (entries.length === 0 && unwrittenSend === null) return null;
     for (const [key] of entries) owed.delete(key);
-    const canExpedite = through === sendCount;
     const saved = send(
       entries.length === 0
         ? {}
@@ -228,7 +222,6 @@ export function createDesktopPerWindowProjectionBridge(
     for (const drain of waitingDrains) {
       if (drain.admission === admission) drain.retries.push(saved);
     }
-    if (canExpedite) requestWrite();
     return saved;
   };
 
@@ -276,7 +269,7 @@ export function createDesktopPerWindowProjectionBridge(
       unresolvedRefusal !== null
     )
       throw new Error("landing projection admission changed or was refused");
-    const retry = retryOwed(through, admission, requestPendingWrite);
+    const retry = retryOwed(through, admission);
     if (retry !== null) retries.push(retry);
     if (retries.length > 0) await Promise.all(retries);
     if (lastSaved < required)

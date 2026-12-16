@@ -590,6 +590,7 @@ describe("a window's projection through main to disk", () => {
     "with late reply",
     "after replacement reply",
     "during second write",
+    "both during separate writes",
   ])(
     "keeps the newer draft when the first edit goes unacknowledged (%s)",
     async (when) => {
@@ -620,6 +621,7 @@ describe("a window's projection through main to disk", () => {
       if (
         when === "before" ||
         when === "during" ||
+        when === "both during separate writes" ||
         when === "during second write"
       )
         refused.resolve(undefined);
@@ -629,7 +631,7 @@ describe("a window's projection through main to disk", () => {
       const neutral = projection.update({ activeTabId: "tab-a" });
       const drain = projection.flush();
       vi.advanceTimersByTime(WRITE_BATCH_MS);
-      if (when === "during") {
+      if (when === "during" || when === "both during separate writes") {
         registered = false;
         await expect(edit(1)).rejects.toThrow("main did not apply");
         registered = true;
@@ -641,7 +643,10 @@ describe("a window's projection through main to disk", () => {
         await Promise.resolve();
         registered = true;
       }
-      if (when === "during second write") {
+      if (
+        when === "during second write" ||
+        when === "both during separate writes"
+      ) {
         const second = projection.update({ activeTabId: "tab-b" });
         await neutral;
         await vi.advanceTimersByTimeAsync(0);
