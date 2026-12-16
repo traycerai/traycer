@@ -1,0 +1,250 @@
+import { useId, useState, type ReactNode } from "react";
+import { Info } from "lucide-react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  FactoryCustomMetricDefinition,
+  FactoryCustomMetricWidget,
+  HostFactoryMetricsCustomResponse,
+} from "@traycer/protocol/host/factory-dashboard";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
+import {
+  FactoryStatBody,
+  FactoryWidgetCard,
+} from "@/components/factory-dashboard/factory-widget-card";
+import { useFactoryCustomMetricQuery } from "@/hooks/factory-dashboard/use-factory-custom-metric-query";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  buildCustomChart,
+  customDefinitionFacts,
+  customRefusalCopy,
+  customStatFigure,
+  customTargetView,
+  customTotalValue,
+  customWidgetNotes,
+} from "@/lib/factory-dashboard/factory-custom-metrics";
+import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
+
+type CustomMetricQuery =
+  SingleHostQueryResult<HostFactoryMetricsCustomResponse>;
+
+/**
+ * A metric a bot defined and its monitors publish, drawn as the widget's
+ * configuration asks: the period's figure, or one value a day. The widget
+ * states its target, when it was last observed and what it covers, and its
+ * "About" region shows the definition version it is pinned to.
+ */
+export function FactoryCustomWidget(props: {
+  readonly widget: FactoryCustomMetricWidget;
+  readonly epicId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly windowDays: number;
+  readonly open: boolean;
+  /** The host reads custom metrics. */
+  readonly supported: boolean;
+  readonly labelFilterActive: boolean;
+}): ReactNode {
+  const { widget } = props;
+  const aboutId = useId();
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const query = useFactoryCustomMetricQuery({
+    client: props.client,
+    epicId: props.epicId,
+    windowDays: props.windowDays,
+    query: widget.query,
+    enabled: props.open && props.supported,
+  });
+  const definition = query.data?.definition ?? null;
+  return (
+    <FactoryWidgetCard
+      widgetId={widget.widgetId}
+      title={factoryWidgetTitle(widget, "all")}
+      span={widget.layout.span}
+      controls={
+        <AboutToggle
+          offered={definition !== null}
+          open={aboutOpen}
+          onOpenChange={setAboutOpen}
+          controlsId={aboutId}
+        />
+      }
+      notes={customWidgetNotes({
+        widget,
+        response: query.data,
+        labelFilterActive: props.labelFilterActive,
+      })}
+    >
+      <CustomWidgetState
+        widget={widget}
+        supported={props.supported}
+        query={query}
+      />
+      {aboutOpen && definition !== null ? (
+        <CustomDefinitionDetails definition={definition} regionId={aboutId} />
+      ) : null}
+    </FactoryWidgetCard>
+  );
+}
+
+function AboutToggle(props: {
+  readonly offered: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly controlsId: string;
+}): ReactNode {
+  if (!props.offered) return null;
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-expanded={props.open}
+      aria-controls={props.controlsId}
+      data-testid="factory-custom-about-toggle"
+      onClick={() => props.onOpenChange(!props.open)}
+    >
+      <Info data-icon="inline-start" aria-hidden />
+      About
+    </Button>
+  );
+}
+
+/** The pinned definition: what the figure is and how it is combined. */
+function CustomDefinitionDetails(props: {
+  readonly definition: FactoryCustomMetricDefinition;
+  readonly regionId: string;
+}): ReactNode {
+  const { definition } = props;
+  return (
+    <div
+      id={props.regionId}
+      role="region"
+      aria-label={`About ${definition.name}`}
+      className="flex min-w-0 flex-col gap-1 rounded-md border border-border/60 bg-background/40 p-2 text-ui-xs"
+      data-testid="factory-custom-definition"
+    >
+      {definition.description.length === 0 ? null : (
+        <p className="text-foreground">{definition.description}</p>
+      )}
+      <ul className="flex flex-col gap-0.5 text-muted-foreground">
+        {customDefinitionFacts(definition).map((fact) => (
+          <li key={fact}>{fact}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const MUTED_TEXT = "text-ui-sm text-muted-foreground";
+
+/** What the widget can show right now: a refusal, a wait, or its figure. */
+function CustomWidgetState(props: {
+  readonly widget: FactoryCustomMetricWidget;
+  readonly supported: boolean;
+  readonly query: CustomMetricQuery;
+}): ReactNode {
+  const { query } = props;
+  if (!props.supported) {
+    return <p className={MUTED_TEXT}>Not available here yet.</p>;
+  }
+  if (query.data === undefined && query.error !== null) {
+    return (
+      <CustomWidgetError
+        widget={props.widget}
+        query={query}
+        error={query.error}
+      />
+    );
+  }
+  if (query.data === undefined) return <Skeleton className="h-10 w-full" />;
+  if (props.widget.visualization === "stat") {
+    return <CustomStat response={query.data} />;
+  }
+  return <CustomChart widget={props.widget} response={query.data} />;
+}
+
+function CustomWidgetError(props: {
+  readonly widget: FactoryCustomMetricWidget;
+  readonly query: CustomMetricQuery;
+  readonly error: NonNullable<CustomMetricQuery["error"]>;
+}): ReactNode {
+  const refusal = customRefusalCopy(props.error, props.widget);
+  if (refusal !== null) return <p className={MUTED_TEXT}>{refusal}</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-ui-sm">
+      <p className="text-destructive">Couldn't load.</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onClick={() => void props.query.refetch()}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+function CustomStat(props: {
+  readonly response: HostFactoryMetricsCustomResponse;
+}): ReactNode {
+  const figure = customStatFigure(props.response);
+  return (
+    <>
+      <FactoryStatBody value={figure.value} detail={figure.detail} />
+      <CustomTarget
+        definition={props.response.definition}
+        value={customTotalValue(props.response)}
+      />
+    </>
+  );
+}
+
+/** The target, and for the period's figure whether it was met. */
+function CustomTarget(props: {
+  readonly definition: FactoryCustomMetricDefinition;
+  readonly value: number | null;
+}): ReactNode {
+  const target = customTargetView(props.definition, props.value);
+  if (target === null) return null;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground"
+      data-testid="factory-custom-target"
+    >
+      <span>{target.label}</span>
+      <TargetBadge met={target.met} />
+    </div>
+  );
+}
+
+function TargetBadge(props: { readonly met: boolean | null }): ReactNode {
+  if (props.met === null) return null;
+  if (props.met) return <Badge variant="success">Met</Badge>;
+  return <Badge variant="destructive">Missed</Badge>;
+}
+
+function CustomChart(props: {
+  readonly widget: FactoryCustomMetricWidget;
+  readonly response: HostFactoryMetricsCustomResponse;
+}): ReactNode {
+  const { widget } = props;
+  const chart = buildCustomChart({ widget, response: props.response });
+  return (
+    <>
+      <UsageDailyChart
+        key={widget.widgetId}
+        columns={chart.columns}
+        scale={chart.scale}
+        metric="turns"
+        groupBy={{ caption: factoryWidgetTitle(widget, "all") }}
+        formatValue={chart.formatValue}
+        missingAsGap
+      />
+      <CustomTarget definition={props.response.definition} value={null} />
+    </>
+  );
+}

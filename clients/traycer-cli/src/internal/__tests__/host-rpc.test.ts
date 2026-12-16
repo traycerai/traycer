@@ -1322,6 +1322,38 @@ describe("callHostRpc", () => {
     });
   });
 
+  it.each([
+    ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+    ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+    [
+      "E_FACTORY_METRICS_NOT_OFFERED",
+      CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+    ],
+  ] as const)(
+    "maps the host's %s refusal of a metrics publish to the same-named CLI code",
+    async (hostCode, cliCode) => {
+      expect(cliCode).toBe(hostCode);
+      expect(EXPECTED_CLI_ERROR_CODES.has(cliCode)).toBe(true);
+      await expect(
+        toAgentCliError(
+          Promise.reject(
+            new HostRpcError({
+              code: hostCode,
+              message: "The metric is not defined for this task.",
+              requestId: "r1",
+              method: "host.factory.metrics.publish",
+              fatalDetails: null,
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: cliCode,
+        message: "traycer: The metric is not defined for this task.",
+        details: null,
+      });
+    },
+  );
+
   it("maps oversized agent messages to invalid argument", async () => {
     await expect(
       toAgentCliError(
