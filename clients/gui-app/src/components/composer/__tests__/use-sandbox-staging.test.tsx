@@ -2666,21 +2666,30 @@ describe("useSandboxStaging minute-clock reads", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("does not re-render computer-only rows when a sibling advances the clock", () => {
-    vi.useFakeTimers();
+  it("keeps computer-only rows quiet while mounting still refreshes a sibling", async () => {
+    vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
     const clock = renderHook(useSampledNow);
     const renders = vi.fn();
+    const before = clock.result.current;
+    act(() => {
+      vi.advanceTimersByTime(11_000);
+    });
+    expect(clock.result.current).toBe(before);
+
     render(
       <Profiler id="staging" onRender={renders}>
         <Harness surfaceKey={SURFACE} hosts={[LAPTOP]} />
       </Profiler>,
     );
-    const before = clock.result.current;
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clock.result.current).toBe(before + 11_000);
     renders.mockClear();
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-    expect(clock.result.current).not.toBe(before);
+    expect(clock.result.current).toBe(before + 60_000);
     expect(renders).not.toHaveBeenCalled();
   });
 
