@@ -23,9 +23,10 @@ const DESKTOP_MODULES = [
 // what a list claims it would.
 const imported = new Set<string>();
 
-// The Start Page's halves are warmed through their tab kind's deferred
-// components, which read the module's component export.
+// The Start Page's halves and the task surface are warmed through their tab
+// kind's deferred components, which read the module's component export.
 const COMPONENT_EXPORTS: ReadonlyMap<string, string> = new Map([
+  ["@/components/epic-tabs/epic-surface", "EpicSurface"],
   ["@/components/home/landing-draft-surface", "LandingDraftSurface"],
   ["@/providers/draft-surface-provider", "DraftSurfaceProvider"],
 ]);

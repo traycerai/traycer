@@ -18,6 +18,7 @@ const MODE_LABELS: Record<OverlayMode, string> = {
 
 export interface OverlayChrome {
   readonly host: HTMLDivElement;
+  readonly shadow: ShadowRoot;
   readonly layer: HTMLDivElement;
   readonly hover: HTMLDivElement;
   readonly hoverLabel: HTMLDivElement;
@@ -83,7 +84,7 @@ export function createOverlayChrome(input: {
     ".refuse-banner{position:fixed;top:58px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);background:var(--annotation-popover);color:var(--annotation-warning-foreground);border:1px solid var(--annotation-border);font-size:12px;padding:6px 12px;border-radius:var(--annotation-radius);pointer-events:none;z-index:4;display:none;box-shadow:0 8px 20px rgba(0,0,0,.18);}",
     ".error{color:var(--annotation-destructive);font-size:11px;margin-top:5px;display:none;}",
     "@media (hover:hover){.pill button:hover{background:color-mix(in srgb,var(--annotation-accent) 70%,transparent);color:var(--annotation-accent-foreground);}}",
-    "@media (pointer:coarse){.pill button,.target-trigger,.target-option{min-height:44px;}}",
+    "@media (pointer:coarse){.pill button,.target-send,.target-trigger,.target-option{min-height:44px;}.target-trigger{width:44px;}}",
   ].join("");
 
   const layer = D.createElement("div");
@@ -159,6 +160,7 @@ export function createOverlayChrome(input: {
 
   return {
     host,
+    shadow,
     layer,
     hover,
     hoverLabel,

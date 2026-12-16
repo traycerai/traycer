@@ -32,12 +32,13 @@ type BuiltInTabProps = {
   readonly deleted: UseQueryResult<readonly DeletedSkill[] | null>;
   readonly storeStatus: SkillListsStatus;
   readonly removedHere: readonly DeletedSkill[] | undefined;
+  readonly currentDeleted: readonly DeletedSkill[] | undefined;
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onSelectionChange: (selection: OpenOverList | null) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onRemoved: () => void;
 };
 
@@ -96,6 +97,32 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     cacheKeyIdentity: undefined,
     options: { enabled: scope.client !== null },
   });
+  const hostUnavailable =
+    scope.viewingHost === null
+      ? scope.hosts.isSuccess
+      : shipped.data?.outcome === "not_served";
+  const { open, onSelectionChange, currentDeleted } = props;
+  const deletedRefused = props.deleted.data === null;
+  useLayoutEffect(() => {
+    if (!hostUnavailable || deletedRefused) return;
+    if (open?.kind === "built-in-waiting") {
+      onSelectionChange({
+        kind:
+          currentDeleted === undefined ? "built-in-waiting-review" : "review",
+        skillId: open.skillId,
+        version: open.version,
+      });
+    } else if (open?.kind === "built-in" && open.fallbackReview !== undefined) {
+      onSelectionChange(open.fallbackReview);
+    }
+  }, [
+    hostUnavailable,
+    deletedRefused,
+    currentDeleted,
+    open,
+    onSelectionChange,
+  ]);
+
   const failure = (
     <TeamReadFailed
       message={skillsReadFailed(configuration)}
@@ -173,7 +200,7 @@ function BuiltInList(props: {
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onSelectionChange: (selection: OpenOverList | null) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onRemoved: () => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
@@ -241,7 +268,7 @@ function BuiltInList(props: {
         )}
         onOpen={(row) => {
           if (row.skill !== null && row.skill.inUse !== null)
-            props.onOpenSkill(row.skill);
+            props.onOpen({ kind: "skill", skillId: row.skill.skillId });
           else props.onOpen({ kind: "built-in", name: row.name });
         }}
       />

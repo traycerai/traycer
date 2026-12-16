@@ -164,6 +164,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     removeImageAttachmentById: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -212,6 +213,8 @@ function mountSubmit(args: {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
+      textOnly: false,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -817,6 +820,7 @@ describe("browser annotation image gating", () => {
     const draft = renderHook(() =>
       useChatComposerDraft({
         address: epic1Chat(taskId),
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef,
         editorReadyTick: 1,
@@ -908,6 +912,8 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
         useChatComposerSubmit({
           taskId,
           draftAddress: epic1Chat(taskId),
+          draftStored: true,
+          textOnly: false,
           editorRef: { current: editor },
           pickerStore,
           toolbarStore,

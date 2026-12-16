@@ -1,13 +1,17 @@
 import { useCallback, useMemo } from "react";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** The lane's set-aside membership, indexed once for a panel's row model. */
 export function usePanelSetAside(): (chat: TaskChatRow) => boolean {
   const laneHostId = useEpicSessionHostId();
-  const chats = useEpicStore((state) => state.chats.byId);
-  const result = useEpicStore((state) => state.chatMigration.result);
+  const chats = useMaybeEpicStore(
+    (state) => state.chats.byId,
+    EMPTY_CHATS_SLICE.byId,
+  );
+  const result = useMaybeEpicStore((state) => state.chatMigration.result, null);
   const ownersByChat = useMemo(() => {
     const index = new Map<string, Set<string>>();
     for (const entry of result?.setAsideChatIds ?? []) {

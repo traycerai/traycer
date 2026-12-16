@@ -124,6 +124,7 @@ async function mountComposer(
     const [editorReadyTick, setEditorReadyTick] = useState(0);
     const draft = modules.useChatComposerDraft({
       address: DRAFT,
+      followsStoredDraft: true,
       hostId: HOST_ID,
       editorRef,
       editorReadyTick,

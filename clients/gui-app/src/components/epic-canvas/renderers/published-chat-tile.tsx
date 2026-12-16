@@ -1059,9 +1059,9 @@ function publishedCopyRefresh(
 }
 
 /**
- * The clone banner an unreachable owner earns on the copy, or nothing.
+ * The recovery banner for a published chat whose host is unreachable.
  *
- * Reachable owner: the row offers the live tab, no clone needed. This tile
+ * When reachable, the row offers the live tab. This tile
  * OWNS the unreachable-owner banner wherever it is mounted - opened directly
  * from a sidebar row, or substituted by the canvas for a live tab whose bound
  * host went away. The canvas (`tab-group-view`) mounts a banner above this

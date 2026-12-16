@@ -976,6 +976,7 @@ function UserMessageDisplayView({
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
             <UserMessageAttachmentGallery
+              messageId={message.id}
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
               align="start"

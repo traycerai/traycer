@@ -16,6 +16,7 @@ import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useStore } from "zustand";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -24,6 +25,7 @@ import type {
   FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  releaseRestoredFollowUps,
   restoreTaskFollowUps,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -130,6 +132,9 @@ export function useInitialChatHandoffDriver(
   const handoff = useInitialChatHandoffStore((state) =>
     selectInitialChatHandoff(state, scope),
   );
+  // A chat can confirm the folded first message before the task has a
+  // snapshot. Its canvas and sidebar still need this window's opening.
+  const taskReady = useMaybeEpicStore((state) => state.snapshotLoaded, true);
   const replaceDraftContent = useComposerDraftStore(
     (state) => state.replaceDraft,
   );
@@ -207,6 +212,13 @@ export function useInitialChatHandoffDriver(
       ),
       deliveryMessageId: delivery?.messageId ?? null,
     });
+    if (
+      step.kind === "consume" &&
+      handoff?.opensNewTask === true &&
+      !taskReady &&
+      delivery?.state.phase !== "withdrawn"
+    )
+      return;
     applyInitialChatHandoffStep({
       draftAddress,
       handoff,
@@ -240,6 +252,7 @@ export function useInitialChatHandoffDriver(
     sendContent,
     sender,
     snapshotLoaded,
+    taskReady,
   ]);
   return withdrawing;
 }
@@ -474,11 +487,13 @@ function restoreFollowUps(
   draftAddress: ChatDraftAddress,
   items: readonly TaskFollowUp[],
 ): ComposerDraftRestore {
-  return restoreComposerDraft(
+  const result = restoreComposerDraft(
     draftAddress,
     () => restoreTaskFollowUps(draftAddress, items, null),
     followUpsClaim(input),
   );
+  if (result !== "refused") releaseRestoredFollowUps(input.handoff, items);
+  return result;
 }
 
 function followUpsClaim(
@@ -508,12 +523,13 @@ function deliverFollowUps(
     if (!sendsAsQueueOwner(sender, owner))
       return keepUnsentFollowUps(input, handoff, unsent);
     const sent = state.sendSeededUserMessage({
+      ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
       clientActionId: item.clientActionId,
       content: { type: "doc", content: plainTextParagraphs(item.text) },
       sender: { type: "user", userId: owner },
       settings: handoff.settings,
-      accountContext: handoff.accountContext,
+      accountContext: item.accountContext ?? handoff.accountContext,
       worktreeIntent: null,
       deliveryPolicy: "after_turn",
     });
@@ -619,6 +635,15 @@ function consumeOpening(
   actionId: string | null,
 ): void {
   const handoff = input.handoff;
+  // A press since this render can have attached a follow-up to this very
+  // action. Leave the new record for its own driver pass.
+  if (
+    selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      input.scope,
+    ) !== handoff
+  )
+    return;
   const followUps = handoff?.followUps?.length ? handoff.followUps : null;
   if (
     handoff !== null &&
@@ -780,7 +805,10 @@ function restoreRefusedComposerDraft(
     });
   if (written === "refused") return;
   writtenRefusedSends.set(key, written);
-  if (queued.length > 0 && !releaseRefusedFollowUps(input)) return;
+  if (queued.length > 0) {
+    releaseRestoredFollowUps(input.handoff, queued);
+    if (!releaseRefusedFollowUps(input)) return;
+  }
   writtenRefusedSends.delete(key);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   consumeMainDraftHandBack(messageId, clientActionId);

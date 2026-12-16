@@ -1,3 +1,4 @@
+import { canChangeOfflineHost } from "./chat-pre-content";
 import type { ReactNode } from "react";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -23,8 +24,7 @@ import { chatNoun } from "@/lib/display-title";
  *   host-pinned state - a terminal whose host is unreachable is
  *   permanently closed. The Close action drops the canvas tab.
  * - **Chat banners** sit above the chat history. The history can still
- *   render from cache; the banner offers to clone the chat onto the
- *   currently active host (clone-not-migrate per CLAUDE.md).
+ *   render from cache. Owners can move an offline chat to another host.
  * - **Workspace-file/git-diff banners** replace the tile body. Their
  *   content is read over the bound host's stream/RPC clients; the
  *   renderer addresses only the active host's client, so a tab bound
@@ -468,11 +468,11 @@ export function ChatCatchingUpBanner(
 }
 
 /**
- * Four distinct causes land on this ONE banner, and no two of them are the
+ * Five distinct causes land on this ONE banner, and no two of them are the
  * same sentence (chat-sync-v2):
  *
- * - `host-offline` - the bound host is genuinely unreachable. Nothing was
- *   asked and nothing answered, so the host is what has to come back.
+ * - `host-offline` - the bound host is genuinely unreachable. The owner can
+ *   move the chat using the saved messages.
  * - `chat-not-visible` - a reachable host that is NOT this device answered,
  *   and answered that it has nothing for this chat (`chat.subscribe`
  *   terminated `CHAT_NOT_VISIBLE`). "is offline" would be false here.
@@ -489,7 +489,7 @@ export function ChatCatchingUpBanner(
  *   or epic-membership loss). The one member of this taxonomy that is not about
  *   a host at all - the chat exists, its host is fine, and it is the VIEWER's
  *   entitlement that changed. It is also the only one with nothing to offer:
- *   the other three all end in "clone it and carry on", which needs read access
+ *   moving or copying needs read access
  *   to a transcript this viewer no longer has.
  * - `sandbox-removed` - the agent's team sandbox is gone and the person's own
  *   host is a sandbox of a team: the action continues the SAME agent there
@@ -560,8 +560,8 @@ export interface ChatDeadTileBannerProps {
   readonly continueTargetLabel: string | null;
   /** The chat's kind, which the sentence names it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
-  readonly onClone: () => void;
-  readonly cloning: boolean;
+  readonly onAction: () => void;
+  readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
   readonly className: string | undefined;
   readonly testId: string;
@@ -569,12 +569,6 @@ export interface ChatDeadTileBannerProps {
 
 /**
  * A reason's copy, keyed on whether it ends in an action the reader can take.
- *
- * Four of the five do: the transcript is readable (as a published copy or from
- * the owner host) and cloning carries it onto a live host. `revoked` does not -
- * the clone would have to read bytes the server just stopped serving this
- * viewer, so offering the button would be an invitation to a failure. Same
- * reasoning `ChatHostStartingBanner` withholds it under.
  *
  * Each sentence takes the host as `bannerHostName` names it: quoted, or "the
  * host" while no label has resolved; and the sandbox a removed sandbox's agent
@@ -589,7 +583,7 @@ type ChatDeadTileBannerCopy =
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
-      readonly offersClone: false;
+      readonly offersAction: false;
     }
   | {
       readonly message: (
@@ -599,8 +593,7 @@ type ChatDeadTileBannerCopy =
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
-      readonly offersClone: true;
-      /** The button: "Clone", or where a removed sandbox's chat goes. */
+      readonly offersAction: true;
       readonly actionLabel: (target: string) => string;
     };
 
@@ -614,14 +607,13 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   "host-offline": {
     message: (host, _target, noun) => (
       <>
-        Clone this {noun} to continue while {host} is offline; the original
-        stays there.
+        Continue this {noun} on another computer while {host} is offline.
       </>
     ),
     reportTitle: "Agent host is offline",
     reportMessage: "The agent's bound host is offline.",
-    offersClone: true,
-    actionLabel: () => "Clone",
+    offersAction: true,
+    actionLabel: () => "Change host",
   },
   "chat-not-visible": {
     message: (host, _target, noun) => (
@@ -633,7 +625,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     ),
     reportTitle: "Agent history unavailable",
     reportMessage: "The agent's history could not be found on its bound host.",
-    offersClone: true,
+    offersAction: true,
     actionLabel: () => "Clone",
   },
   // Deliberately names no host: the one it would name is the machine the
@@ -650,7 +642,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     reportTitle: "Agent history missing on this host",
     reportMessage:
       "The connected host answered that it no longer has this agent's history.",
-    offersClone: true,
+    offersAction: true,
     actionLabel: () => "Clone",
   },
   // Names no host on purpose, like the arm above it, but for the opposite
@@ -668,7 +660,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     ),
     reportTitle: "Agent is no longer shared",
     reportMessage: "Access to this agent was revoked while its tab was open.",
-    offersClone: false,
+    offersAction: false,
   },
   "sandbox-removed": {
     message: (host, target, noun) => (
@@ -678,7 +670,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     ),
     reportTitle: "Agent sandbox was removed",
     reportMessage: "The agent's sandbox was removed.",
-    offersClone: true,
+    offersAction: true,
     actionLabel: (target) => `Continue on ${target}`,
   },
 };
@@ -886,15 +878,18 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
             )
           : swapped.message}
       </span>
-      {copy.offersClone ? (
+      {copy.offersAction ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={props.cloning || props.actionUnavailable}
-          onClick={props.onClone}
+          disabled={props.actionPending || props.actionUnavailable}
+          onClick={props.onAction}
         >
-          {copy.actionLabel(target)}
+          {props.reason === "host-offline" &&
+          !canChangeOfflineHost(props.reason, props)
+            ? "Clone"
+            : copy.actionLabel(target)}
         </Button>
       ) : null}
       <ReportIssueAction

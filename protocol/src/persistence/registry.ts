@@ -7,8 +7,8 @@ import {
   type VersionedRecordRegistry,
 } from "@traycer/protocol/framework/index";
 import {
-  chatHeadRecordV1240,
-  chatShardRecordV1240,
+  chatHeadRecordV1250,
+  chatShardRecordV1250,
 } from "@traycer/protocol/persistence/chat-sync-registry";
 import { draftHeadRecordSchema } from "@traycer/protocol/persistence/_internal/draft-schemas";
 import { draftHeadDocumentPayloadSchemaV11 } from "@traycer/protocol/persistence/draft/document";
@@ -241,7 +241,7 @@ export const roomMetadataRecordV100 = defineRecordContract({
 // The chat-sync contracts are owned by `chat-sync-registry.ts`, which registers
 // them on their own for consumers that encode nothing else; re-exported here so
 // this registry keeps offering every contract it registers.
-export { chatHeadRecordV1240, chatShardRecordV1240 };
+export { chatHeadRecordV1250, chatShardRecordV1250 };
 
 export const draftHeadRecordV100 = defineRecordContract({
   name: "draft-head",
@@ -264,19 +264,19 @@ export const draftComposerHeadRecordV110 = defineRecordContract({
 const CHAT_SYNC_RECORD_DEFINITION = {
   "chat-head": {
     1: {
-      latestMinor: 24,
+      latestMinor: 25,
       versions: {
-        24: { contract: chatHeadRecordV1240, upgradeFromPreviousVersion: null },
+        25: { contract: chatHeadRecordV1250, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
   },
   "chat-shard": {
     1: {
-      latestMinor: 24,
+      latestMinor: 25,
       versions: {
-        24: {
-          contract: chatShardRecordV1240,
+        25: {
+          contract: chatShardRecordV1250,
           upgradeFromPreviousVersion: null,
         },
       },

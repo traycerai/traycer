@@ -82,6 +82,7 @@ function ChatDraftWithAttachHarness(props: {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const draft = useChatComposerDraft({
     address: epic1Chat(chatId),
+    followsStoredDraft: true,
     hostId: "host-1",
     editorRef,
     editorReadyTick,
@@ -184,7 +185,7 @@ const EMPTY_DOC: JsonContent = {
 const EMPTY_SELECTION = { from: 1, to: 1 } as const;
 
 function fakeHandle(ready: boolean) {
-  const { handle, setContent, syncContent, markReady } =
+  const { handle, setContent, syncContent, resetContent, markReady } =
     createFakeComposerPromptEditorHandle({
       ready,
       content: doc(""),
@@ -197,6 +198,7 @@ function fakeHandle(ready: boolean) {
     handle,
     setContent,
     syncContent,
+    resetContent,
     markReady: () => {
       markReady(true);
     },
@@ -216,6 +218,7 @@ function renderBridgeHook(initial: BridgeHookProps) {
     (props: BridgeHookProps) =>
       useChatComposerDraft({
         address: epic1Chat(props.chatId),
+        followsStoredDraft: true,
         hostId: "host-1",
         awaitingRestoredChat: props.awaitingRestoredChat,
         hasPendingEdit: props.hasPendingEdit,
@@ -990,6 +993,119 @@ describe("useChatComposerDraft browser annotation image gating", () => {
   });
 });
 
+describe("useChatComposerDraft while the box does not follow the stored draft", () => {
+  interface FollowProps {
+    readonly follows: boolean;
+  }
+
+  function renderFollowing(
+    taskId: string,
+    editorRef: { current: ComposerPromptEditorHandle | null },
+    initial: FollowProps,
+  ) {
+    return renderHook(
+      (props: FollowProps) =>
+        useChatComposerDraft({
+          address: epic1Chat(taskId),
+          followsStoredDraft: props.follows,
+          hostId: "host-1",
+          editorRef,
+          editorReadyTick: 1,
+          chatTitle: null,
+          epicTitle: null,
+        }),
+      { initialProps: initial },
+    );
+  }
+
+  it("starts empty, applies nothing and reads nothing of a row that is there or arrives meanwhile", () => {
+    const taskId = "task-not-following";
+    const { handle, syncContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(taskId), doc("earlier"), null);
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(epic1Chat(taskId), draftAnnotation("ann-held"));
+    });
+
+    const { result } = renderFollowing(taskId, editorRef, { follows: false });
+
+    expect(result.current.initialContent).toEqual(EMPTY_DOC);
+    expect(result.current.draftHasText).toBe(false);
+    expect(result.current.draftHasImages).toBe(false);
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(taskId), doc("from another window"), null);
+    });
+    expect(syncContent).not.toHaveBeenCalled();
+    expect(result.current.draftHasText).toBe(false);
+  });
+
+  it("shows the row once it starts to follow, though it was there before and never changed, as the box's start so undo stays within it", () => {
+    const taskId = "task-starts-following";
+    const { handle, syncContent, resetContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(taskId), doc("earlier"), null);
+    });
+    const { result, rerender } = renderFollowing(taskId, editorRef, {
+      follows: false,
+    });
+    expect(resetContent).not.toHaveBeenCalled();
+
+    rerender({ follows: true });
+
+    expect(resetContent).toHaveBeenCalledTimes(1);
+    expect(resetContent).toHaveBeenCalledWith(doc("earlier"), null);
+    expect(syncContent).not.toHaveBeenCalled();
+    expect(result.current.draftHasText).toBe(true);
+    rerender({ follows: true });
+    expect(resetContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets nothing for the row an edit makes after the box started to follow with no row, so what was typed stays undoable", () => {
+    const taskId = "task-no-row-at-follow";
+    const { handle, resetContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    const { rerender } = renderFollowing(taskId, editorRef, {
+      follows: false,
+    });
+    rerender({ follows: true });
+    expect(resetContent).not.toHaveBeenCalled();
+
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), doc("T"), { from: 2, to: 2 });
+    });
+
+    expect(resetContent).not.toHaveBeenCalled();
+  });
+
+  it("syncs a row stored after it started to follow, and resets nothing, for a box that followed from mount", () => {
+    const taskId = "task-follows-from-mount";
+    const { handle, syncContent, resetContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    renderFollowing(taskId, editorRef, { follows: true });
+
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(taskId), doc("stored later"), null);
+    });
+
+    expect(syncContent).toHaveBeenCalledTimes(1);
+    expect(syncContent).toHaveBeenCalledWith(doc("stored later"), null);
+    expect(resetContent).not.toHaveBeenCalled();
+  });
+});
+
 function editableOf(container: HTMLElement): HTMLElement {
   const input = container.querySelector<HTMLElement>("[contenteditable]");
   if (input === null) throw new Error("editor view missing");
@@ -1176,6 +1292,7 @@ describe("useChatComposerDraft render count", () => {
       () =>
         useChatComposerDraft({
           address: epic1Chat(taskId),
+          followsStoredDraft: true,
           hostId: "host-1",
           editorRef,
           editorReadyTick: 1,
@@ -1301,6 +1418,7 @@ describe("useChatComposerDraft facts across chats", () => {
       renderHook(() =>
         useChatComposerDraft({
           address,
+          followsStoredDraft: true,
           hostId: "host-1",
           editorRef,
           editorReadyTick: 1,

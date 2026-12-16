@@ -37,12 +37,11 @@ export function useEpicStore<T>(selector: (state: OpenEpicState) => T): T {
  *
  * `fallback` is returned whole while there is no session, so callers state the
  * no-epic answer explicitly instead of inheriting whatever a partial state
- * would have produced. Selectors passed here must return a PRIMITIVE: the
+ * would have produced. Selectors passed here must return a stable value: the
  * snapshot is read on every store notification and an object literal would
- * hand `useSyncExternalStore` a fresh reference each time (see
- * `epic-selectors.ts`'s `useShallow` rule, which has no equivalent here).
+ * hand `useSyncExternalStore` a fresh reference each time unless the selector uses `useShallow`.
  */
-export function useMaybeEpicStore<T extends string | number | boolean | null>(
+export function useMaybeEpicStore<T>(
   selector: (state: OpenEpicState) => T,
   fallback: T,
 ): T {

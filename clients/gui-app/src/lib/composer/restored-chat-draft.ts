@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
@@ -26,6 +27,7 @@ import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
+  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -36,6 +38,23 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 export interface RestoredChatDraft {
   readonly mayEdit: () => boolean;
   readonly onConfirmation?: (confirm: () => void) => () => void;
+  /**
+   * A draft whose chat is not there to take it yet, with what the box needs
+   * meanwhile: a new task's message box before its create is answered.
+   */
+  readonly unsent?: UnsentChatDraft;
+}
+
+/** What an unsent chat's box shows and keeps before the chat exists. */
+export interface UnsentChatDraft {
+  /** The document the box starts from when it mounts meanwhile. */
+  readonly start: JsonContent | null;
+  /** Where the caret was in `start`. */
+  readonly startSelection: DraftSelection | null;
+  /** Keeps each edit's document, the box's only copy outside the editor. */
+  readonly hold: (content: JsonContent) => void;
+  /** Keeps where the caret is in the document `hold` kept. */
+  readonly holdSelection: (selection: DraftSelection) => void;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {

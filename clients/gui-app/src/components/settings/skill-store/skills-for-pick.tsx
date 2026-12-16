@@ -33,10 +33,12 @@ import { BuiltInSkillsTab } from "./built-in-skills-tab";
 import { SkillListTab } from "./skill-list-tab";
 import {
   shownWithConfirmed,
+  closedByRefusal,
   type ConfirmedReview,
   selectedSkillId,
   resolveWaitingSelection,
   resolveChangedSelection,
+  resolveProvisionalReview,
   followingName,
   type OpenOverList,
   type ShownOverList,
@@ -96,7 +98,13 @@ export function SkillsForPick(props: {
     openManually,
     clearReview,
     writing,
-  } = usePageSelection(environmentId, listState, currentDeleted, setTab);
+  } = usePageSelection({
+    environmentId,
+    listState,
+    deletedRefused: deletedState?.data === null,
+    currentDeleted,
+    setTab,
+  });
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <>
@@ -138,6 +146,7 @@ export function SkillsForPick(props: {
             deleted={deleted}
             storeStatus={status}
             removedHere={removedHere}
+            currentDeleted={currentDeleted}
             open={open}
             followingName={followingName(shown)}
             writePending={writing}
@@ -209,20 +218,23 @@ interface SkillListState {
   readonly dataUpdateCount: number;
 }
 
-function usePageSelection(
-  environmentId: string,
-  listState: SkillListState | undefined,
-  currentDeleted: readonly DeletedSkill[] | undefined,
-  setTab: (tab: string) => void,
-): {
+function usePageSelection(input: {
+  readonly environmentId: string;
+  readonly listState: SkillListState | undefined;
+  readonly deletedRefused: boolean;
+  readonly currentDeleted: readonly DeletedSkill[] | undefined;
+  readonly setTab: (tab: string) => void;
+}): {
   readonly open: OpenOverList | null;
   readonly setOpen: Dispatch<SetStateAction<OpenOverList | null>>;
   readonly shown: ShownOverList | null;
-  readonly openSkill: (skill: ListedSkill) => void;
+  readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
+  const { environmentId, listState, deletedRefused, currentDeleted, setTab } =
+    input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
   const { confirmed, clearReview } = useBellReview(
@@ -240,14 +252,21 @@ function usePageSelection(
   );
   const openSkillId = selectedSkillId(open);
   const writing = useSkillWriteOnItsWay(openSkillId);
-  if (list === null && open !== null) setOpen(null);
-  if (
+  if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
+  else if (
     list !== undefined &&
     list !== null &&
     openSkillId !== null &&
     shown === null
   )
     setOpen(writing ? null : { kind: "gone" });
+  else {
+    const resolved =
+      resolveChangedSelection(open, list) ??
+      resolveWaitingSelection(open, list, currentDeleted) ??
+      resolveProvisionalReview(open, deletedRefused, currentDeleted);
+    if (resolved !== null) setOpen(resolved);
+  }
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
@@ -255,18 +274,15 @@ function usePageSelection(
     clearReview();
     setOpen(selection);
   };
-  const openSkill = (skill: ListedSkill): void => {
+  const openSkill = (skill: ListedSkill, version: string): void => {
     const builtIn = skill.builtIn !== null;
     if (builtIn) setTab("built-in");
-    openManually({
-      kind: builtIn && skill.inUse === null ? "built-in-waiting" : "skill",
-      skillId: skill.skillId,
-    });
+    openManually(
+      builtIn && skill.inUse === null
+        ? { kind: "built-in-waiting", skillId: skill.skillId, version }
+        : { kind: "skill", skillId: skill.skillId },
+    );
   };
-  const resolved =
-    resolveChangedSelection(open, list) ??
-    resolveWaitingSelection(open, list, currentDeleted);
-  if (resolved !== null) setOpen(resolved);
   return {
     open,
     setOpen,

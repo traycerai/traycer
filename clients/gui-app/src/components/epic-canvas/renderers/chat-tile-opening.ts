@@ -1,0 +1,389 @@
+import { useMemo, useState } from "react";
+import { v4 as uuidv4 } from "uuid";
+import { useShallow } from "zustand/react/shallow";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import type {
+  ChatRunSettings,
+  OpenChatQueuedPromptItem,
+  OpenChatQueueState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  WorktreeBinding,
+  WorktreeIntent,
+  WorktreeBindingSelectorRowV12,
+} from "@traycer/protocol/host/worktree-schemas";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
+import {
+  OPENING_QUEUE_ITEM_ID_PREFIX,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { appendOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
+import type {
+  OpeningRows,
+  OpeningUserRow,
+} from "@/stores/chats/rendered-messages";
+import {
+  selectOpeningHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoff,
+} from "@/stores/epics/initial-chat-handoff-store";
+
+/** The chat a new task's first message was sent to, as its tile names it. */
+export interface OpeningChat {
+  readonly userId: string | null;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
+/** What the tile draws of a new task's first message while it is on its way. */
+export interface ChatTileOpening {
+  readonly awaitingDispatch: boolean;
+  readonly rows: OpeningRows;
+  readonly settings: ChatRunSettings;
+}
+
+type OpeningFields = Pick<
+  InitialChatHandoff,
+  "content" | "browserAnnotations" | "settings" | "createdAt" | "followUps"
+> & {
+  readonly messageId: string;
+  readonly userId: string;
+  readonly awaitingDispatch: boolean;
+};
+
+function openingFieldsOf(
+  handoff: InitialChatHandoff | null,
+): OpeningFields | null {
+  if (handoff === null || handoff.messageId === null || handoff.userId === null)
+    return null;
+  return {
+    awaitingDispatch: handoff.status !== "sending",
+    messageId: handoff.messageId,
+    userId: handoff.userId,
+    content: handoff.content,
+    browserAnnotations: handoff.browserAnnotations,
+    settings: handoff.settings,
+    createdAt: handoff.createdAt,
+    followUps: handoff.followUps,
+  };
+}
+
+/**
+ * A new task's first message and the messages queued behind it, from the
+ * handoff Send saved. Only dispatch changes which controls the chat uses
+ * during the intermediate status transitions.
+ */
+export function useChatTileOpening(
+  chat: OpeningChat,
+  enabled: boolean,
+): ChatTileOpening | null {
+  const fields = useInitialChatHandoffStore(
+    useShallow((state) =>
+      enabled ? openingFieldsOf(selectOpeningHandoff(state, chat)) : null,
+    ),
+  );
+  return useMemo(() => {
+    if (fields === null) return null;
+    const sender = { type: "user", userId: fields.userId } as const;
+    return {
+      awaitingDispatch: fields.awaitingDispatch,
+      settings: fields.settings,
+      rows: {
+        message: {
+          messageId: fields.messageId,
+          content: fields.content,
+          attachments: [
+            ...buildAttachmentsFromJSONContent(fields.content),
+            ...(fields.browserAnnotations ?? []),
+          ],
+          settings: fields.settings,
+          timestamp: fields.createdAt,
+          sender,
+        },
+        // After the first message, in the order they were queued.
+        followUps: (fields.followUps ?? []).map((item, index) => ({
+          messageId: item.messageId,
+          // The document the driver sends it as.
+          content: { type: "doc", content: plainTextParagraphs(item.text) },
+          attachments: [],
+          settings: fields.settings,
+          timestamp: fields.createdAt + index + 1,
+          sender,
+        })),
+      },
+    };
+  }, [fields]);
+}
+
+const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
+
+/**
+ * The follow-ups the chat's Message queue lists, as it lists a person's
+ * message waiting for a running turn: the switch that draws such a message as
+ * a sent bubble in a bot's conversation (`splitWaitingPersonSends`) leaves
+ * them to the opening's transcript there.
+ */
+export function openingQueueItems(
+  followUps: ReadonlyArray<OpeningUserRow>,
+  steerByDefault: boolean,
+): ReadonlyArray<OpenChatQueuedPromptItem> {
+  const items = followUps.map(openingQueueItem);
+  const { panel } = splitWaitingPersonSends(
+    { status: "running", items },
+    steerByDefault,
+  );
+  return items.filter((item) => panel.items.includes(item));
+}
+
+function openingQueueItem(row: OpeningUserRow): OpenChatQueuedPromptItem {
+  return {
+    kind: "prompt",
+    queueItemId: `${OPENING_QUEUE_ITEM_ID_PREFIX}${row.messageId}`,
+    messageId: row.messageId,
+    message: { kind: "user", content: row.content, browserAnnotations: [] },
+    sender: row.sender,
+    settings: row.settings,
+    accountContext: DEFAULT_ACCOUNT_CONTEXT,
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: row.timestamp,
+    updatedAt: row.timestamp,
+  };
+}
+
+/** `queue` with the follow-ups it does not hold yet after its own items. */
+export function queueWithOpeningFollowUps(
+  queue: OpenChatQueueState,
+  items: ReadonlyArray<OpenChatQueuedPromptItem>,
+): OpenChatQueueState {
+  let next = queue;
+  for (const item of items) next = appendOptimisticQueuedItem(next, item);
+  return next;
+}
+
+/**
+ * The follow-ups not in the chat's own queue yet: as handed, then, once the
+ * driver has sent them and retired the handoff in one pass, each while this
+ * device's copy of its send waits for the host to queue it. A row the queue
+ * or the transcript has held is not kept again.
+ */
+export function useKeptOpeningFollowUps(
+  handed: ReadonlyArray<OpeningUserRow>,
+  state: Pick<
+    ChatSessionState,
+    "queue" | "drainingQueueItems" | "pendingUserMessages"
+  >,
+  storedMessageIds: ReadonlyArray<string>,
+): ReadonlyArray<OpeningUserRow> {
+  const [kept, setKept] = useState(NO_FOLLOW_UPS);
+  if (handed.length > 0 && handed !== kept) setKept(handed);
+  const source = handed.length > 0 ? handed : kept;
+  const held = new Set(storedMessageIds);
+  for (const item of queueWithDrainingPrompts(state).items)
+    if (item.kind === "prompt") held.add(item.messageId);
+  const rows = source.filter(
+    (row) =>
+      !held.has(row.messageId) &&
+      (source === handed ||
+        state.pendingUserMessages.some(
+          (sent) => sent.messageId === row.messageId,
+        )),
+  );
+  // The same array while nothing leaves it, so its readers keep their memos.
+  const waiting = rows.length === source.length ? source : rows;
+  if (handed.length === 0 && waiting !== kept) setKept(waiting);
+  return waiting;
+}
+
+/**
+ * Queues a message typed before the chat could take it behind the task's
+ * first message, for the handoff's driver to send once the first message is
+ * delivered, as text with the first message's settings after its turn. A
+ * message carrying anything the queue would drop (an image, a mention, an
+ * annotation, a file, other settings, a steer) stays in the box until the
+ * chat can take it. `false` leaves the box as it is.
+ */
+export function queueOpeningFollowUp(
+  chat: OpeningChat,
+  input: ChatComposerSubmitInput,
+): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  const handoff = selectOpeningHandoff(store, chat);
+  if (handoff === null || handoff.messageId === null) return false;
+  if (!queueCarries(chat, input, handoff.settings)) return false;
+  const text = typedText(input.content);
+  if (text.trim().length === 0) return false;
+  const drafts = input.restore.draftDeliveries;
+  const hasDraft = drafts !== undefined && drafts.length > 0;
+  if (
+    hasDraft &&
+    !drafts.some(
+      (draft) =>
+        draft.sourceChatId === chat.chatId &&
+        draft.source?.address.kind === "chat-composer" &&
+        draft.target.accountId === chat.userId,
+    )
+  )
+    return false;
+  const previous = handoff.followUps ?? [];
+  const item = {
+    text,
+    accountContext: useAccountContextStore.getState().accountContext,
+    messageId: uuidv4(),
+    clientActionId: uuidv4(),
+    ...(hasDraft ? { desktopDraft: true as const } : {}),
+  };
+  if (
+    !store.attachFollowUps(chat, chat.chatId, handoff.messageId, [
+      ...previous,
+      item,
+    ])
+  )
+    return false;
+  if (!hasDraft) return true;
+  // Main must take this exact revision before the editor can be cleared.
+  // Dispatch will use the same ids and submission, even after a reload.
+  if (
+    handoff.userId !== null &&
+    trackDesktopChatDraftSend(
+      {
+        hostId: chat.hostId,
+        accountId: handoff.userId,
+        epicId: chat.epicId,
+        chatId: chat.chatId,
+      },
+      item.messageId,
+      drafts,
+      {
+        clientActionId: item.clientActionId,
+        content: { type: "doc", content: plainTextParagraphs(text) },
+        settings: handoff.settings,
+        accountContext: item.accountContext,
+        worktreeIntent: null,
+        deliveryPolicy: "after_turn",
+      },
+    )
+  )
+    return true;
+  store.attachFollowUps(chat, chat.chatId, handoff.messageId, previous);
+  return false;
+}
+
+/** Whether a queued follow-up would carry all of `input`. */
+function queueCarries(
+  chat: OpeningChat,
+  input: ChatComposerSubmitInput,
+  settings: ChatRunSettings,
+): boolean {
+  return (
+    isPlainText(input.content) &&
+    input.attachments.length === 0 &&
+    input.restore.browserAnnotations.length === 0 &&
+    !input.restartConfirmed &&
+    // An ordinary send waits for the turn; a steer into it is not queued.
+    input.deliveryPolicy !== "after_safe_point" &&
+    jsonValuesEqual(input.settings, settings) &&
+    // Only a live submit can ask for rebind consent and consume the pick.
+    readStagedWorktreeIntent({
+      surface: "owner",
+      hostId: chat.hostId,
+      epicId: chat.epicId,
+      ownerKind: "chat",
+      ownerId: chat.chatId,
+    }) === null
+  );
+}
+
+/** The nodes a message of only text is made of. */
+const PLAIN_TEXT_NODES: ReadonlySet<string> = new Set([
+  "doc",
+  "paragraph",
+  "text",
+  "hardBreak",
+]);
+
+function isPlainText(content: JsonContent): boolean {
+  return (
+    PLAIN_TEXT_NODES.has(content.type ?? "") &&
+    (content.marks ?? []).length === 0 &&
+    (content.content ?? []).every(isPlainText)
+  );
+}
+
+/**
+ * A message of only text as it was typed, one line per paragraph: blank lines
+ * and indentation are kept, as an ordinary send keeps them, so the document
+ * the driver sends (`plainTextParagraphs`) is the one in the box.
+ */
+function typedText(content: JsonContent): string {
+  return (content.content ?? [])
+    .map((paragraph) =>
+      (paragraph.content ?? [])
+        .map((node) => (node.type === "hardBreak" ? "\n" : (node.text ?? "")))
+        .join(""),
+    )
+    .join("\n");
+}
+
+/** A binding seed knows the folders, but only the submitted intent names the chosen checkout. */
+export function useOpeningWorktreeIntent(
+  chat: OpeningChat,
+  enabled: boolean,
+): WorktreeIntent | null {
+  return useInitialChatHandoffStore((state) =>
+    enabled
+      ? (selectOpeningHandoff(state, chat)?.worktreeIntent ?? null)
+      : null,
+  );
+}
+
+/**
+ * The folders a new task's first message was sent with, as Send saved them
+ * with it, while its chat's own binding has not arrived; no host is asked.
+ * An empty selection is known at Send. Only a missing selection is unresolved.
+ */
+export function useOpeningBinding(
+  chat: OpeningChat,
+  enabled: boolean,
+): WorktreeBinding | null {
+  const rows = useInitialChatHandoffStore((state) =>
+    enabled ? selectOpeningHandoff(state, chat)?.workspaceBindings : undefined,
+  );
+  return useMemo(() => openingBindingOf(rows), [rows]);
+}
+
+function openingBindingOf(
+  rows: ReadonlyArray<WorktreeBindingSelectorRowV12> | undefined,
+): WorktreeBinding | null {
+  if (rows === undefined) return null;
+  return {
+    entries: rows.map((row) => ({
+      workspacePath: row.workspacePath,
+      mode: row.mode,
+      repoIdentifier: row.repoIdentifier,
+      worktreePath: row.worktreePath,
+      branch: row.branch,
+      isPrimary: row.isPrimary,
+      isImported: row.isImported,
+      setupState: row.setupState,
+      setupTerminalSessionId: null,
+      setupExitCode: null,
+      setupFailedAt: null,
+      createdAt: 0,
+    })),
+  };
+}

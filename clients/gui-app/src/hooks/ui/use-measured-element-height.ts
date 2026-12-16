@@ -47,17 +47,6 @@ type MeasuredHeightHold =
 export function useMeasuredElementHeight(
   held: boolean,
 ): UseMeasuredElementHeightResult {
-  return useMeasuredElementHeightBy(held, boundingHeight);
-}
-
-/**
- * The same, with the height read by `read` from the element on each delivery
- * rather than as its bounding box. `read` must be stable across renders.
- */
-export function useMeasuredElementHeightBy(
-  held: boolean,
-  read: (element: HTMLDivElement) => number,
-): UseMeasuredElementHeightResult {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -73,12 +62,12 @@ export function useMeasuredElementHeightBy(
   useLayoutEffect(() => {
     if (!element) return;
     const reporter = { reportedRef, setHeight };
-    const attached = readHeight(element, read);
+    const attached = readHeight(element);
     attachReadingRef.current = { height: attached };
     if (attached !== null) reportHeight(attached, reporter);
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      applyDelivery(element, read, holdRef, reporter);
+      applyDelivery(element, holdRef, reporter);
     });
     observer.observe(element);
     observerRef.current = observer;
@@ -86,7 +75,7 @@ export function useMeasuredElementHeightBy(
       observer.disconnect();
       observerRef.current = null;
     };
-  }, [element, read]);
+  }, [element]);
   useLayoutEffect(() => {
     const attach = attachReadingRef.current;
     attachReadingRef.current = null;
@@ -131,11 +120,10 @@ function reportHeight(next: number, reporter: HeightReporter): void {
 
 function applyDelivery(
   element: HTMLDivElement,
-  read: (element: HTMLDivElement) => number,
   holdRef: { current: MeasuredHeightHold | null },
   reporter: HeightReporter,
 ): void {
-  const measured = readHeight(element, read);
+  const measured = readHeight(element);
   if (measured === null) return;
   const hold = holdRef.current;
   if (hold === null) {
@@ -153,15 +141,8 @@ function applyDelivery(
   if (next > 0) reportHeight(next, reporter);
 }
 
-function boundingHeight(element: HTMLDivElement): number {
-  return element.getBoundingClientRect().height;
-}
-
-function readHeight(
-  element: HTMLDivElement,
-  read: (element: HTMLDivElement) => number,
-): number | null {
-  const height = read(element);
+function readHeight(element: HTMLDivElement): number | null {
+  const height = element.getBoundingClientRect().height;
   return height > 0 ? height : null;
 }
 

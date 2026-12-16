@@ -17,3 +17,16 @@ export function contentIsSubmittable(content: JsonContent): boolean {
   }
   return containsImageAtoms(content) || containsFileAttachments(content);
 }
+
+/**
+ * Whether the person entered anything: text or a line break, whitespace
+ * included, or any atom. An unsent draft keeps exactly this, which is more
+ * than {@link contentIsSubmittable} lets be sent.
+ */
+export function contentHasInput(content: JsonContent): boolean {
+  const blocks = content.content ?? [];
+  if (blocks.length === 0) return false;
+  if (blocks.length > 1) return true;
+  const [only] = blocks;
+  return only.type !== "paragraph" || (only.content ?? []).length > 0;
+}

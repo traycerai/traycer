@@ -8,6 +8,8 @@
  */
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { displayTaskStore } from "@/lib/perf/open-timing";
@@ -23,7 +25,6 @@ import {
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
@@ -59,7 +60,7 @@ import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
-  selectHasActiveInitialChatHandoffForEpic,
+  selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 
@@ -97,8 +98,24 @@ export function EpicShell(props: EpicShellProps) {
   );
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+    selectShowsInitialChatHandoff(state, epicId, userId),
   );
+  const firstChatId = useNewTaskHandoff(epicId)?.chatId ?? null;
+  // A restored layout may also contain other tiles. Those readers need their session.
+  const openingFirstChat = useEpicCanvasStore((state) => {
+    if (sessionReady || firstChatId === null) return false;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined || canvas.root === null) return true;
+    const root = canvas.root;
+    if (
+      root.kind !== "pane" ||
+      root.tabInstanceIds.length !== 1 ||
+      root.activeTabId === null
+    )
+      return false;
+    const tile = canvas.tilesByInstanceId[root.activeTabId];
+    return tile?.type === "chat" && tile.id === firstChatId;
+  });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
   const showPrewarm =
     !snapshotFailed &&
@@ -123,37 +140,12 @@ export function EpicShell(props: EpicShellProps) {
           openingHostId={openingHostId}
         />
       ) : null}
-      <EpicSessionGate
-        fallback={
-          <EpicShellFallback
-            epicId={epicId}
-            tabId={tabId}
-            failure={failure}
-            successor={successor}
-          />
-        }
-      >
-        {/*
-         * The failure is surfaced OVER a mounted body, never in place of it.
-         * Swapping `EpicShellSessionBody` out for the card unmounted
-         * `TileCanvas` and every tile with it, discarding scroll positions,
-         * drafts and editor state that a Retry one click away would have
-         * restored for free - and it did so on a path where nothing is
-         * necessarily wrong with the session at all (see the deadline trigger
-         * below).
-         *
-         * `establishing` keeps the body mounted. `failed` must retain it too,
-         * so a recoverable retry does not discard the live tile state.
-         *
-         * A move to any server, and a first open, keep trying after the
-         * deadline. While the attempt is pending, keep the displayed editor
-         * reachable and put the delay and recovery actions beside the canvas.
-         *
-         * The gate's FALLBACK arm renders the card full-bleed for a definite
-         * failure, and the loading body with the same delay line for an
-         * attempt still running: there is no handle there, so there is no
-         * canvas to preserve and nothing is being destroyed.
-         */}
+      {/* A first open or a move can keep trying past its deadline. Keep the
+          editor reachable beside the delay and recovery actions. A failure
+          overlays the mounted body so Retry preserves every tile's draft,
+          editor state and scroll position. The full-bleed fallback handles
+          an ordinary open that has no session body to preserve. */}
+      {sessionReady || (openingFirstChat && failure === null) ? (
         <>
           <EpicShellSessionBody
             editorFocusScope={editorFocusScope}
@@ -162,10 +154,18 @@ export function EpicShell(props: EpicShellProps) {
             active={active}
             readOnly={readOnly}
             blockAll={failure !== null}
+            sessionReady={sessionReady}
           />
           <EpicRepointOverlays successor={successor} failure={failure} />
         </>
-      </EpicSessionGate>
+      ) : (
+        <EpicShellFallback
+          epicId={epicId}
+          tabId={tabId}
+          failure={failure}
+          successor={successor}
+        />
+      )}
     </div>
   );
 }
@@ -230,12 +230,12 @@ function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
     readonly blockAll: boolean;
+    readonly sessionReady: boolean;
     readonly editorFocusScope: EditorFocusScope;
   },
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
-  useCloseRealTabsWhenNotEditable(props.epicId);
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -243,18 +243,9 @@ function EpicShellSessionBody(
 
   return (
     <SnapshotLoadingProvider value={snapshotContextValue}>
-      {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
-      {props.active ? <ChatMigrationProgressWindow /> : null}
-      {/* The task's one Usage dialog for a sandbox's request; the task's
-          own Usage opens from its menu. */}
-      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
-      {/* This epic's resource chips lease its stream themselves, so the pane
-          opens one only to feed an old host's global fallback while a global
-          monitor is up. */}
-      <EpicResourcesFallbackMount epicId={props.epicId} />
-      <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
+      {props.sessionReady ? <EpicShellServices {...props} /> : null}
       <CanvasColumn
-        top={<ChatMigrationRow />}
+        top={props.sessionReady ? <ChatMigrationRow /> : null}
         canvas={
           <div
             // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`
@@ -274,6 +265,24 @@ function EpicShellSessionBody(
         }
       />
     </SnapshotLoadingProvider>
+  );
+}
+
+function EpicShellServices(props: EpicShellProps) {
+  useCloseRealTabsWhenNotEditable(props.epicId);
+  return (
+    <>
+      {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
+      {props.active ? <ChatMigrationProgressWindow /> : null}
+      {/* The task's one Usage dialog for a sandbox's request. The task's
+          own Usage opens from its menu. */}
+      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
+      {/* This epic's resource chips lease its stream themselves, so the pane
+          opens one only to feed an old host's global fallback while a global
+          monitor is up. */}
+      <EpicResourcesFallbackMount epicId={props.epicId} />
+      <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
+    </>
   );
 }
 

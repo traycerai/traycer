@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useFocusedDraftTask } from "@/stores/tabs/use-focused-draft-task";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   epicTabRightActionsKey,
@@ -62,7 +63,14 @@ export function useMobileHeaderRightActions(): ReactNode | null {
   const key = useTabsStore((state) =>
     resolveMobileHeaderRightActionsKey(selectHostFocusedRef(state)),
   );
-  return useMobileHeaderStore((state) =>
-    key === null ? null : (state.rightActionEntries.get(key) ?? null),
-  );
+  // A draft whose Send is pending presents the task it opens: the task's
+  // entry, once its surface has registered one.
+  const sendingTask = useFocusedDraftTask();
+  const taskKey =
+    sendingTask === null ? null : epicTabRightActionsKey(sendingTask.tabId);
+  return useMobileHeaderStore((state) => {
+    const entries = state.rightActionEntries;
+    const task = taskKey === null ? undefined : entries.get(taskKey);
+    return task ?? (key === null ? null : (entries.get(key) ?? null));
+  });
 }
