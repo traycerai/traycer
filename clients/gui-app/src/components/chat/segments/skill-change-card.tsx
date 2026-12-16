@@ -69,6 +69,10 @@ export function SkillChangeCard(props: {
       ? change.operation === "delete" && !change.waiting
       : listed === null || isRemoved(listed);
   const name = listed === null ? change.name : skillName(listed);
+  let kindLine: ReactNode = SKILL_KIND;
+  if (waiting) kindLine = `${SKILL_KIND} · Waiting for approval`;
+  else if (change.waiting && skills !== null)
+    kindLine = <DecidedKindLine change={change} />;
   const canOpen = !gone && configurationId !== null;
   const open = (): void => {
     if (configurationId === null) return;
@@ -113,13 +117,7 @@ export function SkillChangeCard(props: {
           </span>
         </TooltipWrapper>
         <span className="truncate text-ui-xs text-muted-foreground">
-          {waiting ? (
-            `${SKILL_KIND} · Waiting for approval`
-          ) : change.waiting && skills !== null ? (
-            <DecidedKindLine change={change} />
-          ) : (
-            SKILL_KIND
-          )}
+          {kindLine}
         </span>
       </span>
     </>

@@ -247,9 +247,10 @@ function usePageSelection(
     environmentId,
     listState,
     () => setTab("skills"),
-    (skill, version) =>
-      setOpen({ kind: "review", skillId: skill.skillId, version }),
-    showSkill,
+    (skill, version) => {
+      if (version === null) showSkill(skill);
+      else setOpen({ kind: "review", skillId: skill.skillId, version });
+    },
   );
   const shown = shownWithConfirmed(
     open,
@@ -297,8 +298,7 @@ function useBellReview(
   environmentId: string,
   listState: SkillListState | undefined,
   selectSkills: () => void,
-  openReview: (skill: ListedSkill, version: string) => void,
-  openSkill: (skill: ListedSkill) => void,
+  openAsked: (skill: ListedSkill, version: string | null) => void,
 ): {
   readonly confirmed: ConfirmedReview | null;
   readonly clearReview: () => void;
@@ -319,14 +319,14 @@ function useBellReview(
     environmentId,
     list === null || list === undefined ? null : review,
     (skill, version) => {
-      setConfirmed({
-        skill,
-        over: list?.skills ?? [],
-        updateCount: listState?.dataUpdateCount ?? 0,
-      });
-      openReview(skill, version);
+      if (version !== null)
+        setConfirmed({
+          skill,
+          over: list?.skills ?? [],
+          updateCount: listState?.dataUpdateCount ?? 0,
+        });
+      openAsked(skill, version);
     },
-    openSkill,
     (answered) =>
       setReview((current) => (current?.id === answered ? null : current)),
   );
@@ -336,8 +336,7 @@ function useBellReview(
 function useAskedReview(
   environmentId: string,
   review: SkillReviewIntent | null,
-  openReview: (skill: ListedSkill, version: string) => void,
-  openSkill: (skill: ListedSkill) => void,
+  openAsked: (skill: ListedSkill, version: string | null) => void,
   onAnswered: (reviewId: number) => void,
 ): void {
   const confirm = useConfirmedSkillList(environmentId);
@@ -354,16 +353,15 @@ function useAskedReview(
         return;
       const { skillId, version } = asked.review;
       const skill = list.skills.find((entry) => entry.skillId === skillId);
-      if (version === null) {
-        if (skill === undefined) sayChangedWhileLooking();
-        else openSkill(skill);
-        return;
-      }
+      // A skill opens while the list holds it; a review, for a reviewer,
+      // while its change still waits.
       if (
-        skill?.reviewer === true &&
-        skill.waiting.some((change) => change.version === version)
+        skill !== undefined &&
+        (version === null ||
+          (skill.reviewer &&
+            skill.waiting.some((change) => change.version === version)))
       )
-        openReview(skill, version);
+        openAsked(skill, version);
       else sayChangedWhileLooking();
     },
   );
