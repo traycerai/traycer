@@ -118,7 +118,12 @@ export const undeliveredSendWriteSchema = z.discriminatedUnion("kind", [
     key: keySchema,
     value: valueSchema,
     guard: z.discriminatedUnion("kind", [
-      z.strictObject({ kind: z.literal("dispatch"), sendKey: keySchema }),
+      z.strictObject({
+        kind: z.literal("dispatch"),
+        sendKey: keySchema,
+        // The renderer may retire only the mailbox it actually replaced.
+        expectedRetry: valueSchema.nullable(),
+      }),
       z.strictObject({
         kind: z.literal("stage"),
         sendKey: keySchema,
@@ -257,6 +262,11 @@ export function applyUndeliveredSendWrites(
         return set(write.key, write.value);
       }
       case "put-retry": {
+        if (
+          write.guard.kind === "dispatch" &&
+          (next.get(write.key) ?? null) !== write.guard.expectedRetry
+        )
+          return "conflict";
         const send = parseRecord(next.get(write.guard.sendKey));
         const request = parseRecord(write.value);
         const holds =

@@ -263,7 +263,7 @@ export const FROZEN_DESTROY_CASE: VerbCase = {
 export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 
 function Rows(): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
@@ -372,17 +372,15 @@ export function setup(
           fakeBinding.auth.listSandboxes(),
         );
         vi.spyOn(runtimeBinding.auth, "runSandboxVerb").mockImplementation(
-          (sandboxId, verb, gesture, timeoutMs) =>
-            fakeBinding.auth.runSandboxVerb(
-              sandboxId,
-              verb,
-              gesture,
-              timeoutMs,
-            ),
+          (...args) => fakeBinding.auth.runSandboxVerb(...args),
         );
         vi.spyOn(runtimeBinding.auth, "destroySandbox").mockImplementation(
           (sandboxId, onlyIfIdle) =>
             fakeBinding.auth.destroySandbox(sandboxId, onlyIfIdle),
+        );
+        vi.spyOn(runtimeBinding.auth, "cancelSandboxWake").mockImplementation(
+          (sandboxId, operationId) =>
+            fakeBinding.auth.cancelSandboxWake(sandboxId, operationId),
         );
       }}
       onEnvironmentListRead={() => {

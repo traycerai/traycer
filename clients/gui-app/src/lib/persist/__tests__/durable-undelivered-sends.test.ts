@@ -709,12 +709,15 @@ describe("undelivered sends on the desktop", () => {
         }),
       ).toBeNull();
       expect(
-        retryStorage.requestPendingDispatchRetry({
-          id: "send-1",
-          userId: USER,
-          chatId: "chat-1",
-          hostId: SANDBOX_HOST,
-        }),
+        retryStorage.requestPendingDispatchRetry(
+          {
+            id: "send-1",
+            userId: USER,
+            chatId: "chat-1",
+            hostId: SANDBOX_HOST,
+          },
+          null,
+        ),
       ).toBeNull();
       fs.failRead = false;
       await main.service.flush();

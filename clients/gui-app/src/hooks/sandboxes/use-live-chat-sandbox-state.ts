@@ -88,7 +88,7 @@ export function useLiveChatSandboxState(
   hostId: string,
   ownerReachable: boolean,
 ): { readonly state: ChatSandboxState; readonly reachable: boolean } {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const serving = useChatServing({ hostId, epicId, chatId });
   const stream = useChatStreamSyncState(epicId, chatId, hostId);
   const atRest =

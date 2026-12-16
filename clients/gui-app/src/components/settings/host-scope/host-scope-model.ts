@@ -10,7 +10,10 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  isSandboxFrozenInEffect,
+  sandboxCapacityWait,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
@@ -340,7 +343,8 @@ export function sandboxStateOf(
   summary: SandboxSummary | null,
 ): HostSandboxState | null {
   if (summary === null) return knownState;
-  if (knownState === null) return summary.state;
+  if (knownState === null || sandboxCapacityWait(summary) !== null)
+    return summary.state;
   // A sandbox is created once, so a row past `creating` is newer than a
   // registry still reading it and never moves the card backwards.
   if (knownState === "creating" && summary.state !== "creating") {

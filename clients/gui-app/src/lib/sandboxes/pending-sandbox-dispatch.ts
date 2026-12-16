@@ -770,7 +770,9 @@ function releaseMarkedRun(
 export async function retryMarkedPendingDispatch(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  environment: PendingSendFacts,
+  environment: PendingSendFacts & {
+    readonly beforeRetry?: (wakes: boolean) => void;
+  },
   recordCurrent: () => boolean,
 ): Promise<{
   readonly result: "recorded" | "held" | "uncertain";
@@ -806,8 +808,9 @@ export async function retryMarkedPendingDispatch(
         decision.effects.includes("acknowledge-retry") &&
         decision.effects.includes("retry")
       ) {
-        result = proof.retry(requestId);
         wake = decision.effects.includes("wake");
+        environment.beforeRetry?.(wake);
+        result = proof.retry(requestId);
       }
     } finally {
       proof.release();

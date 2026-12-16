@@ -154,7 +154,7 @@ export function useSandboxCostsObserver(): void {
   // no host runtime, where no list can load and there is nothing to observe.
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
-  const list = useSandboxList().data;
+  const list = useSandboxList(true).data;
   const signature = burnSignature(list);
   const disagreement = frozenDisagreement(list, useCachedSandboxCosts());
 

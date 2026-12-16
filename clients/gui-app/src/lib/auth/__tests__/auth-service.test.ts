@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createElement } from "react";
 import { act, render } from "@testing-library/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
 import type { DesktopAuthSessionSnapshot } from "../../../../../desktop/src/ipc-contracts/window-types";
 import {
@@ -2946,6 +2947,66 @@ describe("AuthService", () => {
 
     expect(create).toHaveBeenCalledOnce();
     expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("forwards an explicit capacity decision only for a wake", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "wake-token", refreshToken: "wake-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const run = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      state: "starting",
+      settled: false,
+    });
+    const args = ["sbx_1", "start", "send", 5_000] as const;
+    await service.runSandboxVerb(...args);
+    await service.runSandboxVerb(
+      "sbx_1",
+      "start",
+      { gesture: "send", waitForCapacity: true },
+      5_000,
+    );
+    await service.runSandboxVerb(
+      "sbx_1",
+      "stop",
+      { gesture: null, waitForCapacity: true },
+      5_000,
+    );
+    expect(run.mock.calls).toEqual([
+      ["wake-token", ...args, false],
+      ["wake-token", ...args, true],
+      ["wake-token", "sbx_1", "stop", null, 5_000, false],
+    ]);
+  });
+
+  it("returns unauthorized when the person signs out during wake cancellation", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const result = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const cancel = vi
+      .spyOn(host, "cancelSandboxWake")
+      .mockReturnValue(result.promise);
+
+    const cancellation = service.cancelSandboxWake(
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
+    );
+    expect(cancel).toHaveBeenCalledWith(
+      "outgoing-token",
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
+    );
+    await expect(service.signOut()).resolves.toBe(true);
+    result.resolve({ kind: "ok" });
+
+    await expect(cancellation).resolves.toEqual({ kind: "unauthorized" });
   });
 
   it("signOut sends one Stop for a known awake create on the outgoing bearer", async () => {

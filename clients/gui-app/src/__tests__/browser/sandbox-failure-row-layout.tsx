@@ -183,7 +183,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   });
 
 export function PreparedPanel(): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   // Reserve the desktop navigation share; phones use the full settings pane.
   return list.data !== undefined ? (
     <main className="ml-auto w-full lg:w-3/5">

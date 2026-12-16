@@ -887,7 +887,14 @@ describe("MobileRunnerHost", () => {
     });
     for (const verb of ["start", "stop", "resume"] as const) {
       await expect(
-        host.runSandboxVerb("fake-bearer", "sbx_test", verb, null, 5_000),
+        host.runSandboxVerb(
+          "fake-bearer",
+          "sbx_test",
+          verb,
+          null,
+          5_000,
+          false,
+        ),
       ).resolves.toMatchObject({
         kind: "refused",
         status: 409,
@@ -950,6 +957,51 @@ describe("MobileRunnerHost", () => {
       createdByTaskId: null,
       clientRequestId: null,
     });
+  });
+
+  it("supports capacity waits and cancels a wake through the phone transport", async () => {
+    const host = runner(null);
+    const operationId = "550e8400-e29b-41d4-a716-446655440000";
+    const sandboxFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ outcome: "cancelled" })),
+      );
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    await expect(
+      host.runSandboxVerb(
+        "fake-bearer",
+        "sbx_test",
+        "start",
+        "send",
+        5_000,
+        true,
+      ),
+    ).resolves.toMatchObject({ kind: "ok", settled: false });
+    await expect(
+      host.cancelSandboxWake("fake-bearer", "sbx_test", operationId),
+    ).resolves.toEqual({ kind: "ok" });
+
+    expect(
+      sandboxFetch.mock.calls.map(([input, init]) => ({
+        url: String(input),
+        method: init?.method,
+        body: init?.body,
+      })),
+    ).toEqual([
+      {
+        url: "http://localhost:5010/api/sandboxes/sbx_test/start",
+        method: "POST",
+        body: JSON.stringify({ gesture: "send", waitForCapacity: true }),
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/sbx_test/cancel-wake",
+        method: "POST",
+        body: JSON.stringify({ operationId }),
+      },
+    ]);
   });
 
   afterEach(() => {

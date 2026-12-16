@@ -133,7 +133,7 @@ function setup(response: SandboxListResponse) {
           environmentOwned: false,
         }),
         // A second list observer must receive the shared lifecycle answer.
-        listedState: useSandboxList().data?.sandboxes[0]?.state,
+        listedState: useSandboxList(true).data?.sandboxes[0]?.state,
       };
     },
     { wrapper },
@@ -191,7 +191,9 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   it("finishes the shared lifecycle read when the live tile unmounts during substitution", async () => {
     const live = setup(listed("awake"));
     await waitFor(() => expect(live.result.current.listedState).toBe("awake"));
-    const copy = renderHook(() => useSandboxList(), { wrapper: live.wrapper });
+    const copy = renderHook(() => useSandboxList(true), {
+      wrapper: live.wrapper,
+    });
     live.binding.auth.listSandboxes.mockResolvedValueOnce({
       kind: "ok",
       response: listed("stopped"),

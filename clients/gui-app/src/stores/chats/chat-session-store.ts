@@ -2512,6 +2512,7 @@ export interface ChatSessionState {
    * `epic.createChat`'s `initialMessage`, so the same message never double-runs.
    */
   sendSeededUserMessage: (input: {
+    readonly dispatchIsCurrent?: () => boolean;
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
@@ -15056,6 +15057,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           set,
           get,
           frame,
+          ...(input.dispatchIsCurrent === undefined
+            ? {}
+            : { dispatchIsCurrent: input.dispatchIsCurrent }),
           pending: {
             clientActionId: input.clientActionId,
             action: "send",

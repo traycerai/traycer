@@ -69,6 +69,7 @@ import type {
   SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -694,7 +695,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,

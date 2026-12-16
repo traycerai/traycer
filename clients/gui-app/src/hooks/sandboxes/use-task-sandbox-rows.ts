@@ -21,7 +21,7 @@ export interface TaskSandboxRows {
 
 /** Current task-host bindings intersected with the viewer's sandbox list. */
 export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const hosts = useTaskHostsView(epicId);
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);

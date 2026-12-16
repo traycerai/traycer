@@ -31,6 +31,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
 } from "lucide-react";
+import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -1499,18 +1500,34 @@ export function LandingTerminalPanel(): ReactNode {
       store.clearTerminalRequest();
       return;
     }
-    if (terminalRequest.landingPageId === null) {
-      if (focusedDraftId !== null && focusedDraftId !== landingPageId) return;
-      store.bindTerminalRequest(landingPageId);
+    if (
+      !requestOnLandingPage(
+        terminalRequest.landingPageId,
+        focusedDraftId,
+        landingPageId,
+      )
+    )
+      return;
+    if (terminalRequest.release?.() === false) {
+      if (useLandingPanelStore.getState().terminalRequest !== terminalRequest)
+        return;
+      // A later refresh must not revive this press or keep the panel routed
+      // to a sandbox whose wake could no longer be confirmed.
+      store.clearTerminalRequest();
+      toast.error(
+        "Couldn't confirm the sandbox is ready. Try opening the terminal again.",
+      );
       return;
     }
-    if (terminalRequest.landingPageId !== landingPageId) return;
+    if (useLandingPanelStore.getState().terminalRequest !== terminalRequest)
+      return;
     const instanceId = createTerminalTab({
       ...target,
       launchWorkspacePath: null,
     });
     if (instanceId === null) return;
-    store.clearTerminalRequest();
+    if (useLandingPanelStore.getState().terminalRequest === terminalRequest)
+      store.clearTerminalRequest();
     const anchoredPageIds = landingPaneAnchorDraftIds();
     store.revealPanel({
       landingPageIds: [...new Set([landingPageId, ...anchoredPageIds])],
@@ -3304,4 +3321,15 @@ function useLandingTerminalLayoutReconcile(args: {
   ]);
 
   return scheduleReconcile;
+}
+
+function requestOnLandingPage(
+  bound: string | null,
+  focused: string | null,
+  page: string,
+): boolean {
+  if (bound !== null) return page === bound;
+  if (focused === null || focused === page)
+    useLandingPanelStore.getState().bindTerminalRequest(page);
+  return false;
 }

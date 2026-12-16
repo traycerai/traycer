@@ -17,9 +17,16 @@
  * can hand it a different truth. `ownerHostUnreachable` is the one exception,
  * and it is not shown - it only chooses between the outcomes. See its own doc.
  */
-import { useState, type ReactElement, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { HoverCard } from "@/components/ui/hover-card";
 import { SandboxKeepDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { WorktreeOwnerMetadataTooltip } from "@/components/worktree/worktree-owner-metadata";
@@ -139,9 +146,22 @@ function AgentHoverTooltipContent(
     side,
   } = props;
   const hostProjection = useAgentHostProjection(epicId, hostId);
+  // The agent row owns the press. Hover content may close and reopen
+  // while the same task and sandbox are still waiting for capacity.
+  const openingRef = useRef<symbol | null>(null);
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId);
+  const sandboxId =
+    hostProjection?.kind === "host" ? hostProjection.sandbox.id : null;
+  useLayoutEffect(
+    () => () => {
+      openingRef.current = null;
+    },
+    [epicId, nodeId, hostId, sandboxId, viewer],
+  );
   const hostSection =
     hostProjection === null ? null : (
       <AgentHostSection
+        openingRef={openingRef}
         projection={hostProjection}
         epicId={epicId}
         nodeId={nodeId}

@@ -23,6 +23,8 @@ import type {
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host";
+import type { HostDirectoryListener } from "@/lib/host/host-directory-service";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -165,6 +167,9 @@ export class ScriptedDirectory extends HostDirectoryService {
   refreshes = 0;
   lookups = 0;
   private readonly answers: Script;
+  private readonly routeListeners = new Set<HostDirectoryListener>();
+  /** Once a test moves the route, this entry answers every lookup. */
+  private moved: { readonly entry: HostDirectoryEntry | null } | null = null;
 
   constructor(answers: Script) {
     super({
@@ -183,7 +188,24 @@ export class ScriptedDirectory extends HostDirectoryService {
     return Promise.resolve([]);
   }
 
+  override onChange(listener: HostDirectoryListener) {
+    this.routeListeners.add(listener);
+    return {
+      dispose: () => {
+        this.routeListeners.delete(listener);
+      },
+    };
+  }
+
+  /** Changes what the directory answers from now on, and tells its listeners. */
+  moveRoute(entry: HostDirectoryEntry | null): void {
+    this.moved = { entry };
+    for (const listener of [...this.routeListeners])
+      listener(entry === null ? [] : [entry], null);
+  }
+
   override findById(): HostDirectoryEntry | null {
+    if (this.moved !== null) return this.moved.entry;
     const { entries } = this.answers;
     const answer = entries[Math.min(this.lookups, entries.length - 1)];
     this.lookups += 1;
@@ -233,7 +255,10 @@ export function harness(
     directory,
     refreshFleet,
     queryClient: new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+      // As the app's own client keys: a scripted auth's reads must not move the cache key.
+      defaultOptions: {
+        queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+      },
     }),
     userId: null,
     wake,

@@ -29,3 +29,58 @@ it("forwards the contextual catalogue request and an explicit legacy null", asyn
     [RunnerHostInvoke.getSandboxCatalogue, "test-bearer", null],
   ]);
 });
+
+it("forwards the explicit capacity decision for both Start and Resume", async () => {
+  const bridge = buildAuthBridge();
+  await bridge.runSandboxVerb(
+    "test-bearer",
+    "sbx_1",
+    "start",
+    "send",
+    87_000,
+    false,
+  );
+  await bridge.runSandboxVerb(
+    "test-bearer",
+    "sbx_1",
+    "resume",
+    "open-files",
+    87_000,
+    true,
+  );
+  expect(fake.invoke.mock.calls).toEqual([
+    [
+      RunnerHostInvoke.runSandboxVerb,
+      "test-bearer",
+      "sbx_1",
+      "start",
+      "send",
+      87_000,
+      false,
+    ],
+    [
+      RunnerHostInvoke.runSandboxVerb,
+      "test-bearer",
+      "sbx_1",
+      "resume",
+      "open-files",
+      87_000,
+      true,
+    ],
+  ]);
+});
+
+it("cancels a capacity wait over its own channel", async () => {
+  fake.invoke.mockResolvedValueOnce({ kind: "ok" });
+  const bridge = buildAuthBridge();
+  const operationId = "550e8400-e29b-41d4-a716-446655440000";
+  await expect(
+    bridge.cancelSandboxWake("test-bearer", "sbx_1", operationId),
+  ).resolves.toEqual({ kind: "ok" });
+  expect(RunnerHostInvoke.cancelSandboxWake).toBe(
+    "runnerHost:sandboxes:cancelWake",
+  );
+  expect(fake.invoke.mock.calls).toEqual([
+    [RunnerHostInvoke.cancelSandboxWake, "test-bearer", "sbx_1", operationId],
+  ]);
+});

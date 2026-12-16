@@ -1,7 +1,16 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -30,6 +39,7 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostListItemToDirectoryEntry,
@@ -57,6 +67,13 @@ import {
   wakeSandboxOnPick,
   wakeSandboxOnPickWithOutcome,
 } from "@/lib/sandboxes/sandbox-wake";
+import {
+  createFakeSandboxBinding,
+  refusal,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
@@ -92,6 +109,9 @@ const spies = vi.hoisted(() => ({
   setTerminalPinSelection: vi.fn(),
   retryBrowserHosts: vi.fn(),
 }));
+const sandboxBindingMock = vi.hoisted<{
+  current: FakeSandboxBinding | null;
+}>(() => ({ current: null }));
 // A terminal's task directory is named by its host's directory row; this
 // suite has no host directory and no task terminal in the task's own folder.
 vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
@@ -250,6 +270,8 @@ type TerminalBindingsFixture = {
     refetch: () => Promise<unknown>;
   };
 };
+const QUEUED_HOST_ID = "queued-terminal-host";
+
 const terminalBindingsMock = vi.hoisted<TerminalBindingsFixture>(() => ({
   active: {
     data: {
@@ -289,6 +311,17 @@ const terminalBindingsMock = vi.hoisted<TerminalBindingsFixture>(() => ({
     refetch: spies.retryTerminalBindings,
   },
 }));
+// The woken queued host's own folders: the remote rows, listed under its id.
+const queuedTerminalBindings: TerminalBindingsFixture["remote"] = {
+  ...terminalBindingsMock.remote,
+  data: {
+    ...terminalBindingsMock.remote.data,
+    rows: terminalBindingsMock.remote.data.rows.map((row) => ({
+      ...row,
+      hostId: QUEUED_HOST_ID,
+    })),
+  },
+};
 const latestConversationWorkspaceSeedMock = vi.hoisted(() => ({
   intent: {
     entries: [
@@ -727,21 +760,27 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useTerminalWorkspaceBindings: () => terminalBindingsMock.active,
   useTerminalWorkspaceBindingsForClient: (args: {
     readonly client: { readonly mockHostId: string } | null;
-  }) =>
-    args.client?.mockHostId === "terminal-host"
+  }) => {
+    if (args.client?.mockHostId === QUEUED_HOST_ID)
+      return queuedTerminalBindings;
+    return args.client?.mockHostId === "terminal-host"
       ? terminalBindingsMock.remote
-      : terminalBindingsMock.active,
+      : terminalBindingsMock.active;
+  },
 }));
 // terminals-subpage reads the host client (passed to the mocked useTerminalList
 // below); stub it so the hook does not require a <HostRuntimeProvider>.
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({
-    directory: {
-      refresh: spies.refreshHostDirectory,
-      onChange: () => ({ dispose() {} }),
-      getLocalHostId: () => null,
+  useHostBinding: () =>
+    sandboxBindingMock.current ?? {
+      directory: {
+        refresh: () => {
+          void spies.refreshHostDirectory();
+        },
+        onChange: () => ({ dispose() {} }),
+        getLocalHostId: () => null,
+      },
     },
-  }),
   useHostClient: () => ({
     request: () => new Promise(() => {}),
     resolveHostById: (hostId: string) => {
@@ -767,6 +806,16 @@ vi.mock("@/lib/host", () => ({
           transportDialability: remoteHostAvailableMock.current
             ? "dialable"
             : "not-dialable",
+        };
+      }
+      if (hostId === QUEUED_HOST_ID) {
+        return {
+          hostId,
+          label: "Queued terminal host",
+          kind: "remote",
+          websocketUrl: "ws://queued-terminal-host.test",
+          version: null,
+          transportDialability: "dialable",
         };
       }
       return null;
@@ -921,22 +970,107 @@ function OpenRootList(props: PaletteRootListProps) {
   });
 }
 
-function renderOpenPalette(category: "Terminals" | "Browser") {
+function renderOpenPalette(
+  category: "Terminals" | "Browser",
+  queryClient: QueryClient | null,
+) {
   useCommandPaletteStore.setState({
     open: true,
     query: "",
     pinnedIds: [],
     recentIds: [],
   });
+  const palette = createElement(CommandPaletteShell, {
+    ctx: CTX,
+    RootList: OpenRootList,
+  });
   const view = render(
     createElement(
       TooltipProvider,
       null,
-      createElement(CommandPaletteShell, { ctx: CTX, RootList: OpenRootList }),
+      category === "Browser"
+        ? palette
+        : createElement(
+            QueryClientProvider,
+            { client: queryClient ?? new QueryClient() },
+            palette,
+          ),
     ),
   );
   fireEvent.click(screen.getByText(category, { exact: true }));
   return view;
+}
+
+const QUEUED_SANDBOX_ID = "queued-terminal-sandbox";
+const VIEWER_ID = "queued-terminal-viewer";
+
+function queuedSummary(operationId: string, state: "starting" | "resuming") {
+  return sandboxSummaryFixture({
+    id: QUEUED_SANDBOX_ID,
+    hostId: QUEUED_HOST_ID,
+    state,
+    wakeOperationId: operationId,
+    capacityWait: { operationId, since: 1_791_000_020_000 },
+  });
+}
+
+function queuedHostOption(summary: SandboxSummary | null): HostScopeOption {
+  const state = summary?.state ?? "suspended";
+  return hostScopeOptionFixture({
+    hostId: QUEUED_HOST_ID,
+    name: "Queued terminal host",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    entry: sandboxHostEntryFixture(QUEUED_HOST_ID, "suspended", false),
+    kind: "sandbox",
+    sandbox: {
+      state,
+      frozen: false,
+      summary:
+        summary ??
+        sandboxSummaryFixture({
+          id: QUEUED_SANDBOX_ID,
+          hostId: QUEUED_HOST_ID,
+          state: "suspended",
+        }),
+      ownerKind: "unknown",
+      teamOwned: false,
+    },
+  });
+}
+
+function setupQueuedTerminalPalette(summary: SandboxSummary | null) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const binding = createFakeSandboxBinding();
+  sandboxBindingMock.current = binding;
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+  });
+  queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+    sandboxes: summary === null ? [] : [summary],
+  });
+  extraHostsMock.options = [
+    ...extraHostsMock.options,
+    queuedHostOption(summary),
+  ];
+  extraHostsMock.directory = [
+    {
+      hostId: QUEUED_HOST_ID,
+      label: "Queued terminal host",
+      kind: "remote",
+      websocketUrl: "ws://queued-terminal-host.test",
+      version: null,
+      transportDialability: "dialable",
+    },
+  ];
+  renderOpenPalette("Terminals", queryClient);
+  fireEvent.click(screen.getByRole("option", { name: "Create new terminal" }));
+  fireEvent.click(screen.getByRole("option", { name: /Queued terminal host/ }));
+  return { binding, queryClient };
 }
 
 function pressDisabledPaletteOption(label: string, query: string): void {
@@ -975,7 +1109,7 @@ describe("rendered Open palette on a cold pool", () => {
   it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
-    renderOpenPalette("Terminals");
+    renderOpenPalette("Terminals", null);
 
     pressDisabledPaletteOption("Create new terminal", "Create new terminal");
     expect(
@@ -987,7 +1121,7 @@ describe("rendered Open palette on a cold pool", () => {
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {
     terminalBindingsMock.active.isError = true;
     const authority = mountDefaultComputer();
-    renderOpenPalette("Terminals");
+    renderOpenPalette("Terminals", null);
     fireEvent.click(
       screen.getByRole("option", { name: "Create new terminal" }),
     );
@@ -1022,7 +1156,7 @@ describe("rendered Open palette on a cold pool", () => {
       browserLifecycleMock.current = lifecycle;
       browserInventoryReadyMock.current = lifecycle === "live";
       setColdPool();
-      renderOpenPalette("Browser");
+      renderOpenPalette("Browser", null);
 
       pressDisabledPaletteOption(label, query);
       expect(spies.openBrowserTab).not.toHaveBeenCalled();
@@ -1032,11 +1166,513 @@ describe("rendered Open palette on a cold pool", () => {
   );
 });
 
+describe("queued wake actions in the terminal palette", () => {
+  afterEach(() => {
+    sandboxBindingMock.current = null;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("shows the matching capacity wait and lets the person cancel operation A", async () => {
+    const { binding } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+
+    expect(await screen.findByText("Waiting for capacity")).toBeTruthy();
+    const cancel = screen.getByRole("option", { name: /^Cancel/ });
+    await userEvent.click(cancel);
+
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      QUEUED_SANDBOX_ID,
+      "operation-A",
+    );
+  });
+
+  it("shows a visible refusal for Cancel even after the option unmounts, and sends nothing else", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+
+    const cancel = await screen.findByRole("option", { name: /^Cancel/ });
+    await userEvent.click(cancel);
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      QUEUED_SANDBOX_ID,
+      "operation-A",
+    );
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [],
+      });
+    });
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).toHaveBeenCalledTimes(1);
+    expect(spies.toastError.mock.calls[0]?.[0]).toMatch(/cancel/i);
+    // Reported through the auth error helper, so the refusal's own message rides along.
+    expect(spies.toastError.mock.calls[0]?.[1]).toHaveProperty(
+      "description",
+      expect.any(String),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed verification of the queued wait when the row left the list before the press ran", async () => {
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    const cancel = await screen.findByRole("option", { name: /^Cancel/ });
+
+    act(() => {
+      fireEvent.click(cancel);
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [],
+      });
+    });
+
+    await waitFor(() => expect(spies.toastError).toHaveBeenCalledTimes(1));
+    expect(spies.toastError.mock.calls[0]?.[0]).toMatch(/cancel/i);
+    expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("shows nothing for a refusal that lands under another account", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Cancel/ }),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "another-viewer", username: "Other" },
+      });
+    });
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+  });
+
+  it("suppresses A's refusal once operation B has replaced A in the list", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Cancel/ }),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      QUEUED_SANDBOX_ID,
+      "operation-A",
+    );
+
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [queuedSummary("operation-B", "resuming")],
+      });
+    });
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the Wake offer on a subpage opened on a queue once that queue ends", async () => {
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    expect(await screen.findByRole("option", { name: /^Cancel/ })).toBeTruthy();
+
+    act(() => {
+      extraHostsMock.options = extraHostsMock.options.map((option) =>
+        option.hostId === QUEUED_HOST_ID ? queuedHostOption(null) : option,
+      );
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: QUEUED_SANDBOX_ID,
+            hostId: QUEUED_HOST_ID,
+            state: "suspended",
+          }),
+        ],
+      });
+    });
+
+    expect(await screen.findByText("Wake Queued terminal host")).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /^Cancel/ })).toBeNull();
+    expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+  });
+
+  describe("releasing a woken host's folders on a fresh read of the same sandbox", () => {
+    const FOLDER = "/remote/feature-worktree";
+    // The label splits the directory and its basename across spans.
+    const FOLDER_OPTION = { name: /feature-worktree/ };
+    const awakeRow = (wakeOperationId: string | undefined) =>
+      sandboxSummaryFixture({
+        id: QUEUED_SANDBOX_ID,
+        hostId: QUEUED_HOST_ID,
+        state: "awake",
+        wakeOperationId,
+        guestConfigured: true,
+        capacityWaitSupported: true,
+      });
+    const wakeOption = () =>
+      screen.getByText("Wake Queued terminal host").closest('[role="option"]');
+
+    async function wake(input: {
+      outcome: { kind: "awake"; wakeOperationId?: string };
+      read: (binding: FakeSandboxBinding) => void;
+    }) {
+      const palette = setupQueuedTerminalPalette(null);
+      vi.mocked(wakeSandboxOnPickWithOutcome).mockResolvedValueOnce(
+        input.outcome,
+      );
+      input.read(palette.binding);
+      fireEvent.click(screen.getByText("Wake Queued terminal host"));
+      await waitFor(() =>
+        expect(palette.binding.auth.listSandboxes).toHaveBeenCalled(),
+      );
+      return palette;
+    }
+    /** The wake's answer has been fully handled: its offer is usable again. */
+    const settledBlocked = () =>
+      waitFor(() =>
+        expect(wakeOption()?.getAttribute("aria-disabled")).not.toBe("true"),
+      );
+    const answers = (row: SandboxSummary) => (binding: FakeSandboxBinding) =>
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row] },
+      });
+
+    it.each([
+      {
+        name: "A's own Awake after a wake that returned A",
+        outcome: { kind: "awake" as const, wakeOperationId: "operation-A" },
+        row: awakeRow("operation-A"),
+        released: true,
+      },
+      {
+        name: "a bare wake against a bare ready row",
+        outcome: { kind: "awake" as const },
+        row: awakeRow(undefined),
+        released: true,
+      },
+      {
+        name: "an Awake B after a wake that returned A",
+        outcome: { kind: "awake" as const, wakeOperationId: "operation-A" },
+        row: awakeRow("operation-B"),
+        released: false,
+      },
+      {
+        name: "a row that carries an id after a bare wake",
+        outcome: { kind: "awake" as const },
+        row: awakeRow("operation-B"),
+        released: false,
+      },
+    ])(
+      "shows the folders only for $name",
+      async ({ outcome, row, released }) => {
+        await wake({ outcome, read: answers(row) });
+
+        if (released) {
+          fireEvent.click(await screen.findByRole("option", FOLDER_OPTION));
+          expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+          expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+        } else {
+          await settledBlocked();
+          expect(screen.queryByRole("option", FOLDER_OPTION)).toBeNull();
+          expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    function publishAwakeHost(awake: SandboxSummary): void {
+      extraHostsMock.options = extraHostsMock.options.map((option) =>
+        option.hostId === QUEUED_HOST_ID
+          ? hostScopeOptionFixture({
+              hostId: QUEUED_HOST_ID,
+              name: "Queued terminal host",
+              isLocalMachine: false,
+              isActive: false,
+              connectable: true,
+              entry: sandboxHostEntryFixture(QUEUED_HOST_ID, "awake", false),
+              kind: "sandbox",
+              sandbox: {
+                state: "awake",
+                frozen: false,
+                summary: awake,
+                ownerKind: "unknown",
+                teamOwned: false,
+              },
+            })
+          : option,
+      );
+    }
+
+    /** A page opened on queue A whose host later reads awake and connectable, with the same A listed. */
+    async function retainedQueueFindsAwakeA() {
+      const { binding, queryClient } = setupQueuedTerminalPalette(
+        queuedSummary("operation-A", "starting"),
+      );
+      expect(
+        await screen.findByRole("option", { name: /^Cancel/ }),
+      ).toBeTruthy();
+      const awake = awakeRow("operation-A");
+      act(() => {
+        publishAwakeHost(awake);
+        queryClient.setQueryData(
+          sandboxQueryKeys.list(binding.auth, VIEWER_ID),
+          { sandboxes: [awake] },
+        );
+      });
+      const folder = await screen.findByRole("option", FOLDER_OPTION);
+      const listKey = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+      return { binding, queryClient, awake, folder, listKey };
+    }
+
+    it("selects the healthy A's folder once, with the right directory, no Wake and no verb", async () => {
+      const { binding, folder } = await retainedQueueFindsAwakeA();
+      expect(screen.queryByText("Wake Queued terminal host")).toBeNull();
+
+      fireEvent.click(folder);
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+      expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: "the same A's settings stop being applied",
+        later: (awake: SandboxSummary) => ({
+          sandboxes: [{ ...awake, guestConfigured: false }],
+        }),
+      },
+      {
+        name: "A's cache entry disappears",
+        later: () => ({ sandboxes: [] as SandboxSummary[] }),
+      },
+    ])(
+      "opens nothing from the visible folder when $name in the same tick as the click, while the host options still say awake",
+      async ({ later }) => {
+        const { binding, queryClient, awake, folder, listKey } =
+          await retainedQueueFindsAwakeA();
+
+        act(() => {
+          queryClient.setQueryData(listKey, later(awake));
+          fireEvent.click(folder);
+        });
+
+        expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+        expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+        expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not launch from a stale folder when B replaces A before the next render", async () => {
+      const { binding, queryClient } = await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: answers(awakeRow("operation-A")),
+      });
+      const folder = await screen.findByRole("option", FOLDER_OPTION);
+
+      act(() => {
+        queryClient.setQueryData(
+          sandboxQueryKeys.list(binding.auth, VIEWER_ID),
+          { sandboxes: [awakeRow("operation-B")] },
+        );
+        fireEvent.click(folder);
+      });
+
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    });
+
+    it("a list read that fails after the folders were released retires them: no launch from the stale folder, feedback, and a fresh explicit Wake releases one launch", async () => {
+      const { binding, queryClient } = await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: answers(awakeRow("operation-A")),
+      });
+      const folder = await screen.findByRole("option", FOLDER_OPTION);
+      const key = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+
+      // The refused refresh retains the old rows without being a success.
+      await act(async () => {
+        await queryClient
+          .fetchQuery({
+            queryKey: key,
+            queryFn: () => Promise.reject(new Error("offline")),
+            staleTime: 0,
+            retry: false,
+          })
+          .catch(() => undefined);
+      });
+      fireEvent.click(folder);
+
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      // toastFromAuthError(error, "Couldn't check this sandbox.")
+      expect(spies.toastError).toHaveBeenCalledTimes(1);
+      expect(spies.toastError.mock.calls[0]?.[0]).toBe(
+        "Couldn't check this sandbox.",
+      );
+      await settledBlocked();
+      expect(screen.queryByRole("option", FOLDER_OPTION)).toBeNull();
+
+      // Only a new, explicit Wake choice releases folders again.
+      vi.mocked(wakeSandboxOnPickWithOutcome).mockResolvedValueOnce({
+        kind: "awake",
+        wakeOperationId: "operation-A",
+      });
+      fireEvent.click(screen.getByText("Wake Queued terminal host"));
+      fireEvent.click(await screen.findByRole("option", FOLDER_OPTION));
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+    });
+
+    it("after a list read fails following acceptance, the matching Awake host and the same Awake A recovering show fresh folders with no second Wake, and one new folder choice opens one launch", async () => {
+      // The press keeps the offered host suspended: only the lost-list path,
+      // which clears the press, lets the Awake offer take over.
+      const { binding, queryClient } = await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: answers(awakeRow("operation-A")),
+      });
+      const stale = await screen.findByRole("option", FOLDER_OPTION);
+      const key = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+
+      await act(async () => {
+        await queryClient
+          .fetchQuery({
+            queryKey: key,
+            queryFn: () => Promise.reject(new Error("offline")),
+            staleTime: 0,
+            retry: false,
+          })
+          .catch(() => undefined);
+      });
+      fireEvent.click(stale);
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      expect(spies.toastError).toHaveBeenCalledTimes(1);
+
+      // The same A is Awake again, and the host options now say so.
+      const awake = awakeRow("operation-A");
+      act(() => {
+        publishAwakeHost(awake);
+        queryClient.setQueryData(key, { sandboxes: [awake] });
+      });
+      const fresh = await screen.findByRole("option", FOLDER_OPTION);
+      expect(fresh).not.toBe(stale);
+      fireEvent.click(stale);
+
+      // Recovery launches nothing by itself, and wakes nothing again.
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(screen.queryByText("Wake Queued terminal host")).toBeNull();
+
+      fireEvent.click(fresh);
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows no folders when the account changes while the fresh read is in flight", async () => {
+      await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: (binding) =>
+          binding.auth.listSandboxes.mockImplementation(() => {
+            useAuthStore.setState({
+              status: "signed-in",
+              contextMetadata: { userId: "another-viewer", username: "Other" },
+            });
+            return Promise.resolve({
+              kind: "ok" as const,
+              response: { sandboxes: [awakeRow("operation-A")] },
+            });
+          }),
+      });
+      await settledBlocked();
+
+      expect(screen.queryByRole("option", FOLDER_OPTION)).toBeNull();
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(["cancel", "before", "after"])(
+    "handles Cancel while a terminal wake is pending (%s replacement)",
+    async (order) => {
+      const wake = Promise.withResolvers<{ kind: "stopped" }>();
+      vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValueOnce(wake.promise);
+      const { binding, queryClient } = setupQueuedTerminalPalette(null);
+      fireEvent.click(screen.getByText("Wake Queued terminal host"));
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+      const key = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+      const publish = (operationId: string): void => {
+        queryClient.setQueryData(key, {
+          sandboxes: [queuedSummary(operationId, "resuming")],
+        });
+      };
+      publish("operation-A");
+      const first = await screen.findByRole("option", { name: /^Cancel/ });
+      const stop = async (): Promise<void> => {
+        await act(async () => {
+          wake.resolve({ kind: "stopped" });
+          await wake.promise;
+        });
+      };
+      if (order === "before") await stop();
+      if (order !== "cancel") {
+        publish("operation-B");
+        fireEvent.click(first);
+        await waitFor(() => expect(first.isConnected).toBe(false));
+        expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+      }
+      if (order === "after") await stop();
+      await userEvent.click(screen.getByRole("option", { name: /^Cancel/ }));
+      if (order === "cancel") await stop();
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+        QUEUED_SANDBOX_ID,
+        order === "cancel" ? "operation-A" : "operation-B",
+      );
+      expect(await screen.findByText("Wake Queued terminal host")).toBeTruthy();
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 function renderItems(
   hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
-  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX)).result
-    .current;
+  const client = new QueryClient();
+  return renderHook(() => hook(CTX), {
+    wrapper: ({ children }) =>
+      createElement(QueryClientProvider, { client }, children),
+  }).result.current;
 }
 
 const poolServingWitness: RetainingChatServingWitness = {
@@ -2675,6 +3311,30 @@ describe("Terminals opener sub-page", () => {
   it.each([false, true])(
     "wakes a named sleeping sandbox from its workspace page with pool=%s",
     async (onPool) => {
+      // A signed-in press with a fake binding, so the wake's fresh read can be answered.
+      const binding = createFakeSandboxBinding();
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            sandboxSummaryFixture({
+              hostId: "sleeping-host",
+              state: "awake",
+              guestConfigured: true,
+              capacityWaitSupported: true,
+            }),
+          ],
+        },
+      });
+      sandboxBindingMock.current = binding;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+      });
+      onTestFinished(() => {
+        sandboxBindingMock.current = null;
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
+      });
       if (onPool) {
         const authority = mountTestSelectionAuthority({
           hosts: [
@@ -3387,7 +4047,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -3413,7 +4073,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -3432,7 +4092,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    const view = renderOpenPalette("Browser");
+    const view = renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -3517,7 +4177,7 @@ describe("Browser opener sub-page", () => {
       }),
     ];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Linux");
@@ -3553,7 +4213,7 @@ describe("Browser opener sub-page", () => {
   it("requires deliberate navigation to use Follow task host in the palette", async () => {
     browserPinSelectionMock.current = "browser-host";
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Follow task host");

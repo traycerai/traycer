@@ -116,8 +116,11 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
+  readonly createdEnvironmentId?: string | null | undefined;
   readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
+  /** A legacy claim can outlive the handoff stage that proved this wake. */
+  readonly wakeOperationId?: string | null;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
@@ -244,7 +247,14 @@ interface PendingSandboxSendStoreState {
     id: string,
     dispatch: PendingSandboxSendDispatch,
   ) => void;
-  readonly requestDispatchRetry: (id: string) => string | null;
+  readonly requestDispatchRetry: (
+    id: string,
+    beforePublish:
+      | ((
+          request: PendingDispatchRetryRequest,
+        ) => PendingDispatchRetryRequest | null)
+      | null,
+  ) => string | null;
   readonly refuseDispatch: (
     id: string,
     dispatch: PendingSandboxSendDispatch,
@@ -258,7 +268,9 @@ interface PendingSandboxSendStoreState {
   readonly dispatchEvent: (
     id: string,
     event: PendingSendEvent,
-    facts: PendingSendFacts,
+    facts: PendingSendFacts & {
+      readonly beforeRetry?: (wakes: boolean) => void;
+    },
   ) => PendingSendTransition | null;
   readonly completeTerminal: (id: string) => void;
   readonly markDelivered: (
@@ -713,6 +725,7 @@ export function pendingSandboxDispatchCurrent(
     return false;
   }
   return (
+    stored.dispatch.wakeOperationId === dispatch.wakeOperationId &&
     JSON.stringify(stored.dispatch.input) === JSON.stringify(dispatch.input)
   );
 }
@@ -1071,7 +1084,7 @@ export const usePendingSandboxSendStore =
             // request. A storage outage never authorizes another identity.
           }
         },
-        requestDispatchRetry: (id) => {
+        requestDispatchRetry: (id, beforePublish) => {
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
@@ -1090,12 +1103,15 @@ export const usePendingSandboxSendStore =
             ).effects.includes("request-dispatch-retry")
           )
             return null;
-          const request = requestPendingDispatchRetry({
-            id,
-            userId: send.userId,
-            chatId: dispatch.input.chatId,
-            hostId: dispatch.input.hostId,
-          });
+          const request = requestPendingDispatchRetry(
+            {
+              id,
+              userId: send.userId,
+              chatId: dispatch.input.chatId,
+              hostId: dispatch.input.hostId,
+            },
+            beforePublish,
+          );
           if (request !== null)
             void usePendingSandboxSendStore.persist.rehydrate();
           return request;
@@ -1272,14 +1288,11 @@ export const usePendingSandboxSendStore =
             plan,
             environment,
           );
-          const ack = plan.effects.includes("acknowledge-retry")
-            ? send.retryRequest?.id
-            : undefined;
-          if (
-            dispatch === send.dispatch &&
-            (ack === undefined || ack === send.retryHandledId)
-          )
-            return plan;
+          const ack = retryAcknowledgement(plan, send);
+          if (unchangedDispatch(send, dispatch, ack)) return plan;
+          // A subscriber can publish a new scoped list in the acknowledgement.
+          if (ack !== undefined && plan.effects.includes("retry"))
+            environment.beforeRetry?.(plan.effects.includes("wake"));
           try {
             set({
               sends: {
@@ -1376,4 +1389,23 @@ registerExtraImageRootSource({
 /** The stage key a pending send's create runs under. */
 export function pendingSendSurfaceKey(id: string): string {
   return `${PENDING_SEND_SURFACE_PREFIX}${id}`;
+}
+
+function retryAcknowledgement(
+  plan: PendingSendTransition,
+  send: PendingSandboxSend,
+) {
+  return plan.effects.includes("acknowledge-retry")
+    ? send.retryRequest?.id
+    : undefined;
+}
+function unchangedDispatch(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch | null,
+  ack: string | undefined,
+) {
+  return (
+    dispatch === send.dispatch &&
+    (ack === undefined || ack === send.retryHandledId)
+  );
 }

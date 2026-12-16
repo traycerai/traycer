@@ -11,7 +11,42 @@ import {
  * available hosts are nested sub-pages backed by transient clients, so cross-host creation remains
  * possible without changing the app-wide active host or opening a modal.
  */
-import { useCallback, useMemo, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
+import {
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  releaseSandboxAction,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useSandboxCancelWake } from "@/hooks/sandboxes/use-sandbox-cancel-wake-mutation";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSequence,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { pressSignIn } from "@/lib/auth/press-sign-in";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { WAITING_FOR_CAPACITY } from "@/lib/sandboxes/sandbox-strings";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
@@ -26,10 +61,7 @@ import {
   hostChoiceConsequence,
   hostChoiceWakeTermsKey,
 } from "@/components/settings/host-scope/host-choice-consequence";
-import {
-  useHostOptions,
-  type HostOptions,
-} from "@/components/settings/host-scope/use-host-options";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
@@ -41,12 +73,16 @@ import { terminalLaunchBlocked } from "@/lib/terminals/terminal-launch-availabil
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { wakeSandboxOnPickWithOutcome } from "@/lib/sandboxes/sandbox-wake";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
-import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import {
+  dialableHostEndpoint,
+  hostTransportKey,
+} from "@/lib/host/transport-key";
 import { useTerminalList } from "@/hooks/terminal/use-terminal-list-query";
 import { useTerminalWorkspaceBindingsForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   useHostBinding,
   useHostClient,
+  type HostDirectoryService,
   type HostRpcRegistry,
 } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -75,12 +111,29 @@ import type {
 } from "@/lib/commands/types";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
+interface TerminalWake {
+  readonly action: SandboxAction;
+  readonly readRow: () => SandboxSummary | undefined;
+}
+
+// A failed refresh retains old data, even before React renders the failure.
+function readTerminalRow(
+  client: QueryClient,
+  queryKey: QueryKey,
+  sandboxId: string,
+): SandboxSummary | undefined {
+  const latest = client.getQueryState<SandboxListResponse | null>(queryKey);
+  if (latest?.status !== "success") return undefined;
+  return latest.data?.sandboxes.find((item) => item.id === sandboxId);
+}
+
 function terminalWorkspaceLeaf(props: {
   readonly ctx: CommandContext;
   readonly target: { readonly hostId: string; readonly cwd: string };
   readonly label: string;
   readonly hostClient: HostClient<HostRpcRegistry>;
   readonly status: WorktreeFolderRowBadge | null;
+  readonly wake: TerminalWake | null;
 }): CommandItem {
   const { ctx, target, label, hostClient, status } = props;
   // Cmdk can invoke a selected row twice before its view rerenders. Keep this
@@ -108,6 +161,9 @@ function terminalWorkspaceLeaf(props: {
       }
       const epicId = ctx.activeEpicId;
       if (epicId === null) return;
+      const { wake } = props;
+      if (wake !== null && !releaseSandboxAction(wake.action, wake.readRow()))
+        return;
       hasLaunched = true;
       openTileIntoTargetGroup({
         tabId: ctx.activeTabId,
@@ -185,6 +241,7 @@ function terminalWorkspaceLeaves(
   workspace: {
     readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
     readonly folderlessCwd: string | null;
+    readonly wake: TerminalWake | null;
   },
   hostClient: HostClient<HostRpcRegistry>,
 ): ReadonlyArray<CommandItem> {
@@ -209,6 +266,7 @@ function terminalWorkspaceLeaves(
       label: row.runningDir,
       hostClient,
       status: worktreeFolderRowBadge(row),
+      wake: workspace.wake,
     }),
   );
   const checkingHints = checkingRows.map(terminalWorkspaceCheckingHint);
@@ -234,6 +292,7 @@ function terminalWorkspaceLeaves(
         label: workspace.folderlessCwd,
         hostClient,
         status: null,
+        wake: workspace.wake,
       }),
     ];
   }
@@ -267,6 +326,7 @@ function terminalWorkspaceStatusHint(
 }
 
 interface TerminalWorkspaceQueryState {
+  readonly wake: TerminalWake | null;
   readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12> | undefined;
   readonly folderlessCwd: string | null | undefined;
   readonly isPending: boolean;
@@ -290,7 +350,11 @@ function terminalWorkspaceQueryItems(
     : terminalWorkspaceLeaves(
         ctx,
         hostId,
-        { rows: query.rows ?? [], folderlessCwd: query.folderlessCwd ?? null },
+        {
+          rows: query.rows ?? [],
+          folderlessCwd: query.folderlessCwd ?? null,
+          wake: query.wake,
+        },
         hostClient,
       );
   const hasUnverifiedRows = (query.rows ?? []).some(
@@ -319,6 +383,7 @@ function useHostTerminalWorkspaceItems(
   ctx: CommandContext,
   hostId: string,
   enabled: boolean,
+  wake: TerminalWake | null,
 ): ReadonlyArray<CommandItem> {
   const hostClient = useHostClient();
   const client = useHostClientForHostId(hostId);
@@ -335,6 +400,7 @@ function useHostTerminalWorkspaceItems(
         ctx,
         hostId,
         {
+          wake,
           rows: bindings.data?.rows,
           folderlessCwd: bindings.data?.folderlessCwd,
           isPending: bindings.isPending,
@@ -357,28 +423,396 @@ function useHostTerminalWorkspaceItems(
       ctx,
       hostClient,
       hostId,
+      wake,
     ],
   );
+}
+
+function hasTerminalWait(host: HostScopeOption): boolean {
+  const row = host.sandbox?.summary;
+  return row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
+}
+
+// Cancel follows the live queue even when the page's own Wake was replaced.
+function useTerminalWaitAction(host: HostScopeOption): CommandItem | null {
+  const client = useQueryClient();
+  const binding = useHostBinding();
+  const userId = useAuthStore((state) =>
+    state.status === "signed-in"
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const sandboxId = host.sandbox?.summary?.id ?? "";
+  const list = useSandboxList(sandboxId !== "");
+  const environmentId = host.sandbox?.summary?.environmentId;
+  const row = list.data?.sandboxes.find(
+    (item) =>
+      item.id === sandboxId &&
+      item.hostId === host.hostId &&
+      item.environmentId === environmentId,
+  );
+  const queue = row === undefined ? null : sandboxCapacityWait(row);
+  const operationId = queue?.operationId ?? "";
+  const cancel = useSandboxCancelWake(sandboxId, operationId, userId);
+  const mutationKey = sandboxMutationKeys.cancelWake(
+    userId,
+    sandboxId,
+    operationId,
+  );
+  const pending = useIsMutatingOf({ mutationKey }) > 0;
+  if (queue === null || binding === null || userId === null) return null;
+  const { auth } = binding;
+  const signIn = pressSignIn(auth);
+  const listed = () =>
+    client
+      .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
+      ?.sandboxes.find((item) => item.id === sandboxId);
+  const sameViewer = (): boolean => {
+    const viewer = useAuthStore.getState();
+    return (
+      signIn.isCurrent() &&
+      viewer.status === "signed-in" &&
+      viewer.contextMetadata?.userId === userId
+    );
+  };
+  const readDisabled = (): boolean => {
+    if (!sameViewer() || client.isMutating({ mutationKey }) > 0) return true;
+    const current = listed();
+    return (
+      current?.hostId !== host.hostId ||
+      current.environmentId !== environmentId ||
+      sandboxCapacityWait(current)?.operationId !== operationId
+    );
+  };
+  // A palette option can disappear while its mutation is pending. Report
+  // failures from the press promise, scoped to its sign-in and operation.
+  const reportFailure = (error: unknown): void => {
+    if (!sameViewer()) return;
+    const latest = listed();
+    if (
+      latest !== undefined &&
+      (latest.hostId !== host.hostId ||
+        latest.environmentId !== environmentId ||
+        (latest.wakeOperationId !== undefined &&
+          latest.wakeOperationId !== operationId))
+    )
+      return;
+    toastFromAuthError(error, "Couldn't cancel the wait. Try again.");
+  };
+  return {
+    ...openerActionLeaf({
+      id: `terminal-cancel-wake:${host.hostId}`,
+      label: "Cancel",
+      keywords: [host.name, "terminal", "sandbox", "wake", "capacity"],
+      run: () => {
+        if (!readDisabled()) void cancel.mutateAsync().catch(reportFailure);
+      },
+    }),
+    description: WAITING_FOR_CAPACITY,
+    browserHostGestureKey: JSON.stringify(mutationKey),
+    disabled: pending,
+    readDisabled,
+    keepOpen: true,
+  };
+}
+
+// A sleeping host need not have a lease. Once connected, a different
+// session cannot inherit the original terminal offer.
+function followTerminalAttachment(
+  hostId: string,
+  directory: HostDirectoryService,
+) {
+  let transport: string | null = null;
+  let awake = false;
+  let attached = false;
+  let connected = false;
+  let retired = false;
+  const check = () => {
+    const state = useSelectionAuthorityStore.getState();
+    const ready = state.leases.some(
+      (lease) => lease.hostId === hostId && lease.status === "ready",
+    );
+    const endpoint = hostTransportKey(directory.findById(hostId));
+    if (
+      (transport !== null && transport !== endpoint) ||
+      (attached && !state.attached) ||
+      (connected && !ready) ||
+      fleetConfirmsHostAbsent(state.fleetMembership, hostId)
+    )
+      retired = true;
+    attached = state.attached;
+    connected = ready;
+    if (ready || awake) transport ??= endpoint;
+  };
+  const unsubscribe = useSelectionAuthorityStore.subscribe(check);
+  const subscription = directory.onChange(check);
+  check();
+  return {
+    capture: () => {
+      awake = true;
+      check();
+    },
+    current: () =>
+      !retired &&
+      (transport === null ||
+        transport === hostTransportKey(directory.findById(hostId))),
+    stop: () => {
+      retired = true;
+      unsubscribe();
+      subscription.dispose();
+    },
+  };
+}
+
+function useTerminalWake() {
+  const client = useQueryClient();
+  const binding = useHostBinding();
+  const [pressed, setPressed] = useState<HostScopeOption | null>(null);
+  const [accepted, setAccepted] = useState<TerminalWake | null>(null);
+  const [rechecking, setRechecking] = useState(false);
+  const [waking, startWake] = useTransition();
+  // Two dispatches can arrive before the transition renders its disabled item.
+  const pending = useRef(false);
+  const retire = useRef<(() => void) | null>(null);
+  useEffect(() => () => retire.current?.(), []);
+  const submit = (host: HostScopeOption): void => {
+    const target = host.sandbox?.summary;
+    if (
+      pending.current ||
+      binding === null ||
+      target === null ||
+      target === undefined
+    )
+      return;
+    const { auth } = binding;
+    const chosen = auth.chosenSignIn();
+    const userId = chosen.userId;
+    if (userId === null) return;
+    const current = () => {
+      const viewer = useAuthStore.getState();
+      return (
+        viewer.status === "signed-in" &&
+        viewer.contextMetadata?.userId === userId &&
+        auth.signInCurrent(chosen)
+      );
+    };
+    if (!current()) return;
+    retire.current?.();
+    const attachment = followTerminalAttachment(host.hostId, binding.directory);
+    retire.current = attachment.stop;
+    pending.current = true;
+    setAccepted(null);
+    setPressed(host);
+    const lostList = (error: unknown) => {
+      if (!current() || !attachment.current()) return;
+      setAccepted(null);
+      setPressed(null);
+      setRechecking(true);
+      toastFromAuthError(error, "Couldn't check this sandbox.");
+    };
+    startWake(async () => {
+      let released = false;
+      try {
+        const outcome = await wakeSandboxOnPickWithOutcome(
+          host,
+          "open-terminal",
+        );
+        if (outcome?.kind !== "awake") return;
+        attachment.capture();
+        const action: SandboxAction = {
+          sandboxId: target.id,
+          hostId: host.hostId,
+          environmentId: target.environmentId,
+          operationId: outcome.wakeOperationId,
+          current: () => current() && attachment.current(),
+        };
+        if (!action.current()) return;
+        const list = sandboxListQueryOptions(auth, userId, true);
+        const boundary = sandboxListReadBoundary();
+        const answer = await client
+          .fetchQuery({ ...list, staleTime: 0, retry: false })
+          .catch((error: unknown) => {
+            lostList(error);
+            return null;
+          });
+        if (
+          answer === null ||
+          (sandboxListReadSequence(answer) ?? 0) <= boundary ||
+          answer !== client.getQueryData(list.queryKey)
+        )
+          return;
+        const readRow = () =>
+          readTerminalRow(client, list.queryKey, action.sandboxId);
+        const row = readRow();
+        if (releaseSandboxAction(action, row)) {
+          // Watch between renders too. A replacement or failed read retires
+          // the original selection even if a later answer looks good again.
+          const { queryHash } = client.defaultQueryOptions({
+            queryKey: list.queryKey,
+          });
+          const unwatch = client.getQueryCache().subscribe((event) => {
+            if (event.query.queryHash !== queryHash) return;
+            if (
+              event.type === "removed" ||
+              (event.type === "updated" &&
+                !releaseSandboxAction(action, readRow()))
+            ) {
+              unwatch();
+              if (event.type === "updated" && event.action.type === "error")
+                lostList(event.action.error);
+              attachment.stop();
+            }
+          });
+          retire.current = () => {
+            unwatch();
+            attachment.stop();
+          };
+          released = true;
+          setAccepted({ action, readRow });
+        }
+      } finally {
+        if (!released) attachment.stop();
+        pending.current = false;
+      }
+    });
+  };
+  return {
+    pressed,
+    rechecking,
+    accepted,
+    waking,
+    submitted: () => pending.current,
+    submit,
+  };
+}
+
+function currentTerminalOffer(
+  opened: HostScopeOption,
+  hosts: readonly HostScopeOption[],
+): HostScopeOption {
+  const original = opened.sandbox?.summary;
+  const host = pickableHostOptions(hosts, null).find(
+    (item) => item.hostId === opened.hostId,
+  );
+  const row = host?.sandbox?.summary;
+  if (
+    host === undefined ||
+    row === undefined ||
+    row === null ||
+    row.id !== original?.id ||
+    row.environmentId !== original.environmentId ||
+    (!isSleepingSandboxPick(host) &&
+      (row.state !== "awake" || row.guestConfigured === false)) ||
+    !isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE)
+  )
+    return opened;
+  return host;
+}
+
+/** A page opened during someone else's wait has no local Wake. Bind its
+ * folders to the Awake offer shown, then re-read the scoped list at mint. */
+function useReopenedTerminalOffer(
+  host: HostScopeOption | null,
+  requireIdentity: boolean,
+): TerminalWake | null {
+  const client = useQueryClient();
+  const binding = useHostBinding();
+  const row = host?.sandbox?.summary;
+  if (
+    binding === null ||
+    row?.state !== "awake" ||
+    row.hostId !== host?.hostId ||
+    (requireIdentity && row.wakeOperationId === undefined)
+  )
+    return null;
+  const { auth } = binding;
+  const chosen = auth.chosenSignIn();
+  const userId = chosen.userId;
+  if (userId === null) return null;
+  const queryKey = sandboxQueryKeys.list(auth, userId);
+  const action: SandboxAction = {
+    sandboxId: row.id,
+    hostId: row.hostId,
+    environmentId: row.environmentId,
+    operationId: row.wakeOperationId,
+    current: () => {
+      const viewer = useAuthStore.getState();
+      return (
+        viewer.status === "signed-in" &&
+        viewer.contextMetadata?.userId === userId &&
+        auth.signInCurrent(chosen)
+      );
+    },
+  };
+  const readRow = () => readTerminalRow(client, queryKey, action.sandboxId);
+  return releaseSandboxAction(action, readRow()) ? { action, readRow } : null;
+}
+
+function useTerminalOffer(
+  opened: HostScopeOption,
+  hosts: readonly HostScopeOption[],
+) {
+  const wake = useTerminalWake();
+  const { pressed, accepted, rechecking, waking } = wake;
+  const refreshOffer = rechecking || hasTerminalWait(opened);
+  const host =
+    pressed ?? (refreshOffer ? currentTerminalOffer(opened, hosts) : opened);
+  const terms = hostChoiceWakeTermsKey(host);
+  const needsWake =
+    waking ||
+    (terms !== null &&
+      !releaseSandboxAction(accepted?.action, accepted?.readRow()));
+  const reopened = !pressed && refreshOffer && terms === null;
+  const offer = useReopenedTerminalOffer(
+    reopened ? host : null,
+    hasTerminalWait(opened) ||
+      opened.sandbox?.summary?.capacityWaitSupported === true,
+  );
+  const waitOnly = hasTerminalWait(host) || (reopened && offer === null);
+  return { host, terms, needsWake, waitOnly, offer, wake };
 }
 
 // Root search mounts every host page to index its rows. Only choosing the
 // disclosed wake action may start a sandbox and expose its workspace list.
 function useHostWorkspaceSubpageItems(
   ctx: CommandContext,
-  host: HostScopeOption,
-  readHosts: HostOptions["readHosts"],
+  opened: HostScopeOption,
 ): ReadonlyArray<CommandItem> {
-  const [acceptedTerms, setAcceptedTerms] = useState<string | null>(null);
-  const [waking, startWake] = useTransition();
-  const terms = hostChoiceWakeTermsKey(host);
-  if (acceptedTerms !== null && acceptedTerms !== terms) setAcceptedTerms(null);
-  const needsWake = waking || (terms !== null && acceptedTerms !== terms);
-  const folders = useHostTerminalWorkspaceItems(ctx, host.hostId, !needsWake);
+  // A retained subpage outlives its parent. The directory or lease can
+  // become ready after the last list update removed the Cancel action.
+  const { hosts, readHosts } = useHostOptions();
+  const { host, terms, needsWake, waitOnly, offer, wake } = useTerminalOffer(
+    opened,
+    hosts,
+  );
+  const { accepted, waking, submitted, submit } = wake;
+  const cancel = useTerminalWaitAction(host);
+  const folders = useHostTerminalWorkspaceItems(
+    ctx,
+    host.hostId,
+    !needsWake && !waitOnly && cancel === null,
+    accepted ?? offer,
+  );
+  if (cancel !== null) return [cancel];
+  if (waitOnly) {
+    // The wait ended before the directory confirmed a usable host.
+    return [
+      {
+        ...openerActionLeaf({
+          id: `terminal-unavailable:${host.hostId}`,
+          label: "Sandbox not ready",
+          keywords: [host.name, "terminal", "sandbox"],
+          run: () => undefined,
+        }),
+        disabled: true,
+      },
+    ];
+  }
   if (!needsWake) return folders;
 
   const description = hostChoiceConsequence(host, "wake");
   const readOffer = (): HostScopeOption | null => {
-    if (waking || terms === null) return null;
+    if (submitted() || waking || terms === null) return null;
     const current = pickableHostOptions(readHosts(), null).find(
       (option) => option.hostId === host.hostId,
     );
@@ -407,13 +841,7 @@ function useHostWorkspaceSubpageItems(
         run: () => {
           const current = readOffer();
           if (current === null) return;
-          startWake(async () => {
-            const outcome = await wakeSandboxOnPickWithOutcome(
-              current,
-              "open-terminal",
-            );
-            if (outcome?.kind === "awake") setAcceptedTerms(terms);
-          });
+          submit(current);
         },
       }),
       description,
@@ -432,14 +860,11 @@ function useHostWorkspaceSubpageItems(
   ];
 }
 
-function makeHostWorkspaceSubpage(
-  host: HostScopeOption,
-  readHosts: HostOptions["readHosts"],
-): CommandSubpage {
+function makeHostWorkspaceSubpage(host: HostScopeOption): CommandSubpage {
   return {
     id: `open:terminals:new:host:${host.hostId}`,
     title: `Create terminal on ${host.name}`,
-    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host, readHosts),
+    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host),
   };
 }
 
@@ -455,7 +880,12 @@ function useOtherTerminalWorkspaceHosts(
     const offeredHosts = pickableHostOptions(hostOptions, null).filter(
       (host) =>
         host.hostId !== resolvedHostId &&
-        isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
+        (hasTerminalWait(host) ||
+          isHostOptionSelectable(
+            host,
+            "pin",
+            AVAILABLE_HOST_ROW_SURFACE_STATE,
+          )),
     );
     const byId = new Map(offeredHosts.map((host) => [host.hostId, host]));
     const directoryHosts = (directory.data ?? []).flatMap((entry) => {
@@ -467,7 +897,9 @@ function useOtherTerminalWorkspaceHosts(
     return [
       ...directoryHosts,
       ...offeredHosts.filter(
-        (host) => !present.has(host.hostId) && isSleepingSandboxPick(host),
+        (host) =>
+          !present.has(host.hostId) &&
+          (isSleepingSandboxPick(host) || hasTerminalWait(host)),
       ),
     ];
   }, [directory.data, hostOptions, onPool, resolvedHostId]);
@@ -491,7 +923,7 @@ function useNewTerminalWorkspaceItems(
   });
   const binding = useHostBinding();
   useRefreshHostDirectoryOnOpen(true, binding?.directory ?? null);
-  const { hosts, readHosts } = useHostOptions();
+  const { hosts } = useHostOptions();
   const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId, hosts);
   const retryBindings = bindings.refetch;
   return useMemo(() => {
@@ -502,6 +934,7 @@ function useNewTerminalWorkspaceItems(
             ctx,
             resolvedHostId,
             {
+              wake: null,
               rows: bindings.data?.rows,
               folderlessCwd: bindings.data?.folderlessCwd,
               isPending: bindings.isPending,
@@ -521,7 +954,7 @@ function useNewTerminalWorkspaceItems(
           id: `open:terminals:new:host:${host.hostId}`,
           label: host.name,
           keywords: [host.hostId, host.name, "host", "computer", "machine"],
-          subpage: makeHostWorkspaceSubpage(host, readHosts),
+          subpage: makeHostWorkspaceSubpage(host),
         }),
       ),
     ];
@@ -536,7 +969,6 @@ function useNewTerminalWorkspaceItems(
     ctx,
     hostClient,
     otherHosts,
-    readHosts,
   ]);
 }
 

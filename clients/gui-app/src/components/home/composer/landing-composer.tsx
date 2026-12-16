@@ -1494,12 +1494,21 @@ function ComputerLandingComposer(
       // panel's `+`) besides this send, now that its sandbox is awake. Asked
       // once, so the mark is cleared: a composer that remounts mid-handoff
       // prepares again.
-      if (readStagedSandbox(composerSurfaceKey)?.openTerminal === true) {
+      const stage = readStagedSandbox(composerSurfaceKey);
+      if (stage?.openTerminal === true) {
+        const release = stagedSandboxLineage(stage).preparation.release;
+        if (
+          stage.createdHostId !== hostId ||
+          stage.wakeProofPending ||
+          (typeof stage.wakeOperationId === "string" && release === undefined)
+        )
+          return false;
         useLandingPanelStore
           .getState()
           .requestTerminal(
             stagedSandboxPinSurfaceKey(composerSurfaceKey, windowSurfaceKey),
             hostId,
+            release,
           );
         useStagedSandboxStore
           .getState()

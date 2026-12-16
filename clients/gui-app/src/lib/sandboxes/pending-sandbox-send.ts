@@ -1320,7 +1320,11 @@ function handPublicationRefused(context: HandContext): boolean {
   const { input, id } = context;
   try {
     return (
-      !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
+      !stagedCreateKeySaved(
+        context.surfaceKey,
+        context.clientRequestId,
+        null,
+      ) ||
       pendingSandboxSendWithdrawalState(id) === "gone" ||
       !reserveDesktopSandboxDraft(
         id,

@@ -19,7 +19,7 @@ export interface AutomationTerminalAttempt {
 export function useAutomationTerminalReadinessFailed(
   attempt: AutomationTerminalAttempt | null,
 ): boolean {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const [seenTerminalId, setSeenTerminalId] = useState<string | null>(null);
   const [failedAttempt, setFailedAttempt] =
     useState<AutomationTerminalAttempt | null>(null);

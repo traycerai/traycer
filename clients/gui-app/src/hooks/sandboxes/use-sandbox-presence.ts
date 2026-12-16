@@ -48,7 +48,7 @@ export function useSandboxPresence(sandbox: {
   readonly sandboxId: string;
   readonly hostId: string;
 }): SandboxPresence {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const ended = useEndedSandboxHost(sandbox.hostId);
   const [seenAt] = useState(() => firstSeenAtOf(sandbox.sandboxId));
   const data = list.data ?? null;

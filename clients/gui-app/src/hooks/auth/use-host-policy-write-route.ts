@@ -36,7 +36,7 @@ export function useHostPolicyWriteRoute(
   hostId: string | null,
 ): HostPolicyWriteRoute {
   const entry = useHostDirectoryEntry(hostId);
-  const list = useSandboxList().data ?? null;
+  const list = useSandboxList(true).data ?? null;
   const teamSandbox =
     entry !== null &&
     isRemoteHostDirectoryEntry(entry) &&

@@ -37,7 +37,10 @@ import {
   type TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
-import { sandboxCatalogueReadinessRequestSchema } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxCancelWakeRequestSchema,
+  sandboxCatalogueReadinessRequestSchema,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -70,6 +73,8 @@ import {
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
+  SANDBOX_ID_PATTERN,
+  cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
@@ -82,6 +87,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  type SandboxCancelWakeFetchResult,
   updateSandboxVersionPolicyViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -1048,13 +1054,15 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       verb: unknown,
       gesture: unknown,
       timeoutMs: unknown,
+      waitForCapacity: unknown,
     ) => {
       assertString(bearerToken, "runSandboxVerb.bearerToken");
       assertString(sandboxId, "runSandboxVerb.sandboxId");
       assertNumber(timeoutMs, "runSandboxVerb.timeoutMs");
       const parsedVerb = parseSandboxLifecycleVerb(verb);
       const parsedGesture = parseSandboxVerbGesture(gesture);
-      return runSandboxVerbViaHttp(
+      assertBoolean(waitForCapacity, "runSandboxVerb.waitForCapacity");
+      const args = [
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
@@ -1062,6 +1070,43 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         parsedVerb,
         parsedGesture,
         timeoutMs,
+      ] as const;
+      return runSandboxVerbViaHttp(
+        ...args,
+        waitForCapacity && (parsedVerb === "start" || parsedVerb === "resume"),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.cancelSandboxWake,
+    async (
+      _event,
+      bearerToken: unknown,
+      sandboxId: unknown,
+      operationId: unknown,
+    ): Promise<SandboxCancelWakeFetchResult> => {
+      assertString(bearerToken, "cancelSandboxWake.bearerToken");
+      if (
+        typeof sandboxId !== "string" ||
+        !SANDBOX_ID_PATTERN.test(sandboxId)
+      ) {
+        return {
+          kind: "network-error",
+          detail: "the sandbox id is not one the control plane mints",
+        };
+      }
+      const request = sandboxCancelWakeRequestSchema.safeParse({ operationId });
+      if (!request.success) {
+        return { kind: "network-error", detail: "invalid wake operation id" };
+      }
+      return cancelSandboxWakeViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+        request.data.operationId,
+        null,
       );
     },
   );

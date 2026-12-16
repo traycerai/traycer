@@ -8,6 +8,7 @@ import type {
   HostStatusSessions,
 } from "@traycer/protocol/host/status/contracts";
 import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
   sandboxSupportReference,
   type SandboxCost,
   type SandboxMember,
@@ -853,6 +854,14 @@ function restingClockLine(
   );
 }
 
+/** Cancellation uses the failure code so older clients also stop retrying. */
+export function sandboxWakeCancelled(summary: SandboxSummary): boolean {
+  return (
+    summary.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED ||
+    summary.operation?.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED
+  );
+}
+
 /**
  * Who or what stopped the row: `Stopped by you`, `Stopped after a failed
  * wake` for a wake rolled back to stopped, else `Stopped`.
@@ -863,7 +872,12 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
-  if (operation === null || operation.state !== "stopped") return word;
+  if (
+    operation === null ||
+    operation.state !== "stopped" ||
+    sandboxWakeCancelled(summary)
+  )
+    return word;
   if (operation.outcomeCause === "failure")
     return `${word} after a failed wake`;
   if (operation.actor === null) return word;

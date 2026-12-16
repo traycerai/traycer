@@ -576,7 +576,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     ...actual,
     useSandboxList: () => {
       const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useSandboxList();
+      if (sources === null) return actual.useSandboxList(true);
       return {
         data:
           sources.sandboxes === null

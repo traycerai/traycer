@@ -211,7 +211,7 @@ describe("<LandingTerminalHost /> retention", () => {
 describe("<LandingTerminalPaneAnchor /> terminal request", () => {
   it("drops a terminal asked for on its start page when that page unmounts unserved", () => {
     const store = useLandingPanelStore.getState();
-    store.requestTerminal("landing:window-test", "sbx-host");
+    store.requestTerminal("landing:window-test", "sbx-host", undefined);
     store.bindTerminalRequest("draft-a");
     const view = render(<LandingTerminalPaneAnchor draftId="draft-a" />);
     expect(useLandingPanelStore.getState().terminalRequest).not.toBeNull();

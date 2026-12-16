@@ -3,7 +3,10 @@ import {
   HOST_KIND_WORDS,
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
-import { isSandboxAsleep } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  isSandboxAsleep,
+  sandboxCapacityWait,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -15,6 +18,7 @@ import {
 import { formatSandboxTime } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   COMPUTER_ACTIVE,
+  WAITING_FOR_CAPACITY,
   computerOfflineLine,
   computerSubLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -472,6 +476,8 @@ export function hostOptionKindLabel(host: HostScopeOption): string {
  * Frozen is a condition shown beside the lifecycle, never in its place.
  */
 export function sandboxStateWord(sandbox: HostScopeSandbox): string {
+  if (sandbox.summary !== null && sandboxCapacityWait(sandbox.summary) !== null)
+    return WAITING_FOR_CAPACITY;
   return hostSandboxStateWord(sandbox.state);
 }
 

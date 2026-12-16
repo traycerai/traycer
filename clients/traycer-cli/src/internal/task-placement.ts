@@ -1,4 +1,9 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
 import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,6 +11,7 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
   type HostRpcRegistry,
+  type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -29,6 +35,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  type IRemoteSession,
   createRemoteHostTransport,
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
@@ -319,9 +326,95 @@ export function localTaskPlacement(
   };
 }
 
+/** A sandbox can be replaced during model selection or connection setup. */
+export type TaskHost = HostListItem & {
+  readonly confirmSandboxWake?: (signal: AbortSignal | null) => Promise<void>;
+};
+
+async function verifyTaskWake(
+  confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
+  signal: AbortSignal | null,
+): Promise<void> {
+  try {
+    await confirm(signal);
+    signal?.throwIfAborted();
+  } catch (error) {
+    throw markWroteNoRequest(error);
+  }
+}
+
+type TaskSession = IRemoteSession<HostRpcRegistry, HostStreamRpcRegistry>;
+
+// A dial can fail before the host is attached. Let the session redial
+// within this request's original budget, without issuing a host request.
+async function waitForTaskAttachment(
+  session: TaskSession,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (session.isClosed()) throw unreachableTaskHost();
+  if (session.isHostAttached()) return;
+  const ready = Promise.withResolvers<void>();
+  const stop = () => ready.reject(unreachableTaskHost());
+  const attached = session.subscribeHostAttached(ready.resolve);
+  const closed = session.onClosed(stop);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await ready.promise;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    closed();
+    attached();
+  }
+}
+
+// Start before dialing. A placement can span more than one RPC and a
+// settings read may be the only call that saw the original attachment.
+function observeTaskAttachment(session: TaskSession) {
+  let attached = session.isHostAttached();
+  let changed = false;
+  const stop = session.subscribeHostAttached(() => {
+    if (attached) {
+      changed = true;
+      stop();
+    }
+    attached = true;
+  });
+  return {
+    stop,
+    seen: () => attached,
+    current: () => !changed && session.isHostAttached(),
+  };
+}
+
+async function guardAttachedWake(
+  session: TaskSession,
+  attachment: { readonly seen: () => boolean; readonly current: () => boolean },
+  confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
+  dispatch: AbortSignal,
+): Promise<void> {
+  const signal = AbortSignal.any([
+    dispatch,
+    AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
+  ]);
+  const current = () => !signal.aborted && attachment.current();
+  try {
+    if (!attachment.seen()) {
+      await untilAborted(confirm(signal), signal);
+      if (!attachment.seen()) await waitForTaskAttachment(session, signal);
+    }
+    if (!current()) throw unreachableTaskHost();
+    await untilAborted(confirm(signal), signal);
+    if (!current()) throw unreachableTaskHost();
+    guardHostDispatch(dispatch, current);
+  } catch (error) {
+    throw markWroteNoRequest(error);
+  }
+}
+
 export async function openTaskPlacement(
   cloud: TaskCloud,
-  row: HostListItem,
+  row: TaskHost,
 ): Promise<TaskPlacement> {
   const userId = cloud.user.user.id;
   // The directory includes team rows only for accepted team members.
@@ -336,8 +429,32 @@ export async function openTaskPlacement(
     cloud.user.user.email ??
     cloud.user.user.name ??
     cloud.user.user.providerHandle;
-  if (local?.hostId === row.hostId)
-    return localTaskPlacement(local, auth, teamId, createdBy);
+  const { confirmSandboxWake } = row;
+  if (local?.hostId === row.hostId) {
+    const placement = localTaskPlacement(local, auth, teamId, createdBy);
+    if (confirmSandboxWake === undefined) return placement;
+    return {
+      ...placement,
+      request: async (method, params, dispatch) => {
+        await verifyTaskWake(confirmSandboxWake, dispatch.signal ?? null);
+        return placement.request(method, params, {
+          ...dispatch,
+          // The handshake can outlive this wake. Check under the actual
+          // attempt's authority. Only requestAtEndpoint knows whether an
+          // earlier attempt already wrote a request.
+          beforeLocalRequest: async (signal) => {
+            const read = composeRequestAbort(signal, HOST_CONNECT_WAIT_MS);
+            try {
+              await untilAborted(confirmSandboxWake(read.signal), read.signal);
+              read.signal.throwIfAborted();
+            } finally {
+              read.clear();
+            }
+          },
+        });
+      },
+    };
+  }
 
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
@@ -469,6 +586,10 @@ export async function openTaskPlacement(
     signIn.dispose();
     throw unreachableTaskHost();
   }
+  const attachment =
+    confirmSandboxWake === undefined
+      ? null
+      : observeTaskAttachment(transport.session);
   transport.session.start();
   return {
     hostId: row.hostId,
@@ -493,6 +614,13 @@ export async function openTaskPlacement(
         requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
       };
       try {
+        if (confirmSandboxWake !== undefined && attachment !== null)
+          await guardAttachedWake(
+            transport.session,
+            attachment,
+            confirmSandboxWake,
+            abortSignal,
+          );
         return await (dispatch.responseTimeoutMs === null
           ? transport.messenger.request(method, params, options)
           : transport.messenger.requestWithResponseTimeout(
@@ -517,6 +645,7 @@ export async function openTaskPlacement(
     },
     close: () => {
       lifetime.abort();
+      attachment?.stop();
       transport.session.close();
       // This is the only remote session in the one-shot CLI process.
       retireAllRemoteSessions();

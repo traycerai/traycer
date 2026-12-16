@@ -90,17 +90,19 @@ export function useSandboxReadsEnabled(): boolean {
  * NOT burst (every picker) must treat `undefined` as "not known", never as
  * "none are burst".
  */
-export function useSandboxList(): UseQueryResult<SandboxListResponse | null> {
-  return useQuery(useSignedInSandboxList());
+export function useSandboxList(
+  active: boolean,
+): UseQueryResult<SandboxListResponse | null> {
+  return useQuery(useSignedInSandboxList(active));
 }
 
 /** The list query of the window's signed-in person. */
-function useSignedInSandboxList() {
+function useSignedInSandboxList(active: boolean) {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const enabled = useSandboxReadsEnabled();
-  return sandboxListQueryOptions(auth, userId, enabled);
+  return sandboxListQueryOptions(auth, userId, enabled && active);
 }
 
 /**
@@ -117,7 +119,7 @@ export function useSandboxListSelection<T>(
   >["refetchInterval"],
 ): UseQueryResult<T> {
   return useQuery({
-    ...useSignedInSandboxList(),
+    ...useSignedInSandboxList(true),
     select,
     refetchInterval,
     refetchIntervalInBackground: false,

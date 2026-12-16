@@ -107,7 +107,7 @@ type StagedSandboxFailureDetail =
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
-  /** A reload's run found the sandbox at rest: nobody asked it to wake. */
+  /** A cancelled wake or a return to rest ends the wait until the next gesture. */
   | { readonly kind: "rested" }
   /** The sandbox is up, and runs no agent the send can take. */
   | { readonly kind: "no-provider" }
@@ -168,6 +168,10 @@ export interface StagedSandbox {
   } | null;
   /** The create's latest quota wait, refreshed by accepted and polled rows. */
   readonly rateLimit?: SandboxRateLimit | null;
+  /** A reloaded send must not follow a replacement Start or Resume. */
+  readonly wakeOperationId?: string | null;
+  /** An opted-in press was dispatched, but no reply has proved its operation. */
+  readonly wakeProofPending?: boolean;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -192,6 +196,8 @@ export interface StagedSandbox {
   /** The created (or woken) sandbox, once the server named it. */
   readonly createdSandboxId: string | null;
   readonly createdHostId: string | null;
+  /** Undefined only for stages saved before the environment was recorded. */
+  readonly createdEnvironmentId?: string | null | undefined;
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
@@ -343,11 +349,14 @@ interface StagedSandboxStoreState {
         | "ownerId"
         | "createdSandboxId"
         | "createdHostId"
+        | "createdEnvironmentId"
         | "startedAt"
         | "step"
         | "stepAt"
         | "failure"
         | "rateLimit"
+        | "wakeOperationId"
+        | "wakeProofPending"
         | "chatLaunch"
         | "openTerminal"
         | "draftStart"
@@ -407,7 +416,12 @@ const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
 
 /** An in-memory claim on one continuous staged selection and handoff. */
 export interface StagedSandboxLineage {
-  readonly preparation: { preparedHostId: string | null };
+  readonly preparation: {
+    preparedHostId: string | null;
+    /** A live release check travels with this handoff, never through persistence. */
+    release?: () => boolean;
+    remainingMs?: () => number;
+  };
   retryEpoch: object;
 }
 
@@ -451,15 +465,22 @@ function launchKeptByRename(
   return naming ? (stage.chatLaunch ?? null) : null;
 }
 
-/** Ordinary reports keep the claim; a different selection or send does not. */
-function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
+function sameStagedTarget(a: StagedSandbox, b: StagedSandbox): boolean {
   return (
-    a.phase === b.phase &&
     a.target === b.target &&
-    a.ownerId === b.ownerId &&
     a.clientRequestId === b.clientRequestId &&
     a.createdSandboxId === b.createdSandboxId &&
     a.createdHostId === b.createdHostId &&
+    a.createdEnvironmentId === b.createdEnvironmentId
+  );
+}
+
+/** Ordinary reports keep the claim; a different selection or send does not. */
+function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
+  return (
+    sameStagedTarget(a, b) &&
+    a.phase === b.phase &&
+    a.ownerId === b.ownerId &&
     a.sendTaken === b.sendTaken &&
     (a.chatLaunch ?? null) === (b.chatLaunch ?? null)
   );
@@ -528,21 +549,7 @@ function withStage(
         !next.sendTaken)
     )
       forgetStageLaunch(stage);
-    const lineage = stageLineages.get(stage);
-    stageLineages.delete(stage);
-    if (lineage !== undefined && sameStagedSandboxLineage(stage, next)) {
-      // A refusal or Retry is a new send attempt, but does not re-prepare the
-      // same sandbox or reset the workspace the person already edited there.
-      stageLineages.set(
-        next,
-        stage.failure === next.failure
-          ? lineage
-          : {
-              preparation: lineage.preparation,
-              retryEpoch: lineage.retryEpoch,
-            },
-      );
-    }
+    forwardStagePreparation(stage, next);
   }
   const creates = stageCreates.get(stage);
   if (creates !== undefined && next.phase !== "handoff") {
@@ -658,6 +665,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             ? uuidv4()
             : stage.clientRequestId;
         const resumed = resume && !fresh && stage.startedAt !== null;
+        // A Send can take up a draft after its background run settled on
+        // another tab. Restart its clock but keep the wake that draft joined.
+        const keepWake = resumed || (!fresh && retainsDraftWake(stage));
         try {
           set((state) => ({
             bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
@@ -666,8 +676,15 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               clientRequestId,
               createdSandboxId: fresh ? null : current.createdSandboxId,
               createdHostId: fresh ? null : current.createdHostId,
+              createdEnvironmentId: fresh
+                ? undefined
+                : current.createdEnvironmentId,
               createAttempt: fresh ? null : (current.createAttempt ?? null),
               rateLimit: fresh ? null : (current.rateLimit ?? null),
+              wakeProofPending: resumed && current.wakeProofPending === true,
+              wakeOperationId: keepWake
+                ? (current.wakeOperationId ?? null)
+                : null,
               startedAt: resumed ? current.startedAt : now,
               step: resumed ? current.step : "creating",
               stepAt: resumed ? current.stepAt : now,
@@ -679,7 +696,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           if (!desktopUndeliveredSends()) throw error;
           return null;
         }
-        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
+        if (!stagedCreateKeySaved(surfaceKey, clientRequestId, null))
+          return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
         return clientRequestId;
@@ -900,6 +918,10 @@ export function holdStagedSandboxMove(
 export function stagedCreateKeySaved(
   surfaceKey: string,
   clientRequestId: string,
+  proof: null | {
+    readonly wakeProofPending: boolean;
+    readonly wakeOperationId: string | null;
+  },
 ): boolean {
   if (
     !desktopUndeliveredSends() ||
@@ -915,7 +937,12 @@ export function stagedCreateKeySaved(
       typeof stored === "object" &&
       stored !== null &&
       "clientRequestId" in stored &&
-      stored.clientRequestId === clientRequestId
+      stored.clientRequestId === clientRequestId &&
+      (proof === null ||
+        ("wakeProofPending" in stored &&
+          stored.wakeProofPending === proof.wakeProofPending &&
+          "wakeOperationId" in stored &&
+          stored.wakeOperationId === proof.wakeOperationId))
     );
   } catch {
     return false;
@@ -1225,4 +1252,43 @@ export function stagedSandboxRecordMatches(
 ): boolean {
   const { retryRequest: _retryRequest, ...stored } = stage;
   return storedJsonEquals(raw, stored);
+}
+
+function forwardStagePreparation(stage: StagedSandbox, next: StagedSandbox) {
+  const lineage = stageLineages.get(stage);
+  stageLineages.delete(stage);
+  if (lineage !== undefined && sameStagedSandboxLineage(stage, next)) {
+    // A refusal or Retry is a new send attempt, but does not re-prepare the
+    // same sandbox or reset the workspace the person already edited there.
+    stageLineages.set(
+      next,
+      stage.failure === next.failure
+        ? lineage
+        : {
+            preparation: lineage.preparation,
+            retryEpoch: lineage.retryEpoch,
+          },
+    );
+  } else if (
+    next.phase === "handoff" &&
+    lineage?.preparation.release !== undefined &&
+    sameStagedTarget(stage, next) &&
+    stage.wakeOperationId === next.wakeOperationId
+  ) {
+    // A handoff starts a new Send claim. Install its wake proof before
+    // any synchronous store subscriber can act on that handoff.
+    stagedSandboxLineage(next).preparation.release =
+      lineage.preparation.release;
+    if (lineage.preparation.remainingMs)
+      stagedSandboxLineage(next).preparation.remainingMs =
+        lineage.preparation.remainingMs;
+  }
+}
+
+function retainsDraftWake(stage: StagedSandbox) {
+  return (
+    stage.draftStart === true &&
+    stage.clientRequestId !== null &&
+    !(stage.failure?.kind === "failed" && stage.failure.code === "wake")
+  );
 }

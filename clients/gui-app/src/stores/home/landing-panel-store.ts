@@ -27,6 +27,8 @@ export interface LandingTerminalRequest {
   /** The composer surface whose pin the host was asked through. */
   readonly surfaceKey: string;
   readonly hostId: string;
+  /** A staged wake can expire or be replaced while the panel resolves home. */
+  readonly release?: () => boolean;
   /** The start page it is for; `null` until the panel binds it. */
   readonly landingPageId: string | null;
 }
@@ -479,7 +481,11 @@ export interface LandingPanelStoreState {
    * when that page unmounts. A later ask replaces it.
    */
   readonly terminalRequest: LandingTerminalRequest | null;
-  readonly requestTerminal: (surfaceKey: string, hostId: string) => void;
+  readonly requestTerminal: (
+    surfaceKey: string,
+    hostId: string,
+    release: (() => boolean) | undefined,
+  ) => void;
   /**
    * A surface's pin moved: a request asked through it for another host is
    * one the person has moved on from.
@@ -797,8 +803,15 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
       ...initialLandingPanelState(),
       panelReveal: null,
       terminalRequest: null,
-      requestTerminal: (surfaceKey, hostId) =>
-        set({ terminalRequest: { surfaceKey, hostId, landingPageId: null } }),
+      requestTerminal: (surfaceKey, hostId, release) =>
+        set({
+          terminalRequest: {
+            surfaceKey,
+            hostId,
+            landingPageId: null,
+            ...(typeof release === "function" ? { release } : {}),
+          },
+        }),
       dropTerminalRequestOnSelection: (surfaceKey, hostId) =>
         set((state) =>
           state.terminalRequest !== null &&

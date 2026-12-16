@@ -231,6 +231,7 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    cancelSandboxWake: async () => ({ kind: "ok" as const }),
     runSandboxVerb: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -1235,7 +1236,7 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
     });
 
     await expect(
-      host.runSandboxVerb("bearer-1", "sbx_1", "start", "send", 87_000),
+      host.runSandboxVerb("bearer-1", "sbx_1", "start", "send", 87_000, false),
     ).resolves.toEqual({ kind: "ok", settled: false, state: "starting" });
 
     expect(runSandboxVerb).toHaveBeenCalledTimes(1);
@@ -1245,6 +1246,43 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
       "start",
       "send",
       87_000,
+      false,
+    );
+  });
+});
+
+describe("DesktopRunnerHost capacity wait", () => {
+  it("forwards the opt-in and cancellation", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "starting" }),
+    );
+    const cancelSandboxWake = vi.fn<DesktopPreloadBridge["cancelSandboxWake"]>(
+      async () => ({ kind: "ok" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...buildFakeBridge(null).bridge,
+        runSandboxVerb,
+        cancelSandboxWake,
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const args = ["bearer-1", "sbx_1", "start", "send", 87_000, true] as const;
+    await host.runSandboxVerb(...args);
+    expect(runSandboxVerb.mock.calls).toEqual([args]);
+
+    await expect(
+      host.cancelSandboxWake(
+        "bearer-1",
+        "sbx_1",
+        "550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).resolves.toEqual({ kind: "ok" });
+    expect(cancelSandboxWake).toHaveBeenCalledWith(
+      "bearer-1",
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
     );
   });
 });

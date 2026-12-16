@@ -26,7 +26,7 @@ export function useChatSandboxState(
   reachable: boolean,
 ): ChatSandboxState {
   const task = useTaskSandboxHost(epicId, hostId);
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const configurations = useSandboxConfigurations();
   const entry = useHostDirectoryEntry(hostId);
   if (hostId === null) return { kind: "none" };

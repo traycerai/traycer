@@ -17,11 +17,17 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCancelWakeFetchResult,
+  SandboxLifecycleVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -29,6 +35,168 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 import { HostRuntimeContext } from "@/lib/host";
 
 describe("sandbox row operations", () => {
+  it("keeps a newer team wake queue when the pending Settings Start answers late", async () => {
+    const startCase = CASES.find((testCase) => testCase.verb === "start");
+    if (startCase === undefined) throw new Error("Expected the Start case");
+    const oldOperationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const newOperationId = "eea609c7-f2b8-4e20-b80e-aae82d579072";
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-acme",
+      teamName: "Acme",
+      environmentId: "env-acme",
+    };
+    mocks.environmentRole = "admin";
+    const { answer, client, main, other } = setup(startCase, {
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(within(row).getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        main.id,
+        "start",
+        { gesture: null, waitForCapacity: true },
+        expect.any(Number),
+      ),
+    );
+
+    const runtimeBinding = billingBinding;
+    if (runtimeBinding === null) {
+      throw new Error("Expected the signed-in runtime binding");
+    }
+    const userId = useAuthStore.getState().contextMetadata?.userId;
+    if (userId === undefined) {
+      throw new Error("Expected a signed-in user");
+    }
+    const queryKey = sandboxQueryKeys.list(runtimeBinding.auth, userId);
+    const firstWait = sandboxSummaryFixture({
+      ...main,
+      state: "starting",
+      wakeOperationId: oldOperationId,
+      capacityWait: {
+        operationId: oldOperationId,
+        since: 1_791_000_020_000,
+      },
+    });
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [firstWait, other] },
+    });
+    await client.refetchQueries({ queryKey, exact: true });
+    const firstRow = await within(row).findByText("Waiting for capacity");
+    expect(firstRow).toBeTruthy();
+
+    const newerWait = sandboxSummaryFixture({
+      ...main,
+      state: "starting",
+      wakeOperationId: newOperationId,
+      capacityWait: {
+        operationId: newOperationId,
+        since: 1_791_000_030_000,
+      },
+    });
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [newerWait, other] },
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      main.id,
+      oldOperationId,
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryData<SandboxListResponse | null>(queryKey)
+          ?.sandboxes.find((sandbox) => sandbox.id === main.id)?.capacityWait
+          ?.operationId,
+      ).toBe(newOperationId),
+    );
+
+    await act(async () => {
+      answer.resolve({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        wakeOperationId: oldOperationId,
+      });
+      await answer.promise;
+    });
+    expect(
+      client
+        .getQueryData<SandboxListResponse | null>(queryKey)
+        ?.sandboxes.find((sandbox) => sandbox.id === main.id)?.capacityWait
+        ?.operationId,
+    ).toBe(newOperationId);
+    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      main.id,
+      oldOperationId,
+    );
+
+    // A second press cancels the wake that survived, and only that one.
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenLastCalledWith(
+      main.id,
+      newOperationId,
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("rereads a confirmed capacity wait after cancellation meets a transition conflict", async () => {
+    const startCase = CASES.find((testCase) => testCase.verb === "start");
+    if (startCase === undefined) throw new Error("Expected the Start case");
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { main, other } = setup(startCase, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const row = await screen.findByRole("region", { name: "build-box" });
+    expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();
+    const { capacityWait: _capacityWait, ...activeWake } = main;
+    binding.auth.listSandboxes.mockClear();
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [activeWake, other] },
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      main.id,
+      operationId,
+    );
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+
+    await act(async () => {
+      cancellation.resolve(refusal(409, "sandbox_transition_conflict"));
+      await cancellation.promise;
+    });
+    await waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(within(row).queryByText("Waiting for capacity")).toBeNull(),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      main.id,
+      operationId,
+    );
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
   it("shows the Settings dialog's pending operation and its failure on the card too", async () => {
     const { answer, client, main } = setup(SUSPEND_CASE, null);
     const sandbox: HostScopeSandbox = {

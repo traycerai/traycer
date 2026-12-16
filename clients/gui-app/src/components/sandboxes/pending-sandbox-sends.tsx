@@ -20,6 +20,7 @@ import {
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
 import {
@@ -47,7 +48,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   pendingSandboxSendActionId,
@@ -55,7 +56,7 @@ import {
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useStore } from "zustand";
+import { createStore, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -71,7 +72,10 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -130,6 +134,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import {
   useSandboxList,
   sandboxListReadSentAt,
+  sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   decodePendingSandboxObservation,
@@ -158,7 +163,17 @@ import {
   recordStoppedSandboxSend,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxCapacityWait,
+  sandboxWakeMatches,
+  sandboxWakeRenewal,
+  type SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  releaseSandboxAction,
+  sameSandboxRest,
+  type SandboxAction,
+} from "@traycer-clients/shared/host-client/sandbox-action";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -191,6 +206,13 @@ import type {
   NestedFocusProvenance,
   NavigateNestedFocus,
 } from "@/lib/epic-nested-focus-navigation";
+import {
+  type PendingRetryAcceptance,
+  dispatchRetryAccepted,
+  revokeDispatchRetry,
+  retireRetryWitness,
+} from "@/lib/sandboxes/pending-stage-storage";
+import type { AuthService, ChosenSignIn } from "@/lib/auth/auth-service";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
@@ -245,7 +267,7 @@ import {
   teamCreditsRanOutLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
-import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -269,6 +291,7 @@ import {
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import {
+  capturePendingDelivery,
   capturePendingSandboxSendReservation,
   holdPendingSandboxSendOwnership,
   ownsPendingSandboxSend,
@@ -297,6 +320,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   holdHandoffOwner,
   readStagedSandbox,
+  stagedSandboxLineage,
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
@@ -1304,6 +1328,7 @@ function preparePendingReadySend(input: {
   else if (client !== null)
     prepareAndDeliverSend({
       send,
+      stage,
       hostId,
       client,
       settings,
@@ -1432,6 +1457,9 @@ function useRequestedAgentOnHost(
  * on the line; `failed` is whether it did.
  */
 interface PendingSandboxRowFacts {
+  // A non-owner can record what was offered without deciding readiness.
+  // Only the owner can establish a fresh observation after acknowledgement.
+  readonly offer?: SandboxSummary | null;
   readonly row: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
@@ -1491,7 +1519,7 @@ function usePendingSandboxRowFacts(
 ): PendingSandboxRowFacts {
   const [mountedAt] = useState(() => Date.now());
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const refetchQuery = sandboxList.refetch;
   const refetch = useCallback(
     () => refetchQuery({ cancelRefetch: false }),
@@ -1561,6 +1589,7 @@ function pendingSandboxRowProjection(
   const terminal =
     matching && (row === null || TERMINAL_SANDBOX_STATES.has(row.state));
   return {
+    offer: identityMatches ? row : null,
     row: matching ? row : null,
     observation,
     known: matching,
@@ -1898,6 +1927,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1930,6 +1960,9 @@ function prepareAndDeliverSend(input: {
     return;
   }
   deliveriesPreparing.add(send.id);
+  const stillPreparing = (): boolean =>
+    preparingSendCurrent(send, input.stage) &&
+    sendsAsQueueOwner(input.client, send.userId);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
   void preparePendingChatContent(hostId, input.client, send.content, {
@@ -1937,11 +1970,7 @@ function prepareAndDeliverSend(input: {
     ownerUserId: send.userId,
   })
     .then(async (prepared) => {
-      if (
-        !preparingSendCurrent(send) ||
-        !sendsAsQueueOwner(input.client, send.userId)
-      )
-        return;
+      if (!stillPreparing()) return;
       if (prepared?.kind !== "ready") {
         reportPendingCapturePreparationFailure(prepared?.kind ?? "missing");
         const decision = transitionPendingSend(
@@ -1957,34 +1986,13 @@ function prepareAndDeliverSend(input: {
           send.sandboxSetupFixFile,
           prepared.content,
           { hostId, client: input.client },
-          () =>
-            preparingSendCurrent(send) &&
-            sendsAsQueueOwner(input.client, send.userId),
+          stillPreparing,
         );
-        if (
-          !preparingSendCurrent(send) ||
-          !sendsAsQueueOwner(input.client, send.userId)
-        )
-          return;
+        if (!stillPreparing()) return;
       }
-      const latest = readStagedSandbox(surfaceKey);
-      const decision = transitionPendingSend(
-        pendingSendState(send, "none"),
-        "prepared",
-        pendingSendFactsFor(send, {
-          ...UNKNOWN_PENDING_SEND_FACTS,
-          modelReady: true,
-          stageCurrent:
-            latest?.phase === "handoff" &&
-            latest.createdHostId === hostId &&
-            latest.failure === null,
-        }),
-      );
-      if (!decision.effects.includes("persist-claim") || latest === null)
-        return;
       return deliverPendingSend({
         send,
-        stage: latest,
+        stage: input.stage,
         hostId,
         settings,
         content: prepared.content,
@@ -2086,7 +2094,10 @@ async function preparePendingChatContent(
 }
 
 /** Preparation may outlive its composer or account; only its own send can continue. */
-function preparingSendCurrent(send: PendingSandboxSend): boolean {
+function preparingSendCurrent(
+  send: PendingSandboxSend,
+  captured: StagedSandbox,
+): boolean {
   const stage = readStagedSandbox(pendingSendSurfaceKey(send.id));
   return transitionPendingSend(
     pendingSendState(send, "none"),
@@ -2094,7 +2105,14 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
     pendingSendFactsFor(send, {
       ...UNKNOWN_PENDING_SEND_FACTS,
       modelReady: true,
-      stageCurrent: stage?.phase === "handoff" && stage.failure === null,
+      stageCurrent:
+        stage?.phase === "handoff" &&
+        stage.failure === null &&
+        stage.clientRequestId === captured.clientRequestId &&
+        stage.createdSandboxId === captured.createdSandboxId &&
+        stage.createdHostId === captured.createdHostId &&
+        stage.wakeOperationId === captured.wakeOperationId &&
+        stage.wakeProofPending !== true,
     }),
   ).effects.includes("persist-claim");
 }
@@ -2302,6 +2320,11 @@ function claimPendingDispatch(
     input,
     status: "sending",
     delivery,
+    createdEnvironmentId: stage.createdEnvironmentId,
+    ...(stage.target.kind === "existing" ||
+    typeof stage.wakeOperationId === "string"
+      ? { wakeOperationId: stage.wakeOperationId ?? null }
+      : {}),
   });
   if (!claimed) {
     const decision = transitionPendingSend(
@@ -2359,6 +2382,8 @@ function PendingDispatchDriver(props: {
         dispatch={dispatch}
         client={client}
         environment={policy.environment}
+        setWake={policy.setWake}
+        wakeCurrent={policy.wakeCurrent}
       />
     ) : null;
   return send.request.kind === "message" ? (
@@ -2378,27 +2403,54 @@ function PendingDispatchDriver(props: {
   );
 }
 
+function useLiveDeliveryClient(client: HostClient<HostRpcRegistry> | null) {
+  const live = useRef<typeof client>(null);
+  useLayoutEffect(() => {
+    live.current = client;
+    return () => {
+      live.current = null;
+    };
+  }, [client]);
+  return live;
+}
+
 function PendingCreateDispatchDriver(props: {
   readonly send: PendingSandboxSend;
   readonly dispatch: PendingSandboxSendDispatch;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly policy: PendingDispatchPolicy;
 }): ReactNode {
-  const { send, dispatch, client, policy } = props;
+  const { send, dispatch, client } = props;
+  const { dispatchAllowed, environment, wakeCurrent } = props.policy;
+  const live = useLiveDeliveryClient(client);
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   useEffect(() => {
-    if (!policy.dispatchAllowed) return;
+    if (!dispatchAllowed) return;
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
     void ownership.ready
       .then((granted) => {
         if (!disposed && granted) {
+          const grantedHere = capturePendingDelivery(send.id);
           return runPendingDispatch(send, dispatch, {
-            environment: policy.environment,
+            environment,
             create: () =>
-              createSandboxChat(send, dispatch.input, createChatAsync, null),
+              createSandboxChat(
+                send,
+                dispatch.input,
+                createChatAsync,
+                wakeCurrent === null
+                  ? null
+                  : (executing) =>
+                      executing === client &&
+                      live.current === client &&
+                      grantedHere() &&
+                      executing?.getActiveHostId() === dispatch.input.hostId &&
+                      pendingSandboxDispatchCurrent(send.id, dispatch) &&
+                      wakeCurrent(),
+              ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
@@ -2418,11 +2470,14 @@ function PendingCreateDispatchDriver(props: {
       ownership.release();
     };
   }, [
+    client,
     createChatAsync,
     dispatch,
     navigateNestedFocus,
-    policy.dispatchAllowed,
-    policy.environment,
+    dispatchAllowed,
+    environment,
+    wakeCurrent,
+    live,
     send,
   ]);
   return null;
@@ -2439,18 +2494,18 @@ const WAKE_BOUNDARY_RETRY_MS = 2;
  */
 async function wakeMarkedClaim(
   claim: MarkedClaimWake,
-): Promise<"awake" | "settled"> {
+): Promise<DispatchWakeSuccess | null> {
   const { id, reservation, refetchRows } = claim;
   const boundary = await holdFreshMarkedWakeBoundary(id, reservation);
-  if (boundary === null || !reservation()) return "settled";
+  if (boundary === null || !reservation()) return null;
   const outcome = await claim.wake();
   if (outcome?.kind === "awake") {
     void refetchRows();
-    return "awake";
+    return outcome;
   }
   const after = readPendingSandboxSend(id);
   const dispatch = after?.dispatch ?? null;
-  if (after === null || dispatch === null || !reservation()) return "settled";
+  if (after === null || dispatch === null || !reservation()) return null;
   await recordMarkedWakeFailure(
     {
       send: after,
@@ -2464,7 +2519,7 @@ async function wakeMarkedClaim(
     },
   );
   void refetchRows();
-  return "settled";
+  return null;
 }
 
 interface MarkedClaimWake {
@@ -2525,9 +2580,7 @@ interface MarkedRecordAsk {
   readonly reservation: () => boolean;
   /** Read at the write; a render alone must not ask main again. */
   readonly environment: () => PendingSendFacts;
-  /** Whether the Retry asks for a wake, which this driver then marks. */
-  readonly retryWakes: boolean;
-  readonly setWaking: (waking: boolean) => void;
+  readonly setWake: (wake: DispatchWake) => void;
   readonly wake: () => Promise<SandboxWakeOutcome | null>;
   readonly refetchRows: () => Promise<unknown>;
 }
@@ -2559,26 +2612,28 @@ async function askMarkedRecord(ask: MarkedRecordAsk): Promise<boolean> {
     );
     return answer !== "held";
   }
-  // Legacy marks its wake before the Retry's own write can re-render.
-  if (ask.retryWakes) ask.setWaking(true);
   const retried = await retryMarkedPendingDispatch(
     send,
     dispatch,
-    { ...environment(), retryObservation: event },
+    {
+      ...environment(),
+      retryObservation: event,
+      beforeRetry: (wakes) => ask.setWake(wakes ? "pending" : "direct"),
+    },
     reservation,
   );
-  const woke = retried.wake
-    ? await wakeMarkedClaim({
-        id: send.id,
-        reservation,
-        environment,
-        wake: ask.wake,
-        refetchRows: ask.refetchRows,
-      })
-    : "settled";
-  // An awake answer keeps the wake marked until the row reads it awake,
-  // as legacy's does; anything else ends it now.
-  if (ask.retryWakes && woke !== "awake") ask.setWaking(false);
+  if (retried.result !== "recorded") ask.setWake(null);
+  const woke =
+    retried.wake && canIssueRetryWake(send)
+      ? await wakeMarkedClaim({
+          id: send.id,
+          reservation,
+          environment,
+          wake: ask.wake,
+          refetchRows: ask.refetchRows,
+        })
+      : null;
+  if (retried.wake) ask.setWake(woke);
   return retried.result !== "held";
 }
 
@@ -2591,8 +2646,10 @@ function MarkedPendingDispatchDriver(props: {
   readonly dispatch: PendingSandboxSendDispatch;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly environment: PendingSendFacts;
+  readonly setWake: (wake: DispatchWake) => void;
+  readonly wakeCurrent: (() => boolean) | null;
 }): ReactNode {
-  const { send, dispatch, client, environment } = props;
+  const { send, dispatch, client, environment, setWake, wakeCurrent } = props;
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
   const navigateNestedFocus = useEpicNestedFocusNavigation();
@@ -2607,22 +2664,18 @@ function MarkedPendingDispatchDriver(props: {
   }, [client]);
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const refetchSandboxList = sandboxList.refetch;
   const refetchRows = useCallback(
     () => refetchSandboxList({ cancelRefetch: false }),
     [refetchSandboxList],
   );
-  // The wake this driver started for the person's Retry, as legacy's
-  // lifecycle tracks its own: while it runs, a resting claim is not uncertain.
-  const [waking, setWaking] = useState(false);
   const stored = pendingSendState(send, "none");
   const served = markedPendingSendFacts(
     send.id,
     {
       ...environment,
       inFlight: pendingDispatchInFlight(send.id),
-      wakeInFlight: waking,
     },
     "served",
   );
@@ -2647,14 +2700,7 @@ function MarkedPendingDispatchDriver(props: {
         })
       : null;
   const retryDue = retryDecision?.effects.includes("retry") === true;
-  const retryWakes =
-    retryDecision !== null &&
-    retryDue &&
-    retryDecision.effects.includes("wake");
   const observed = transitionPendingSend(stored, event, served);
-  // Legacy ends its wake once the row leaves rest or the wake was refused.
-  if (waking && (environment.host !== "resting" || dispatch.blocker === "wake"))
-    setWaking(false);
   // Polls while the kernel asks, as the legacy lifecycle does.
   const polling = observed.effects.includes("poll");
   useEffect(() => {
@@ -2694,15 +2740,28 @@ function MarkedPendingDispatchDriver(props: {
           event,
           reservation,
           environment: () => latestEnvironment.current,
-          retryWakes,
-          setWaking,
-          wake: () =>
-            startSandboxWake(
+          setWake,
+          wake: () => {
+            const proof = dispatchWakes.getState().get(send.id);
+            if (
+              !binding ||
+              !proof ||
+              !reservation() ||
+              !canIssueRetryWake(send)
+            )
+              return Promise.resolve(null);
+            return startSandboxWake(
               queryClient,
-              binding,
+              {
+                auth: binding.auth,
+                directory: binding.directory,
+                target: proof.origin,
+                actionCurrent: () => reservation() && canIssueRetryWake(send),
+              },
               dispatch.input.hostId,
               "send",
-            ),
+            );
+          },
           refetchRows,
         });
         if (answered) askedRecord.current = asked;
@@ -2724,8 +2783,8 @@ function MarkedPendingDispatchDriver(props: {
     queryClient,
     recordDue,
     refetchRows,
-    retryWakes,
     send,
+    setWake,
   ]);
   useEffect(() => {
     if (!scheduled) return;
@@ -2751,6 +2810,7 @@ function MarkedPendingDispatchDriver(props: {
                 executing === captured &&
                 clientCurrent() &&
                 captured.getActiveHostId() === dispatch.input.hostId &&
+                (wakeCurrent === null || wakeCurrent()) &&
                 issueCurrent(),
             ),
           register: () => registerDispatchHandoff(send, dispatch),
@@ -2780,6 +2840,7 @@ function MarkedPendingDispatchDriver(props: {
     navigateNestedFocus,
     scheduled,
     send,
+    wakeCurrent,
   ]);
   return null;
 }
@@ -2809,7 +2870,9 @@ function PendingMessageDispatchSession(props: {
   readonly policy: PendingDispatchPolicy;
   readonly handle: ChatSessionStoreHandle;
 }): ReactNode {
-  const { send, dispatch, client, policy, handle } = props;
+  const { send, dispatch, client, handle } = props;
+  const { dispatchAllowed, environment, wakeCurrent } = props.policy;
+  const live = useLiveDeliveryClient(client);
   const snapshot = useStore(
     handle.store,
     useShallow((state) => ({
@@ -2843,12 +2906,12 @@ function PendingMessageDispatchSession(props: {
         dispatch,
         state,
         message,
-        dispatchAllowed: policy.dispatchAllowed,
+        dispatchAllowed,
       })
     )
       return;
     if (
-      !policy.dispatchAllowed ||
+      !dispatchAllowed ||
       !pendingMessageCanDispatch({
         send,
         dispatch,
@@ -2862,7 +2925,7 @@ function PendingMessageDispatchSession(props: {
     const plan = transitionPendingSend(
       pendingSendState(send, "none"),
       "observe",
-      pendingSandboxSendFacts(send.id, policy.environment),
+      pendingSandboxSendFacts(send.id, environment),
     );
     // Sent only as the account that queued it, asked with no await before
     // the send; another account's leaves it held for its own.
@@ -2877,7 +2940,18 @@ function PendingMessageDispatchSession(props: {
     )
       return;
     attempt.current = { handle, epoch: state.connectionEpoch };
-    if (!sendPendingMessage(state, send, dispatch, message)) {
+    const grantedHere = capturePendingDelivery(send.id);
+    const dispatchIsCurrent = () =>
+      live.current === client &&
+      grantedHere() &&
+      handle.store.getState().connectionEpoch === state.connectionEpoch &&
+      sendsAsQueueOwner(client, send.userId) &&
+      pendingSandboxDispatchCurrent(send.id, dispatch) &&
+      (wakeCurrent === null || wakeCurrent());
+    if (
+      !dispatchIsCurrent() ||
+      !sendPendingMessage(state, send, { dispatch, message }, dispatchIsCurrent)
+    ) {
       attempt.current = null;
       usePendingSandboxSendStore
         .getState()
@@ -2887,8 +2961,10 @@ function PendingMessageDispatchSession(props: {
     client,
     dispatch,
     handle,
-    policy.dispatchAllowed,
-    policy.environment,
+    dispatchAllowed,
+    environment,
+    wakeCurrent,
+    live,
     send,
     snapshot,
   ]);
@@ -3024,12 +3100,16 @@ function pendingMessageCanDispatch(input: {
 function sendPendingMessage(
   state: ChatSessionState,
   send: PendingSandboxSend,
-  dispatch: PendingSandboxSendDispatch,
-  message: PendingDispatchMessage,
+  {
+    dispatch,
+    message,
+  }: { dispatch: PendingSandboxSendDispatch; message: PendingDispatchMessage },
+  dispatchIsCurrent: () => boolean,
 ): boolean {
   if (send.request.kind !== "message") return false;
   return (
     state.sendSeededUserMessage({
+      dispatchIsCurrent,
       draftDeliveries: send.draftDeliveries,
       messageId: message.messageId,
       clientActionId: message.clientActionId,
@@ -3074,6 +3154,8 @@ function sandboxEnvironment(
     ...environment,
     observation: row.observation,
     host,
+    waitingForCapacity:
+      row.row !== null && sandboxCapacityWait(row.row) !== null,
     frozen: row.row?.frozen ?? false,
     settingsReady:
       row.row?.guestConfigured !== false && environment.settingsReady,
@@ -3101,9 +3183,719 @@ function sandboxObservation(
   return "observe";
 }
 
+type DispatchWakeSuccess = Extract<SandboxWakeOutcome, { kind: "awake" }>;
+type ListedWake = { readonly kind: "listed"; readonly wakeOperationId: string };
+type DispatchWake =
+  | "pending"
+  | "direct"
+  | "superseded"
+  | DispatchWakeSuccess
+  | null;
+
 interface PendingDispatchPolicy {
   readonly dispatchAllowed: boolean;
   readonly environment: PendingSendFacts;
+  readonly setWake: (wake: DispatchWake) => void;
+  readonly wakeCurrent: (() => boolean) | null;
+}
+
+// The Retry acknowledgement survives reload. Its observer survives a component
+// remount, but another renderer cannot infer its answer from a ready client.
+interface DispatchWakeProof {
+  readonly retryId: string;
+  readonly wake: NonNullable<DispatchWake> | ListedWake;
+  readonly auth: AuthService;
+  readonly chosen: ChosenSignIn;
+  readonly origin: SandboxSummary;
+  readonly bareOnly: boolean;
+  readonly expired: () => boolean;
+  readonly observe: (row: SandboxSummary) => void;
+  readonly stop: () => void;
+  readonly watch: (client: QueryClient) => void;
+}
+const dispatchWakes = createStore<ReadonlyMap<string, DispatchWakeProof>>(
+  () => new Map(),
+);
+
+function publishDispatchWake(id: string, proof: DispatchWakeProof): void {
+  dispatchWakes.setState((prior) => new Map(prior).set(id, proof), true);
+}
+
+// Never re-import a proof that this renderer has already seen fail.
+const lostRetries = new Map<string, string>();
+function forgetDispatchWake(id: string, retryId: string): void {
+  endDispatchWake(id, retryId, "invalid");
+}
+function endDispatchWake(
+  id: string,
+  retryId: string,
+  disposition: "invalid" | "detached",
+): void {
+  const proof = dispatchWakes.getState().get(id);
+  if (proof?.retryId !== retryId) return;
+  proof.stop();
+  const send = readPendingSandboxSend(id);
+  if (disposition === "invalid") revokeDispatchRetry(id, retryId);
+  else if (
+    send?.delivery ||
+    (send?.retryRequest && send.retryRequest.id !== retryId) ||
+    send?.retryHandledId === retryId
+  )
+    retireRetryWitness(retryId);
+  if (send?.retryRequest?.id === retryId && send.retryHandledId !== retryId) {
+    lostRetries.set(id, retryId);
+    const unsubscribe = usePendingSandboxSendStore.subscribe(() => {
+      const live = readPendingSandboxSend(id);
+      if (live?.retryRequest?.id === retryId && live.retryHandledId !== retryId)
+        return;
+      if (lostRetries.get(id) === retryId) lostRetries.delete(id);
+      unsubscribe();
+    });
+  }
+  dispatchWakes.setState((prior) => {
+    if (prior.get(id)?.retryId !== retryId) return prior;
+    const next = new Map(prior);
+    next.delete(id);
+    return next;
+  }, true);
+}
+
+function legacyRetryRow(row: SandboxSummary): boolean {
+  return (
+    row.capacityWaitSupported !== true &&
+    row.capacityWait === undefined &&
+    row.wakeOperationId === undefined
+  );
+}
+
+function sameRetryScope(
+  proof: DispatchWakeProof,
+  row: SandboxSummary,
+): boolean {
+  const { origin } = proof;
+  return (
+    row.id === origin.id &&
+    row.hostId === origin.hostId &&
+    row.environmentId === origin.environmentId &&
+    row.lastTransitionAt >= origin.lastTransitionAt &&
+    sandboxWakeMatches(row, row.wakeOperationId)
+  );
+}
+
+function observeRetryRow(
+  send: PendingSandboxSend,
+  retryId: string,
+  row: SandboxSummary,
+): void {
+  const proof = dispatchWakes.getState().get(send.id);
+  if (proof?.retryId !== retryId) return;
+  const { wake } = proof;
+  if (!sameRetryScope(proof, row) || !wakeProofCurrent(proof, proof.auth, send))
+    return forgetDispatchWake(send.id, retryId);
+  if (wake === "pending") {
+    if (!sameSandboxRest(proof.origin, row))
+      return forgetDispatchWake(send.id, retryId);
+    if (proof.bareOnly && !legacyRetryRow(row))
+      publishDispatchWake(send.id, { ...proof, bareOnly: false });
+    return;
+  }
+  if (wake !== "direct") {
+    if (answeredWakeReplaced(wake, row)) forgetDispatchWake(send.id, retryId);
+    return;
+  }
+  // Only an active launch can name the wake that a bare Retry joined.
+  const operationId = row.wakeOperationId;
+  if (row.state === "starting" || row.state === "resuming") {
+    if (operationId !== undefined)
+      publishDispatchWake(send.id, {
+        ...proof,
+        bareOnly: false,
+        wake: { kind: "listed", wakeOperationId: operationId },
+      });
+    return;
+  }
+  if (row.state !== "awake" || operationId !== undefined)
+    forgetDispatchWake(send.id, retryId);
+}
+
+interface RetryWatch {
+  newestRead: number;
+  readonly send: PendingSandboxSend;
+  readonly retryId: string;
+  readonly auth: AuthService;
+  readonly sandboxId: string;
+  readonly mountedAt: number;
+}
+
+function advanceRetryRead(
+  watch: RetryWatch,
+  list: SandboxListResponse | null | undefined,
+  observed: PendingSendFacts["host"],
+): boolean {
+  const sequence = list ? sandboxListReadSequence(list) : null;
+  if (sequence === null || sequence <= watch.newestRead) return false;
+  watch.newestRead = sequence;
+  return observed !== "unknown";
+}
+
+function observeRetryList(client: QueryClient, watch: RetryWatch): () => void {
+  const { send, retryId, auth, sandboxId, mountedAt } = watch;
+  const queryKey = sandboxQueryKeys.list(auth, send.userId);
+  const { queryHash } = client.defaultQueryOptions({ queryKey });
+  const read = (fresh: boolean) => {
+    const list = client.getQueryState<SandboxListResponse | null>(queryKey);
+    if (list?.status !== "success") return forgetDispatchWake(send.id, retryId);
+    const row = list.data?.sandboxes.find((item) => item.id === sandboxId);
+    if (row === undefined) return forgetDispatchWake(send.id, retryId);
+    const observed = decodePendingSandboxObservation(
+      send,
+      pendingRowHost(row),
+      {
+        kind: "list",
+        sentAt: sandboxListReadSentAt(list.data),
+        mountedAt,
+      },
+    );
+    const advances = advanceRetryRead(watch, list.data, observed);
+    if (observed === "unknown" && !fresh) return;
+    const wake = dispatchWakes.getState().get(send.id)?.wake;
+    if (
+      typeof wake === "object" &&
+      wake.wakeOperationId !== undefined &&
+      row.wakeOperationId !== wake.wakeOperationId
+    )
+      return forgetDispatchWake(send.id, retryId);
+    observeRetryRow(send, retryId, row);
+    const current = dispatchWakes.getState().get(send.id);
+    if (fresh && advances && current?.retryId === retryId) current.observe(row);
+  };
+  const unsubscribe = client.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash !== queryHash) return;
+    if (event.type === "removed") forgetDispatchWake(send.id, retryId);
+    if (event.type !== "updated") return;
+    if (event.action.type === "success") read(true);
+    if (event.action.type === "error") forgetDispatchWake(send.id, retryId);
+  });
+  read(false);
+  return unsubscribe;
+}
+
+function retryStillOwned(send: PendingSandboxSend, retryId: string): boolean {
+  const latest = readPendingSandboxSend(send.id);
+  if (
+    latest === null ||
+    latest.userId !== send.userId ||
+    !latest.dispatch ||
+    !send.dispatch ||
+    latest.returnRequested !== undefined ||
+    latest.dispatch.input.chatId !== send.dispatch.input.chatId ||
+    latest.dispatch.delivery.sandboxId !== send.dispatch.delivery.sandboxId ||
+    latest.dispatch.input.hostId !== send.dispatch.input.hostId
+  )
+    return false;
+  if (latest.retryRequest?.id !== retryId) return false;
+  if (latest.retryHandledId !== retryId)
+    return latest.retryHandledId === send.retryHandledId;
+  return (
+    latest.dispatch.status === "sending" && latest.dispatch.blocker !== "wake"
+  );
+}
+
+function canIssueRetryWake(send: PendingSandboxSend): boolean {
+  const proof = dispatchWakes.getState().get(send.id);
+  return (
+    proof !== undefined &&
+    proof.retryId === send.retryRequest?.id &&
+    proof.wake === "pending" &&
+    dispatchRetryAccepted(send.id, proof.retryId) &&
+    wakeProofCurrent(proof, proof.auth, send)
+  );
+}
+
+function validRetryClock(saved: PendingRetryAcceptance) {
+  return (
+    Number.isFinite(saved.lastTransitionAt) &&
+    Number.isFinite(saved.deadline) &&
+    saved.deadline > Date.now() &&
+    Number.isFinite(saved.allowance) &&
+    saved.allowance > 0
+  );
+}
+
+function transferableRetry(
+  saved: PendingRetryAcceptance,
+  row: SandboxSummary,
+  wakes: boolean,
+): boolean {
+  if (
+    saved.sandboxId !== row.id ||
+    saved.environmentId !== row.environmentId ||
+    !validRetryClock(saved) ||
+    row.lastTransitionAt < saved.lastTransitionAt ||
+    saved.operationId !== (row.wakeOperationId ?? null)
+  )
+    return false;
+  if (wakes)
+    return (
+      saved.resting !== null &&
+      saved.resting === row.state &&
+      saved.lastTransitionAt === row.lastTransitionAt
+    );
+  return (
+    saved.resting === null &&
+    typeof saved.operationId === "string" &&
+    (row.state === "starting" ||
+      row.state === "resuming" ||
+      row.state === "awake")
+  );
+}
+
+function matchingRetryOffer(
+  row: SandboxSummary,
+  displayed: SandboxSummary,
+  dispatch: PendingSandboxSendDispatch,
+) {
+  return (
+    row.id === dispatch.delivery.sandboxId &&
+    row.hostId === dispatch.input.hostId &&
+    row.hostId === displayed.hostId &&
+    row.environmentId === displayed.environmentId &&
+    row.wakeOperationId === displayed.wakeOperationId &&
+    row.lastTransitionAt >= displayed.lastTransitionAt &&
+    sameSandboxRest(displayed, row) &&
+    pendingRowHost(row) === pendingRowHost(displayed) &&
+    (dispatch.createdEnvironmentId === undefined ||
+      row.environmentId === dispatch.createdEnvironmentId) &&
+    sandboxWakeMatches(row, row.wakeOperationId)
+  );
+}
+
+function retryOffer(
+  send: PendingSandboxSend,
+  facts: PendingSandboxRowFacts,
+  auth: AuthService,
+  client: QueryClient,
+) {
+  const displayed = facts.offer ?? facts.row;
+  if (!displayed || !send.dispatch || facts.observation.kind !== "list")
+    return null;
+  const list = client.getQueryState<SandboxListResponse | null>(
+    sandboxQueryKeys.list(auth, send.userId),
+  );
+  const row = list?.data?.sandboxes.find((item) => item.id === displayed.id);
+  if (
+    list?.status !== "success" ||
+    !row ||
+    !matchingRetryOffer(row, displayed, send.dispatch)
+  )
+    return null;
+  const chosen = auth.chosenSignIn();
+  if (chosen.userId !== send.userId || !auth.signInCurrent(chosen)) return null;
+  return { row, chosen, mountedAt: facts.observation.mountedAt };
+}
+
+// Install before publication. An owner in another window may consume only
+// the exact operation or resting offer within its original clock.
+function beginDispatchWake(
+  send: PendingSandboxSend,
+  facts: PendingSandboxRowFacts,
+  auth: AuthService | undefined,
+  client: QueryClient,
+): PendingRetryAcceptance | null {
+  const retryId = send.retryRequest?.id;
+  const saved = send.retryRequest?.accepted;
+  if (!auth || !retryId || lostRetries.get(send.id) === retryId) return null;
+  const offer = retryOffer(send, facts, auth, client);
+  if (!offer) return null;
+  const { row, chosen, mountedAt } = offer;
+  const wakes = pendingRowHost(row) === "resting";
+  if (
+    saved &&
+    (!dispatchRetryAccepted(send.id, retryId) ||
+      !transferableRetry(saved, row, wakes))
+  )
+    return null;
+  const prior = dispatchWakes.getState().get(send.id);
+  if (prior) forgetDispatchWake(send.id, prior.retryId);
+  const accepted = saved ?? acceptRetryRow(row);
+  const watch = {
+    newestRead: -1,
+    send,
+    retryId,
+    auth,
+    sandboxId: row.id,
+    mountedAt,
+  };
+  const lifetime = retryLifetime(watch, chosen, row, accepted);
+  const listed =
+    row.wakeOperationId === undefined
+      ? "direct"
+      : { kind: "listed" as const, wakeOperationId: row.wakeOperationId };
+  publishDispatchWake(send.id, {
+    ...lifetime,
+    retryId,
+    auth,
+    chosen,
+    origin: row,
+    bareOnly: legacyRetryRow(row),
+    wake: wakes ? "pending" : listed,
+  });
+  lifetime.watch(client);
+  return dispatchWakes.getState().get(send.id)?.retryId === retryId
+    ? accepted
+    : null;
+}
+
+function retryLifetime(
+  watch: RetryWatch,
+  chosen: ChosenSignIn,
+  origin: SandboxSummary,
+  accepted: PendingRetryAcceptance,
+) {
+  const { send, retryId, auth } = watch;
+  let client: QueryClient | null = null;
+  let unsubscribe: (() => void) | undefined;
+  let stopped = false;
+  const isStopped = () => stopped;
+  const release = () => forgetDispatchWake(send.id, retryId);
+  // Only a fresh list answer can renew observation. Rendering a cached
+  // queue, including after remount, never extends a launch.
+  const renew = sandboxWakeRenewal();
+  const { allowance } = accepted;
+  let deadline = accepted.deadline;
+  let timer = setTimeout(release, Math.max(0, deadline - Date.now()));
+  function observe(row: SandboxSummary): void {
+    if (Date.now() >= deadline) return release();
+    if (!renew(row)) return;
+    deadline = Date.now() + allowance;
+    clearTimeout(timer);
+    timer = setTimeout(release, allowance);
+  }
+  renew(origin);
+  const stopAuth = useAuthStore.subscribe((state) => {
+    if (state.profile?.userId !== send.userId || !auth.signInCurrent(chosen))
+      release();
+  });
+  const stopClaim = usePendingSandboxSendStore.subscribe(() => {
+    if (!retryStillOwned(send, retryId))
+      endDispatchWake(send.id, retryId, "detached");
+  });
+  return {
+    expired: () => Date.now() >= deadline,
+    observe,
+    stop: () => {
+      clearTimeout(timer);
+      stopped = true;
+      unsubscribe?.();
+      stopAuth();
+      stopClaim();
+    },
+    watch: (next: QueryClient) => {
+      if (stopped || next === client) return;
+      unsubscribe?.();
+      client = next;
+      unsubscribe = observeRetryList(next, watch);
+      if (isStopped()) unsubscribe();
+    },
+  };
+}
+
+function wakeProofCurrent(
+  proof: DispatchWakeProof,
+  auth: AuthService | undefined,
+  send: PendingSandboxSend,
+): boolean {
+  return (
+    !proof.expired() &&
+    proof.auth === auth &&
+    proof.chosen.userId === send.userId &&
+    proof.auth.signInCurrent(proof.chosen)
+  );
+}
+
+function answeredWakeReplaced(
+  wake: DispatchWakeSuccess | ListedWake | "superseded",
+  row: SandboxSummary | null,
+): boolean {
+  if (row === null) return false;
+  if (wake === "superseded") return !legacyRetryRow(row);
+  if (wake.wakeOperationId === undefined)
+    return row.wakeOperationId !== undefined;
+  return (
+    row.state === "stopped" ||
+    row.state === "suspended" ||
+    !sandboxWakeMatches(row, wake.wakeOperationId)
+  );
+}
+
+function useDispatchWake(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  facts: PendingSandboxRowFacts,
+): {
+  readonly wakeInFlight: boolean;
+  readonly wakeReplaced: boolean;
+  readonly setWake: PendingDispatchPolicy["setWake"];
+} {
+  const { id, retryHandledId } = send;
+  const { row, observation } = facts;
+  const auth = useHostBinding()?.auth;
+  const client = useQueryClient();
+  const retryId = send.retryRequest?.id;
+  const setWake = useCallback(
+    (wake: DispatchWake) => {
+      if (retryId === undefined) return;
+      if (wake === "pending" || wake === "direct") {
+        // The issuing window already bound the claim at UUID allocation.
+        // A consumer without that continuous observation must hold it.
+        if (
+          dispatchWakes.getState().get(id)?.retryId !== retryId &&
+          send.retryRequest?.accepted
+        )
+          beginDispatchWake(send, facts, auth, client);
+        const proof = dispatchWakes.getState().get(id);
+        if (
+          proof?.retryId !== retryId ||
+          !wakeProofCurrent(proof, auth, send) ||
+          (proof.wake === "pending") !== (wake === "pending")
+        )
+          forgetDispatchWake(id, retryId);
+        return;
+      }
+      finishRetryWake(id, retryId, wake);
+    },
+    [auth, client, facts, id, retryId, send],
+  );
+  const proof = useStore(dispatchWakes, (state) => state.get(id));
+  useLayoutEffect(() => {
+    if (proof === undefined || proof.retryId !== retryHandledId) return;
+    if (!wakeProofCurrent(proof, auth, send)) {
+      forgetDispatchWake(id, proof.retryId);
+      return;
+    }
+    proof.watch(client);
+    if (row !== null && observation.kind === "list")
+      observeRetryRow(send, proof.retryId, row);
+  }, [auth, client, id, observation, proof, retryHandledId, row, send]);
+  if (
+    retryHandledId === undefined ||
+    dispatch.status !== "sending" ||
+    dispatch.blocker === "wake"
+  )
+    return { wakeInFlight: false, wakeReplaced: false, setWake };
+  // An older peer may omit both wake fields. Its bare Awake row cannot
+  // establish what happened to the Retry a previous renderer acknowledged.
+  if (proof?.retryId !== retryHandledId || !wakeProofCurrent(proof, auth, send))
+    return { wakeInFlight: false, wakeReplaced: true, setWake };
+  const { wake } = proof;
+  if (wake === "direct" || wake === "pending")
+    return { wakeInFlight: wake === "pending", wakeReplaced: false, setWake };
+  const wakeReplaced = answeredWakeReplaced(wake, row);
+  return {
+    wakeInFlight:
+      wake !== "superseded" && !wakeReplaced && row?.state !== "awake",
+    wakeReplaced,
+    setWake,
+  };
+}
+
+function pendingHandoffId(
+  dispatch: PendingSandboxSendDispatch,
+  stage: StagedSandbox | null,
+): string | null | undefined {
+  // Null is an explicitly bare legacy wake. A later stage cannot name it.
+  return dispatch.wakeOperationId === undefined
+    ? stage?.wakeOperationId
+    : dispatch.wakeOperationId;
+}
+
+function dispatchClaimCurrent(
+  send: PendingSandboxSend,
+  auth: AuthService,
+  handoffWakeId: string | undefined,
+  retry: DispatchWakeProof | undefined,
+): boolean {
+  const latest = readPendingSandboxSend(send.id);
+  if (
+    latest?.dispatch?.status !== "sending" ||
+    latest.retryHandledId !== send.retryHandledId ||
+    latest.dispatch.input.chatId !== send.dispatch?.input.chatId
+  )
+    return false;
+  if (send.retryHandledId !== undefined)
+    return (
+      retry?.retryId === send.retryHandledId &&
+      retry.wake !== "pending" &&
+      dispatchWakes.getState().get(send.id) === retry &&
+      dispatchRetryAccepted(send.id, retry.retryId) &&
+      wakeProofCurrent(retry, auth, send)
+    );
+  const stage = readStagedSandbox(pendingSendSurfaceKey(send.id));
+  return (
+    stage?.wakeProofPending !== true &&
+    (pendingHandoffId(latest.dispatch, stage) ?? undefined) === handoffWakeId
+  );
+}
+
+/** The list supplies readiness only. The claim or original stage names the action. */
+function usePendingWakeAuthority(
+  {
+    userId,
+    expected,
+  }: { userId: string | null; expected: SandboxSummary | null },
+  target: Omit<SandboxAction, "current"> | null,
+  sentAt: number | null,
+  current: (auth: AuthService) => boolean,
+): () => boolean {
+  const auth = useHostBinding()?.auth;
+  const queryClient = useQueryClient();
+  const chosen = auth?.chosenSignIn();
+  const action: SandboxAction | null =
+    target === null || auth === undefined || chosen === undefined
+      ? null
+      : {
+          ...target,
+          current: () =>
+            chosen.userId === userId &&
+            auth.signInCurrent(chosen) &&
+            current(auth),
+        };
+  return () => {
+    if (
+      auth === undefined ||
+      userId === null ||
+      expected === null ||
+      sentAt === null
+    )
+      return false;
+    const list = queryClient.getQueryState<SandboxListResponse | null>(
+      sandboxQueryKeys.list(auth, userId),
+    );
+    const row = list?.data?.sandboxes.find((item) => item.id === expected.id);
+    return (
+      list?.status === "success" &&
+      (sandboxListReadSentAt(list.data) ?? -1) >= sentAt &&
+      row !== undefined &&
+      row.lastTransitionAt >= expected.lastTransitionAt &&
+      releaseSandboxAction(action, expected) &&
+      releaseSandboxAction(action, row)
+    );
+  };
+}
+
+function ordinaryPendingCreate(
+  send: PendingSandboxSend,
+  stage: StagedSandbox | null,
+  handoffWakeId: string | undefined,
+  row: SandboxSummary | null,
+): boolean {
+  return (
+    send.retryHandledId === undefined &&
+    send.dispatch?.wakeOperationId === undefined &&
+    stage?.target.kind === "new" &&
+    stage.wakeProofPending !== true &&
+    handoffWakeId === undefined &&
+    row?.wakeOperationId === undefined
+  );
+}
+
+function pendingClaimTarget(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  retry: DispatchWakeProof | undefined,
+  handoff: {
+    readonly stage: StagedSandbox | null;
+    readonly operationId: string | undefined;
+    readonly row: SandboxSummary | null;
+  },
+): Omit<SandboxAction, "current"> | null {
+  const { row } = handoff;
+  if (send.retryHandledId !== undefined) {
+    if (retry?.retryId !== send.retryHandledId || retry.wake === "pending")
+      return null;
+    return {
+      sandboxId: retry.origin.id,
+      hostId: retry.origin.hostId,
+      environmentId: retry.origin.environmentId,
+      expired: retry.expired,
+      operationId:
+        typeof retry.wake === "object" ? retry.wake.wakeOperationId : undefined,
+    };
+  }
+  if (
+    row === null ||
+    handoff.stage?.wakeProofPending ||
+    (handoff.stage === null && dispatch.wakeOperationId === undefined)
+  )
+    return null;
+  const environmentId =
+    handoff.stage?.createdEnvironmentId !== undefined
+      ? handoff.stage.createdEnvironmentId
+      : row.environmentId;
+  return {
+    sandboxId: dispatch.delivery.sandboxId,
+    hostId: dispatch.input.hostId,
+    environmentId:
+      dispatch.createdEnvironmentId !== undefined
+        ? dispatch.createdEnvironmentId
+        : environmentId,
+    operationId: handoff.operationId,
+  };
+}
+
+function useDispatchWakeCurrent(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  row: PendingSandboxRowFacts,
+  handoffWakeId: string | undefined,
+): PendingDispatchPolicy["wakeCurrent"] {
+  const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
+  const proof = useStore(dispatchWakes, (state) => state.get(send.id));
+  const retry = send.retryHandledId === undefined ? undefined : proof;
+  const handoffRelease =
+    stage === null || retry !== undefined
+      ? undefined
+      : stagedSandboxLineage(stage).preparation.release;
+  const authority = usePendingWakeAuthority(
+    { userId: send.userId, expected: row.row },
+    pendingClaimTarget(send, dispatch, retry, {
+      stage,
+      operationId: handoffWakeId,
+      row: row.row,
+    }),
+    row.observation.kind === "list" ? row.observation.sentAt : null,
+    (auth) =>
+      handoffRelease?.() !== false &&
+      dispatchClaimCurrent(send, auth, handoffWakeId, retry),
+  );
+  if (ordinaryPendingCreate(send, stage, handoffWakeId, row.row)) return null;
+  return authority;
+}
+
+/** Main proves a marked claim together with its handoff stage. Legacy
+ * claims also keep the operation in case the stage is cleared on reload. */
+function useDispatchHandoff(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  row: SandboxSummary | null,
+): { readonly operationId: string | undefined; readonly replaced: boolean } {
+  const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
+  const current = pendingHandoffId(dispatch, stage);
+  const [first] = useState(current);
+  if (send.retryHandledId !== undefined || dispatch.status !== "sending")
+    return { operationId: undefined, replaced: false };
+  const operationId = (first === undefined ? current : first) ?? undefined;
+  return {
+    operationId,
+    replaced:
+      stage?.wakeProofPending === true ||
+      (current ?? undefined) !== operationId ||
+      (operationId !== undefined &&
+        answeredWakeReplaced(
+          { kind: "awake", wakeOperationId: operationId },
+          row,
+        )),
+  };
 }
 
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
@@ -3120,7 +3912,19 @@ function usePendingDispatchLifecycle(
   );
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const wakeRequested = useRef(false);
+  const { wakeInFlight, wakeReplaced, setWake } = useDispatchWake(
+    send,
+    dispatch,
+    row,
+  );
+  const handoff = useDispatchHandoff(send, dispatch, row.row);
+  const wakeCurrent = useDispatchWakeCurrent(
+    send,
+    dispatch,
+    row,
+    handoff.operationId,
+  );
+  const legacyWake = row.row !== null && legacyRetryRow(row.row);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settings = useSandboxSettingsStatus(row.row);
   useEffect(() => {
@@ -3140,7 +3944,8 @@ function usePendingDispatchLifecycle(
     settingsReady: settings.ready,
     agentReady: true,
     modelReady: true,
-    wakeInFlight: false,
+    wakeInFlight,
+    wakeReplaced: wakeReplaced || handoff.replaced,
     inFlight: pendingDispatchInFlight(send.id),
   });
   const event = sandboxObservation(dispatch.blocker ?? "none", environment);
@@ -3163,6 +3968,10 @@ function usePendingDispatchLifecycle(
   }, [polling, refetch]);
   useEffect(() => {
     if (!owned) return;
+    let retryStarted = false;
+    const undoRetry = () => {
+      if (retryStarted) setWake(null);
+    };
     const decision = usePendingSandboxSendStore
       .getState()
       .dispatchEvent(
@@ -3175,39 +3984,57 @@ function usePendingDispatchLifecycle(
           ...environment,
           retryAction: "send-again",
           retryObservation: event,
-          wakeInFlight: wakeRequested.current,
+          beforeRetry: (wakes) => {
+            retryStarted = true;
+            setWake(wakes ? "pending" : "direct");
+          },
         },
       );
-    if (decision === null) return;
-    if (decision.effects.includes("rehydrate"))
-      rehydratePendingSandboxSend(send.id);
-    if (decision.effects.includes("end-host")) {
-      if (
-        usePendingSandboxSendStore
-          .getState()
-          .endDispatch(send.id, dispatch, "terminal-row", environment)
-      )
-        returnPendingSandboxSend(send.id);
+    if (decision === null) {
+      undoRetry();
+      return;
     }
-    if (
-      decision.effects.includes("return-message") ||
-      decision.effects.includes("remove")
-    )
-      returnPendingSandboxSend(send.id);
-    if (decision.state.blocker === "wake" || environment.host !== "resting")
-      wakeRequested.current = false;
-    if (!decision.effects.includes("wake") || wakeRequested.current) return;
+    applyRetryDisposition(send, dispatch, decision, environment);
+    if (!decision.effects.includes("wake")) return;
+    if (!canIssueRetryWake(send)) {
+      setWake(null);
+      return;
+    }
     const wakeBoundary = usePendingSandboxSendStore
       .getState()
       .holdObservation(send.id, decision);
-    if (wakeBoundary === null) return;
-    wakeRequested.current = true;
+    const proof = dispatchWakes.getState().get(send.id);
+    const granted = capturePendingDelivery(send.id);
+    if (
+      wakeBoundary === null ||
+      !binding ||
+      !proof ||
+      !granted() ||
+      !canIssueRetryWake(send)
+    ) {
+      setWake(null);
+      return;
+    }
     void startSandboxWake(
       queryClient,
-      binding,
+      {
+        auth: binding.auth,
+        directory: binding.directory,
+        target: proof.origin,
+        actionCurrent: () => granted() && canIssueRetryWake(send),
+      },
       dispatch.input.hostId,
       "send",
     ).then((outcome) => {
+      // A later accepted request has its own observation boundary. Its
+      // ordinary replay may proceed, but it cannot inherit this wake's ID.
+      if (
+        (readPendingSandboxSend(send.id)?.observationRequestedAt ?? 0) >
+        wakeBoundary
+      ) {
+        setWake(legacyWake ? "superseded" : null);
+        return;
+      }
       const settled = usePendingSandboxSendStore
         .getState()
         .dispatchEvent(
@@ -3224,6 +4051,11 @@ function usePendingDispatchLifecycle(
             },
           },
         );
+      setWake(
+        outcome?.kind === "awake" && settled?.effects.includes("poll")
+          ? outcome
+          : null,
+      );
       if (settled?.effects.includes("poll")) void refetch();
     });
   }, [
@@ -3231,16 +4063,18 @@ function usePendingDispatchLifecycle(
     dispatch,
     environment,
     event,
+    legacyWake,
     owned,
     queryClient,
     refetch,
-    send.id,
-    send.retryRequest,
-    send.retryHandledId,
+    send,
+    setWake,
   ]);
   return {
     dispatchAllowed: owned && plan.effects.includes("dispatch"),
     environment,
+    setWake,
+    wakeCurrent,
   };
 }
 
@@ -3483,6 +4317,48 @@ function finishDispatchUi(
   });
 }
 
+function pendingDispatchView(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  row: PendingSandboxRowFacts,
+  readiness: Pick<PendingSendFacts, "clientReady" | "settingsReady">,
+): {
+  readonly line: PendingSendView["line"];
+  readonly retryable: boolean;
+  readonly capacityWaitSummary: SandboxSummary | null;
+} {
+  const environment = sandboxEnvironment(row, {
+    ...UNKNOWN_PENDING_SEND_FACTS,
+    ...readiness,
+    inFlight: pendingDispatchInFlight(send.id),
+    agentReady: true,
+    modelReady: true,
+  });
+  const stored = pendingSendState(send, "none");
+  const facts = pendingSendFactsFor(send, environment);
+  const { view } = transitionPendingSend(
+    stored,
+    sandboxObservation(dispatch.blocker ?? "none", environment),
+    facts,
+  );
+  // The view can run ahead of the stored record, which is what a Retry asks.
+  const retryable =
+    view.canRetry &&
+    transitionPendingSend(
+      stored,
+      "request-dispatch-retry",
+      facts,
+    ).effects.includes("request-dispatch-retry");
+  return {
+    line: view.line,
+    retryable,
+    capacityWaitSummary:
+      environment.waitingForCapacity && view.line === "waiting"
+        ? row.row
+        : null,
+  };
+}
+
 /**
  * A claimed send. Until the sandbox takes the request, its setup line stays
  * above the message; only a refusal or a failure replaces it with the
@@ -3505,48 +4381,40 @@ function PendingDispatchItem(props: {
     props.dispatch.input,
   );
   const settings = useSandboxSettingsStatus(row.row);
+  const auth = useHostBinding()?.auth;
+  const queryClient = useQueryClient();
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const environment = sandboxEnvironment(row, {
-    ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: client !== null,
-    settingsReady: settings.ready,
-    inFlight: pendingDispatchInFlight(props.id),
-    agentReady: true,
-    modelReady: true,
-  });
-  const stored = pendingSendState(send, "none");
-  // A marked claim shows what main recorded and serves, as legacy shows its own.
-  const facts = Object.hasOwn(send, "landingSource")
-    ? markedPendingSendFacts(props.id, environment, "served")
-    : pendingSandboxSendFacts(props.id, environment);
-  const { view } = transitionPendingSend(
-    stored,
-    sandboxObservation(props.dispatch.blocker ?? "none", environment),
-    facts,
+  const { line, retryable, capacityWaitSummary } = pendingDispatchView(
+    send,
+    props.dispatch,
+    row,
+    { clientReady: client !== null, settingsReady: settings.ready },
   );
-  // The view can run ahead of the stored record, which is what a Retry asks.
-  const retryable =
-    view.canRetry &&
-    transitionPendingSend(
-      stored,
-      "request-dispatch-retry",
-      facts,
-    ).effects.includes("request-dispatch-retry");
-  if (stage !== null && (view.line === "waiting" || view.line === "creating"))
+  if (capacityWaitSummary !== null)
+    return (
+      <div
+        className="flex w-full flex-col gap-2"
+        data-testid="pending-sandbox-send"
+      >
+        <SandboxCapacityWait summary={capacityWaitSummary} />
+        <PendingSendMessage send={send} />
+      </div>
+    );
+  if (stage !== null && (line === "waiting" || line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
-  else if (view.line === "settings")
+  else if (line === "settings")
     title = pendingSettingsTitle(row.row, settings.data);
   else
     title = (
       <PendingDispatchLine
         kind={send.request.kind}
-        line={view.line}
+        line={line}
         row={row.row}
         wakeRefusal={
           stagedWakeRefusalMessage(stage, row.row) ??
@@ -3563,7 +4431,7 @@ function PendingDispatchItem(props: {
         className="flex flex-wrap items-center gap-2 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
+        {STATIONARY_DISPATCH_LINES.has(line) ? null : (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
@@ -3571,15 +4439,15 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {view.line === "settings" ? (
+        {line === "settings" ? (
           <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
         ) : null}
-        {view.line === "credits" || view.line === "settings" ? (
+        {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
             id={props.dispatch.delivery.sandboxId}
             userId={props.userId}
             row={row.row}
-            failure={view.line}
+            failure={line}
           />
         ) : null}
         {retryable ? (
@@ -3589,12 +4457,26 @@ function PendingDispatchItem(props: {
             size="inline-xs"
             data-testid="pending-sandbox-dispatch-retry"
             onClick={() => {
-              if (
-                usePendingSandboxSendStore
-                  .getState()
-                  .requestDispatchRetry(props.id) === null
-              )
+              let accepted: string | undefined;
+              const request = usePendingSandboxSendStore
+                .getState()
+                .requestDispatchRetry(props.id, (retryRequest) => {
+                  accepted = retryRequest.id;
+                  const scope = beginDispatchWake(
+                    { ...send, retryRequest },
+                    row,
+                    auth,
+                    queryClient,
+                  );
+                  return scope === null
+                    ? null
+                    : { ...retryRequest, accepted: scope };
+                });
+              if (request === null) {
+                if (accepted !== undefined)
+                  forgetDispatchWake(props.id, accepted);
                 toast.error("Couldn't retry this message.");
+              }
             }}
           >
             Retry
@@ -4630,7 +5512,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const { openTile } = useEpicTileNavigation();
   const epicId = send.epicId;
   const run = useCallback(
@@ -4666,6 +5548,12 @@ function PendingStagedSendItem(props: {
     },
     [epicId, runner, send.id, surfaceKey],
   );
+  const terminalCurrent = usePendingTerminalAuthority(
+    send,
+    stage,
+    sandboxList.data,
+  );
+  const mintedRef = useRef(false);
   const terminal = useMemo(
     () => ({
       epicId,
@@ -4673,6 +5561,7 @@ function PendingStagedSendItem(props: {
         target: TerminalLaunchTarget,
         provenance: NestedFocusProvenance,
       ) => {
+        if (!terminalCurrent(target.hostId)) return;
         openTile(
           tileIntent(
             mintPendingSandboxTerminalTile({ ...target, epicId }, send.id),
@@ -4682,23 +5571,23 @@ function PendingStagedSendItem(props: {
           ),
           provenance,
         );
+        mintedRef.current = true;
       },
     }),
-    [epicId, openTile, send.id, props.tabId],
+    [epicId, openTile, send.id, props.tabId, terminalCurrent],
   );
-  const newHost = useNewHostActions(
-    surfaceKey,
-    stage?.createdHostId ?? null,
-    terminal,
-    run,
+  const newHost = useNewHostActions(surfaceKey, stage, terminal, run);
+  const { openTerminal, terminalBlocked } = usePendingTerminalAction(
+    stage,
+    newHost.onOpenTerminal,
+    terminalCurrent,
+    mintedRef,
   );
-  useOpenTerminalWhenUp(send, stage, newHost.onOpenTerminal);
+  useOpenTerminalWhenUp(send, stage, openTerminal);
   if (stage === null || facts === null) {
     return <PendingSendMessage send={send} />;
   }
-  const rowState =
-    sandboxList.data?.sandboxes.find((row) => row.id === stage.createdSandboxId)
-      ?.state ?? null;
+  const rowState = listedStageState(sandboxList.data, stage);
   const backToComposer = (
     restage: boolean,
     pick: ReturnedSandboxPick | null,
@@ -4814,11 +5703,23 @@ function PendingStagedSendItem(props: {
             applyingPending: newHost.applyingPending,
             applyingError: newHost.applyingError,
             onStop: stop,
-            onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
+            // A saved ask must still surface a refusal. Only offer a new
+            // press when the same check used at mint passes now.
+            onOpenTerminal:
+              openTerminal !== null &&
+              stage.createdHostId !== null &&
+              terminalCurrent(stage.createdHostId)
+                ? terminalOpenButtonAction(openTerminal)
+                : null,
             onChooseModel: lineRemedies.onChooseModel,
           }}
         />
       )}
+      {terminalBlocked ? (
+        <div role="status" className="text-xs text-muted-foreground">
+          Terminal not opened. Couldn’t confirm the sandbox is ready.
+        </div>
+      ) : null}
       <PendingSendMessage send={send} />
     </div>
   );
@@ -4938,6 +5839,76 @@ function usePendingTerminalSandbox(
   };
 }
 
+/** The restored ask and the button must still own this stage at mint. */
+function usePendingTerminalAuthority(
+  send: PendingSandboxSend,
+  stage: StagedSandbox | null,
+  list: SandboxListResponse | null | undefined,
+): (hostId: string) => boolean {
+  const row = list?.sandboxes.find(
+    (item) => item.id === stage?.createdSandboxId,
+  );
+  const sandboxId = stage?.createdSandboxId;
+  const hostId = stage?.createdHostId;
+  const environmentId = stage?.createdEnvironmentId;
+  const operationId = stage?.wakeOperationId ?? undefined;
+  const authority = usePendingWakeAuthority(
+    { userId: send.userId, expected: row ?? null },
+    !sandboxId || !hostId || stage.wakeProofPending
+      ? null
+      : { sandboxId, hostId, operationId, environmentId },
+    sandboxListReadSentAt(list),
+    () => readPendingSandboxSend(send.id)?.userId === send.userId,
+  );
+  return (targetHostId) => {
+    const live = readPendingSandboxSend(send.id);
+    if (!liveTerminalRequest(live, send)) return false;
+    const current = readStagedSandbox(pendingSendSurfaceKey(send.id));
+    if (
+      stage === null ||
+      current === null ||
+      current.clientRequestId !== stage.clientRequestId ||
+      current.createdSandboxId !== sandboxId ||
+      current.createdHostId !== hostId ||
+      current.createdEnvironmentId !== environmentId ||
+      targetHostId !== hostId ||
+      current.wakeProofPending ||
+      current.wakeOperationId !== stage.wakeOperationId ||
+      stagedSandboxLineage(current).preparation.release?.() === false
+    )
+      return false;
+    if (ordinaryPendingCreate(live, current, operationId, row ?? null))
+      return true;
+    return authority();
+  };
+}
+
+function usePendingTerminalAction(
+  stage: StagedSandbox | null,
+  open: ((provenance: NestedFocusProvenance) => void) | null,
+  terminalCurrent: (hostId: string) => boolean,
+  mintedRef: { current: boolean },
+) {
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const hostId = stage?.createdHostId;
+  const request = JSON.stringify([
+    stage?.clientRequestId,
+    hostId,
+    stage?.wakeOperationId,
+  ]);
+  const wasMinted = () => mintedRef.current;
+  const openTerminal =
+    open === null || !hostId
+      ? null
+      : (provenance: NestedFocusProvenance) => {
+          mintedRef.current = false;
+          if (terminalCurrent(hostId)) open(provenance);
+          setBlocked(wasMinted() ? null : request);
+          return mintedRef.current;
+        };
+  return { openTerminal, terminalBlocked: blocked === request };
+}
+
 /**
  * `Open terminal instead`: the terminal opens here once the sandbox is up,
  * and the send ends with it.
@@ -4945,7 +5916,7 @@ function usePendingTerminalSandbox(
 function useOpenTerminalWhenUp(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
-  openTerminal: ((provenance: NestedFocusProvenance) => void) | null,
+  openTerminal: ((provenance: NestedFocusProvenance) => boolean) | null,
 ): void {
   const sendId = send?.request.kind === "terminal" ? send.id : null;
   const userId = send?.userId ?? null;
@@ -4974,8 +5945,7 @@ function useOpenTerminalWhenUp(
     );
     if (!decision.effects.includes("open-terminal")) return;
     // Readiness may resume a persisted ask; it is not a new button click.
-    openTerminal("automatic");
-    completePendingSandboxTerminal(sendId);
+    if (openTerminal("automatic")) completePendingSandboxTerminal(sendId);
   }, [
     hostId,
     openTerminal,
@@ -5064,7 +6034,7 @@ export function SandboxReadyLineForChat(props: {
   );
   const sandboxId = delivered?.delivery?.sandboxId ?? null;
   const row =
-    useSandboxList().data?.sandboxes.find(
+    useSandboxList(true).data?.sandboxes.find(
       (candidate) => candidate.id === sandboxId,
     ) ?? null;
   if (delivered === null || delivered.delivery === null) return null;
@@ -5075,4 +6045,86 @@ export function SandboxReadyLineForChat(props: {
       idleMinutes={row?.idleMinutes ?? null}
     />
   );
+}
+
+function acceptRetryRow(row: SandboxSummary): PendingRetryAcceptance {
+  const allowance = row.wakeBudgetMs ?? 120_000;
+  return {
+    sandboxId: row.id,
+    environmentId: row.environmentId,
+    operationId: row.wakeOperationId ?? null,
+    resting:
+      row.state === "suspended" || row.state === "stopped" ? row.state : null,
+    lastTransitionAt: row.lastTransitionAt,
+    allowance,
+    deadline: Date.now() + allowance,
+  };
+}
+
+function finishRetryWake(
+  id: string,
+  retryId: string,
+  wake: Exclude<DispatchWake, "pending" | "direct">,
+) {
+  if (wake === null) return forgetDispatchWake(id, retryId);
+  const prior = dispatchWakes.getState().get(id);
+  if (prior?.retryId !== retryId || prior.wake !== "pending") return;
+  if (wake === "superseded" && !prior.bareOnly)
+    return forgetDispatchWake(id, retryId);
+  if (
+    wake !== "superseded" &&
+    wake.wakeOperationId === undefined &&
+    !prior.bareOnly
+  )
+    return forgetDispatchWake(id, retryId);
+  publishDispatchWake(id, { ...prior, wake });
+}
+
+function applyRetryDisposition(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  decision: PendingSendTransition,
+  environment: PendingSendFacts,
+) {
+  if (decision.effects.includes("rehydrate"))
+    rehydratePendingSandboxSend(send.id);
+  if (decision.effects.includes("end-host")) {
+    if (
+      usePendingSandboxSendStore
+        .getState()
+        .endDispatch(send.id, dispatch, "terminal-row", environment)
+    )
+      returnPendingSandboxSend(send.id);
+  }
+  if (
+    decision.effects.includes("return-message") ||
+    decision.effects.includes("remove")
+  )
+    returnPendingSandboxSend(send.id);
+}
+
+function listedStageState(
+  list: SandboxListResponse | null | undefined,
+  stage: StagedSandbox,
+) {
+  return (
+    list?.sandboxes.find((row) => row.id === stage.createdSandboxId)?.state ??
+    null
+  );
+}
+
+function liveTerminalRequest(
+  live: PendingSandboxSend | null,
+  send: PendingSandboxSend,
+): live is PendingSandboxSend {
+  if (
+    live === null ||
+    live.userId !== send.userId ||
+    live.epicId !== send.epicId ||
+    live.stopRequested ||
+    live.ended ||
+    live.returnRequested !== undefined
+  )
+    return false;
+  return true;
 }

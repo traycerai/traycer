@@ -1,3 +1,4 @@
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import {
   hostSandboxStateWord,
@@ -12,7 +13,10 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  SANDBOX_OUT_OF_CREDITS,
+  sandboxCapacityWait,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   sandboxFrozenLine,
@@ -93,10 +97,12 @@ function SandboxTileStateFrameInRuntime(props: {
   // awake sandbox or not. Only the overlay and `inert` vary.
   const waking =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wake(hostId) }) > 0;
-  const stateOverlay =
-    props.chat !== null || facts === null
-      ? null
-      : sandboxTileOverlay(facts.state, facts.frozen);
+  const sandboxTile = props.chat === null && facts !== null;
+  const list = useSandboxList(sandboxTile);
+  const summary = sandboxTile
+    ? (list.data?.sandboxes.find((row) => row.hostId === hostId) ?? null)
+    : null;
+  const stateOverlay = sandboxTile ? listedTileOverlay(facts, summary) : null;
   const overlay = wakingOverlay(stateOverlay, waking);
   // A sandbox's own state comes first: asleep or frozen, it is not answering.
   const doorCover = useTileDoorCover(hostId);
@@ -128,9 +134,19 @@ function SandboxTileStateFrameInRuntime(props: {
         overlay={overlay}
         doorCover={doorCover}
         facts={facts}
+        summary={summary}
       />
     </div>
   );
+}
+
+function listedTileOverlay(
+  facts: RemoteHostSandboxFacts,
+  summary: SandboxSummary | null,
+): SandboxTileOverlay | null {
+  if (summary !== null && sandboxCapacityWait(summary) !== null)
+    return sandboxTileOverlay(summary.state, false);
+  return sandboxTileOverlay(facts.state, facts.frozen);
 }
 
 function TileOverlay(props: {
@@ -138,6 +154,7 @@ function TileOverlay(props: {
   readonly overlay: SandboxTileOverlay | null;
   readonly doorCover: DoorStateCoverVariant | null;
   readonly facts: RemoteHostSandboxFacts | null;
+  readonly summary: SandboxSummary | null;
 }): ReactNode {
   const { overlay, facts } = props;
   if (overlay === null) {
@@ -150,6 +167,7 @@ function TileOverlay(props: {
       hostId={props.hostId}
       overlay={overlay}
       state={facts?.state ?? null}
+      summary={props.summary}
     />
   );
 }
@@ -179,11 +197,10 @@ function SandboxTileOverlayLayer(props: {
   readonly hostId: string;
   readonly overlay: SandboxTileOverlay;
   readonly state: HostSandboxState | null;
+  readonly summary: SandboxSummary | null;
 }): ReactNode {
-  const list = useSandboxList();
-  const summary =
-    list.data?.sandboxes.find((s) => s.hostId === props.hostId) ?? null;
-  const { overlay } = props;
+  const { overlay, summary } = props;
+  const waiting = summary !== null && sandboxCapacityWait(summary) !== null;
   const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
@@ -229,7 +246,8 @@ function SandboxTileOverlayLayer(props: {
             )}
           </>
         ) : null}
-        {overlay.kind === "moving" ? (
+        {waiting ? <SandboxCapacityWait summary={summary} /> : null}
+        {!waiting && overlay.kind === "moving" ? (
           <p className="flex items-center gap-2 font-medium text-foreground">
             <AgentSpinningDots
               className={undefined}
@@ -265,7 +283,7 @@ function SandboxTileOverlayLayer(props: {
  * while the list is still being read.
  */
 function SandboxTileRowMissing(): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   if (list.data !== undefined || !list.isError) return null;
   return (
     <>
@@ -296,7 +314,7 @@ function SandboxTileWakeButton(props: {
   readonly verb: SandboxLifecycleVerb;
   readonly label: string;
 }): ReactNode {
-  const verb = useSandboxVerb(props.summary.id);
+  const verb = useSandboxVerb(props.summary);
   const operation = useSandboxOperation(props.summary.id);
   const pending = operation?.kind === "pending";
   const showPending =

@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -58,7 +59,10 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
-import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import {
+  startSandboxWake,
+  type WakeIdentityListener,
+} from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
   stagedWakeRefusalMessage,
@@ -218,8 +222,21 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     : null,
                 );
             },
-            wake: (hostId: string, gesture: SandboxVerbGesture) =>
-              startSandboxWake(queryClient, binding, hostId, gesture),
+            wake: (
+              hostId: string,
+              gesture: SandboxVerbGesture,
+              onWakeIdentity: WakeIdentityListener,
+            ) =>
+              startSandboxWake(
+                queryClient,
+                {
+                  auth: binding.auth,
+                  directory: binding.directory,
+                  onWakeIdentity,
+                },
+                hostId,
+                gesture,
+              ),
             windowSurfaceKey: () => windowSurfaceKeyRef.current,
             now: Date.now,
             sleep: (ms: number) =>
@@ -228,6 +245,39 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
               }),
           },
     [binding, queryClient, runnerHost, userId],
+  );
+}
+
+/** Ordinary Create handoffs from older clients have no wake to prove.
+ * A saved identified wake, by contrast, needs a live observation. */
+function stagedReleaseCurrent(stage: StagedSandbox): boolean {
+  if (stage.wakeProofPending) return false;
+  const release = stagedSandboxLineage(stage).preparation.release;
+  return release === undefined
+    ? typeof stage.wakeOperationId !== "string"
+    : release();
+}
+
+/** Marking the stage and pinning its host each notify synchronous subscribers.
+ * Neither a replacement stage nor a new proof can inherit the old press. */
+function terminalStageCurrent(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  hostId: string,
+  release: (() => boolean) | undefined,
+): boolean {
+  const live = readStagedSandbox(surfaceKey);
+  return (
+    live !== null &&
+    live.clientRequestId === stage.clientRequestId &&
+    live.phase === stage.phase &&
+    live.ownerId === stage.ownerId &&
+    live.createdHostId === hostId &&
+    live.createdSandboxId === stage.createdSandboxId &&
+    !live.wakeProofPending &&
+    live.wakeOperationId === stage.wakeOperationId &&
+    stagedSandboxLineage(live).preparation.release === release &&
+    release?.() !== false
   );
 }
 
@@ -263,6 +313,7 @@ export function startStagedTerminal(
     return { kind: "not-taken" };
   }
   if (current.failure?.kind === "settings" && current.createdHostId !== null) {
+    if (!stagedReleaseCurrent(current)) return { kind: "taken" };
     return { kind: "awake", hostId: current.createdHostId };
   }
   useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
@@ -287,14 +338,7 @@ export function openLandingStagedTerminal(
   if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
   const draftId = useLandingDraftStore.getState().activeDraftId;
   const stage = readStagedSandbox(surfaceKey);
-  if (
-    draftId !== null &&
-    stage?.ownerId === null &&
-    stage.phase !== "handoff" &&
-    stage.target.kind === "new"
-  ) {
-    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
-  }
+  claimLandingTerminalDraft(surfaceKey, draftId, stage);
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
     runner(surfaceKey, fresh, {
       taskId: null,
@@ -302,10 +346,30 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    const current = readStagedSandbox(surfaceKey);
+    if (
+      current === null ||
+      current.clientRequestId !== stage?.clientRequestId ||
+      current.createdHostId !== ask.hostId ||
+      !stagedReleaseCurrent(current)
+    )
+      return { kind: "taken" };
+    // Reporting the handoff moves the lineage to the next stage object.
+    const release = stagedSandboxLineage(current).preparation.release;
+    const stillCurrent = () =>
+      terminalStageCurrent(surfaceKey, current, ask.hostId, release);
     markStagedSandboxInUse(surfaceKey, ask.hostId);
+    if (!stillCurrent()) return { kind: "taken" };
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
-    useLandingPanelStore.getState().requestTerminal(pinKey, ask.hostId);
+    if (
+      !stillCurrent() ||
+      useSurfaceHostSelectionStore.getState().selections[pinKey] !== ask.hostId
+    )
+      return { kind: "taken" };
+    useLandingPanelStore
+      .getState()
+      .requestTerminal(pinKey, ask.hostId, release);
   }
   return ask;
 }
@@ -437,8 +501,10 @@ export function useStagedSandboxSend(input: {
   }, [captureRetryAuthority, claimsSend, ownerId, retryHandoff, surfaceKey]);
   const newHost = useNewHostActions(
     surfaceKey,
-    stage?.createdHostId ?? null,
-    terminal,
+    stage,
+    terminal !== null && stage !== null && stagedReleaseCurrent(stage)
+      ? terminal
+      : null,
     runFromLine,
   );
 
@@ -564,6 +630,31 @@ function stopOffered(
   return row?.state === "awake" && !waking;
 }
 
+function stagedCapacityWaitSummary(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | undefined,
+  listFailed: boolean,
+): SandboxSummary | undefined {
+  if (
+    stage?.phase !== "creating" ||
+    stage.failure !== null ||
+    listFailed ||
+    row === undefined ||
+    sandboxCapacityWait(row) === null
+  )
+    return undefined;
+  const hostId =
+    stage.createdHostId ??
+    (stage.target.kind === "existing" ? stage.target.hostId : null);
+  if (row.hostId !== hostId) return undefined;
+  if (
+    typeof stage.wakeOperationId === "string" &&
+    stage.wakeOperationId !== row.wakeOperationId
+  )
+    return undefined;
+  return row;
+}
+
 /**
  * The facts the setup line reads beyond its stage: the cost line, and for the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -576,7 +667,7 @@ export function useSetupLineFacts(
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
   const readinessLine = useSandboxGetStagedReadinessLine(stage);
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const sandboxes = sandboxList.data?.sandboxes;
   // Whether the stage's sandbox is awake: `null` until the list has its row.
   const stageSandboxId =
@@ -591,6 +682,11 @@ export function useSetupLineFacts(
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
   const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
+  const capacityWaitSummary = stagedCapacityWaitSummary(
+    stage,
+    stageRow,
+    sandboxList.isError,
+  );
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -634,6 +730,7 @@ export function useSetupLineFacts(
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
+        capacityWaitSummary,
       };
     }
     const { shape, configuration } = stage.target;
@@ -677,6 +774,7 @@ export function useSetupLineFacts(
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
+      capacityWaitSummary,
     };
   }, [
     catalogue,
@@ -686,6 +784,7 @@ export function useSetupLineFacts(
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
+    capacityWaitSummary,
     stage,
     teamBalanceMc,
     user,
@@ -1144,6 +1243,7 @@ function attachResubmitClaimant(
 /** Whether the handoff slot decides this run, and with which Retry, if any. */
 function handoffGate(
   pass: HandoffPass,
+  pending: RetryIntent | undefined,
   facts: HandoffFacts,
 ):
   | HandoffStop
@@ -1151,15 +1251,7 @@ function handoffGate(
       readonly kind: "go";
       readonly retryAuthority: StagedRetryAuthority | null;
     } {
-  const pending = resubmitsInFlight.get(pass.lineage);
-  if (pending === "blocked" || pending?.kind === "unissued")
-    return HANDOFF_STOP;
-  if (pending?.kind === "send") {
-    return pass.hasLandingAdmission
-      ? handoffClaim(attachResubmitClaimant(pass, pending))
-      : HANDOFF_STOP;
-  }
-  if (pending?.kind === "retry") {
+  if (pending !== undefined) {
     const retryAuthority = readyRetryAuthority(pass, pending, facts);
     return retryAuthority === null
       ? HANDOFF_STOP
@@ -1292,9 +1384,9 @@ function handoffLaunch(
 function finishDraftPreparation(
   surfaceKey: string,
   stage: StagedSandbox,
-  prepared: boolean | void,
+  prepared: boolean,
 ): void {
-  if (prepared === false || readStagedSandbox(surfaceKey) !== stage) return;
+  if (!prepared || readStagedSandbox(surfaceKey) !== stage) return;
   useStagedSandboxStore.getState().clear(surfaceKey);
 }
 
@@ -1374,11 +1466,17 @@ function issueResubmit(
   };
   let outcome: StagedResubmit;
   try {
-    const issueCurrent = resubmitIssueCurrent(
+    const ownerCurrent = resubmitIssueCurrent(
       invocation,
       hasLandingAdmission,
       retryAuthority,
     );
+    const release = lineage.preparation.release;
+    const issueCurrent = () => ownerCurrent() && release?.() !== false;
+    if (release !== undefined && !issueCurrent()) {
+      settle("not-sent");
+      return detachClaimant;
+    }
     outcome = submit(
       retryAuthority,
       () =>
@@ -1532,6 +1630,12 @@ export function useStagedSandboxHandoff(input: {
     handoff !== null && handoff.failure === null ? handoff.createdHostId : null;
   const lineage = handoff === null ? null : stagedSandboxLineage(handoff);
   useEffect(() => {
+    const remaining = lineage?.preparation.remainingMs?.();
+    if (remaining === undefined || remaining <= 0) return;
+    const timer = setTimeout(() => markPrepared(), remaining);
+    return () => clearTimeout(timer);
+  }, [lineage]);
+  useEffect(() => {
     if (surfaceKey === null || preparedHostId === null || lineage === null) {
       handedOffRef.current = null;
       return;
@@ -1546,7 +1650,23 @@ export function useStagedSandboxHandoff(input: {
       live,
       hasLandingAdmission,
     };
-    const gate = handoffGate(pass, {
+    // A reserved Retry can still be waiting for a model read. Release
+    // only unissued work, never a submit whose outcome is in doubt.
+    const reserved = resumePendingHandoff(pass);
+    if (reserved.kind === "stop") return reserved.release;
+    const pending = reserved.pending;
+    if (!stagedReleaseCurrent(current)) {
+      resubmitsInFlight.delete(lineage);
+      handedOffRef.current = null;
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        phase: "creating",
+        startedAt: current.startedAt ?? Date.now(),
+        handedOffSandboxId: null,
+        failure: { kind: "failed", code: "wake", step: "booting" },
+      });
+      return;
+    }
+    const gate = handoffGate(pass, pending, {
       handoffReady: resolvedHostId === handoffHostId,
       retryReady: resolvedHostId === preparedHostId,
       handedOff: handoffHostId !== null,
@@ -1562,7 +1682,7 @@ export function useStagedSandboxHandoff(input: {
       finishDraftPreparation(
         surfaceKey,
         current,
-        prepareHandoff(preparedHostId),
+        prepareHandoff(preparedHostId) !== false,
       );
       return;
     }
@@ -1581,8 +1701,12 @@ export function useStagedSandboxHandoff(input: {
       return;
     }
     if (
-      retryAuthority === null &&
-      (handedOffRef.current === lineage || !canSubmit)
+      skipPreparedSubmit(
+        retryAuthority,
+        handedOffRef.current,
+        lineage,
+        canSubmit,
+      )
     )
       return;
     handedOffRef.current = lineage;
@@ -1653,7 +1777,7 @@ function newHostRepairs(
  */
 export function useNewHostActions(
   surfaceKey: string | null,
-  createdHostId: string | null,
+  stage: StagedSandbox | null,
   terminal: StagedSandboxTerminal | null,
   run: (fresh: boolean) => void,
 ): {
@@ -1664,14 +1788,14 @@ export function useNewHostActions(
   readonly applyingError: boolean;
   readonly onOpenTerminal: ((provenance: NestedFocusProvenance) => void) | null;
 } {
-  const repair = useSandboxRepairGuestConfigurationOnHost(createdHostId ?? "");
-  const operation = useSandboxSettingsOperation(createdHostId ?? "");
-  const retrySupported = useSandboxRetryApplyingSupported(createdHostId ?? "");
-  const guestRepairSupported = useSandboxGuestSetupRepairSupported(
-    createdHostId ?? "",
-  );
-  const guestRepair = useSandboxRepairGuestSetupOnHost(createdHostId ?? "");
-  const row = useSandboxList().data?.sandboxes.find(
+  const createdHostId = stage?.createdHostId ?? null;
+  const hostKey = createdHostId ?? "";
+  const repair = useSandboxRepairGuestConfigurationOnHost(hostKey);
+  const operation = useSandboxSettingsOperation(hostKey);
+  const retrySupported = useSandboxRetryApplyingSupported(hostKey);
+  const guestRepairSupported = useSandboxGuestSetupRepairSupported(hostKey);
+  const guestRepair = useSandboxRepairGuestSetupOnHost(hostKey);
+  const row = useSandboxList(true).data?.sandboxes.find(
     (sandbox) => sandbox.hostId === createdHostId,
   );
   const terminalTarget = useFolderlessTerminalTarget(
@@ -1679,6 +1803,10 @@ export function useNewHostActions(
     terminal === null ? null : createdHostId,
   );
   const offered = newHostRepairs(row, retrySupported, guestRepairSupported);
+  const release =
+    stage === null
+      ? undefined
+      : stagedSandboxLineage(stage).preparation.release;
   return {
     applyingPending: operation === "pending",
     applyingError: offered.awake && operation === "failed",
@@ -1716,13 +1844,63 @@ export function useNewHostActions(
         }
       : null,
     onOpenTerminal:
-      terminal === null || terminalTarget === null
+      terminal === null ||
+      terminalTarget === null ||
+      surfaceKey === null ||
+      stage === null
         ? null
         : (provenance) => {
-            if (surfaceKey !== null && createdHostId !== null) {
-              markStagedSandboxInUse(surfaceKey, createdHostId);
-            }
-            terminal.open(terminalTarget, provenance);
+            const current = () =>
+              terminalStageCurrent(
+                surfaceKey,
+                stage,
+                terminalTarget.hostId,
+                release,
+              );
+            if (!current()) return;
+            markStagedSandboxInUse(surfaceKey, terminalTarget.hostId);
+            if (current()) terminal.open(terminalTarget, provenance);
           },
   };
+}
+
+function claimLandingTerminalDraft(
+  surfaceKey: string,
+  draftId: string | null,
+  stage: StagedSandbox | null,
+) {
+  if (
+    draftId !== null &&
+    stage?.ownerId === null &&
+    stage.phase !== "handoff" &&
+    // An already-awake ask does not start a run. Changing owner here
+    // would discard the release proof on the existing stage.
+    stage.failure?.kind !== "settings" &&
+    stage.target.kind === "new"
+  ) {
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+  }
+}
+
+function resumePendingHandoff(pass: HandoffPass) {
+  const pending = resubmitsInFlight.get(pass.lineage);
+  if (pending === "blocked" || pending?.kind === "unissued")
+    return { kind: "stop", release: undefined } as const;
+  if (pending?.kind === "send")
+    return {
+      kind: "stop",
+      release: pass.hasLandingAdmission
+        ? attachResubmitClaimant(pass, pending)
+        : undefined,
+    } as const;
+  return { kind: "continue", pending } as const;
+}
+
+function skipPreparedSubmit(
+  authority: StagedRetryAuthority | null,
+  prior: StagedSandboxLineage | null,
+  lineage: StagedSandboxLineage,
+  canSubmit: boolean,
+) {
+  return authority === null && (prior === lineage || !canSubmit);
 }

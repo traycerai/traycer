@@ -193,6 +193,7 @@ import type {
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -382,7 +383,13 @@ export interface DesktopPreloadBridge {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -1609,6 +1616,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return this.bridge.runSandboxVerb(
       bearerToken,
@@ -1616,7 +1624,16 @@ export class DesktopRunnerHost implements IRunnerHost {
       verb,
       gesture,
       timeoutMs,
+      waitForCapacity,
     );
+  }
+
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    return this.bridge.cancelSandboxWake(bearerToken, sandboxId, operationId);
   }
 
   getSandboxAutomation(

@@ -3792,7 +3792,7 @@ describe("a proved-gone stage fences its Retry without consuming an older mailbo
           chatId: "chat-a",
           hostId: "host-a",
         }),
-        guard: { kind: "dispatch", sendKey },
+        guard: { kind: "dispatch", sendKey, expectedRetry: null },
       };
     const dispatchWrite = applyUndeliveredSendWrites(
       current,

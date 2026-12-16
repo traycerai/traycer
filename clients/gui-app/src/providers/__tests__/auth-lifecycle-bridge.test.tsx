@@ -561,7 +561,11 @@ describe("<EpicSessionLifecycleBridge />", () => {
   it("drops a terminal a sandbox row asked the landing panel for on user-switch", () => {
     useLandingPanelStore
       .getState()
-      .requestTerminal("landing:window-alice", "host-owned-by-alice");
+      .requestTerminal(
+        "landing:window-alice",
+        "host-owned-by-alice",
+        undefined,
+      );
 
     render(
       <EpicSessionLifecycleBridge>
