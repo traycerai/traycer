@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botTabMark, botTabStates } from "../bot-tab-state";
+import { botTabMark, botTabStates, sameBotTabState } from "../bot-tab-state";
 import type {
   TaskBotState,
   TaskBotSummary,
@@ -40,6 +40,7 @@ function summary(
   id: string,
   hostId: string | null,
   botState: TaskBotState,
+  ownerUserId: string | null,
 ): TaskBotSummary {
   return {
     chat: {
@@ -54,7 +55,7 @@ function summary(
       updatedAt: 1,
       archivedAt: null,
       ownedByViewer: true,
-      userId: "viewer",
+      userId: ownerUserId,
       starterUserId: null,
       pendingMove: false,
     },
@@ -67,16 +68,30 @@ function summary(
 }
 
 describe("botTabStates", () => {
-  it("keys marked bots by chat id with their row host, omitting unmarked bots", () => {
+  it("keys marked bots by chat id with their row host and owner, omitting unmarked bots", () => {
     expect([
       ...botTabStates([
-        summary("working", "host-a", state({ activity: "working" })),
-        summary("quiet", "host-b", state({})),
-        summary("hostless", null, state({ needsYou: "reply" })),
+        summary("working", "host-a", state({ activity: "working" }), "owner-a"),
+        summary("quiet", "host-b", state({}), "owner-b"),
+        summary("hostless", null, state({ needsYou: "reply" }), null),
       ]),
     ]).toEqual([
-      ["working", { mark: "working", hostId: "host-a" }],
-      ["hostless", { mark: "reply", hostId: null }],
+      [
+        "working",
+        { mark: "working", hostId: "host-a", ownerUserId: "owner-a" },
+      ],
+      ["hostless", { mark: "reply", hostId: null, ownerUserId: null }],
     ]);
+  });
+});
+
+describe("sameBotTabState", () => {
+  it("treats a different owner as a changed bot tab state", () => {
+    expect(
+      sameBotTabState(
+        { mark: "working", hostId: "host-a", ownerUserId: "owner-a" },
+        { mark: "working", hostId: "host-a", ownerUserId: "owner-b" },
+      ),
+    ).toBe(false);
   });
 });
