@@ -73,6 +73,15 @@ export const CONNECTOR_TRIGGER_PARAMETER_TYPES = [
   "string-list",
 ] as const;
 
+/** The default for addressed comments is independent of ordinary trigger scopes. */
+export const connectorMentionScopeSchema = lazySchema(() =>
+  z.strictObject({
+    key: z.literal("all"),
+    label: z.string().min(1).max(255),
+    narrowKind: z.enum(["repo", "project", "team"]),
+  }),
+);
+
 export const connectorBindingDefinitionSchema = lazySchema(() =>
   z.strictObject({
     triggers: z
@@ -96,6 +105,7 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
       )
       .max(64),
     scopeKinds: z.array(identifier).max(64),
+    mentionScope: connectorMentionScopeSchema.optional(),
   }),
 );
 export type ConnectorBindingSchema = z.infer<
