@@ -626,7 +626,15 @@ it("takes a sibling quote carrying the same edit stamp as a coalesced remap", as
     original.draftEditId,
   );
   await main.flush();
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSelection(address, { from: 1, to: 1 }, identity.hostId);
+  await main.flush();
   await release();
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
   expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
     draftId: "successor",
     content: quoted,
@@ -687,6 +695,48 @@ it.each([false, true])(
       expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
         draftId: "successor",
         content,
+      });
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps both hashes completed separately before projection (lost reply %s)",
+  async (lost) => {
+    const paste = (done: number): JsonContent => ({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: ["a", "b"].map((id, index) => ({
+            type: "imageAttachment",
+            attrs: index < done ? { hash: id.repeat(64) } : { b64content: id },
+          })),
+        },
+      ],
+    });
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      paste(0),
+      lost,
+    );
+    const sibling = await harness.openRenderer(main, ledger, "w4");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setComposerDraftTitles(address, "Chat", "Epic");
+    await main.flush();
+    for (const count of [1, 2]) {
+      editor.composer.useComposerDraftStore
+        .getState()
+        .setSnapshot(address, paste(count), { from: 2, to: 2 });
+      await main.flush();
+    }
+    await release();
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    for (const who of [editor, reopened]) {
+      expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
+        draftId: "successor",
+        content: paste(2),
+        chatTitle: "Chat",
       });
     }
   },

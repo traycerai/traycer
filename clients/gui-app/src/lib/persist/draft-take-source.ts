@@ -198,7 +198,7 @@ export function authorComposerSnapshot(
     draftId: answer.admittedId ?? edit.draftId,
     remapped,
     draftEditId: remapped ? editId : stamp,
-    pendingEditId: unconfirmed ? editId : undefined,
+    pendingEditId: unconfirmed || remapped ? editId : undefined,
     maySchedule: answer.maySchedule,
   };
 }

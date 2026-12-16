@@ -87,8 +87,8 @@ export interface DraftSelection {
 // restore. A symbol keeps that distinction out of persisted and mirrored rows.
 export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 
-// Only the desktop preference write needs the candidate stamp when the
-// synchronous reply was lost. The live draft keeps its observed base stamp.
+// Until projection, identify preference writes following a lost reply
+// or remap. A sibling may have changed the document under the same stamp.
 const pendingComposerStamp = Symbol("pendingComposerStamp");
 
 export interface DraftState {
@@ -1335,17 +1335,13 @@ export function setAuthoredComposerSnapshot(
     return;
   }
   const { draftId, draftEditId, maySchedule } = answer;
+  const next = answer.remapped
+    ? remappedComposerRow(draft, draftId, draftEditId ?? undefined)
+    : { ...draft, draftId, ...(draftEditId === null ? {} : { draftEditId }) };
   useComposerDraftStore.setState((latest) => ({
     drafts: {
       ...latest.drafts,
-      [key]: answer.remapped
-        ? remappedComposerRow(draft, draftId, draftEditId ?? undefined)
-        : {
-            ...draft,
-            draftId,
-            [pendingComposerStamp]: answer.pendingEditId,
-            ...(draftEditId === null ? {} : { draftEditId }),
-          },
+      [key]: { ...next, [pendingComposerStamp]: answer.pendingEditId },
     },
   }));
   if (maySchedule !== false)

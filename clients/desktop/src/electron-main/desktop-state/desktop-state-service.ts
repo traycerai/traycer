@@ -587,7 +587,7 @@ export class DesktopStateService {
     ReadonlyMap<string, MirroredRowDraftId>
   >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
-  private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
+  private readonly draftTakeSlots = new Map<string, AdmittedSlot>();
   private readonly pendingDraftSlots = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
@@ -1425,15 +1425,27 @@ export class DesktopStateService {
       operation !== undefined && isAccountPreferenceOperation(operation)
         ? record
         : this.migrated(unit, record, edit.version);
+    const remaps: DraftRemapWrite[] = [];
     const outcome = preferenceEditOutcome(
       live,
-      this.admitMirroredDraftEdits(unit, live, edit),
+      this.admitMirroredDraftEdits(unit, live, edit, remaps),
     );
     if (
       outcome.kind === "applied" &&
       asRouteRecord(unit.route, outcome.record) === null
     ) {
       return { kind: "refused", reason: "invalid-record" };
+    }
+    // Each image may complete in a separate write. Advance the remapped
+    // editor's comparison only when its own row was actually accepted.
+    if (outcome.kind === "applied" && remaps.length > 0) {
+      const state = asRecordValue(outcome.record.state ?? null);
+      const rows = asRecordValue(state?.drafts ?? null);
+      for (const { key, slot, row, content } of remaps) {
+        if (rows?.[key] !== row) continue;
+        const id = draftTakeSlotKey({ kind: "chat-composer", key });
+        this.draftTakeSlots.set(id, { ...slot, lastRemapContent: content });
+      }
     }
     return outcome.kind === "applied" && jsonValuesEqual(outcome.record, record)
       ? { kind: "unchanged" }
@@ -4688,6 +4700,7 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
     edit: PreferenceEdit,
+    remaps: DraftRemapWrite[],
   ): PreferenceEdit {
     const collection = mirroredDraftField(unit);
     const retirements = this.landingStagingRetirements;
@@ -4734,7 +4747,15 @@ export class DesktopStateService {
               retirements.retiredState(resolved.draftId) === "retired")
           )
             return [];
-          return [{ ...field, value: JSON.stringify(resolved) }];
+          const value = JSON.stringify(resolved);
+          if (
+            slot?.inputId !== undefined &&
+            slot.inputId !== slot.draftId &&
+            slot.editId === written.pendingComposerEditId &&
+            !this.pendingDraftSlots.has(draftTakeSlotKey({ kind, key }))
+          )
+            remaps.push({ key, slot, row: value, content: resolved.content });
+          return [{ ...field, value }];
         }
         if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
@@ -5094,33 +5115,65 @@ function mirroredComposerChatId(
     : undefined;
 }
 
+interface AdmittedSlot extends DraftTakeSlot {
+  readonly lastRemapContent?: unknown;
+}
+
+interface DraftRemapWrite {
+  readonly content: unknown;
+  readonly key: string;
+  readonly slot: DraftTakeSlot;
+  readonly row: string;
+}
+
 // A missing authorship reply leaves two possible stamps. The slot alone
 // decides which write stands. Never persist the hint or let a provisional
 // ID replace an edit or quote that arrived in the meantime.
 function resolvePendingComposerWrite(
   written: Record<string, unknown>,
   current: SerializedMirroredDraftRow | null,
-  slot: DraftTakeSlot | undefined,
+  slot: AdmittedSlot | undefined,
 ): Record<string, unknown> | null {
   const { pendingComposerEditId, ...row } = written;
   if (slot === undefined) return row;
-  if (slot.editId !== pendingComposerEditId || slot.inputId !== row.draftId)
+  const confirmed =
+    slot.draftId === row.draftId && slot.editId === row.draftEditId;
+  if (
+    slot.editId !== pendingComposerEditId ||
+    (!confirmed && slot.inputId !== row.draftId)
+  )
     return slot.draftId === row.draftId &&
       (slot.editId === null || slot.editId === row.draftEditId)
       ? row
       : null;
-  if (slot.draftId === row.draftId) return { ...row, draftEditId: slot.editId };
+  if (slot.draftId === slot.inputId)
+    return { ...row, draftEditId: slot.editId };
   const original = parseMirroredDraftRow(slot.row);
   if (
     original === null ||
-    current?.draftEditId !== slot.editId ||
-    !jsonValuesEqual(current?.content, original.content)
+    current === null ||
+    current.draftEditId !== slot.editId ||
+    !jsonValuesEqual(current.content, slot.lastRemapContent ?? original.content)
   )
     return null;
-  const moved = parseMirroredDraftRow(
-    moveDraftPayload(row, slot.draftId, "chat-composer"),
-  );
-  return moved === null ? null : { ...moved, draftEditId: slot.editId };
+  const moved = confirmed
+    ? row
+    : parseMirroredDraftRow(
+        moveDraftPayload(row, slot.draftId, "chat-composer"),
+      );
+  if (moved === null) return null;
+  return {
+    ...moved,
+    draftEditId: slot.editId,
+    chatTitle:
+      current.chatTitle === original.chatTitle
+        ? moved.chatTitle
+        : current.chatTitle,
+    epicTitle:
+      current.epicTitle === original.epicTitle
+        ? moved.epicTitle
+        : current.epicTitle,
+  };
 }
 
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
