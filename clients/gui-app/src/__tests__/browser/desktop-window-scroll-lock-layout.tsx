@@ -36,8 +36,10 @@ function Fixture(): ReactElement {
   );
 }
 
-export function mountScrollLockLayout(): void {
+function mountScrollLockLayout(): void {
   const root = document.querySelector("#root");
   if (!(root instanceof HTMLElement)) throw new Error("fixture root missing");
   createRoot(root).render(<Fixture />);
 }
+
+mountScrollLockLayout();

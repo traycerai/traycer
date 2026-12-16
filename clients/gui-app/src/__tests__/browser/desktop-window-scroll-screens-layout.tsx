@@ -181,7 +181,7 @@ function Providers(): ReactElement {
   );
 }
 
-export function mountScrollScreens(): void {
+function mountScrollScreens(): void {
   const root = document.querySelector("#root");
   if (!(root instanceof HTMLElement)) throw new Error("fixture root missing");
   const rootRoute = createRootRoute({ component: Providers });
@@ -196,3 +196,5 @@ export function mountScrollScreens(): void {
   });
   createRoot(root).render(<RouterProvider router={router} />);
 }
+
+mountScrollScreens();
