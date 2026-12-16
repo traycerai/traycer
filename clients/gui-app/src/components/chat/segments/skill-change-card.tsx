@@ -1,0 +1,214 @@
+import type { ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  openSkill,
+  openSkillReview,
+} from "@/components/settings/environment/open-environment-page";
+import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
+import {
+  useRereadSkillStoreOnFocus,
+  useSkillHistoryQuery,
+  useSkillListQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  PERSONAL_CONFIGURATION_ID,
+  type ConfigurationId,
+} from "@/lib/settings-environment-pages";
+import {
+  skillName,
+  type ListedSkill,
+} from "@/lib/skill-store/skill-store-answers";
+import { cn } from "@/lib/utils";
+import {
+  ArtifactCardHeaderRow,
+  ArtifactOperationBadge,
+} from "./artifact-card-segment";
+
+const SKILL_CARD_CLASSES =
+  "border-teal-400/45 border-l-2 shadow-sm shadow-teal-950/5 dark:border-teal-300/45";
+const SKILL_SURFACE_CLASSES = "bg-teal-400/[0.07] dark:bg-teal-300/[0.08]";
+const SKILL_ICON_CLASSES =
+  "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300";
+const SKILL_HOVER_CLASSES = "group-hover/artifact-card:bg-teal-400/[0.11]";
+
+const SKILL_KIND = "Skill";
+
+/**
+ * The card for a skill an agent's skill tool changed, in the artifact card's
+ * frame: the skill's name, the kind line and the Created, Updated or Deleted
+ * badge. The name opens the skill on its environment's Skills page. While an
+ * admin has the change to decide, the kind line says so, and an admin gets
+ * Review, which opens the same review as the Skills page's.
+ *
+ * What the change did is the stamp's; where it stands now is the store's,
+ * read as the person viewing: a name changed or a skill removed since, and a
+ * decision on a waiting change. A person the store refuses, or a read still
+ * on its way, sees the stamp alone.
+ */
+export function SkillChangeCard(props: {
+  readonly change: ToolCallSkillChange;
+  readonly findUnitId: string | null;
+}): ReactNode {
+  const { change } = props;
+  const list = useSkillListQuery(change.environmentId);
+  useRereadSkillStoreOnFocus(change.environmentId);
+  const configurationId = useConfigurationOf(change.environmentId);
+  const skills = list.data?.skills ?? null;
+  const listed =
+    skills?.find((skill) => skill.skillId === change.skillId) ?? null;
+  const waiting =
+    change.waiting &&
+    (skills === null ||
+      (listed?.waiting.some((entry) => entry.version === change.version) ??
+        false));
+  const gone =
+    skills === null
+      ? change.operation === "delete" && !change.waiting
+      : listed === null || isRemoved(listed);
+  const name = listed === null ? change.name : skillName(listed);
+  const canOpen = !gone && configurationId !== null;
+  const open = (): void => {
+    if (configurationId === null) return;
+    openSkill(configurationId, {
+      environmentId: change.environmentId,
+      skillId: change.skillId,
+    });
+  };
+  const review = (): void => {
+    if (configurationId === null) return;
+    openSkillReview(configurationId, {
+      environmentId: change.environmentId,
+      skillId: change.skillId,
+      version: change.version,
+    });
+  };
+  const content = (
+    <>
+      <span
+        className={cn(
+          "flex size-7 shrink-0 items-center justify-center rounded-md border",
+          SKILL_ICON_CLASSES,
+        )}
+        aria-hidden
+      >
+        <Sparkles className="size-3.5" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <TooltipWrapper
+          label={gone ? "This skill was deleted." : undefined}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
+              gone && "text-muted-foreground line-through",
+            )}
+          >
+            {name}
+          </span>
+        </TooltipWrapper>
+        <span className="truncate text-ui-xs text-muted-foreground">
+          {waiting ? (
+            `${SKILL_KIND} · Waiting for approval`
+          ) : change.waiting && skills !== null ? (
+            <DecidedKindLine change={change} />
+          ) : (
+            SKILL_KIND
+          )}
+        </span>
+      </span>
+    </>
+  );
+  return (
+    <div
+      data-chat-find-unit={props.findUnitId ?? undefined}
+      className={cn(
+        "group/artifact-card rounded-md border text-ui-sm transition-colors",
+        SKILL_CARD_CLASSES,
+        SKILL_SURFACE_CLASSES,
+      )}
+    >
+      <ArtifactCardHeaderRow
+        sticky={false}
+        surfaceClassName={SKILL_SURFACE_CLASSES}
+        stickySurfaceClassName={SKILL_SURFACE_CLASSES}
+        hoverClassName={canOpen ? SKILL_HOVER_CLASSES : null}
+        dragRef={() => undefined}
+        dragListeners={undefined}
+        draggable={false}
+        isDragging={false}
+      >
+        {canOpen ? (
+          <button
+            type="button"
+            onClick={open}
+            aria-label={`Open ${name}`}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {content}
+          </button>
+        ) : (
+          <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+            {content}
+          </span>
+        )}
+        {waiting && listed?.reviewer === true && configurationId !== null ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="shrink-0"
+            onClick={review}
+          >
+            Review
+          </Button>
+        ) : null}
+        <ArtifactOperationBadge operation={change.operation} />
+      </ArtifactCardHeaderRow>
+    </div>
+  );
+}
+
+/**
+ * The kind line of a change an admin has decided: plain once accepted,
+ * "Declined" otherwise. Only the decision that took a change names it, so a
+ * change no decision took was declined, by a decision on it or on another
+ * change to the same skill.
+ */
+function DecidedKindLine(props: {
+  readonly change: ToolCallSkillChange;
+}): ReactNode {
+  const history = useSkillHistoryQuery(
+    props.change.environmentId,
+    props.change.skillId,
+  );
+  const versions = history.data?.versions;
+  if (versions === undefined) return SKILL_KIND;
+  const accepted = versions.some(
+    (entry) =>
+      entry.settled?.took === "request" &&
+      entry.settled.version === props.change.version,
+  );
+  return accepted ? SKILL_KIND : `${SKILL_KIND} · Declined`;
+}
+
+/** A skill the environment no longer has: no copy in use, none following the app, nothing waiting. */
+function isRemoved(skill: ListedSkill): boolean {
+  return (
+    skill.inUse === null && skill.builtIn === null && skill.waiting.length === 0
+  );
+}
+
+/** The Settings configuration whose Skills page holds `environmentId`'s skills; null until Personal's id is read. */
+function useConfigurationOf(environmentId: string): ConfigurationId | null {
+  const personal = usePersonalEnvironment(true);
+  if (!personal.resolved) return null;
+  return personal.environmentId === environmentId
+    ? PERSONAL_CONFIGURATION_ID
+    : environmentId;
+}

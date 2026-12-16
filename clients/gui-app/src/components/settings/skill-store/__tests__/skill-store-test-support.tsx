@@ -102,7 +102,12 @@ export type HistoryVersion = {
   readonly at: number;
   readonly shared: boolean;
   readonly settled:
-    | { readonly took: "request"; readonly by: Author; readonly reason: string }
+    | {
+        readonly took: "request";
+        readonly version: string;
+        readonly by: Author;
+        readonly reason: string;
+      }
     | { readonly took: "nothing" }
     | null;
 };

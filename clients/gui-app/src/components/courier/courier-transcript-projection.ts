@@ -43,7 +43,7 @@ export interface CourierTranscriptInput {
  *   finished cleanly, as a text segment under the send's own segment id;
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
- *   under their own ids;
+ *   under their own ids, and the cards the host wrote for changed skills;
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -313,12 +313,14 @@ function projectToolSegment(
         ]
       : [];
   }
-  return segment.artifact === null ? [] : [timed(segment, segment.startedAt)];
+  return segment.artifact === null && segment.skillChange === undefined
+    ? []
+    : [timed(segment, segment.startedAt)];
 }
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * a send to the person and an artifact call by the call's own start, and the
+ * a send to the person, an artifact call and a skill card by the call's own start, and the
  * person's file-edit decision by its event. A segment the data gives no time
  * is absent, and its turn's other times stand around it.
  */
@@ -390,7 +392,9 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    return child.artifact === null ? [] : [child];
+    return child.artifact === null && child.skillChange === undefined
+      ? []
+      : [child];
   });
 }
 

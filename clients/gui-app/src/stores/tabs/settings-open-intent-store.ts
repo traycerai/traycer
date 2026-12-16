@@ -42,15 +42,19 @@ export interface SettingsOpenIntent {
    * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
-  /** A waiting change the Skills page opens its review on ({@link armSkillReviewOpenIntent}). */
+  /** A skill the Skills page opens, or a waiting change's review on it ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
 }
 
-/** The bell's Review: which change, as the list of `environmentId` holds it. */
+/**
+ * What the bell's Review or a chat's skill card asks the Skills page of
+ * `environmentId` to open: the review of the waiting change `version`, or,
+ * when `version` is null, the skill itself.
+ */
 export interface SkillReviewAsked {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
+  readonly version: string | null;
 }
 
 interface SettingsOpenIntentState {
@@ -92,7 +96,7 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
 }
 
 /**
- * Records a review for the Skills page to open, replacing whatever an earlier
+ * Records a skill or a review for the Skills page to open, replacing whatever an earlier
  * open left. Armed after the open that moves Settings to the page, which
  * clears an intent it did not ask for itself. Counted as the person's act, so
  * a later pick or another account drops it before the page opens it.

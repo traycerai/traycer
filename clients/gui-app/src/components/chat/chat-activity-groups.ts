@@ -491,6 +491,8 @@ function shouldPromoteToolSegment(
   // A sandbox outlives the turn that created it: its card is where its state
   // is read for the rest of its life, so it never folds into "Used N tools".
   if (segment.sandbox !== undefined) return true;
+  // So is a skill an agent changed: the card is the change's only mark.
+  if (segment.skillChange !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
   // So is the bot's reaction to one of their messages: a plain line of its
   // own, never folded into "Used N tools".

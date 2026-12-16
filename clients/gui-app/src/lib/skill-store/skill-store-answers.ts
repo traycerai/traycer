@@ -170,9 +170,10 @@ export const deletedSkillsSchema = z.object({
 });
 
 const settlingSchema = z.discriminatedUnion("took", [
-  /** It accepted a waiting change as it was: who asked, and why. */
+  /** It accepted the waiting change `version` as it was: who asked, and why. */
   z.object({
     took: z.literal("request"),
+    version: z.string(),
     by: authorSchema,
     reason: z.string(),
   }),

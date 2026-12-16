@@ -121,7 +121,7 @@ function ArtifactDiffToggle(props: {
  * nested buttons bubble here. The card stays keyboard-openable via its inner
  * buttons.
  */
-function ArtifactCardHeaderRow(props: {
+export function ArtifactCardHeaderRow(props: {
   readonly sticky: boolean;
   readonly surfaceClassName: string;
   readonly stickySurfaceClassName: string;
@@ -247,7 +247,7 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
  * delete→`−` (red). A fixed 20px badge - an inherently-sized chrome element,
  * so the literal `size-*` is intentional (not a layout surface).
  */
-function ArtifactOperationBadge(props: {
+export function ArtifactOperationBadge(props: {
   readonly operation: ArtifactOperationAction;
 }) {
   const base =
