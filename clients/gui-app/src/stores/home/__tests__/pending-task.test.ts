@@ -1,3 +1,4 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   afterEach,
   beforeEach,
@@ -6,9 +7,6 @@ import {
   it,
   onTestFinished,
 } from "vitest";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { NEW_TASK_PRESTART_TARGET } from "@/lib/epics/new-chat-prestart";
 import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
 import {
   readComposerDraftSnapshot,
@@ -19,16 +17,20 @@ import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import type { DraftSubmissionAttempt } from "@/stores/home/draft-runtime-registry";
 import {
   PendingTask,
   clearTaskReservations,
   pendingTasks,
   taskReservationsSnapshot,
-  type TaskBeginInput,
   type TaskLaunchIds,
 } from "@/stores/home/pending-task";
-import { pendingTaskStores } from "@/stores/home/pending-task-stores";
+import {
+  SENDING_HOST_ID as HOST_ID,
+  SENDING_USER_ID,
+  sendingAttempt,
+  sendingBeginInput as beginInput,
+  textDocument as text,
+} from "./sending-draft-fixture";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -36,87 +38,9 @@ import {
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 
-const HOST_ID = "host-1";
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "codex",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "regular",
-  profileId: null,
-};
-
-function text(value: string): JsonContent {
-  return {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text: value }] }],
-  };
-}
-
 let draftId = "";
 let restored: JsonContent[][] = [];
 let pending: PendingTask;
-
-function beginInput(content: JsonContent): TaskBeginInput {
-  return {
-    content,
-    hostId: HOST_ID,
-    account: { type: "PERSONAL" },
-    userId: "user-1",
-    launch: {
-      target: NEW_TASK_PRESTART_TARGET,
-      settings: SETTINGS,
-      workspaceMode: "inherit",
-      worktreeIntent: null,
-      workspaceFolders: [],
-    },
-    takeLaunchIds: () => ({
-      epicId: crypto.randomUUID(),
-      chatId: crypto.randomUUID(),
-      close: () => undefined,
-    }),
-    saveHandoff: (ids: TaskLaunchIds) => {
-      useInitialChatHandoffStore.getState().register({
-        hostId: HOST_ID,
-        userId: "user-1",
-        epicId: ids.epicId,
-        chatId: ids.chatId,
-        content,
-        settings: SETTINGS,
-        worktreeIntent: null,
-        placement: null,
-        opensNewTask: true,
-        messageId: ids.messageId,
-        clientActionId: ids.clientActionId,
-        createdAt: 1,
-      });
-      return true;
-    },
-    stores: pendingTaskStores,
-  };
-}
-
-function attempt(content: JsonContent): DraftSubmissionAttempt {
-  return {
-    id: "attempt-1",
-    draftId,
-    content,
-    contentRevision: 1,
-    placement: {
-      refKey: `draft:${draftId}`,
-      activeItemId: null,
-      focusedRefKey: null,
-      layoutRevision: "test",
-    },
-    attachmentRoots: new Set(),
-    abortController: new AbortController(),
-    settlementGeneration: 0,
-    onSettled: null,
-    createStarted: false,
-  };
-}
 
 function reservedIds(): TaskLaunchIds {
   const reservation = taskReservationsSnapshot().get(draftId);
@@ -143,7 +67,7 @@ describe("PendingTask's reserved task", () => {
     const content = text("hello");
     expect(pending.begin(beginInput(content))).toBe(true);
     const first = reservedIds();
-    const draftAttempt = attempt(content);
+    const draftAttempt = sendingAttempt(draftId, content);
     pending.attach(draftAttempt, HOST_ID);
 
     const launch = pending.launch(draftAttempt, () => {
@@ -169,7 +93,11 @@ describe("PendingTask's reserved task", () => {
     expect(pending.begin(beginInput(content))).toBe(true);
     const ids = reservedIds();
     expect(useEpicCanvasStore.getState().tabsById[ids.tabId]).toBeDefined();
-    const scope = { hostId: HOST_ID, userId: "user-1", epicId: ids.epicId };
+    const scope = {
+      hostId: HOST_ID,
+      userId: SENDING_USER_ID,
+      epicId: ids.epicId,
+    };
     useInitialChatHandoffStore
       .getState()
       .attachFollowUps(scope, ids.chatId, ids.messageId, [
@@ -182,7 +110,7 @@ describe("PendingTask's reserved task", () => {
         text("unfinished"),
         null,
       );
-    const draftAttempt = attempt(content);
+    const draftAttempt = sendingAttempt(draftId, content);
     pending.attach(draftAttempt, HOST_ID);
 
     pending.finish(draftAttempt);
@@ -205,6 +133,30 @@ describe("PendingTask's reserved task", () => {
       ],
     ]);
     expect(pending.view.getState()?.failed).toBe(true);
+  });
+
+  it("reuses its ids for an unchanged Retry after an upload failure, which made no create", () => {
+    const content = text("hello");
+    expect(pending.begin(beginInput(content))).toBe(true);
+    const first = reservedIds();
+    const draftAttempt = sendingAttempt(draftId, content);
+    pending.attach(draftAttempt, HOST_ID);
+    pending.missingImages(draftAttempt, ["hash-1"]);
+
+    pending.finish(draftAttempt);
+
+    expect(pending.view.getState()?.failed).toBe(true);
+    expect(taskReservationsSnapshot().has(draftId)).toBe(false);
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+        hostId: HOST_ID,
+        userId: SENDING_USER_ID,
+        epicId: first.epicId,
+      }),
+    ).toBeNull();
+
+    expect(pending.begin(beginInput(content))).toBe(true);
+    expect(reservedIds()).toEqual(first);
   });
 
   it("names a sending draft's header tab as the untitled task", async () => {

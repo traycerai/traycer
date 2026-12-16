@@ -67,10 +67,21 @@ export interface TaskReservationStores {
   /** Reserves the task's tab record, its names being made. */
   readonly reserveTab: (ids: TaskLaunchIds) => EpicViewTab;
   /**
-   * Takes out what was typed in the task meanwhile, queued or not. A record
-   * whose create never went out is withdrawn, with its names' marks.
+   * Takes out what was typed in the task meanwhile, queued or not. The record
+   * of a task that certainly does not exist is withdrawn, with its names'
+   * marks; one that may exist keeps its record, minus the queue.
    */
-  readonly takeBack: (task: ReservedTask, createSent: boolean) => JsonContent[];
+  readonly takeBack: (
+    task: ReservedTask,
+    taskMayExist: boolean,
+  ) => JsonContent[];
+  /**
+   * Moves what was typed in `task` meanwhile to the task under `ids`, whose
+   * record is saved, and withdraws `task`'s record and its names' marks.
+   */
+  readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
+  /** Ends the window's "just sent" presentation of the task. */
+  readonly retireOpening: (epicId: string) => void;
   readonly isTabOpen: (tabId: string) => boolean;
   /** Drops the reserved tab record unless it has been opened. */
   readonly releaseTab: (tab: EpicViewTab) => void;
@@ -193,7 +204,8 @@ export function retireAdoptedTaskReservation(tabId: string): void {
 
 /**
  * Whether `epicId` is a task whose create this window sent and the host has
- * not answered yet. Until it has, only the chat's message box takes input.
+ * not answered yet. Until it has, the task does not exist on any host: nothing
+ * names it to one.
  */
 export function useTaskCreatePending(epicId: string | null): boolean {
   return useStore(taskReservations, (reservations) => {
@@ -234,10 +246,44 @@ export function usePendingTaskFailure(
   );
 }
 
-interface HeldReservation extends ReservedTask {
+/** A create's destination and what it carried, to tell a retry of it. */
+interface SentTask {
+  readonly ids: TaskLaunchIds;
+  readonly hostId: string;
+  readonly content: JsonContent;
+  readonly launch: NewChatLaunch;
+}
+
+interface HeldReservation extends ReservedTask, SentTask {
   readonly tab: EpicViewTab;
   readonly close: () => void;
+  readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
   readonly stores: TaskReservationStores;
+}
+
+function sameSentTask(
+  sent: SentTask,
+  hostId: string,
+  content: JsonContent,
+  launch: NewChatLaunch,
+): boolean {
+  return (
+    sent.hostId === hostId &&
+    sameDraftHostContent(sent.content, content) &&
+    jsonValuesEqual(sent.launch, launch)
+  );
+}
+
+function freshTaskIds(
+  taken: { readonly epicId: string; readonly chatId: string } | null,
+): TaskLaunchIds {
+  return {
+    epicId: taken?.epicId ?? uuidv4(),
+    chatId: taken?.chatId ?? uuidv4(),
+    tabId: uuidv4(),
+    messageId: uuidv4(),
+    clientActionId: uuidv4(),
+  };
 }
 
 /**
@@ -250,15 +296,19 @@ export class PendingTask {
   readonly view = createStore<PendingTaskView | null>(() => null);
   private attempt: DraftSubmissionAttempt | null = null;
   private reservation: HeldReservation | null = null;
+  /** Whether the draft's tab shows the reserved task; not once it closed. */
+  private shown = false;
   private billing: AccountContext | null = null;
-  private issued: {
-    readonly request: CreateRequest;
-    readonly check: () => Promise<EpicExistenceVerdict>;
-    readonly launch: NewChatLaunch;
-    readonly content: JsonContent;
-    readonly hostId: string;
-    readonly ids: TaskLaunchIds;
-  } | null = null;
+  private issued:
+    | (SentTask & {
+        readonly request: CreateRequest;
+        readonly check: () => Promise<EpicExistenceVerdict>;
+      })
+    | null = null;
+  /** The last task whose create certainly made nothing, its ids free again. */
+  private unmade: SentTask | null = null;
+  /** The host refused this attempt's create: it made nothing. */
+  private refusedAttempt: DraftSubmissionAttempt | null = null;
   private retryPress: (() => void) | null = null;
 
   constructor(
@@ -273,6 +323,35 @@ export class PendingTask {
       pendingTasks.setState(next, true);
     }
     this.view.setState(null, true);
+  }
+
+  private publication(
+    reservation: HeldReservation,
+    state: TaskReservation["state"],
+  ): TaskReservation {
+    return {
+      ...reservation.ids,
+      draftId: this.draftId,
+      hostId: reservation.hostId,
+      userId: reservation.userId,
+      state,
+    };
+  }
+
+  private hold(reservation: HeldReservation): void {
+    const { stores, tab } = reservation;
+    tabReleases.set(tab.tabId, () => {
+      stores.releaseTab(tab);
+    });
+    this.reservation = reservation;
+    if (this.shown)
+      publishReservation(this.publication(reservation, "reserved"));
+  }
+
+  /** Stops showing `reservation`'s tab, keeping nothing of it in the canvas. */
+  private unshow(reservation: HeldReservation): void {
+    releaseTab(reservation.stores, reservation.tab);
+    forgetReservation(this.publication(reservation, "reserved"));
   }
 
   registerRetry(retry: () => void): () => void {
@@ -300,25 +379,17 @@ export class PendingTask {
    */
   begin(input: TaskBeginInput): boolean {
     if (this.view.getState()?.failed === false) return false;
-    const issued = this.issued;
     // The same message to the same place as a create whose answer was lost
-    // is that create again, so it keeps its ids. Anything else gets new
-    // ones, and the lost create is looked up before this one goes out.
-    const reuse =
-      issued !== null &&
-      issued.hostId === input.hostId &&
-      sameDraftHostContent(issued.content, input.content) &&
-      jsonValuesEqual(issued.launch, input.launch);
-    const taken = reuse ? null : input.takeLaunchIds();
-    const ids: TaskLaunchIds = reuse
-      ? issued.ids
-      : {
-          epicId: taken?.epicId ?? uuidv4(),
-          chatId: taken?.chatId ?? uuidv4(),
-          tabId: uuidv4(),
-          messageId: uuidv4(),
-          clientActionId: uuidv4(),
-        };
+    // is that create again, and one that certainly made nothing is free to
+    // be sent again: either keeps its ids. Anything else gets new ones, and
+    // a lost create is looked up before this one goes out.
+    const again = [this.issued, this.unmade].find(
+      (sent) =>
+        sent !== null &&
+        sameSentTask(sent, input.hostId, input.content, input.launch),
+    );
+    const taken = again === undefined ? input.takeLaunchIds() : null;
+    const ids = again?.ids ?? freshTaskIds(taken);
     let closed = false;
     const close = (): void => {
       if (closed) return;
@@ -329,25 +400,19 @@ export class PendingTask {
       close();
       return false;
     }
-    const { stores } = input;
-    const tab = stores.reserveTab(ids);
-    tabReleases.set(tab.tabId, () => {
-      stores.releaseTab(tab);
-    });
-    this.reservation = {
+    this.unmade = null;
+    this.refusedAttempt = null;
+    this.shown = true;
+    this.hold({
       ids,
       hostId: input.hostId,
       userId: input.userId,
-      tab,
+      content: input.content,
+      launch: input.launch,
+      tab: input.stores.reserveTab(ids),
       close,
-      stores,
-    };
-    publishReservation({
-      ...ids,
-      draftId: this.draftId,
-      hostId: input.hostId,
-      userId: input.userId,
-      state: "reserved",
+      saveHandoff: input.saveHandoff,
+      stores: input.stores,
     });
     this.billing = input.account;
     this.view.setState(
@@ -361,13 +426,23 @@ export class PendingTask {
     return true;
   }
 
-  /** Before sending under new ids, settle any create whose answer was lost. */
-  reconcile(attempt: DraftSubmissionAttempt): Promise<boolean> | null {
+  /**
+   * Before the create goes out, settles a create whose answer was lost: one
+   * this attempt does not repeat exactly, as it now stands, is looked up.
+   */
+  reconcile(
+    attempt: DraftSubmissionAttempt,
+    launch: NewChatLaunch,
+  ): Promise<boolean> | null {
     const issued = this.issued;
     const reservation = this.reservation;
     if (issued === null || this.attempt !== attempt || reservation === null)
       return null;
-    if (issued.ids === reservation.ids) return null;
+    if (
+      issued.ids === reservation.ids &&
+      sameSentTask(issued, reservation.hostId, attempt.content, launch)
+    )
+      return null;
 
     return issued.check().then((outcome) => {
       if (this.attempt !== attempt || this.issued !== issued) return false;
@@ -379,11 +454,29 @@ export class PendingTask {
         return false;
       }
       this.issued = null;
-      if (outcome === "absent") return true;
+      // The draft changed since the press took the lost create's ids.
+      const underLostIds = this.reservation?.ids === issued.ids;
+      if (outcome === "absent") return !underLostIds || this.moveToFreshIds();
       // The original is open in another tab. The edited draft stays unsent.
-      this.edit();
+      this.giveBack(underLostIds);
+      this.hide();
       return false;
     });
+  }
+
+  /**
+   * The lost create made nothing, and this attempt carries something else:
+   * it goes out under new ids, with what was typed in the task meanwhile.
+   */
+  private moveToFreshIds(): boolean {
+    const from = this.reservation;
+    if (from === null) return false;
+    const ids = freshTaskIds(null);
+    if (!from.saveHandoff(ids)) return false;
+    from.stores.moveTask(from, ids);
+    this.unshow(from);
+    this.hold({ ...from, ids, tab: from.stores.reserveTab(ids) });
+    return true;
   }
 
   billingFor(
@@ -414,7 +507,7 @@ export class PendingTask {
       request,
       launch,
       check,
-      content: view.content,
+      content: attempt.content,
       hostId: view.hostId,
       ids: reservation.ids,
     };
@@ -453,9 +546,11 @@ export class PendingTask {
     this.view.setState({ imageError });
   }
 
+  /** The host refused the create: it made nothing. */
   refused(attempt: DraftSubmissionAttempt, kind: string): void {
     if (this.attempt !== attempt) return;
     this.issued = null;
+    this.refusedAttempt = attempt;
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
   }
@@ -464,11 +559,11 @@ export class PendingTask {
     if (this.attempt !== attempt) return;
     this.attempt = null;
     if (this.view.getState() === null) return;
-    if (attempt.abortController.signal.aborted) {
+    if (attempt.abortController.signal.aborted && !attempt.createStarted) {
       this.edit();
       return;
     }
-    this.giveBack(attempt.createStarted);
+    this.giveBack(attempt.createStarted && this.refusedAttempt !== attempt);
     this.view.setState({ failed: true });
   }
 
@@ -485,29 +580,37 @@ export class PendingTask {
   }
 
   /**
-   * The Send ends without its task: its tab shows the draft again, holding
-   * what was typed in the task meanwhile. A record whose create never went
-   * out is withdrawn; one sent keeps its outcome, minus the queue.
+   * The draft's tab closed while its create is out: the tab no longer shows
+   * the task, and reopening the draft shows the draft. The create's answer
+   * still places the task, and its failure still returns what was typed.
    */
-  private giveBack(createSent: boolean): void {
+  detach(): void {
+    const reservation = this.reservation;
+    if (reservation === null || !this.shown) return;
+    this.shown = false;
+    reservation.stores.retireOpening(reservation.ids.epicId);
+    this.unshow(reservation);
+  }
+
+  /**
+   * The Send ends without its task: its tab shows the draft again, holding
+   * what was typed in the task meanwhile. When the task may exist (a create
+   * went out and was not refused) its record stays, minus the queue; when it
+   * certainly does not, the record goes and its ids are free for a retry.
+   */
+  private giveBack(taskMayExist: boolean): void {
     const reservation = this.reservation;
     if (reservation === null) return;
     this.reservation = null;
-    const { ids } = reservation;
+    this.shown = false;
     let paragraphs: JsonContent[] = [];
     try {
-      paragraphs = reservation.stores.takeBack(reservation, createSent);
+      paragraphs = reservation.stores.takeBack(reservation, taskMayExist);
     } finally {
       reservation.close();
-      releaseTab(reservation.stores, reservation.tab);
-      forgetReservation({
-        ...ids,
-        draftId: this.draftId,
-        hostId: reservation.hostId,
-        userId: reservation.userId,
-        state: "reserved",
-      });
+      this.unshow(reservation);
     }
+    if (!taskMayExist) this.unmade = reservation;
     // Edit hands the words back to the saved draft. They must survive a
     // close, and must never be queued automatically on a different computer.
     if (paragraphs.length > 0) this.restoreText(paragraphs);
@@ -515,7 +618,7 @@ export class PendingTask {
 
   /**
    * The create was answered: its placement takes the reserved record, which
-   * is returned with the ids, or `null` when this attempt reserved none.
+   * is returned with the ids, or `null` when this attempt shows none.
    */
   landed(
     attempt: DraftSubmissionAttempt,
@@ -523,10 +626,11 @@ export class PendingTask {
     if (this.attempt !== attempt) return null;
     this.attempt = null;
     this.issued = null;
+    this.unmade = null;
     this.billing = null;
     const reservation = this.reservation;
     this.hide();
-    return reservation === null
+    return reservation === null || !this.shown
       ? null
       : { ids: reservation.ids, tab: reservation.tab };
   }
@@ -540,17 +644,14 @@ export class PendingTask {
     const reservation = this.reservation;
     if (reservation === null) return;
     this.reservation = null;
+    const shown = this.shown;
+    this.shown = false;
     reservation.close();
-    const opened = reservation.stores.isTabOpen(reservation.ids.tabId);
-    const record: TaskReservation = {
-      ...reservation.ids,
-      draftId: this.draftId,
-      hostId: reservation.hostId,
-      userId: reservation.userId,
-      state: "adopted",
-    };
-    if (opened) publishReservation(record);
-    else forgetReservation(record);
-    releaseTab(reservation.stores, reservation.tab);
+    if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
+      publishReservation(this.publication(reservation, "adopted"));
+      releaseTab(reservation.stores, reservation.tab);
+    } else {
+      this.unshow(reservation);
+    }
   }
 }

@@ -64,6 +64,8 @@ import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -203,6 +205,68 @@ if (ownerTeam) {
 }
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
+
+/** A stream the page opened: its method, its params as JSON, and who opened it. */
+interface StreamOpen {
+  readonly method: string;
+  readonly params: string;
+  readonly opener: string;
+}
+const streamOpens: StreamOpen[] = [];
+
+/**
+ * Records every stream the app opens, which `MockHostMessenger.calls` does not
+ * see: they go through the durable stream transport's clients. The leaf
+ * clients are wrapped where a session is created, so a wrapper client that
+ * delegates is not counted twice.
+ */
+Error.stackTraceLimit = 60;
+function recordStreamOpens(prototype: object, names: readonly string[]): void {
+  for (const name of names) {
+    const original: unknown = Reflect.get(prototype, name);
+    if (typeof original !== "function") continue;
+    Reflect.set(
+      prototype,
+      name,
+      function recorded(this: object, ...args: unknown[]) {
+        const [method, ...rest] = args;
+        const params = rest.map((arg): unknown => {
+          if (typeof arg !== "function") return arg;
+          try {
+            return Reflect.apply(arg, undefined, []);
+          } catch {
+            return null;
+          }
+        });
+        streamOpens.push({
+          method: String(method),
+          params: JSON.stringify(params),
+          opener: (new Error().stack ?? "")
+            .split("\n")
+            .slice(2, 40)
+            .map((line) => line.trim())
+            .join(" | "),
+        });
+        const session: unknown = Reflect.apply(original, this, args);
+        return session;
+      },
+    );
+  }
+}
+recordStreamOpens(WsStreamClient.prototype, [
+  "subscribeWithParamsProviderInternal",
+]);
+recordStreamOpens(RemoteStreamClient.prototype, [
+  "subscribeAtVersion",
+  "subscribeWithParamsProvider",
+  "subscribeWithParamsProviderAtVersion",
+]);
+declare global {
+  interface Window {
+    __recordedStreams?: () => readonly StreamOpen[];
+  }
+}
+window.__recordedStreams = () => streamOpens;
 /** Every messenger the app built: their request logs are the page's own. */
 const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
 
@@ -239,8 +303,8 @@ interface InstantTaskSendApi {
   } | null;
   /** Requests of `method` whose params name `epicId`, over every messenger. */
   readonly requestsFor: (method: string, epicId: string) => number;
-  /** Every method requested for `epicId`, in order. */
-  readonly methodsFor: (epicId: string) => readonly string[];
+  /** Every request (`method`) and stream (`stream:method`) naming any of `ids`, in order. */
+  readonly methodsFor: (ids: readonly string[]) => readonly string[];
   /** The name the strip would draw for the tab of `ref` (`draft:<id>`, `epic:<id>`). */
   readonly headerTabName: (ref: string) => string | null;
 }
@@ -249,12 +313,20 @@ declare global {
     __instantTaskSend?: InstantTaskSendApi;
   }
 }
-function callsFor(epicId: string): readonly string[] {
-  return messengers.flatMap((messenger) =>
-    messenger.calls
-      .filter((call) => JSON.stringify(call.params).includes(epicId))
-      .map((call) => call.method),
-  );
+/** Requests and stream opens whose params name any of `ids`, streams as `stream:<method>`. */
+function callsFor(...ids: readonly string[]): readonly string[] {
+  const names = (params: string): boolean =>
+    ids.some((id) => params.includes(id));
+  return [
+    ...messengers.flatMap((messenger) =>
+      messenger.calls
+        .filter((call) => names(JSON.stringify(call.params)))
+        .map((call) => call.method),
+    ),
+    ...streamOpens
+      .filter((open) => names(open.params))
+      .map((open) => `stream:${open.method}`),
+  ];
 }
 if (pendingMode) {
   window.__instantTaskSend = {
@@ -293,7 +365,7 @@ if (pendingMode) {
     },
     requestsFor: (method, epicId) =>
       callsFor(epicId).filter((candidate) => candidate === method).length,
-    methodsFor: (epicId) => callsFor(epicId),
+    methodsFor: (ids) => callsFor(...ids),
     headerTabName: (ref) =>
       getHeaderTabs().find((tab) => `${tab.kind}:${tab.id}` === ref)?.name ??
       null,

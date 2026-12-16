@@ -4,7 +4,13 @@ import {
   StrictMode,
   type ReactNode,
 } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferredComponent } from "@/lib/deferred-component";
 
@@ -95,6 +101,23 @@ describe("deferredComponent", () => {
       await preload();
     });
     expect(screen.getByText("Hello Ada")).toBeTruthy();
+  });
+
+  it("tells a hook whether the code is here, turning true once the load resolves", async () => {
+    const controlled = controlledLoad();
+    const { Component, preload, useLoaded } = deferredComponent(
+      controlled.load,
+    );
+    render(<Component name="Ada" />);
+    const { result } = renderHook(() => useLoaded());
+    expect(result.current).toBe(false);
+
+    await act(async () => {
+      controlled.resolve();
+      await preload();
+    });
+
+    expect(result.current).toBe(true);
   });
 
   it("throws a failed load to the nearest error boundary", async () => {

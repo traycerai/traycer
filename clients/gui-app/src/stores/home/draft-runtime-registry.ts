@@ -693,6 +693,9 @@ export class DraftRuntime {
     if (attempt !== null) {
       attempt.abortController.abort();
       if (!attempt.createStarted) this.finishSubmission(attempt);
+      // The create is out: its answer still lands, but the closed tab no
+      // longer shows the task, and reopening it shows the draft.
+      else this.pendingTask.detach();
     }
   }
 

@@ -33,7 +33,12 @@ import {
   clearTaskReservations,
   taskReservationsSnapshot,
 } from "@/stores/home/pending-task";
-import { pendingTaskStores } from "@/stores/home/pending-task-stores";
+import {
+  SENDING_HOST_ID,
+  sendingAttempt,
+  sendingBeginInput,
+  textDocument,
+} from "@/stores/home/__tests__/sending-draft-fixture";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 import {
@@ -951,52 +956,10 @@ describe("a sending draft's reserved task tab", () => {
     const draftRef: TabRef = { kind: "draft", id: draftId };
     seedSingleTabStrip([draftRef], draftRef);
     const pending = new PendingTask(draftId, () => undefined);
-    const attempt = {
-      id: "attempt-1",
-      draftId,
-      content: { type: "doc" as const, content: [] },
-      contentRevision: 1,
-      placement: {
-        refKey: `draft:${draftId}`,
-        activeItemId: null,
-        focusedRefKey: null,
-        layoutRevision: "test",
-      },
-      attachmentRoots: new Set<string>(),
-      abortController: new AbortController(),
-      settlementGeneration: 0,
-      onSettled: null,
-      createStarted: true,
-    };
-    const taken = { epicId: "epic-sent", chatId: "chat-sent" };
-    expect(
-      pending.begin({
-        content: attempt.content,
-        hostId: TEST_HOST_ID,
-        account: { type: "PERSONAL" },
-        userId: null,
-        launch: {
-          target: { kind: "new_task" },
-          settings: {
-            ultracode: false,
-            harnessId: "codex",
-            model: "gpt-5-codex",
-            permissionMode: "supervised",
-            reasoningEffort: null,
-            serviceTier: null,
-            agentMode: "regular",
-            profileId: null,
-          },
-          workspaceMode: "inherit",
-          worktreeIntent: null,
-          workspaceFolders: [],
-        },
-        takeLaunchIds: () => ({ ...taken, close: () => undefined }),
-        saveHandoff: () => true,
-        stores: pendingTaskStores,
-      }),
-    ).toBe(true);
-    pending.attach(attempt, TEST_HOST_ID);
+    const content = textDocument("hello");
+    const attempt = sendingAttempt(draftId, content);
+    expect(pending.begin(sendingBeginInput(content))).toBe(true);
+    pending.attach(attempt, SENDING_HOST_ID);
     const reservation = taskReservationsSnapshot().get(draftId);
     if (reservation === undefined) throw new Error("expected a reservation");
     const ids = { tabId: reservation.tabId };

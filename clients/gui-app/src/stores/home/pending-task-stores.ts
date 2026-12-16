@@ -1,8 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  retireNewTaskOpening,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
-  withdrawUnsentInitialChatHandoff,
+  withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   readComposerDraftSnapshot,
@@ -14,7 +15,42 @@ import {
 } from "@/stores/epics/canvas/store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
-import type { TaskReservationStores } from "./pending-task";
+import type { ReservedTask, TaskReservationStores } from "./pending-task";
+
+function scopeOf(task: ReservedTask) {
+  return { hostId: task.hostId, userId: task.userId, epicId: task.ids.epicId };
+}
+
+/** The task's queued follow-ups, as its record holds them. */
+function queuedFollowUps(task: ReservedTask) {
+  const handoff = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scopeOf(task),
+  );
+  return handoff?.clientActionId === task.ids.clientActionId
+    ? (handoff.followUps ?? [])
+    : [];
+}
+
+/** Takes the unfinished text out of the task's message box. */
+function takeTyped(task: ReservedTask): JsonContent[] {
+  const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
+  const typed = readComposerDraftSnapshot(address).content;
+  if (!contentIsSubmittable(typed)) return [];
+  useComposerDraftStore.getState().clearDraft(address);
+  return typed.content ?? [];
+}
+
+/** Withdraws the record of a task that does not exist, and its names' marks. */
+function forgetTask(task: ReservedTask): void {
+  const { ids } = task;
+  try {
+    withdrawInitialChatHandoff(scopeOf(task), ids.chatId, ids.clientActionId);
+  } finally {
+    useEpicCanvasStore.getState().clearEpicTitlePending(ids.epicId);
+    useEpicCanvasStore.getState().clearChatTitlePending(ids.chatId);
+  }
+}
 
 /** The app's stores, as a Send's task reservation acts on them. */
 export const pendingTaskStores: TaskReservationStores = {
@@ -27,39 +63,49 @@ export const pendingTaskStores: TaskReservationStores = {
     canvas.markChatTitlePending(ids.chatId, "");
     return claim.tab;
   },
-  takeBack: ({ ids, hostId, userId }, createSent) => {
-    const scope = { hostId, userId, epicId: ids.epicId };
-    const paragraphs: JsonContent[] = [];
+  takeBack: (task, taskMayExist) => {
+    const queued = queuedFollowUps(task);
+    const paragraphs = queued.flatMap((item) => plainTextParagraphs(item.text));
     try {
-      const handoff = selectInitialChatHandoff(
-        useInitialChatHandoffStore.getState(),
-        scope,
-      );
-      if (handoff?.clientActionId === ids.clientActionId) {
-        for (const item of handoff.followUps ?? [])
-          paragraphs.push(...plainTextParagraphs(item.text));
-        // A create that went out keeps its record, minus the queue.
-        if (createSent && (handoff.followUps?.length ?? 0) > 0)
-          useInitialChatHandoffStore
-            .getState()
-            .attachFollowUps(scope, ids.chatId, ids.messageId, []);
-      }
-      if (!createSent)
-        withdrawUnsentInitialChatHandoff(scope, ids.chatId, ids.clientActionId);
-      const address = { epicId: ids.epicId, chatId: ids.chatId };
-      const typed = readComposerDraftSnapshot(address).content;
-      if (contentIsSubmittable(typed)) {
-        paragraphs.push(...(typed.content ?? []));
-        useComposerDraftStore.getState().clearDraft(address);
-      }
+      // A task that may exist keeps its record, minus the queue.
+      if (taskMayExist && queued.length > 0)
+        useInitialChatHandoffStore
+          .getState()
+          .attachFollowUps(
+            scopeOf(task),
+            task.ids.chatId,
+            task.ids.messageId,
+            [],
+          );
+      if (!taskMayExist) forgetTask(task);
     } finally {
-      if (!createSent) {
-        useEpicCanvasStore.getState().clearEpicTitlePending(ids.epicId);
-        useEpicCanvasStore.getState().clearChatTitlePending(ids.chatId);
-      }
+      paragraphs.push(...takeTyped(task));
     }
     return paragraphs;
   },
+  moveTask: (task, ids) => {
+    const queued = queuedFollowUps(task);
+    const typed = takeTyped(task);
+    if (queued.length > 0)
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(
+          scopeOf({ ...task, ids }),
+          ids.chatId,
+          ids.messageId,
+          queued,
+        );
+    if (typed.length > 0)
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          { epicId: ids.epicId, chatId: ids.chatId },
+          { type: "doc", content: typed },
+          null,
+        );
+    forgetTask(task);
+  },
+  retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>
     useEpicCanvasStore.getState().openTabOrder.includes(tabId),
   releaseTab: (tab) => {

@@ -80,6 +80,12 @@ export interface InitialChatHandoff {
    */
   readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
   /**
+   * Saved at the press of a Send whose create has not gone out: the record
+   * stays in this window and out of storage until the create goes, so a quit
+   * before then leaves nothing for a task that never existed.
+   */
+  readonly unsent?: true;
+  /**
    * Explicit placement for the eager-opened chat tile, or `null` to let the
    * conversation tile-placement setting decide. Only the in-pane
    * PaneOpener names a pane; the sidebar `+`, the landing composer and the
@@ -116,6 +122,8 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /** The record is the press's: see {@link InitialChatHandoff.unsent}. */
+  readonly unsent?: true;
   readonly placement: ExplicitTilePlacement | null;
   readonly opensNewTask: boolean;
   readonly taskEnvironment?: TaskSyncTarget;
@@ -349,6 +357,13 @@ const handoffState: StateCreator<
               ...(input.workspaceBindings === undefined
                 ? {}
                 : { workspaceBindings: input.workspaceBindings }),
+              // A record already kept in storage stays kept: leaving it out
+              // would delete it there.
+              ...(input.unsent === true &&
+              (!Object.hasOwn(state.handoffs, key) ||
+                state.handoffs[key].unsent === true)
+                ? { unsent: true }
+                : {}),
               placement: input.placement,
               opensNewTask: input.opensNewTask,
               ...(input.taskEnvironment === undefined
@@ -385,7 +400,8 @@ const handoffState: StateCreator<
           return false;
         try {
           updateHandoff(set, scope, (row) => ({ ...row, followUps }));
-          if (!desktopUndeliveredSends()) return true;
+          if (!desktopUndeliveredSends() || previous.unsent === true)
+            return true;
           const stored = readStoredHandoff(scope);
           if (
             stored?.chatId === chatId &&
@@ -544,10 +560,19 @@ const handoffState: StateCreator<
       // conversion inside a synchronous localStorage hydration.
       partialize: (state) => ({
         handoffs: Object.fromEntries(
-          Object.entries(state.handoffs).map(([key, handoff]) => [
-            key,
-            { ...handoff, content: stripBase64ImageNodes(handoff.content) },
-          ]),
+          Object.entries(state.handoffs).flatMap(([key, handoff]) =>
+            handoff.unsent === true
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      ...handoff,
+                      content: stripBase64ImageNodes(handoff.content),
+                    },
+                  ],
+                ],
+          ),
         ),
       }),
     },
@@ -601,7 +626,11 @@ export function registerInitialChatHandoff(
     if (!desktop) throw error;
     return false;
   }
-  if (desktop) {
+  const saved = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  if (desktop && saved?.unsent !== true) {
     const stored = readStoredHandoff(input);
     if (
       stored?.chatId !== input.chatId ||
@@ -887,11 +916,12 @@ function sameMessageCarryOver(
 }
 
 /**
- * Deletes the record of a first message whose create was never sent: no task
- * exists for it to open, and its text is back in the draft. Only the exact,
- * still-pending record is deleted.
+ * Deletes the record of a first message whose task does not exist (its create
+ * never went out, or the host refused it): there is nothing for it to open,
+ * and its text is back in the draft. Only this window's exact record is
+ * deleted, an imported one never.
  */
-export function withdrawUnsentInitialChatHandoff(
+export function withdrawInitialChatHandoff(
   scope: InitialChatHandoffScope,
   chatId: string,
   clientActionId: string,
@@ -901,7 +931,7 @@ export function withdrawUnsentInitialChatHandoff(
     if (
       handoff === null ||
       handoff.hostId !== scope.hostId ||
-      handoff.status !== "pending" ||
+      (handoff.status !== "pending" && handoff.status !== "failed") ||
       handoff.importedPending === true ||
       handoff.chatId !== chatId ||
       handoff.clientActionId !== clientActionId

@@ -38,6 +38,11 @@ export interface DeferredComponent<Props extends object> {
    * promise; it rejects when the load fails or times out.
    */
   readonly preload: () => Promise<void>;
+  /**
+   * Whether the code is here, so `Component` renders it in the commit that
+   * mounts it. A hook.
+   */
+  readonly useLoaded: () => boolean;
 }
 
 interface DeferredState<Props extends object> {
@@ -121,5 +126,8 @@ export function deferredComponent<Props extends object>(
       : createElement(current.component, props);
   };
 
-  return { Component, preload };
+  const useLoaded = (): boolean =>
+    useSyncExternalStore(subscribe, snapshot).component !== null;
+
+  return { Component, preload, useLoaded };
 }

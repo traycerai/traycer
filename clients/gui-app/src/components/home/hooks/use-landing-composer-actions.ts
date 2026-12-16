@@ -2034,7 +2034,7 @@ export function useLandingComposerActions(
       const finalize = (): void => {
         const check = draftRuntimeRegistry
           .getOrHydrate(attempt.draftId)
-          ?.pendingTask.reconcile(attempt);
+          ?.pendingTask.reconcile(attempt, launch);
         if (check) void check.then(finish, () => finish(false));
         else finish(true);
       };
@@ -3230,6 +3230,7 @@ export function useLandingComposerActions(
             messageId: ids.messageId,
             clientActionId: ids.clientActionId,
             createdAt,
+            unsent: true,
           }),
         stores: pendingTaskStores,
       });

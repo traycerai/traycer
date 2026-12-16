@@ -25,6 +25,7 @@ const epicSurface = deferredComponent(() =>
 );
 
 export const preloadEpicSurface = epicSurface.preload;
+export const useEpicSurfaceLoaded = epicSurface.useLoaded;
 
 /**
  * `build()`'s input: the epic-canvas source record plus the `hostId` the

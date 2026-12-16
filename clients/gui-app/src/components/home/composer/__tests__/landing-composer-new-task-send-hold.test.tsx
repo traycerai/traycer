@@ -53,13 +53,20 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import {
+  taskReservationsSnapshot,
+  type TaskReservation,
+} from "@/stores/home/pending-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const lostAnswer = vi.hoisted(() => ({
@@ -195,8 +202,14 @@ function textDoc(text: string): JsonContent {
   };
 }
 
+interface ReservedTask {
+  readonly reservation: TaskReservation;
+  readonly scope: InitialChatHandoffScope;
+  readonly address: { readonly epicId: string; readonly chatId: string };
+}
+
 /** The task the press reserved for the draft, with the scope of its record. */
-function reservedTask() {
+function reservedTask(): ReservedTask {
   const reservation = taskReservationsSnapshot().get(DRAFT_ID);
   if (reservation === undefined) throw new Error("expected a reservation");
   return {
@@ -466,6 +479,219 @@ it.each(["exists", "absent", "unknown"] as const)(
     );
   },
 );
+
+describe("a Retry of a create whose answer was lost, pressed unchanged, then the draft changes before the attempt attaches", () => {
+  /**
+   * The lost create, its deadline passed, and Retry pressed with the text
+   * unchanged on a draft whose environment is still provisional: the press is
+   * held, so the draft can change before its attempt attaches.
+   */
+  async function retryAfterLostAnswer(
+    verdict: "absent" | "exists",
+  ): Promise<{ readonly lost: ReservedTask }> {
+    lostAnswer.enabled = true;
+    lostAnswer.probeVerdict = verdict;
+    await provisionalNewTask();
+    createEpic.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed before reply",
+        requestId: "lost-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+    press();
+    const lost = reservedTask();
+    await advance(NEW_TASK_SEND_HOLD_MS);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // The unchanged press took the lost create's ids again.
+    expect(reservedTask().reservation.epicId).toBe(lost.reservation.epicId);
+    return { lost };
+  }
+
+  it("goes out under new ids with the attempt's content when the lost create is absent, taking the queue and the unfinished text with it", async () => {
+    const { lost } = await retryAfterLostAnswer("absent");
+    typeInTask(["queued words"], "unfinished words");
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "initialUserPrompt"])).toBe(
+      "hello with edits",
+    );
+    const moved = reservedTask();
+    expect(payloadAt(second, ["epic", "id"])).toBe(moved.reservation.epicId);
+    expect(moved.reservation.epicId).not.toBe(lost.reservation.epicId);
+    expect(moved.reservation.tabId).not.toBe(lost.reservation.tabId);
+    const store = useEpicCanvasStore.getState();
+    expect(store.tabsById[moved.reservation.tabId]).toBeDefined();
+    expect(store.tabsById[lost.reservation.tabId]).toBeUndefined();
+    const handoffs = useInitialChatHandoffStore.getState();
+    expect(selectInitialChatHandoff(handoffs, lost.scope)).toBeNull();
+    expect(
+      selectInitialChatHandoff(handoffs, moved.scope)?.followUps?.map(
+        (entry) => entry.text,
+      ),
+    ).toEqual(["queued words"]);
+    expect(
+      extractPlainTextFromComposerJSONContent(
+        readComposerDraftSnapshot(moved.address).content,
+      ),
+    ).toBe("unfinished words");
+    expect(readComposerDraftSnapshot(lost.address).content).not.toEqual(
+      textDoc("unfinished words"),
+    );
+  });
+
+  it("sends nothing and keeps the edited draft unsent when the lost create exists", async () => {
+    const { lost } = await retryAfterLostAnswer("exists");
+    editComposerContent(textDoc("hello with edits"));
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(draftText()).toBe("hello with edits");
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+    expect(
+      useEpicCanvasStore.getState().tabsById[lost.reservation.tabId],
+    ).toBeUndefined();
+  });
+});
+
+describe("the ids of a Send that made no task", () => {
+  it("are reused by an unchanged Retry after a definite refusal, whose record is withdrawn meanwhile", async () => {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposer(DRAFT_ID, null);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+
+    press();
+    await advance(0);
+    const first = createEpic.mock.calls[0]?.[0];
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+        hostId: "host-test",
+        userId: null,
+        epicId: String(payloadAt(first, ["epic", "id"])),
+      }),
+    ).toBeNull();
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    const second = createEpic.mock.calls[1]?.[0];
+    expect(payloadAt(second, ["epic", "id"])).toBe(
+      payloadAt(first, ["epic", "id"]),
+    );
+    expect(payloadAt(second, ["chat", "chatId"])).toBe(
+      payloadAt(first, ["chat", "chatId"]),
+    );
+    expect(payloadAt(second, ["chat", "initialMessage", "messageId"])).toBe(
+      payloadAt(first, ["chat", "initialMessage", "messageId"]),
+    );
+    expect(
+      payloadAt(second, ["chat", "initialMessage", "clientActionId"]),
+    ).toBe(payloadAt(first, ["chat", "initialMessage", "clientActionId"]));
+  });
+});
+
+describe("a draft closed while its create is out", () => {
+  /** Send pressed with the create unanswered, then the draft's tab closed. */
+  async function closeWhileCreateIsOut() {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    const view = mountComposer(DRAFT_ID, null);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    createEpic.mockImplementation(() => answer.promise);
+    press();
+    await advance(0);
+    const task = reservedTask();
+    typeInTask(["queued words"], "unfinished words");
+    expect(
+      useInitialChatHandoffStore
+        .getState()
+        .newTaskOpenings.has(task.reservation.epicId),
+    ).toBe(true);
+
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+      useLandingDraftStore.getState().closeDraft(DRAFT_ID);
+    });
+    view.unmount();
+    return { task, answer };
+  }
+
+  it("no longer holds the reservation, the reserved record or the task's opening mark, and reopening shows the draft", async () => {
+    const { task } = await closeWhileCreateIsOut();
+
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+    expect(
+      useEpicCanvasStore.getState().tabsById[task.reservation.tabId],
+    ).toBeUndefined();
+    expect(
+      useInitialChatHandoffStore
+        .getState()
+        .newTaskOpenings.has(task.reservation.epicId),
+    ).toBe(false);
+
+    act(() => {
+      useLandingDraftStore.getState().openDraft(DRAFT_ID);
+    });
+    mountComposer(DRAFT_ID, null);
+    expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+    expect(draftText()).toBe("hello");
+  });
+
+  it("still places the task when the create is answered, under a fresh tab", async () => {
+    const { task, answer } = await closeWhileCreateIsOut();
+
+    await act(async () => {
+      answer.resolve({ roomInfo: null });
+      await answer.promise;
+    });
+    await advance(0);
+
+    const canvas = useEpicCanvasStore.getState();
+    expect(canvas.tabsById[task.reservation.tabId]).toBeUndefined();
+    const placed = canvas.openTabOrder
+      .map((tabId) => canvas.tabsById[tabId])
+      .find((tab) => tab?.epicId === task.reservation.epicId);
+    expect(placed).toBeDefined();
+    expect(placed?.tabId).not.toBe(task.reservation.tabId);
+  });
+
+  it("returns what was typed in the task to the draft when the create later fails", async () => {
+    const { answer } = await closeWhileCreateIsOut();
+
+    await act(async () => {
+      answer.resolve({ refusal: { message: "not now" } });
+      await answer.promise;
+    });
+    await advance(0);
+
+    expect(draftText()).toBe("hello\nqueued words\nunfinished words");
+  });
+});
 
 it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);

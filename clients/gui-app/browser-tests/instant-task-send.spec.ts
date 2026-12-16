@@ -1,17 +1,36 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
-interface FrameReport {
-  /** When Enter's keydown came. */
-  started: number;
-  /** Frames from the keydown to the first one showing the task surface. */
-  shownAfterFrames: number | null;
-  shownAt: number | null;
-  tabId: string | null;
-  draftTabName: string | null;
-  draftSurfaceVisible: boolean | null;
-  /** Frames after it that lacked the very node the first one showed. */
-  framesWithoutSheet: number;
+// Send, on the Start Page fixture with the create held by the spec
+// (`?ack=held`) and, for the first test, the uploads held too (`&pending=1`).
+// From the keydown of Enter, the page records in every animation frame whether
+// each part of the task's real screen is the very node the first frame showed.
+
+/** The parts of the real task screen, by the selector each is found with. */
+const PARTS = {
+  sidebar: '[data-testid="epic-sidebar-column"]',
+  botRow: '[data-testid="task-panel-bot-row"]',
+  tabStripItem: '[data-testid^="tab-item-"]',
+  tileSlot: '[data-testid="tile-surface-slot"]',
+  hostedRecord: '[data-testid^="stable-tile-surface-record-"]',
+  surface: "[data-epic-surface]",
+} as const;
+type PartName = keyof typeof PARTS;
+
+interface PartRecord {
+  /** Frames (counted from the keydown) in which the part was absent. */
+  absentFrames: number[];
+  /** Frames in which the part was a different node from the first one seen. */
+  replacedFrames: number[];
+  firstSeen: number | null;
+}
+
+interface FrameRecord {
+  frames: number;
+  readonly parts: Record<PartName, PartRecord>;
+  /** The header tab of the draft, as of the first frame. */
+  draftTabNameAtFirstFrame: string | null;
+  draftSurfaceVisibleAtFirstFrame: boolean | null;
   stopped: boolean;
 }
 
@@ -31,17 +50,22 @@ declare global {
         readonly state: "reserved" | "adopted";
       } | null;
       readonly requestsFor: (method: string, epicId: string) => number;
-      readonly methodsFor: (epicId: string) => readonly string[];
+      readonly methodsFor: (ids: readonly string[]) => readonly string[];
       readonly headerTabName: (ref: string) => string | null;
     };
-    __instantTaskFrames?: FrameReport;
-    __instantTaskSheet?: Element;
+    __newTaskRealScreen?: {
+      readonly created: () => { epicId: string; chatId: string } | null;
+      readonly acknowledge: () => void;
+      readonly openSession: () => void;
+      readonly deliverSnapshot: () => void;
+    };
+    __sendFrames?: FrameRecord;
   }
 }
 
-async function openDraftWithText(page: Page, text: string) {
+async function openDraftWithText(page: Page, text: string, query: string) {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`${fixture("new-draft-shortcut")}?pending=1`);
+  await page.goto(`${fixture("new-draft-shortcut")}?${query}`);
   const editor = page.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
@@ -52,63 +76,68 @@ async function openDraftWithText(page: Page, text: string) {
   return editor;
 }
 
-/** From the Enter's keydown, one record per frame of what the page shows. */
-async function watchFramesFromEnter(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const report: FrameReport = {
-      started: performance.now(),
-      shownAfterFrames: null,
-      shownAt: null,
-      tabId: null,
-      draftTabName: null,
-      draftSurfaceVisible: null,
-      framesWithoutSheet: 0,
+/** From the keydown of Enter, a record per frame of every part's node identity. */
+async function watchFramesFromEnter(
+  page: Page,
+  parts: Record<PartName, string>,
+): Promise<void> {
+  await page.evaluate((selectors) => {
+    const names = Object.keys(selectors) as Array<keyof typeof selectors>;
+    const empty = (): PartRecord => ({
+      absentFrames: [],
+      replacedFrames: [],
+      firstSeen: null,
+    });
+    const record: FrameRecord = {
+      frames: 0,
+      parts: {
+        sidebar: empty(),
+        botRow: empty(),
+        tabStripItem: empty(),
+        tileSlot: empty(),
+        hostedRecord: empty(),
+        surface: empty(),
+      },
+      draftTabNameAtFirstFrame: null,
+      draftSurfaceVisibleAtFirstFrame: null,
       stopped: false,
     };
-    window.__instantTaskFrames = report;
+    window.__sendFrames = record;
+    const handles = new Map<string, Element>();
     document.addEventListener(
       "keydown",
       (event) => {
         if (event.key !== "Enter") return;
-        report.started = performance.now();
-        let frames = 0;
         const watch = (): void => {
-          if (report.stopped) return;
-          frames += 1;
-          const reservation = window.__instantTaskSend?.reservation() ?? null;
-          const sheet =
-            reservation === null
-              ? null
-              : document.querySelector(
-                  `[data-epic-surface="${reservation.tabId}"]`,
-                );
-          if (report.shownAfterFrames === null) {
-            if (
-              reservation !== null &&
-              sheet !== null &&
-              sheet.getBoundingClientRect().height > 0
-            ) {
-              report.shownAfterFrames = frames;
-              report.shownAt = performance.now();
-              report.tabId = reservation.tabId;
-              report.draftTabName =
+          if (record.stopped) return;
+          record.frames += 1;
+          for (const name of names) {
+            const node = document.querySelector(selectors[name]);
+            const part = record.parts[name];
+            const first = handles.get(name);
+            if (node === null) {
+              part.absentFrames.push(record.frames);
+            } else if (first === undefined) {
+              handles.set(name, node);
+              part.firstSeen = record.frames;
+            } else if (first !== node) {
+              part.replacedFrames.push(record.frames);
+            }
+          }
+          if (record.frames === 1) {
+            const reservation = window.__instantTaskSend?.reservation() ?? null;
+            if (reservation !== null) {
+              record.draftTabNameAtFirstFrame =
                 window.__instantTaskSend?.headerTabName(
                   `draft:${reservation.draftId}`,
                 ) ?? null;
-              report.draftSurfaceVisible =
+              record.draftSurfaceVisibleAtFirstFrame =
                 document
                   .querySelector(
                     `[data-surface-ref="draft:${reservation.draftId}"]`,
                   )
                   ?.getAttribute("data-visible") === "true";
-              window.__instantTaskSheet = sheet;
             }
-          } else if (window.__instantTaskSheet !== undefined) {
-            const live = document.querySelector(
-              `[data-epic-surface="${report.tabId ?? ""}"]`,
-            );
-            if (live !== window.__instantTaskSheet)
-              report.framesWithoutSheet += 1;
           }
           requestAnimationFrame(watch);
         };
@@ -116,13 +145,43 @@ async function watchFramesFromEnter(page: Page): Promise<void> {
       },
       { once: true, capture: true },
     );
+  }, parts);
+}
+
+async function stopRecording(page: Page): Promise<FrameRecord> {
+  return page.evaluate(() => {
+    if (window.__sendFrames === undefined)
+      throw new Error("the frame record was never started");
+    window.__sendFrames.stopped = true;
+    return window.__sendFrames;
   });
 }
 
-test("Send shows the real task surface in the draft's slot from the frame after Enter and keeps it, node for node, through the create's answer", async ({
+async function reservedIds(page: Page) {
+  const reservation = await page.evaluate(() =>
+    window.__instantTaskSend?.reservation(),
+  );
+  if (reservation === null || reservation === undefined)
+    throw new Error("expected the Send's reservation");
+  return reservation;
+}
+
+async function namesTheTask(page: Page): Promise<readonly string[]> {
+  const reservation = await reservedIds(page);
+  return page.evaluate(
+    (ids) => window.__instantTaskSend?.methodsFor(ids) ?? [],
+    [reservation.epicId, reservation.chatId, reservation.tabId],
+  );
+}
+
+test("Send shows the real task screen from the frame after Enter, and every part of it is the same node from the press through the first snapshot", async ({
   page,
 }, testInfo) => {
-  const editor = await openDraftWithText(page, "Please inspect these images");
+  const editor = await openDraftWithText(
+    page,
+    "Please inspect these images",
+    "ack=held&pending=1",
+  );
 
   // Four distinct PNGs go through the composer's paste ingestion, not a seeded
   // editor document. Chrome still handles the Enter below as keyboard input.
@@ -162,80 +221,38 @@ test("Send shows the real task surface in the draft's slot from the frame after 
     .poll(() => page.evaluate(() => window.__instantTaskSend?.uploads() ?? 0))
     .toBeGreaterThan(0);
 
-  await watchFramesFromEnter(page);
+  await watchFramesFromEnter(page, PARTS);
   await editor.click();
   await page.keyboard.press("Enter");
-
-  // The frame after Enter: the reserved tab's own surface is in the draft's
-  // slot, and the draft's tab already reads as the task.
   await expect
-    .poll(() =>
-      page.evaluate(() => window.__instantTaskFrames?.shownAfterFrames ?? null),
-    )
-    .not.toBeNull();
-  const shown = await page.evaluate(() => window.__instantTaskFrames);
-  expect(shown?.shownAfterFrames).toBeLessThanOrEqual(2);
-  expect(shown?.draftTabName).toBe("Untitled task");
-  expect(shown?.draftSurfaceVisible).toBe(false);
-  const reservation = await page.evaluate(() =>
-    window.__instantTaskSend?.reservation(),
-  );
-  if (reservation === null || reservation === undefined)
-    throw new Error("expected the Send's reservation");
+    .poll(() => page.evaluate(() => window.__sendFrames?.frames ?? 0))
+    .toBeGreaterThan(1);
+  const reservation = await reservedIds(page);
   expect(reservation.state).toBe("reserved");
-  expect(shown?.tabId).toBe(reservation.tabId);
-  const sheet = page.locator(`[data-epic-surface="${reservation.tabId}"]`);
-  await expect(sheet).toBeVisible();
-  await testInfo.attach("enter-to-task-surface.json", {
-    body: JSON.stringify({
-      milliseconds:
-        shown?.shownAt !== null && shown?.shownAt !== undefined
-          ? shown.shownAt - shown.started
-          : null,
-    }),
-    contentType: "application/json",
-  });
   await testInfo.attach("pending-task.png", {
     body: await page.screenshot(),
     contentType: "image/png",
   });
 
-  // Held uploads: the create has not gone out, and nothing is requested for
-  // the task from the host.
-  expect(await page.evaluate(() => window.__instantTaskSend?.released())).toBe(
-    false,
-  );
+  // Uploads are held, so no create has gone out; the one thing the host hears
+  // about the task is not allowed to be a stream either.
   expect(
     await page.evaluate(() => window.__newDraftShortcut?.createRequests()),
   ).toBe(0);
-  expect(
-    await page.evaluate(
-      (epicId) => window.__instantTaskSend?.methodsFor(epicId),
-      reservation.epicId,
-    ),
-  ).toEqual([]);
+  expect(await namesTheTask(page)).toEqual([]);
 
-  // The uploads finish: the create goes out and is held; still no request for
-  // the task but the create itself.
+  // The uploads finish and the create goes out, held: it is the only request
+  // or stream that names the task.
   await page.evaluate(() => window.__instantTaskSend?.release());
   await expect
-    .poll(() =>
-      page.evaluate(() => window.__newDraftShortcut?.createRequests()),
-    )
-    .toBe(1);
+    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
+    .not.toBeNull();
   expect(await page.evaluate(() => window.__instantTaskSend?.uploads())).toBe(
     4,
   );
-  expect(
-    await page.evaluate(
-      (epicId) => window.__instantTaskSend?.methodsFor(epicId),
-      reservation.epicId,
-    ),
-  ).toEqual(["epic.create"]);
+  expect(await namesTheTask(page)).toEqual(["epic.create"]);
 
-  // The create is answered: the same surface node stays, and the strip's tab
-  // of the draft's slot is now the task's own.
-  await page.evaluate(() => window.__instantTaskSend?.resolveCreate());
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
   await expect
     .poll(() =>
       page.evaluate(
@@ -244,33 +261,40 @@ test("Send shows the real task surface in the draft's slot from the frame after 
       ),
     )
     .not.toBeNull();
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__instantTaskSend?.reservation() ?? null),
-    )
-    .toBeNull();
-  expect(
-    await page.evaluate(
-      (tabId) =>
-        document.querySelector(`[data-epic-surface="${tabId}"]`) ===
-        window.__instantTaskSheet,
-      reservation.tabId,
-    ),
-  ).toBe(true);
-  await expect(sheet).toBeVisible();
-  const final = await page.evaluate(() => {
-    const report = window.__instantTaskFrames;
-    if (report !== undefined) report.stopped = true;
-    return report;
-  });
-  expect(final?.framesWithoutSheet).toBe(0);
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__newTaskRealScreen?.openSession());
+  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
+    "data-session-ready",
+    "true",
+  );
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  await nextFrames(page, 2);
+
+  const record = await stopRecording(page);
+  expect(record.draftTabNameAtFirstFrame).toBe("Untitled task");
+  expect(record.draftSurfaceVisibleAtFirstFrame).toBe(false);
+  for (const name of Object.keys(PARTS) as PartName[]) {
+    const part = record.parts[name];
+    // Drawn in the first frame after Enter, and never absent or swapped for
+    // another node until the snapshot has been delivered.
+    expect(part.firstSeen, `${name} first drawn`).toBe(1);
+    expect(part.absentFrames, `${name} absent in frames`).toEqual([]);
+    expect(part.replacedFrames, `${name} replaced in frames`).toEqual([]);
+  }
 });
 
 test("a refused create brings the draft back with its text and a Retry that sends it again", async ({
   page,
 }) => {
-  const editor = await openDraftWithText(page, "A task that is refused");
-  await watchFramesFromEnter(page);
+  const editor = await openDraftWithText(
+    page,
+    "A task that is refused",
+    "pending=1",
+  );
   await editor.click();
   await page.keyboard.press("Enter");
   await expect
