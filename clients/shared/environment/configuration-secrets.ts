@@ -70,6 +70,28 @@ export type AuthnSecretsReplaceValueResponse = Exclude<
   { readonly outcome: "pending" }
 >;
 
+/**
+ * authn's 404 for a key removed before the write reached it: nothing was
+ * written. `message` is authn's own, withheld like any refusal's.
+ */
+export interface SecretRemovedRefusal {
+  readonly outcome: "refused";
+  readonly code: "secret_not_found";
+  readonly message: string;
+}
+
+export function secretRemovedRefusal(
+  answer: EnvironmentAnswer & { readonly withheld: readonly string[] },
+): SecretRemovedRefusal | null {
+  if (answer.status !== 404) return null;
+  if (errorBodyCode(answer.body) !== "secret_not_found") return null;
+  return {
+    outcome: "refused",
+    code: "secret_not_found",
+    message: refusalMessageWithout(answer.body, answer.withheld),
+  };
+}
+
 const CONSENT_NOT_OFFERED = "This consent is not offered.";
 const REFUSED = "Your environment did not accept this change.";
 const MAX_MESSAGE_LENGTH = 300;
@@ -323,7 +345,7 @@ export async function replaceSecretValue(
   cloud: EnvironmentCloud,
   environmentId: string,
   request: EnvironmentSecretsReplaceValueRequestV11,
-): Promise<AuthnSecretsReplaceValueResponse> {
+): Promise<AuthnSecretsReplaceValueResponse | SecretRemovedRefusal> {
   const answer = await send(
     cloud,
     environmentId,
@@ -342,6 +364,8 @@ export async function replaceSecretValue(
       };
     }
   }
+  const removed = secretRemovedRefusal(answer);
+  if (removed !== null) return removed;
   const patched = answerAs(answer, authnPatchSchema);
   if (patched.rotation === null) throw unreadable();
   return {

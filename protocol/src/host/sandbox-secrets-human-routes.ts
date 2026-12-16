@@ -45,10 +45,14 @@ export type SandboxSecretsAccessList = z.infer<
 /**
  * `GET .../secrets/capabilities`: whether this person may save environment
  * keys here, and the egress policy every environment key stays inside.
+ * `environmentSecretsEnabled`, sent only to `?include=enabled`, is whether the
+ * server saves environment keys at all, whoever asks; an older server leaves
+ * it out.
  */
 export const sandboxSecretsCapabilitiesResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentSecretsWrite: z.boolean(),
+    environmentSecretsEnabled: z.boolean().optional(),
     networkPolicy: z
       .strictObject({
         mode: z.enum(["warn", "enforce"]),
@@ -74,8 +78,9 @@ export type SandboxSecretValueCreateRequest = z.infer<
 >;
 
 /**
- * The running sandboxes a save was pushed to, and how many of those failed.
- * A sleeping sandbox takes the change when it wakes and is not counted.
+ * The running sandboxes a save was handed to for delivery, and how many could
+ * not be handed over. Delivery continues after the answer. A sleeping sandbox
+ * takes the change when it wakes and is not counted.
  */
 export const sandboxSecretDeliverySchema = lazySchema(() =>
   z
