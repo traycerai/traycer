@@ -291,8 +291,11 @@ export function useOpenTaskFailed(epicId: string): boolean {
   return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
 }
 
-/** {@link useOpenTaskBots} without meeting the threads it reads. */
-function useOpenTaskBotSummaries(
+/**
+ * {@link useOpenTaskBots} without meeting the threads it reads, for a reader
+ * that shows the bots' states without listing their threads (a bot's tab).
+ */
+export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();

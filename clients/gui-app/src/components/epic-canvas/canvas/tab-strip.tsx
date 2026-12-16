@@ -549,8 +549,8 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot, a thread the thread mark, an agent the worker mark over its status;
- * anything else the tab kind's icon.
+ * mascot with its state on the corner, a thread the thread mark, an agent the
+ * worker mark over its status; anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -579,6 +579,7 @@ export function TabItemIcon(props: {
         />
       }
       fallback={icon}
+      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }

@@ -31,6 +31,7 @@ import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 
 interface TileCanvasPaneContextValue {
   readonly epicId: string;
@@ -215,20 +216,19 @@ function TileCanvasLive(
   if (isMobile && props.restoreGeometryOnly !== true) {
     return <MobileEpicTileView epicId={epicId} tabId={tabId} />;
   }
-  return (
+  const split = (
     <TileCanvasPaneContext.Provider value={paneContext}>
       <SplitContainer
         root={root}
         sizesByGroupId={sizesByGroupId}
-        PaneComponent={
-          props.restoreGeometryOnly === true
-            ? RestoredCanvasPane
-            : TileCanvasPane
-        }
+        PaneComponent={restoredOnly ? RestoredCanvasPane : TileCanvasPane}
         onResizeGroup={onResizeGroup}
       />
     </TileCanvasPaneContext.Provider>
   );
+  // A restored geometry draws no tab strip, so it reads no bot's state.
+  if (restoredOnly) return split;
+  return <BotTabStatesScope epicId={epicId}>{split}</BotTabStatesScope>;
 }
 
 function RestoredCanvasPane({ pane }: SplitPaneComponentProps) {
