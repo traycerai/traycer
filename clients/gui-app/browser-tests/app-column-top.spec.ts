@@ -339,6 +339,58 @@ async function hangingOutside(
   };
 }
 
+/** Six tasks in two environments by two people, so every grouping splits the list. */
+async function openMixedTaskList(page: Page): Promise<void> {
+  await open(
+    page,
+    "placement=left&account=1&viewer=1&history=1&host=1&listing=mixed",
+  );
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(6));
+  await expect(page.getByTestId("task-list-count")).toHaveText("6");
+}
+
+// The View options menu hands focus back to its icon as it closes. After a
+// pick made with the pointer that focus shows (Chromium counts a scripted
+// focus as keyboard focus), which opened the icon's label over the list until
+// focus moved on.
+test("choosing Environment with the mouse leaves no View options label open once the pointer moves away", async ({
+  page,
+}) => {
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+
+  await viewOptions.click();
+  await page.getByRole("menuitemradio", { name: "Environment" }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(viewOptions).toHaveAttribute("data-grouped", "true");
+  const surface = await boxOf(page.locator("main"));
+  await page.mouse.move(
+    surface.x + surface.width / 2,
+    surface.y + surface.height / 2,
+  );
+  // Nothing signals a label that does not open: count frames past the one
+  // that returned the focus.
+  await nextFrames(page, 30);
+
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+});
+
+test("Escape closes the View options menu opened with the mouse and hands focus back to its icon", async ({
+  page,
+}) => {
+  await openMixedTaskList(page);
+  const viewOptions = page.getByTestId("task-list-view-options");
+  const menu = page.getByRole("menu");
+
+  await viewOptions.click();
+  // Escape goes to the menu once it holds the focus, not before.
+  await expect(menu).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  await expect(menu).toBeHidden();
+  await expect(viewOptions).toBeFocused();
+});
+
 // Windows and Linux keep their in-window menu in a zoomed window narrower than
 // the phone header's breakpoint: the title band above the task list holds it,
 // and nothing in the band may run under the caption buttons. The bell, History
