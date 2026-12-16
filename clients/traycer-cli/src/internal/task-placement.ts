@@ -319,9 +319,26 @@ export function localTaskPlacement(
   };
 }
 
+/** A sandbox can be replaced during model selection or connection setup. */
+export type TaskHost = HostListItem & {
+  readonly confirmSandboxWake?: (signal: AbortSignal | null) => Promise<void>;
+};
+
+async function verifyTaskWake(
+  confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
+  signal: AbortSignal | null,
+): Promise<void> {
+  try {
+    await confirm(signal);
+    signal?.throwIfAborted();
+  } catch (error) {
+    throw markWroteNoRequest(error);
+  }
+}
+
 export async function openTaskPlacement(
   cloud: TaskCloud,
-  row: HostListItem,
+  row: TaskHost,
 ): Promise<TaskPlacement> {
   const userId = cloud.user.user.id;
   // The directory includes team rows only for accepted team members.
@@ -336,8 +353,18 @@ export async function openTaskPlacement(
     cloud.user.user.email ??
     cloud.user.user.name ??
     cloud.user.user.providerHandle;
-  if (local?.hostId === row.hostId)
-    return localTaskPlacement(local, auth, teamId, createdBy);
+  const { confirmSandboxWake } = row;
+  if (local?.hostId === row.hostId) {
+    const placement = localTaskPlacement(local, auth, teamId, createdBy);
+    if (confirmSandboxWake === undefined) return placement;
+    return {
+      ...placement,
+      request: async (method, params, dispatch) => {
+        await verifyTaskWake(confirmSandboxWake, dispatch.signal ?? null);
+        return placement.request(method, params, dispatch);
+      },
+    };
+  }
 
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
@@ -486,6 +513,8 @@ export async function openTaskPlacement(
         lifetime.signal,
         dispatch.signal ?? AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
       ]);
+      if (confirmSandboxWake !== undefined)
+        await verifyTaskWake(confirmSandboxWake, abortSignal);
       const options = {
         authority: { endpoint: entry, bearer: signIn.lease, abortSignal },
         idempotencyKey: dispatch.idempotencyKey,

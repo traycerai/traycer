@@ -11,6 +11,7 @@ import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-clie
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -63,7 +64,11 @@ function openRow(
   epicId: string,
   provenance: NestedFocusProvenance,
   satisfiedBefore: boolean,
-): { readonly original: string; readonly placed: string } {
+): {
+  readonly original: string;
+  readonly placed: string;
+  readonly tabId: string;
+} {
   const row = rowFor(epicId);
   if (satisfiedBefore) markTileWakeSatisfied(row.instanceId);
   const canvas = useEpicCanvasStore.getState();
@@ -89,7 +94,20 @@ function openRow(
   const placed = target?.tileInstanceId;
   if (placed === undefined)
     throw new Error("Expected the open to place a tile");
-  return { original: row.instanceId, placed };
+  return { original: row.instanceId, placed, tabId };
+}
+
+/** The same row opened again on the same task, which lands on its open tile. */
+function reopenRow(
+  epicId: string,
+  tabId: string,
+  provenance: NestedFocusProvenance,
+): string | undefined {
+  return openTileWithNavigation(
+    tileIntent(rowFor(epicId), { tabId }, "explicit", "direct_ui"),
+    (_epicId, _tabId, prepare) => prepare(),
+    { ...MANUAL_TILE_OPEN, provenance },
+  )?.tileInstanceId;
 }
 
 function listOf(row: Partial<SandboxSummary>) {
@@ -109,19 +127,21 @@ function listOf(row: Partial<SandboxSummary>) {
     });
 }
 
-function mountWake(instanceId: string): void {
+function mountWake(instanceId: string): { readonly rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
-  render(
+  const ui = () => (
     <QueryClientProvider client={queryClient}>
       <SandboxWakeOnTileOpen
         hostId={HOST_ID}
         instanceId={instanceId}
         gesture={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(ui());
+  return { rerender: () => view.rerender(ui()) };
 }
 
 async function settleWake(): Promise<void> {
@@ -201,5 +221,71 @@ describe("a tile opened into an existing pane", () => {
       null,
       expect.any(Number),
     );
+  });
+
+  describe("after an automatic finite attempt on a mounted tile ends with the sandbox still resting", () => {
+    async function endedResting(epicId: string) {
+      const binding = mocks.binding;
+      if (binding === null) throw new Error("Expected a binding");
+      binding.auth.listSandboxes.mockReset();
+      binding.auth.listSandboxes.mockImplementation(
+        listOf({ state: "stopped" }),
+      );
+      // Every attempt on this sandbox ends at once, so none stays in flight
+      // for the next one to join.
+      binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal(502, "provider_failed"),
+      );
+      const { placed, tabId } = openRow(epicId, "automatic", false);
+      const mounted = mountWake(placed);
+      await settleWake();
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        "start",
+        null,
+        expect.any(Number),
+      );
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+      return { binding, placed, tabId, mounted };
+    }
+
+    it("launches once, with the capacity-wait opt-in, when a person later opens the same tile", async () => {
+      const { binding, placed, tabId } = await endedResting(
+        "epic-wake-after-rest-reopen",
+      );
+
+      act(() => {
+        expect(reopenRow("epic-wake-after-rest-reopen", tabId, "user")).toBe(
+          placed,
+        );
+      });
+      await settleWake();
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+        2,
+        "sbx_1",
+        "start",
+        { gesture: null, waitForCapacity: true },
+        expect.any(Number),
+      );
+    });
+
+    it("never wakes again on a rerender or an idle directory change alone", async () => {
+      const { binding, mounted } = await endedResting(
+        "epic-wake-after-rest-idle",
+      );
+
+      const resting = mocks.entry;
+      mounted.rerender();
+      mocks.entry = sandboxHostEntry(HOST_ID, null);
+      mounted.rerender();
+      mocks.entry = resting;
+      mounted.rerender();
+      await settleWake();
+
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
   });
 });

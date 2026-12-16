@@ -18,6 +18,7 @@ import {
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 
 const state = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -208,6 +209,75 @@ describe("useSandboxVerb", () => {
           kind: "observed",
         });
       });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      name: "a typed refusal",
+      reply: refusal(502, "provider_failed"),
+      surfaces: true,
+    },
+    {
+      name: "a network error",
+      reply: { kind: "network-error" as const, detail: "offline" },
+      surfaces: false,
+    },
+  ])(
+    "answers $name for an opted-in Start while a teammate's wake is queued: a refusal surfaces, a network error stays observed",
+    async ({ reply, surfaces }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      const answer = Promise.withResolvers<typeof reply>();
+      const requested = Promise.withResolvers<void>();
+      binding.auth.runSandboxVerb.mockImplementationOnce(() => {
+        requested.resolve();
+        return answer.promise;
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const { wrapper, queryClient } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      const started = result.current.mutateAsync("start").then(
+        (outcome) => ({ outcome, error: null }),
+        (error: unknown) => ({ outcome: null, error }),
+      );
+      await requested.promise;
+      act(() => {
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, null), {
+          sandboxes: [
+            sandboxSummaryFixture({
+              state: "starting",
+              capacityWaitSupported: true,
+              wakeOperationId: "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f",
+              capacityWait: {
+                operationId: "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f",
+                since: 1_791_000_010_000,
+              },
+            }),
+          ],
+        });
+      });
+      await act(async () => {
+        answer.resolve(reply);
+        await answer.promise;
+      });
+      const { outcome, error } = await started;
+
+      if (surfaces) {
+        expect(error).toBeInstanceOf(Error);
+        expect(outcome).toBeNull();
+      } else {
+        expect(error).toBeNull();
+        expect(outcome).toEqual({ kind: "observed" });
+      }
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     },
   );

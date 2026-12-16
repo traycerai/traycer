@@ -13,11 +13,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
-import type {
-  SandboxCost,
-  SandboxSummary,
-  SandboxListResponse,
-  UserSandboxCost,
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  type SandboxCost,
+  type SandboxSummary,
+  type SandboxListResponse,
+  type UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -56,14 +57,22 @@ const list = vi.hoisted((): ListFixture => ({
 const mocks = vi.hoisted(() => {
   const getSandboxCost =
     vi.fn<(sandboxId: string) => Promise<SandboxCostFetchResult>>();
-  return { getSandboxCost, auth: { getSandboxCost }, warning: vi.fn() };
+  return {
+    getSandboxCost,
+    auth: { getSandboxCost },
+    warning: vi.fn(),
+    success: vi.fn(),
+  };
 });
 const live = vi.hoisted<{ binding: FakeSandboxBinding | null }>(() => ({
   binding: null,
 }));
 vi.mock("sonner", async (importOriginal) => {
   const actual = await importOriginal<typeof import("sonner")>();
-  return { ...actual, toast: { ...actual.toast, warning: mocks.warning } };
+  return {
+    ...actual,
+    toast: { ...actual.toast, warning: mocks.warning, success: mocks.success },
+  };
 });
 const costs = vi.hoisted((): { current: UserSandboxCost | null } => ({
   current: null,
@@ -131,6 +140,7 @@ afterEach(() => {
   mocks.getSandboxCost.mockReset();
   live.binding = null;
   mocks.warning.mockClear();
+  mocks.success.mockClear();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -197,6 +207,15 @@ function waitingSandbox(operationId: string): SandboxSummary {
   });
 }
 
+/** The row after Cancel took effect: A's own cancellation, at rest. */
+function cancelledAtRest(): SandboxSummary {
+  return sandboxSummaryFixture({
+    state: "suspended",
+    wakeOperationId: FIRST_WAIT,
+    failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+  });
+}
+
 function openCreatedWait(preloaded: SandboxListResponse) {
   const summary = waitingSandbox(FIRST_WAIT);
   const binding = createFakeSandboxBinding();
@@ -229,9 +248,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
       .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [summary] } })
       .mockResolvedValueOnce({
         kind: "ok",
-        response: {
-          sandboxes: [sandboxSummaryFixture({ state: "suspended" })],
-        },
+        response: { sandboxes: [cancelledAtRest()] },
       });
     fireEvent.click(cancel);
     await waitFor(() => expect(cancel.isConnected).toBe(false));
@@ -258,9 +275,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
       .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [summary] } })
       .mockResolvedValueOnce({
         kind: "ok",
-        response: {
-          sandboxes: [sandboxSummaryFixture({ state: "suspended" })],
-        },
+        response: { sandboxes: [cancelledAtRest()] },
       });
 
     fireEvent.click(cancel);
@@ -314,7 +329,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
   });
 
   it("refreshes a preloaded older wait and cancels only the verified accepted wait", async () => {
-    const { binding, cancel, summary } = openCreatedWait({
+    const { binding, client, cancel, summary } = openCreatedWait({
       sandboxes: [{ ...waitingSandbox(OLDER_WAIT), displayName: "old-name" }],
     });
     const { auth } = binding;
@@ -326,13 +341,12 @@ describe("<SandboxDetailsDrawerHost />", () => {
       .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [summary] } })
       .mockResolvedValueOnce({
         kind: "ok",
-        response: {
-          sandboxes: [sandboxSummaryFixture({ state: "suspended" })],
-        },
+        response: { sandboxes: [cancelledAtRest()] },
       });
 
     fireEvent.click(cancel);
     await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
 
     expect(auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
       summary.id,
@@ -341,6 +355,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(auth.listSandboxes.mock.invocationCallOrder[0]).toBeLessThan(
       auth.cancelSandboxWake.mock.invocationCallOrder[0],
     );
+    expect(mocks.success).toHaveBeenCalledTimes(1);
     expect(mocks.warning).not.toHaveBeenCalled();
   });
 

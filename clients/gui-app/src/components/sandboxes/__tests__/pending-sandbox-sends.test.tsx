@@ -23,6 +23,7 @@ import {
   TEAM_TARGET,
   answerHost,
   answerSandboxRows,
+  answerScopedSandboxRows,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
   CODEX_READY,
@@ -118,7 +119,10 @@ import {
   vi,
 } from "vitest";
 
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -3549,6 +3553,124 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(sendFrames()).toHaveLength(1);
     });
 
+    /** An existing chat's message claimed and held uncertain on its sandbox, as a reload finds it. */
+    async function seedUncertainMessageClaim(): Promise<void> {
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id: SEND_ID,
+          request: MESSAGE_REQUEST,
+          dispatch: {
+            input: {
+              epicId: "epic-1",
+              hostId: SANDBOX_HOST,
+              parentId: null,
+              title: "",
+              chatId: "existing-chat",
+              workspaceMode: "folderless",
+              worktreeIntent: null,
+              settings: PICKED_SETTINGS,
+              initialMessage: {
+                messageId: "saved-message-id",
+                clientActionId: "saved-action-id",
+                content: MESSAGE_CONTENT,
+                sender: { type: "user", userId: "user-1" },
+                settings: PICKED_SETTINGS,
+                accountContext: { type: "PERSONAL" },
+                sentFromHostId: null,
+              },
+            },
+            status: "uncertain",
+            delivery: {
+              chatId: "existing-chat",
+              hostId: SANDBOX_HOST,
+              sandboxId: SANDBOX_ID,
+              readySeconds: 24,
+            },
+          },
+        }),
+      );
+      await reloadPendingSandboxStores();
+    }
+
+    it.each([
+      { next: "A cancelled", reload: false },
+      { next: "A cancelled, then awake B", reload: false },
+      { next: "A cancelled, then awake B", reload: true },
+      { next: "awake B", reload: false },
+      { next: "awake B", reload: true },
+      { next: "awake A", reload: false },
+    ] as const)(
+      "sends the retried message only when queued wake A reaches Awake ($next, reload: $reload)",
+      async ({ next, reload }) => {
+        await seedUncertainMessageClaim();
+        const queuedA: SandboxSummary = {
+          ...rowIn("awake"),
+          state: "resuming",
+          wakeOperationId: OPERATION_A,
+          capacityWaitSupported: true,
+          capacityWait: { operationId: OPERATION_A, since: FRESH },
+        };
+        answerSandboxRows([queuedA], FRESH);
+        mocks.issueRows = [queuedA];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        session.openAsOwner();
+        const view = mountInChat();
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]
+              ?.retryHandledId,
+          ).toBeDefined();
+        });
+        expect(sendFrames()).toEqual([]);
+
+        const cancelledA: SandboxSummary = {
+          ...rowIn("suspended"),
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+        };
+        const awakeOf = (wakeOperationId: string): SandboxSummary => ({
+          ...rowIn("awake"),
+          wakeOperationId,
+        });
+        const steps = {
+          "A cancelled": [cancelledA],
+          "A cancelled, then awake B": [cancelledA, awakeOf(OPERATION_B)],
+          "awake B": [awakeOf(OPERATION_B)],
+          "awake A": [awakeOf(OPERATION_A)],
+        }[next];
+        for (const [index, rows] of steps.entries()) {
+          answerScopedSandboxRows([rows]);
+          answerSandboxRows([rows], FRESH + 1 + index);
+        }
+        if (reload) {
+          view.unmount();
+          await reloadPendingSandboxStores();
+          mountInChat();
+        }
+        if (next === "awake A") {
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          expect(mocks.wake).not.toHaveBeenCalled();
+          return;
+        }
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({ status: "uncertain" });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({ request: MESSAGE_REQUEST, delivery: null });
+      },
+    );
+
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
       seedAwakeMessage();
       mocks.requestContextUserId = "user-other";
@@ -4529,6 +4651,60 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
   });
+
+  const WAKE_A = "550e8400-e29b-41d4-a716-446655440001";
+
+  it.each([
+    { issued: "configured", guestConfigured: true },
+    { issued: "unconfigured", guestConfigured: false },
+  ] as const)(
+    "writes the create after the image upload only while the newer scoped row is $issued",
+    async ({ guestConfigured }) => {
+      const hash = await putAndEnd(
+        landingImageStore.startImageWrite(),
+        IMAGE_BYTES,
+      );
+      seed({
+        ...SEEDED,
+        send: { content: withImage(hash) },
+        phase: "handoff",
+        created: true,
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+      });
+      // The create is tied to wake A. The read it finds at issue is newer
+      // than the one that admitted it, names A still, and says the sandbox's
+      // setup was lost.
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { wakeOperationId: WAKE_A });
+      mocks.sandboxes = [{ ...mocks.sandboxes[0], wakeOperationId: WAKE_A }];
+      mocks.issueRows = [
+        { ...mocks.sandboxes[0], wakeOperationId: WAKE_A, guestConfigured },
+      ];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      if (guestConfigured) {
+        await untilLanded(() => createChatCalls().length > 0);
+        expect(createChatCalls()).toHaveLength(1);
+        return;
+      }
+      await waitFor(() => {
+        expect(mocks.wire).toContain(`drafts.putBlob:${hash}`);
+      });
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain" });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wire.filter((entry) => entry === "epic.createChat")).toEqual(
+        [],
+      );
+    },
+  );
 
   it("resumes an owner image upload after A to B to A during the held image read", async () => {
     const hash = await putAndEnd(

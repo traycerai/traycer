@@ -1323,14 +1323,29 @@ export function seed(options: SeedOptions): void {
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
 
+let scopedListClient: QueryClient | null = null;
+
+function scopedListKey() {
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  return sandboxQueryKeys.list(hostBinding.auth, userId);
+}
+
 /** The read a dispatch checks at the frame: the signed-in account's scoped sandbox list, cached from `mocks.issueRows`. */
 function seedScopedSandboxList(client: QueryClient): void {
   if (mocks.issueRows === null) return;
-  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-  const key = sandboxQueryKeys.list(hostBinding.auth, userId);
+  const key = scopedListKey();
   // The mocked list hook mounts no observer, so gcTime 0 would drop the entry before the final issue check reads it.
   client.setQueryDefaults(key, { gcTime: Infinity });
   client.setQueryData(key, { sandboxes: mocks.issueRows });
+  scopedListClient = client;
+}
+
+/** A newer read of the scoped list than the one mounted with: the rows a dispatch finds at the frame from now on. */
+export function answerScopedSandboxRows(rows: SandboxSummary[]): void {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  mocks.issueRows = rows;
+  scopedListClient.setQueryData(scopedListKey(), { sandboxes: rows });
 }
 
 export function mount() {
@@ -1704,6 +1719,7 @@ beforeEach(() => {
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
   mocks.issueRows = null;
+  scopedListClient = null;
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;

@@ -265,6 +265,8 @@ function directWakeAnswer(
   observedId: string | undefined,
   previousId: string | undefined,
 ): SandboxLifecycleVerbFetchResult | null {
+  // A teammate's queued wake cannot override a refusal of this press.
+  if (result.kind === "refused") return result;
   if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
   if (result.kind !== "ok") return result;
   if (

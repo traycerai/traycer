@@ -74,7 +74,10 @@ import {
   vi,
 } from "vitest";
 
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -145,6 +148,7 @@ import {
 } from "@/lib/persist/keys";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 
 import {
   PendingSandboxSendsDriver,
@@ -2386,6 +2390,114 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
   );
 });
 
+describe("a terminal ask at its handoff whose sandbox row changes under it", () => {
+  const FRESH = Date.now() + 60_000;
+  const operationA = "550e8400-e29b-41d4-a716-446655440001";
+  const operationB = "550e8400-e29b-41d4-a716-446655440002";
+
+  function awakeRow(
+    extra: Pick<SandboxSummary, "wakeOperationId" | "guestConfigured">,
+  ): SandboxSummary {
+    return sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      ...extra,
+    });
+  }
+
+  function seedTerminalOnWakeA(): void {
+    seed({
+      ...SEEDED,
+      send: { request: { kind: "terminal" }, text: "" },
+      phase: "handoff",
+      created: true,
+    });
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { wakeOperationId: operationA });
+  }
+
+  /** The watcher's own poll: a hide-then-show edge ticks it once its interval runs. */
+  async function polled(): Promise<void> {
+    onTestFinished(() => {
+      __setBrowserDocumentHiddenForTests(false);
+    });
+    await waitFor(() => {
+      __setBrowserDocumentHiddenForTests(true);
+      __setBrowserDocumentHiddenForTests(false);
+      expect(mocks.refetchSandboxes).toHaveBeenCalled();
+    });
+  }
+
+  it.each([
+    { row: "a fresh awake wake B", wake: { wakeOperationId: operationB } },
+    { row: "an unnamed awake row", wake: {} },
+    { row: "its own awake wake A", wake: { wakeOperationId: operationA } },
+  ])(
+    "opens the restored terminal only on its own configured wake A (listed $row)",
+    async ({ wake }) => {
+      seedTerminalOnWakeA();
+      const row = awakeRow({ ...wake, guestConfigured: true });
+      answerSandboxRows([row], FRESH);
+      mocks.issueRows = [row];
+      mount();
+
+      if (wake.wakeOperationId === operationA) {
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
+        await waitFor(() => {
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        return;
+      }
+      await polled();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    { issued: "unconfigured", guestConfigured: false },
+    { issued: "configured", guestConfigured: true },
+  ] as const)(
+    "opens the restored terminal on wake A only while the newer scoped row for A is $issued",
+    async ({ guestConfigured }) => {
+      seedTerminalOnWakeA();
+      answerSandboxRows(
+        [awakeRow({ wakeOperationId: operationA, guestConfigured: true })],
+        FRESH,
+      );
+      mocks.issueRows = [
+        awakeRow({ wakeOperationId: operationA, guestConfigured }),
+      ];
+      mount();
+
+      if (guestConfigured) {
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
+        return;
+      }
+      await polled();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    },
+  );
+});
+
 describe("a send whose stored record says its sandbox ended while local memory still waits", () => {
   it.each(["chat", "fork"] as const)(
     "sends no %s create, keeps the stored ending, and recovers it after a delayed storage write with no event",
@@ -3018,6 +3130,85 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(readStagedSandbox(SURFACE)).toMatchObject({
         wakeOperationId: operationA,
       });
+    },
+  );
+
+  const queuedA: SandboxSummary = {
+    ...supportedRest,
+    state: "resuming",
+    wakeOperationId: operationA,
+    capacityWait: { operationId: operationA, since: FRESH },
+  };
+
+  it.each([
+    { next: "A cancelled", reload: false },
+    { next: "A cancelled, then awake B", reload: false },
+    { next: "A cancelled, then awake B", reload: true },
+    { next: "awake B", reload: false },
+    { next: "awake B", reload: true },
+    { next: "awake A", reload: false },
+  ] as const)(
+    "sends the retried claim only when queued wake A reaches Awake ($next, reload: $reload)",
+    async ({ next, reload }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      answerSandboxRows([queuedA], FRESH);
+      mocks.issueRows = [queuedA];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).toBeDefined();
+      });
+      expect(createChatCalls()).toEqual([]);
+
+      const cancelledA: SandboxSummary = {
+        ...supportedRest,
+        state: "suspended",
+        wakeOperationId: operationA,
+        failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+      };
+      const awakeOf = (wakeOperationId: string): SandboxSummary => ({
+        ...rowIn("awake"),
+        wakeOperationId,
+      });
+      const steps = {
+        "A cancelled": [cancelledA],
+        "A cancelled, then awake B": [cancelledA, awakeOf(operationB)],
+        "awake B": [awakeOf(operationB)],
+        "awake A": [awakeOf(operationA)],
+      }[next];
+      for (const [index, rows] of steps.entries()) {
+        mocks.issueRows = [rows];
+        answerSandboxRows([rows], FRESH + 1 + index);
+      }
+      if (reload) {
+        view.unmount();
+        await reloadPendingSandboxStores();
+        mount();
+      }
+      if (next === "awake A") {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({
+          input,
+          issueGuarded: true,
+        });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ text: "fix the login bug" });
     },
   );
 

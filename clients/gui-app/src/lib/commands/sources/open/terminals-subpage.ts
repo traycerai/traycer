@@ -403,16 +403,38 @@ function useTerminalWaitAction(host: HostScopeOption): CommandItem | null {
   if (queue === null || binding === null || userId === null) return null;
   const { auth } = binding;
   const signIn = pressSignIn(auth);
+  const listed = () =>
+    client
+      .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
+      ?.sandboxes.find((item) => item.id === sandboxId);
   const readDisabled = (): boolean => {
     if (!signIn.isCurrent() || client.isMutating({ mutationKey }) > 0)
       return true;
-    const current = client
-      .getQueryData<SandboxListResponse>(sandboxQueryKeys.list(auth, userId))
-      ?.sandboxes.find((item) => item.id === sandboxId);
+    const current = listed();
     return (
-      current === undefined ||
+      current?.hostId !== host.hostId ||
       sandboxCapacityWait(current)?.operationId !== operationId
     );
+  };
+  // A palette option can disappear while its mutation is pending. Report
+  // failures from the press promise, scoped to its sign-in and operation.
+  const reportFailure = (): void => {
+    const viewer = useAuthStore.getState();
+    if (
+      !signIn.isCurrent() ||
+      viewer.status !== "signed-in" ||
+      viewer.contextMetadata?.userId !== userId
+    )
+      return;
+    const latest = listed();
+    if (
+      latest !== undefined &&
+      (latest.hostId !== host.hostId ||
+        (latest.wakeOperationId !== undefined &&
+          latest.wakeOperationId !== operationId))
+    )
+      return;
+    toast.error("Couldn't cancel the wait. Try again.");
   };
   return {
     ...openerActionLeaf({
@@ -420,7 +442,7 @@ function useTerminalWaitAction(host: HostScopeOption): CommandItem | null {
       label: "Cancel",
       keywords: [host.name, "terminal", "sandbox", "wake", "capacity"],
       run: () => {
-        if (!readDisabled()) cancel.mutate();
+        if (!readDisabled()) void cancel.mutateAsync().catch(reportFailure);
       },
     }),
     description: WAITING_FOR_CAPACITY,

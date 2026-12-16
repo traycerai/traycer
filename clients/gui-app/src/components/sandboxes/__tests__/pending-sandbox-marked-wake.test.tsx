@@ -23,6 +23,8 @@ import {
   MESSAGE_CONTENT,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { userSignedIn } from "./pending-sandbox-send-fixture";
 import {
   act,
   fireEvent,
@@ -30,11 +32,27 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { SANDBOX_START_SLOT_UNAVAILABLE } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  SANDBOX_START_SLOT_UNAVAILABLE,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   type SandboxWakeOutcome,
   sandboxWakeCapacityRefusalMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+
+/** The claim as main served it, its status the one thing that moved. */
+function recordedUncertain(
+  before: Record<string, unknown> | null,
+): Record<string, unknown> {
+  if (
+    before === null ||
+    typeof before.dispatch !== "object" ||
+    before.dispatch === null
+  )
+    throw new Error("the row held no claim before the old wake settled");
+  return { ...before, dispatch: { ...before.dispatch, status: "uncertain" } };
+}
 
 describe("a marked claim whose sandbox rests, woken by the person's Retry", () => {
   it("records the rest as uncertain once, then wakes, sends once and records the receipt", async () => {
@@ -220,6 +238,7 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
       await reloadFromMain();
       mount();
       expect(createChatCalls()).toEqual([]);
+      const before = servedPending(row);
       await act(async () => {
         wake.resolve({ kind: "failed", detail: "wake A was superseded" });
         await wake.promise;
@@ -235,6 +254,56 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
         },
       });
       expect(writesTo(row.pendingKey)).toEqual([]);
+      // Only the claim's status moved: its observation boundary is main's.
+      expect(servedPending(row)).toEqual(recordedUncertain(before));
+    },
+  );
+
+  it.each(["awake-b-first", "queued-b-first"] as const)(
+    "leaves main's record unchanged when the wake A of a retired sign-in settles after wake B replaced it (%s)",
+    async (order) => {
+      const { row, awake, wake, view } = await startMarkedWake();
+      if (order === "queued-b-first") {
+        mocks.sandboxes = [
+          {
+            ...awake,
+            state: "resuming",
+            wakeOperationId: operationB,
+            capacityWaitSupported: true,
+            capacityWait: { operationId: operationB, since: Date.now() },
+          },
+        ];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      }
+      mocks.sandboxes = [
+        { ...awake, state: "awake", wakeOperationId: operationB },
+      ];
+      act(() => {
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      view.unmount();
+      act(() => {
+        useAuthStore.getState().setSignedOut();
+        userSignedIn();
+      });
+      await reloadFromMain();
+      mount();
+      // The retired sign-in's wake can no longer answer for the claim, so the
+      // new window's own uncertainty is the last write.
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: { status: "uncertain" },
+        });
+      });
+      const afterRemount = main.raw(row.pendingKey);
+      await act(async () => {
+        wake.resolve({ kind: "failed", detail: "wake A was superseded" });
+        await wake.promise;
+      });
+      await Promise.all(markedRuns());
+      expect(main.raw(row.pendingKey)).toBe(afterRemount);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
     },
   );
 
@@ -334,6 +403,97 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
         },
       });
       expect(servedStage(row)).toMatchObject({ wakeOperationId: operationA });
+    },
+  );
+
+  it.each([
+    { next: "A cancelled", reload: false },
+    { next: "A cancelled, then awake B", reload: false },
+    { next: "A cancelled, then awake B", reload: true },
+    { next: "awake B", reload: false },
+    { next: "awake B", reload: true },
+    { next: "awake A", reload: false },
+  ] as const)(
+    "sends the retried marked claim only when queued wake A reaches Awake ($next, reload: $reload)",
+    async ({ next, reload }) => {
+      const row = await seedMarkedClaim("uncertain", false);
+      const awake = mocks.sandboxes[0];
+      const queuedA = {
+        ...awake,
+        state: "resuming" as const,
+        wakeOperationId: operationA,
+        capacityWaitSupported: true as const,
+        capacityWait: { operationId: operationA, since: Date.now() },
+      };
+      const cancelledA = {
+        ...awake,
+        state: "suspended" as const,
+        capacityWaitSupported: true as const,
+        wakeOperationId: operationA,
+        failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+      };
+      const awakeOf = (wakeOperationId: string) => ({
+        ...awake,
+        state: "awake" as const,
+        wakeOperationId,
+      });
+      mocks.sandboxes = [queuedA];
+      mocks.issueRows = [queuedA];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: { status: "uncertain" },
+        });
+      });
+      await untilBoundaryPassed(row);
+      fireEvent.click(retry);
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: { status: "sending" },
+        });
+      });
+      expect(syncCount("retry-driver")).toBe(1);
+      expect(createChatCalls()).toEqual([]);
+
+      const steps = {
+        "A cancelled": [cancelledA],
+        "A cancelled, then awake B": [cancelledA, awakeOf(operationB)],
+        "awake B": [awakeOf(operationB)],
+        "awake A": [awakeOf(operationA)],
+      }[next];
+      for (const rows of steps) {
+        mocks.sandboxes = [rows];
+        mocks.issueRows = [rows];
+        act(() => {
+          answerHost(SANDBOX_HOST, CODEX_READY);
+        });
+      }
+      if (reload) {
+        view.unmount();
+        await reloadFromMain();
+        mount();
+      }
+      if (next === "awake A") {
+        await waitForCreateChats(1);
+        await Promise.all(markedRuns());
+        expect(createChatCalls()).toHaveLength(1);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      });
+      await Promise.all(markedRuns());
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(writesTo(row.pendingKey)).toEqual([]);
     },
   );
 });

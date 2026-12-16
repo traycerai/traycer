@@ -550,3 +550,69 @@ describe("openTaskPlacement on a remote computer", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("openTaskPlacement with a final sandbox-wake proof", () => {
+  const OPEN_ENDPOINT = {
+    hostId: "host-1",
+    websocketUrl: "ws://127.0.0.1:9/rpc",
+  };
+
+  async function placeWith(
+    confirmSandboxWake: Mock<(signal: AbortSignal | null) => Promise<void>>,
+  ) {
+    endpointMock.mockResolvedValue(OPEN_ENDPOINT);
+    return openTaskPlacement(taskCloud(TASK_CLOUD_EMAIL), {
+      ...hostRow("host-1", "sbx", {}),
+      confirmSandboxWake,
+    });
+  }
+
+  it("sends nothing when the final proof rejects", async () => {
+    const confirm = vi
+      .fn<(signal: AbortSignal | null) => Promise<void>>()
+      .mockRejectedValue(
+        new CliError({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: "the sandbox wake changed",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+    const placement = await placeWith(confirm);
+
+    await expect(
+      placement.request(
+        "agent.listHarnessModels",
+        MODEL_REQUEST,
+        PLAIN_DISPATCH,
+      ),
+    ).rejects.toBeInstanceOf(CliError);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(placedRpcMock).not.toHaveBeenCalled();
+    placement.close();
+  });
+
+  it("proves the wake first, then sends the request once", async () => {
+    const order: string[] = [];
+    const confirm = vi
+      .fn<(signal: AbortSignal | null) => Promise<void>>()
+      .mockImplementation(async () => {
+        order.push("proof");
+      });
+    placedRpcMock.mockImplementation(async () => {
+      order.push("request");
+      return { harnesses: [] } as never;
+    });
+    const placement = await placeWith(confirm);
+
+    await placement.request(
+      "agent.listHarnessModels",
+      MODEL_REQUEST,
+      PLAIN_DISPATCH,
+    );
+
+    expect(order).toEqual(["proof", "request"]);
+    placement.close();
+  });
+});

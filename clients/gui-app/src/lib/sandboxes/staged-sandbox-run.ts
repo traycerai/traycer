@@ -15,6 +15,7 @@ import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
   sandboxWakeMatches,
+  sandboxWakeReady,
   sandboxWakeRenewal,
   sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
@@ -149,7 +150,9 @@ export interface StagedSandboxRunDeps {
   readonly wake: (
     hostId: string,
     gesture: SandboxVerbGesture,
-    onIdentity: ((operationId: string | null) => boolean) | void,
+    onIdentity:
+      | ((operationId: string | null, legacy: true | void) => boolean)
+      | void,
   ) => Promise<boolean | SandboxWakeOutcome | null>;
   /**
    * This window's composer surface key, read at the handoff: a setup draft's
@@ -333,7 +336,7 @@ async function drivePreparedRun(
       clientRequestId,
       started,
       deps,
-      lifetime: run.session.lifetime,
+      session: run.session,
     },
     stage.target.kind === "existing" ? deps.now() : budgetFrom,
     prepared.budgetMs,
@@ -504,13 +507,14 @@ function beginStageWake(
 function saveWakeIdentity(
   run: StageWakeRun,
   operationId: string | null,
+  legacy: true | void,
 ): boolean {
   const { surfaceKey, clientRequestId } = run;
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
   const known = readStagedSandbox(surfaceKey)?.wakeOperationId;
   if (typeof known === "string" && known !== operationId) return false;
   const proof = {
-    wakeProofPending: operationId === null,
+    wakeProofPending: operationId === null && !legacy,
     wakeOperationId: operationId,
   };
   useStagedSandboxStore.getState().report(surfaceKey, proof);
@@ -551,7 +555,9 @@ async function wakeCurrentStage(
   const listBoundary = sandboxListReadBoundary();
   const gesture = stagedWakeGesture(stage);
   const answered = deps.auth.supportsCapacityWait?.()
-    ? await deps.wake(hostId, gesture, (id) => saveWakeIdentity(run, id))
+    ? await deps.wake(hostId, gesture, (id, legacy) =>
+        saveWakeIdentity(run, id, legacy),
+      )
     : await deps.wake(hostId, gesture);
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
   const awake = wakeProved(run, answered);
@@ -848,10 +854,15 @@ function retainAcceptedWake(
     !sandboxWakeMatches(sandbox, undefined)
   )
     return false;
-  return (
-    sandbox.wakeOperationId === undefined ||
-    saveWakeIdentity(run, sandbox.wakeOperationId)
-  );
+  if (sandbox.wakeOperationId === undefined) return true;
+  if (!stillCurrent(run.surfaceKey, run.clientRequestId)) return false;
+  // A refused proof write must still leave the accepted resource available
+  // to the draft's orphan cleanup.
+  useStagedSandboxStore.getState().report(run.surfaceKey, {
+    createdSandboxId: accepted.sandboxId,
+    createdHostId: accepted.hostId,
+  });
+  return saveWakeIdentity(run, sandbox.wakeOperationId);
 }
 
 /**
@@ -1056,7 +1067,7 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
 }
 
 interface SandboxSettlement {
-  readonly lifetime: AccountWriteLifetime;
+  readonly session: SandboxSession;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
@@ -1086,8 +1097,51 @@ function keepCancelledCreate(
   });
 }
 
-function stagedRenewal(deps: StagedSandboxRunDeps) {
-  return deps.auth.supportsCapacityWait?.() ? sandboxWakeRenewal() : null;
+function settlementCurrent(input: SandboxSettlement): boolean {
+  return (
+    stillCurrent(input.surfaceKey, input.clientRequestId) &&
+    sandboxSessionCurrent(input.session, input.deps.auth)
+  );
+}
+
+function stagedWakeClock(
+  input: SandboxSettlement,
+  budgetFrom: number,
+  budgetMs: number,
+) {
+  const { deps, surfaceKey } = input;
+  const renew = deps.auth.supportsCapacityWait?.()
+    ? sandboxWakeRenewal()
+    : null;
+  const bound =
+    typeof readStagedSandbox(surfaceKey)?.wakeOperationId === "string";
+  const start = bound && renew !== null ? deps.now() : budgetFrom;
+  let deadline = start + budgetMs;
+  let allowance: number | undefined;
+  return {
+    expired: () => deps.now() >= deadline,
+    observe(row: SandboxSummary | null | undefined, awakened: boolean): void {
+      if (awakened) {
+        // A nested wake already observed its own budget. Leave time for configuration.
+        deadline = deps.now() + budgetMs;
+        return;
+      }
+      if (
+        renew === null ||
+        !row?.capacityWaitSupported ||
+        (row.state !== "starting" && row.state !== "resuming")
+      )
+        return;
+      // Use the first active offer once, anchored to the original start.
+      // Polling an unchanged active row can never move this deadline.
+      if (allowance === undefined) {
+        allowance = row.wakeBudgetMs ?? budgetMs;
+        deadline = start + allowance;
+      }
+      if (deps.now() < deadline && renew(row))
+        deadline = deps.now() + allowance;
+    },
+  };
 }
 
 /**
@@ -1099,26 +1153,19 @@ async function settle(
   budgetFrom: number,
   budgetMs: number,
 ): Promise<void> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
-  const stage = readStagedSandbox(surfaceKey);
-  const renew = stagedRenewal(deps);
-  // A reloaded wake may have already outlasted the original Create deadline.
-  const resumingWake =
-    typeof stage?.wakeOperationId === "string" && renew !== null;
-  let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
-  while (deps.now() < deadline) {
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
+  const { surfaceKey, started, deps } = input;
+  const clock = stagedWakeClock(input, budgetFrom, budgetMs);
+  while (!clock.expired()) {
+    if (!settlementCurrent(input)) return;
     const row = await readRow(deps, started, surfaceKey);
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    if (deps.now() >= deadline) break;
+    if (!settlementCurrent(input)) return;
+    if (clock.expired()) break;
     const result = await settleRow(input, row);
     if (result === "finished") return;
-    // A retained sandbox's wake owns its observation and launch intervals.
-    // The subsequent configuration read gets its own settle budget.
-    if (result === "awakened" || renew?.(row)) deadline = deps.now() + budgetMs;
+    clock.observe(row, result === "awakened");
     await deps.sleep(POLL_INTERVAL_MS);
   }
-  if (!stillCurrent(surfaceKey, clientRequestId)) return;
+  if (!settlementCurrent(input)) return;
   fail(surfaceKey, {
     kind: "timed-out",
     step: readStagedSandbox(surfaceKey)?.step ?? "booting",
@@ -1173,6 +1220,14 @@ async function settleRow(
   row: SandboxSummary | null | undefined,
 ): Promise<"waiting" | "finished" | "awakened"> {
   const { surfaceKey, started, deps } = input;
+  if (
+    row &&
+    row.hostId !== started.hostId &&
+    row.wakeOperationId !== undefined
+  ) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return "finished";
+  }
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
   if (row?.state === "suspended" || row?.state === "stopped") {
@@ -1207,9 +1262,9 @@ async function settleRow(
 async function settleSettings(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
+  const { surfaceKey, started, deps } = input;
   const settings = await deps.readSettings(started.hostId);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
+  if (!settlementCurrent(input)) return "finished";
   if (settings === null) return "waiting";
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
     fail(surfaceKey, {
@@ -1233,7 +1288,7 @@ async function settleSettings(
 async function finishConfiguredStage(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
-  const { surfaceKey, clientRequestId, deps, started } = input;
+  const { surfaceKey, deps, started } = input;
   const operationId = readStagedSandbox(surfaceKey)?.wakeOperationId;
   if (typeof operationId === "string") {
     // Settings can complete after another window has cancelled or replaced
@@ -1244,12 +1299,12 @@ async function finishConfiguredStage(
       surfaceKey,
       sandboxListReadBoundary(),
     );
-    if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
+    if (!settlementCurrent(input)) return "finished";
     if (row === undefined) return "waiting";
     if (
-      row?.state !== "awake" ||
+      row === null ||
       row.hostId !== started.hostId ||
-      !sandboxWakeMatches(row, operationId) ||
+      !sandboxWakeReady(row, operationId) ||
       settleVerdict(row)?.kind !== "awake"
     ) {
       fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
@@ -1257,7 +1312,12 @@ async function finishConfiguredStage(
     }
   }
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
+  handOff(
+    surfaceKey,
+    started.hostId,
+    deps.windowSurfaceKey(),
+    input.session.lifetime,
+  );
   return "finished";
 }
 

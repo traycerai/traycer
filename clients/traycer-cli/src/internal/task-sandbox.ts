@@ -7,7 +7,6 @@ import {
   modelMatchIsCovered,
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
 import {
@@ -16,6 +15,7 @@ import {
   ensureSandboxAwake,
   sandboxWakeCapacityRefusalMessage,
   sandboxCapacityWait,
+  sandboxWakeReady,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
@@ -63,6 +63,7 @@ import {
   unreachableTaskHost,
   waitForTaskHost,
   type TaskCloud,
+  type TaskHost,
 } from "./task-placement";
 
 const WAKE_POLL_INTERVAL_MS = 2_000;
@@ -347,7 +348,7 @@ export async function readyTaskSandbox(
   hostId: string,
   accepted: SandboxSummary | null,
   selection: SandboxRunSelection | null,
-): Promise<HostListItem> {
+): Promise<TaskHost> {
   const read = async (signal: AbortSignal | null) => {
     const rows = await readTaskSandboxes(cloud, signal);
     return rows === undefined
@@ -355,7 +356,8 @@ export async function readyTaskSandbox(
       : (rows.find((row) => row.hostId === hostId) ?? null);
   };
   const initial = accepted ?? (await read(null));
-  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (initial === null || initial === undefined || initial.hostId !== hostId)
+    throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, selection);
   }
@@ -468,7 +470,7 @@ export async function readyTaskSandbox(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return waitForTaskHost(cloud, hostId);
+      return connectedTaskSandbox(cloud, last, answer.wakeOperationId);
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
         throw sandboxError("the wait for sandbox capacity was cancelled.");
@@ -487,7 +489,9 @@ export async function readyTaskSandbox(
     case "failed":
       if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
         throw sandboxError(
-          "stopped waiting for the sandbox. Check queued starts and resumes with `traycer sandbox waits`.",
+          canCancelSandboxWake()
+            ? "stopped waiting for the sandbox. Check queued starts and resumes with `traycer sandbox waits`."
+            : "stopped waiting for the sandbox.",
         );
       }
       throw sandboxError(
@@ -499,6 +503,32 @@ export async function readyTaskSandbox(
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
   }
+}
+
+async function connectedTaskSandbox(
+  cloud: TaskCloud,
+  awake: SandboxSummary,
+  operationId: string | undefined,
+): Promise<TaskHost> {
+  const host = await waitForTaskHost(cloud, awake.hostId);
+  if (operationId === undefined) return host;
+  // A lease is for the host. It cannot identify which wake now owns it.
+  const confirmSandboxWake = async (
+    signal: AbortSignal | null,
+  ): Promise<void> => {
+    const rows = await readTaskSandboxes(cloud, signal);
+    const row = rows?.find((item) => item.id === awake.id);
+    if (
+      row === undefined ||
+      row.hostId !== awake.hostId ||
+      row.environmentId !== awake.environmentId ||
+      row.lastTransitionAt < awake.lastTransitionAt ||
+      !sandboxWakeReady(row, operationId)
+    )
+      throw sandboxError("couldn't confirm the sandbox is still ready.");
+  };
+  await confirmSandboxWake(null);
+  return { ...host, confirmSandboxWake };
 }
 
 function terminalSandboxError(

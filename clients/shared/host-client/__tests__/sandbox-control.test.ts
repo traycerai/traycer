@@ -18,6 +18,7 @@ import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   ensureSandboxAwake,
+  sandboxWakeReady,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
   fetchSandboxCostsViaHttp,
@@ -41,6 +42,7 @@ import {
   type SandboxWakeBudget,
   type SandboxWakeLimit,
 } from "../sandbox-control";
+import { sandboxSummarySchema } from "@traycer/protocol/host/sandbox-control";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -2816,6 +2818,10 @@ describe("ensureSandboxAwake", () => {
 
         expect(outcome.kind).toBe("failed");
         expect(wake).toHaveBeenCalledTimes(1);
+        // The queue is reported once, with exactly its own sandbox and id.
+        expect(onCapacityWait.mock.calls).toEqual([
+          ["sbx_1", WAKE_OPERATION_ID],
+        ]);
       },
     );
 
@@ -2857,6 +2863,9 @@ describe("ensureSandboxAwake", () => {
     describe("a queue that is re-parked, and a stale reply", () => {
       const BUDGET_MS = 1_754_000; // 29m14s, a supported row's wakeBudgetMs
       const HEALTHY_MS = 2_309_000; // 38m29s of healthy queue
+      // Initial allowances from the server's Start and 16 GiB published-memory Resume budgets.
+      const ALLOWANCE_MS = 2_738_948;
+      const RESUME_ALLOWANCE_MS = 2_390_000;
       const POLL_MS = 2_000;
       // A claim advances the clock, and a genuine re-park keeps the claim's.
       const claimed: SandboxDialFacts = {
@@ -2873,14 +2882,15 @@ describe("ensureSandboxAwake", () => {
       }
 
       /** A budget wake with the row's own allowance, polled every two seconds. */
-      function allowance(base: {
-        readonly clock: { readonly t: number };
-      }): Pick<EnsureSandboxAwakeDeps, "limit" | "pollIntervalMs"> {
+      function allowance(
+        base: { readonly clock: { readonly t: number } },
+        timeoutMs: number,
+      ): Pick<EnsureSandboxAwakeDeps, "limit" | "pollIntervalMs"> {
         return {
           pollIntervalMs: POLL_MS,
           limit: {
             kind: "budget",
-            timeoutMs: BUDGET_MS,
+            timeoutMs,
             now: () => base.clock.t,
             startBudget: () => ({
               elapsed: new Promise<void>(() => undefined),
@@ -2894,14 +2904,20 @@ describe("ensureSandboxAwake", () => {
         { verb: "resume", from: "suspended", state: "resuming" },
         { verb: "start", from: "stopped", state: "starting" },
       ] as const)(
-        "keeps an opted-in $verb past 38m29s before the first queue and while waiting for capacity",
+        "keeps an opted-in $verb through its advertised allowance before the first queue, and on while queued",
         async ({ verb, from, state }) => {
+          const timeoutMs =
+            verb === "resume" ? RESUME_ALLOWANCE_MS : ALLOWANCE_MS;
           const held = heldPost(WAKE_OPERATION_ID);
           const wake = held.wake;
           const polls = Math.ceil(HEALTHY_MS / POLL_MS);
           const base = held.answerOnAwake(
             deps({
-              initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
+              initial: {
+                ...supported,
+                state: from,
+                wakeBudgetMs: timeoutMs,
+              },
               wake,
               reads: [
                 ...repeat(polls, { ...launching, state }),
@@ -2913,7 +2929,7 @@ describe("ensureSandboxAwake", () => {
           const onCapacityWait = vi.fn();
           const outcome = await ensureSandboxAwake({
             ...base,
-            ...allowance(base),
+            ...allowance(base, timeoutMs),
             supportsCapacityWait: true,
             onCapacityWait,
           });
@@ -2931,6 +2947,100 @@ describe("ensureSandboxAwake", () => {
           expect(onCapacityWait).toHaveBeenCalledTimes(1);
         },
       );
+
+      describe("the single initial allowance", () => {
+        const initial: SandboxDialFacts = {
+          ...supported,
+          wakeBudgetMs: ALLOWANCE_MS,
+        };
+        const pollsIn = (ms: number): number => Math.ceil(ms / POLL_MS);
+
+        async function run(
+          reads: (SandboxDialFacts | null)[],
+          wake: EnsureSandboxAwakeDeps["wake"],
+          tweak: (base: ClockedDeps) => Partial<EnsureSandboxAwakeDeps>,
+        ) {
+          const base = deps({ initial, wake, reads });
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base, ALLOWANCE_MS),
+            ...tweak(base),
+            supportsCapacityWait: true,
+          });
+          return { outcome, base };
+        }
+        const timedOut = {
+          kind: "failed",
+          detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+        };
+
+        it("fails an unchanged active row with no queue once the allowance is spent, with one verb", async () => {
+          const wake = vi.fn(async () => ok);
+          // The Awake after the allowance would hand off a regression that
+          // keeps renewing; it ends the test instead of spinning.
+          const { outcome } = await run(
+            [...repeat(pollsIn(ALLOWANCE_MS) + 5, launching), awakeBound],
+            wake,
+            () => ({}),
+          );
+
+          expect(outcome).toEqual(timedOut);
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+
+        it("fails when the first observation is already a claimed launch and no queue follows", async () => {
+          const wake = vi.fn(async () => ok);
+          const { outcome } = await run(
+            [...repeat(pollsIn(ALLOWANCE_MS) + 5, claimed), awakeBound],
+            wake,
+            () => ({}),
+          );
+
+          expect(outcome).toEqual(timedOut);
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+
+        it("renews for a first queue seen in time, then follows it to Awake", async () => {
+          const held = heldPost(WAKE_OPERATION_ID);
+          const base = held.answerOnAwake(
+            deps({
+              initial,
+              wake: held.wake,
+              reads: [
+                ...repeat(pollsIn(ALLOWANCE_MS - 60_000), launching),
+                ...repeat(pollsIn(ALLOWANCE_MS), queued),
+                awakeBound,
+              ],
+            }),
+          );
+
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base, ALLOWANCE_MS),
+            supportsCapacityWait: true,
+          });
+
+          expect(outcome).toEqual({
+            kind: "awake",
+            wakeOperationId: WAKE_OPERATION_ID,
+          });
+          expect(base.clock.t).toBeGreaterThan(ALLOWANCE_MS);
+          expect(held.wake).toHaveBeenCalledTimes(1);
+        });
+
+        it("does not renew from a first queue whose read only answers past the allowance, and sends no second verb or cancel", async () => {
+          const wake = vi.fn(async () => ok);
+          const { outcome } = await run([queued, awakeBound], wake, (base) => ({
+            readFacts: async () => {
+              base.clock.t += ALLOWANCE_MS + 1;
+              return queued;
+            },
+          }));
+
+          expect(outcome).toEqual(timedOut);
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+      });
 
       it("bounds active reads that lack an affirmative reservation", async () => {
         const base = deps({
@@ -2963,7 +3073,7 @@ describe("ensureSandboxAwake", () => {
 
         const outcome = await ensureSandboxAwake({
           ...base,
-          ...allowance(base),
+          ...allowance(base, BUDGET_MS),
           supportsCapacityWait: true,
         });
 
@@ -2988,7 +3098,7 @@ describe("ensureSandboxAwake", () => {
 
         const outcome = await ensureSandboxAwake({
           ...base,
-          ...allowance(base),
+          ...allowance(base, BUDGET_MS),
           supportsCapacityWait: true,
         });
 
@@ -3537,4 +3647,76 @@ describe("a redirect answered to a sandbox control call", () => {
       expect(fetchMock.mock.calls[0][1]?.redirect).toBe("manual");
     },
   );
+});
+
+describe("sandboxWakeReady", () => {
+  const A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+  const B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+  const awakeRow = {
+    ...sandboxSummarySchema.parse(SUMMARY),
+    state: "awake" as const,
+    frozen: false,
+    guestConfigured: true,
+    wakeOperationId: A,
+  };
+
+  it.each([
+    { name: "A's Awake for A", row: awakeRow, id: A, expected: true },
+    {
+      name: "an unknown guest, which the contract reads as ready",
+      row: { ...awakeRow, guestConfigured: null },
+      id: A,
+      expected: true,
+    },
+    {
+      name: "an unmarked Awake for no known wake (null)",
+      row: { ...awakeRow, wakeOperationId: undefined },
+      id: null,
+      expected: true,
+    },
+    {
+      name: "an unmarked Awake for no known wake (undefined)",
+      row: { ...awakeRow, wakeOperationId: undefined },
+      id: undefined,
+      expected: true,
+    },
+    {
+      name: "B's Awake for A",
+      row: { ...awakeRow, wakeOperationId: B },
+      id: A,
+      expected: false,
+    },
+    {
+      name: "an Awake that lost its id for A",
+      row: { ...awakeRow, wakeOperationId: undefined },
+      id: A,
+      expected: false,
+    },
+    {
+      name: "a guest explicitly not configured",
+      row: { ...awakeRow, guestConfigured: false },
+      id: A,
+      expected: false,
+    },
+    {
+      name: "a frozen row",
+      row: { ...awakeRow, frozen: true },
+      id: A,
+      expected: false,
+    },
+    {
+      name: "a resting row",
+      row: { ...awakeRow, state: "stopped" as const },
+      id: A,
+      expected: false,
+    },
+    {
+      name: "a row still starting",
+      row: { ...awakeRow, state: "starting" as const },
+      id: A,
+      expected: false,
+    },
+  ])("answers $expected for $name", ({ row, id, expected }) => {
+    expect(sandboxWakeReady(row, id)).toBe(expected);
+  });
 });

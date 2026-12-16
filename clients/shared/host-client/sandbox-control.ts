@@ -1160,7 +1160,8 @@ export type SandboxDialFacts = Pick<
   | "capacityWaitSupported"
   | "capacityWait"
   | "wakeOperationId"
->;
+> &
+  Partial<Pick<SandboxSummary, "guestConfigured">>;
 
 /** A cancel action can only target the wake that still owns this queue. */
 export function sandboxCapacityWait(
@@ -1195,6 +1196,20 @@ export function sandboxWakeMatches(
   return row.wakeOperationId === operationId;
 }
 
+/** Check the scoped row again immediately before releasing work. Older
+ * guests can omit their setup verdict, but an explicit failure blocks use. */
+export function sandboxWakeReady(
+  row: SandboxDialFacts,
+  operationId: string | null | undefined,
+): boolean {
+  return (
+    row.state === "awake" &&
+    !row.frozen &&
+    row.guestConfigured !== false &&
+    sandboxWakeMatches(row, operationId)
+  );
+}
+
 /**
  * One observer of one wake. On an active row only an opted-in reservation
  * advertises support. A claim after a visible queue starts one launch budget.
@@ -1222,8 +1237,8 @@ export function sandboxWakeRenewal(): (
     latest = row.lastTransitionAt;
     const supported = row.capacityWaitSupported === true;
     if (row.capacityWait === undefined) {
-      if (claimed) return false;
-      if (queuedAt !== undefined) claimed = true;
+      if (queuedAt === undefined || claimed) return false;
+      claimed = true;
       return supported;
     }
     const queue = sandboxCapacityWait(row);
@@ -1363,10 +1378,12 @@ function startWakeWait({ initial, limit }: EnsureSandboxAwakeDeps): WakeWait {
         budget.cancel();
       };
     } else if (initial.state !== "creating") {
-      const timer = setTimeout(
-        stop,
-        Math.max(initial.wakeBudgetMs ?? 0, SANDBOX_VERB_FETCH_TIMEOUT_MS),
+      const ms = Math.max(
+        initial.wakeBudgetMs ?? 0,
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
+      deadline = Date.now() + ms;
+      const timer = setTimeout(stop, ms);
       cancel = () => clearTimeout(timer);
     }
   }
@@ -1379,7 +1396,7 @@ function startWakeWait({ initial, limit }: EnsureSandboxAwakeDeps): WakeWait {
     requestMs: () =>
       limit.kind === "budget"
         ? deadline - limit.now()
-        : SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        : Math.min(deadline - Date.now(), SANDBOX_VERB_FETCH_TIMEOUT_MS),
     renew,
     close: () => {
       cancel();
@@ -1479,7 +1496,7 @@ export async function ensureSandboxAwake(
           return WAKE_REPLACED;
         operationId = result.wakeOperationId;
         requestedId = operationId;
-        if (waitForCapacity && deps.onWakeIdentity?.(operationId) === false)
+        if (deps.onWakeIdentity?.(operationId) === false)
           return WAKE_UNCONFIRMED;
       }
       return null;
@@ -1676,6 +1693,11 @@ function settledOutcome(facts: SandboxDialFacts): SandboxWakeOutcome | null {
   }
   switch (facts.state) {
     case "awake":
+      if (
+        facts.wakeOperationId !== undefined &&
+        !sandboxWakeReady(facts, facts.wakeOperationId)
+      )
+        return WAKE_UNCONFIRMED;
       return facts.wakeOperationId === undefined
         ? { kind: "awake" }
         : { kind: "awake", wakeOperationId: facts.wakeOperationId };

@@ -53,7 +53,10 @@ const WAKE_POLL_INTERVAL_MS = 2_000;
  */
 export const WAKE_TIMEOUT_MS = 120_000;
 
-type WakeIdentityListener = (operationId: string | null) => boolean;
+type WakeIdentityListener = (
+  operationId: string | null,
+  legacy: true | void,
+) => boolean;
 
 /**
  * One wake per host at a time, across every caller: two tabs opened together
@@ -71,6 +74,10 @@ const wakesInFlight = new Map<
   string,
   {
     readonly answer: Promise<SandboxWakeOutcome>;
+    readonly forHuman: (
+      answer: SandboxWakeOutcome,
+      listener: WakeIdentityListener | undefined,
+    ) => SandboxWakeOutcome;
     readonly listen: (
       listener: WakeIdentityListener | undefined,
     ) => () => boolean;
@@ -217,6 +224,7 @@ async function wakeSandboxHost(
     };
   }
   const initial = first.facts;
+  origin.onInitial?.(initial);
   const supportsCapacityWait =
     origin.automatic !== true &&
     initial.capacityWaitSupported === true &&
@@ -304,6 +312,7 @@ function startBudget(ms: number): SandboxWakeBudget {
 }
 
 interface WakeOrigin {
+  readonly onInitial?: (row: SandboxSummary) => void;
   readonly automatic?: boolean;
   readonly offered?: SandboxSummary;
   readonly onWakeIdentity?: WakeIdentityListener;
@@ -314,23 +323,60 @@ interface WakeOrigin {
 }
 
 /** Every staged send sharing the flight must retain the same proof on reload. */
-function wakeIdentityListeners() {
+function wakeIdentityListeners(automatic: boolean) {
   const listeners = new Set<WakeIdentityListener>();
-  let identity: string | null | undefined;
+  // A person joining an automatic attempt has no proof yet. Persist that
+  // distinction even when its first list read is still in flight.
+  let identity: string | null | undefined = automatic ? null : undefined;
+  let legacy = false;
+  function record(operationId: string | null): boolean {
+    identity = operationId;
+    for (const listener of listeners) {
+      if (!listener(operationId)) listeners.delete(listener);
+    }
+    return listeners.size > 0;
+  }
   return {
+    record,
+    initial: (row: SandboxSummary): void => {
+      if (!automatic) return;
+      legacy =
+        row.capacityWaitSupported !== true && row.wakeOperationId === undefined;
+      if (
+        (row.state === "starting" ||
+          row.state === "resuming" ||
+          row.state === "awake") &&
+        row.wakeOperationId !== undefined
+      )
+        record(row.wakeOperationId);
+    },
+    forHuman: (
+      answer: SandboxWakeOutcome,
+      listener: WakeIdentityListener | undefined,
+    ): SandboxWakeOutcome => {
+      if (!automatic || answer.kind !== "awake") return answer;
+      // The finite observer can report an unrelated Awake after a conflict.
+      // Only an initial join or the POST itself can attribute a human action.
+      if (typeof identity === "string" && identity === answer.wakeOperationId)
+        return answer;
+      if (
+        legacy &&
+        identity === null &&
+        answer.wakeOperationId === undefined &&
+        listener?.(null, true) !== false
+      )
+        return answer;
+      return {
+        kind: "failed",
+        detail: "the sandbox wake could not be confirmed",
+      };
+    },
     listen: (listener: WakeIdentityListener | undefined): (() => boolean) => {
       // Each caller may withdraw independently, even if its persistence
       // refused the operation after the others had accepted the press.
       const accept = (id: string | null): boolean => listener?.(id) !== false;
       if (identity === undefined || accept(identity)) listeners.add(accept);
       return () => listeners.has(accept);
-    },
-    record: (operationId: string | null): boolean => {
-      identity = operationId;
-      for (const listener of listeners) {
-        if (!listener(operationId)) listeners.delete(listener);
-      }
-      return listeners.size > 0;
     },
   };
 }
@@ -356,21 +402,28 @@ async function runSharedWake(
   const key = wakeKey(userId, hostId);
   const running = wakesInFlight.get(key);
   if (running?.current()) {
-    return forListener(
-      running.listen(origin.onWakeIdentity),
-      running.answer,
-      true,
-    );
+    const accepted = running.listen(origin.onWakeIdentity);
+    const run = await forListener(accepted, running.answer, true);
+    if (origin.automatic === true || !current()) return run;
+    return {
+      ...run,
+      outcome: running.forHuman(run.outcome, origin.onWakeIdentity),
+    };
   }
-  const identity = wakeIdentityListeners();
+  const identity = wakeIdentityListeners(origin.automatic === true);
   const accepted = identity.listen(origin.onWakeIdentity);
   const attempt = startWakeAttempt(
     auth,
     hostId,
-    { ...origin, onWakeIdentity: identity.record },
+    { ...origin, onInitial: identity.initial, onWakeIdentity: identity.record },
     gesture,
   );
-  const flight = { answer: attempt.outcome, current, listen: identity.listen };
+  const flight = {
+    answer: attempt.outcome,
+    current,
+    listen: identity.listen,
+    forHuman: identity.forHuman,
+  };
   wakesInFlight.set(key, flight);
   void attempt.settled.then(() => {
     if (wakesInFlight.get(key) === flight) {

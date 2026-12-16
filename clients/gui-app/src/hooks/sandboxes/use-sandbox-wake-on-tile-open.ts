@@ -18,13 +18,9 @@ import {
  * while a restore (or a session's reconnect loop) waking every sandbox a
  * canvas ever showed would keep forgotten machines awake on the meter.
  *
- * Fires at most once per mount, decided on the host's FIRST directory entry:
- * only when that entry says the sandbox is asleep or frozen. An automatic
- * open can join a wake already in flight, but starts only a finite wake.
- * A frozen sandbox is refused at once with the
- * typed `SANDBOX_FROZEN` refusal, instead of a dial that would wait out relay
- * timeouts. The wake is recorded under the tile's `gesture` (Open terminal,
- * Open files).
+ * An automatic open can join a wake in flight, but starts only a finite wake.
+ * A person can later open that same mounted tile and request a capacity wait.
+ * The wake is recorded under the tile's `gesture` (Open terminal, Open files).
  */
 export function useSandboxWakeForOpenedTile(
   hostId: string,
@@ -39,16 +35,15 @@ export function useSandboxWakeForOpenedTile(
 
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  // One shot, spent on the FIRST directory answer for the host, whatever it
-  // says. The open is the inbound action; a sandbox that was awake then and
-  // idles to `suspended` later was suspended by its idle timer, and waking it
-  // again for a tab left open would defeat the suspension and keep the meter
-  // running for a tab nobody is using.
-  const firedRef = useRef(false);
+  // Spend each open on its first directory answer, even when already awake.
+  // Only a person following an automatic open gets another attempt. A later
+  // idle suspension or a host push must never restart an open tile.
+  const handled = useRef<NestedFocusProvenance | null>(null);
   const known = entry !== null;
   useEffect(() => {
-    if (!known || firedRef.current) return;
-    firedRef.current = true;
+    if (!known || handled.current === "user" || handled.current === provenance)
+      return;
+    handled.current = provenance;
     // No row of its own: the directory entry says whether it asks.
     if (!needsWake) return;
     const wake =

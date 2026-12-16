@@ -31,6 +31,7 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostListItemToDirectoryEntry,
@@ -60,6 +61,7 @@ import {
 } from "@/lib/sandboxes/sandbox-wake";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -1151,6 +1153,113 @@ describe("queued wake actions in the terminal palette", () => {
       QUEUED_SANDBOX_ID,
       "operation-A",
     );
+  });
+
+  it("shows a visible refusal for Cancel even after the option unmounts, and sends nothing else", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+
+    const cancel = await screen.findByRole("option", { name: /^Cancel/ });
+    await userEvent.click(cancel);
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      QUEUED_SANDBOX_ID,
+      "operation-A",
+    );
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [],
+      });
+    });
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).toHaveBeenCalledTimes(1);
+    expect(spies.toastError.mock.calls[0]?.[0]).toMatch(/cancel/i);
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed verification of the queued wait when the row left the list before the press ran", async () => {
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    const cancel = await screen.findByRole("option", { name: /^Cancel/ });
+
+    act(() => {
+      fireEvent.click(cancel);
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [],
+      });
+    });
+
+    await waitFor(() => expect(spies.toastError).toHaveBeenCalledTimes(1));
+    expect(spies.toastError.mock.calls[0]?.[0]).toMatch(/cancel/i);
+    expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("shows nothing for a refusal that lands under another account", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Cancel/ }),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "another-viewer", username: "Other" },
+      });
+    });
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+  });
+
+  it("suppresses A's refusal once operation B has replaced A in the list", async () => {
+    const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { binding, queryClient } = setupQueuedTerminalPalette(
+      queuedSummary("operation-A", "starting"),
+    );
+    binding.auth.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Cancel/ }),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      QUEUED_SANDBOX_ID,
+      "operation-A",
+    );
+
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, VIEWER_ID), {
+        sandboxes: [queuedSummary("operation-B", "resuming")],
+      });
+    });
+    await act(async () => {
+      answer.resolve(refusal(500, "provider_failed"));
+      await answer.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+    expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(1);
   });
 
   it.each(["cancel", "before", "after"])(
