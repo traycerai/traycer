@@ -6426,6 +6426,10 @@ function useChatTileSessionViewModel(
 
   // Resume acts on the whole queue. Never offer it on a projection that
   // hides another item or on a prompt already present in the transcript.
+  const persistedUserIds = useMemo(
+    () => new Set(userMessageIds),
+    [userMessageIds],
+  );
   const legacyResume =
     state.queue.pausedReason === "user" &&
     state.queue.items.length === queueSplit.panel.items.length &&
@@ -6433,8 +6437,7 @@ function useChatTileSessionViewModel(
       (action) => action.action === "resumeQueue",
     ) &&
     state.queue.items.every(
-      (item) =>
-        item.kind === "prompt" && !userMessageIds.includes(item.messageId),
+      (item) => item.kind === "prompt" && !persistedUserIds.has(item.messageId),
     )
       ? chatActions.resumeQueue
       : null;
