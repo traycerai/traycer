@@ -262,17 +262,7 @@ export function RestoredChatComposerOwner(
       dockRows,
       clear: (id) =>
         setLive((current) => (current?.id === id ? null : current)),
-      update: (next) => {
-        setLive((previous) => {
-          if (
-            previous?.id === next.id &&
-            shallow(previous.input, next.input) &&
-            shallow(previous.contexts, next.contexts)
-          )
-            return previous;
-          return next;
-        });
-      },
+      update: (next) => setLive((previous) => sameLiveSlot(previous, next)),
       refused,
       settle: (writable) => {
         if (!acceptsLiveSlot || !maySettle || !binding.mayConfirm()) return;
@@ -297,14 +287,6 @@ export function RestoredChatComposerOwner(
     placement,
     refused,
   ]);
-  const contexts = live?.contexts ?? inherited;
-  const dropClaim = contexts.drop?.claim;
-  const drop = useMemo<ComposerDropScopeBinding | null>(() => {
-    if (dropClaim === undefined) return null;
-    // A portal's events follow the composer owner. Keep both its frame
-    // handling and the pane's claim.
-    return { claim: dropClaim, eventsReachPane: false };
-  }, [dropClaim]);
   const { input, hideDock, liveInert, dockInert } = restoredDockPresentation(
     props,
     placement,
@@ -315,116 +297,258 @@ export function RestoredChatComposerOwner(
     <RestoredComposerContext value={owner}>
       {props.children}
       {binding === null ? null : (
-        <div
-          data-chat-pane=""
-          data-restored-chat-dock-pane=""
-          aria-hidden={hideDock || undefined}
-          className={cn(
-            "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
-            // Over the minimap's rail while a chip's list is open in it, as
-            // the chat's own layer below.
-            "has-[[data-chat-dock-overlay-list]]:z-50",
-            hideDock && "invisible",
-          )}
-          style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
-        >
-          <div
-            ref={setDock}
-            data-restored-chat-composer={binding.tile.chatId}
-            className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
-            data-chat-lower-surfaces-overlay=""
-            inert={dockInert}
-          >
-            <div ref={setDockRows} className="contents" inert={liveInert} />
-            {input === null ? null : (
-              <TabHostContext value={binding.hostId}>
-                <ComposerStartupTileContext value={binding.tile}>
-                  <ChatAttachmentScopeContext value={contexts.attachments}>
-                    <ComposerCompositionContext value={contexts.composition}>
-                      <ComposerDropScopeContext value={drop}>
-                        <ChatComposerBannerPortalContext
-                          value={contexts.bannerHost}
-                        >
-                          <ComposerFocusLayoutContext
-                            value={contexts.focusLayout}
-                          >
-                            <ComposerFocusSurfaceContext
-                              value={contexts.focusSurface}
-                            >
-                              <PaneActivationFocusIntentContext
-                                value={contexts.focusIntent}
-                              >
-                                <PaneFocusProbeContext
-                                  value={contexts.focusProbe}
-                                >
-                                  <PaneSurfaceActivityContext
-                                    value={contexts.paneActivity}
-                                  >
-                                    <TabBodySelectedContext
-                                      value={contexts.tabSelected}
-                                    >
-                                      <SurfaceActivityContext
-                                        value={contexts.surfaceActive}
-                                      >
-                                        <ChatTitleKindContext
-                                          value={contexts.titleKind}
-                                        >
-                                          <TombstonedProfileContext
-                                            value={contexts.tombstonedProfile}
-                                          >
-                                            <EpicSessionContext
-                                              value={contexts.epicSession}
-                                            >
-                                              <PanePortalContainerContext
-                                                value={contexts.panePortal}
-                                              >
-                                                <QueuedMessageStagesContext
-                                                  value={
-                                                    contexts.queuedMessageStages
-                                                  }
-                                                >
-                                                  <ChatOpencodeLineContext
-                                                    value={
-                                                      contexts.opencodeLine
-                                                    }
-                                                  >
-                                                    <ChatOpencodeLineHeldContext
-                                                      value={
-                                                        contexts.opencodeLineHeld
-                                                      }
-                                                    >
-                                                      <ComposerTopJoinContext
-                                                        value={contexts.topJoin}
-                                                      >
-                                                        <ChatComposer
-                                                          {...input}
-                                                        />
-                                                      </ComposerTopJoinContext>
-                                                    </ChatOpencodeLineHeldContext>
-                                                  </ChatOpencodeLineContext>
-                                                </QueuedMessageStagesContext>
-                                              </PanePortalContainerContext>
-                                            </EpicSessionContext>
-                                          </TombstonedProfileContext>
-                                        </ChatTitleKindContext>
-                                      </SurfaceActivityContext>
-                                    </TabBodySelectedContext>
-                                  </PaneSurfaceActivityContext>
-                                </PaneFocusProbeContext>
-                              </PaneActivationFocusIntentContext>
-                            </ComposerFocusSurfaceContext>
-                          </ComposerFocusLayoutContext>
-                        </ChatComposerBannerPortalContext>
-                      </ComposerDropScopeContext>
-                    </ComposerCompositionContext>
-                  </ChatAttachmentScopeContext>
-                </ComposerStartupTileContext>
-              </TabHostContext>
-            )}
-          </div>
-        </div>
+        <ComposerDockPane
+          binding={binding}
+          hidden={hideDock}
+          dockInert={dockInert}
+          rowsInert={liveInert}
+          onDock={setDock}
+          onDockRows={setDockRows}
+          contexts={live?.contexts ?? inherited}
+          input={input}
+        />
       )}
     </RestoredComposerContext>
+  );
+}
+
+const mayAlways = () => true;
+
+/** What a new task's box shows before its chat draws its own. */
+export type OpeningComposerPreLive = Pick<
+  ChatComposerProps,
+  "isActive" | "settingsSeed" | "workspaceControls" | "onSubmitMessage"
+>;
+
+/**
+ * The dock a new task's chat record owns from before its task opens: the
+ * message box drawn from the first message's settings, which the live chat
+ * takes over without changing the editor's DOM node, as a restored draft's.
+ * The chat's own composer replaces `input` once it registers; a live chat
+ * that draws no composer leaves none (`liveCommitted`).
+ */
+export function OpeningChatComposerOwner(props: {
+  readonly tile: StartupChatTile;
+  readonly hostId: string;
+  /** The box before the live chat draws its own; `null` draws none. */
+  readonly preLive: OpeningComposerPreLive | null;
+  /** The live chat has committed, with its own composer or none. */
+  readonly liveCommitted: boolean;
+  /** The record still names the tile the dock was made for. */
+  readonly routeMatches: boolean;
+  readonly presented: boolean;
+  readonly liveReadOnly: boolean;
+  readonly composing: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { tile, hostId } = props;
+  const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
+  const binding = useMemo<BoundRestoredChatDraft>(
+    () => ({
+      tile,
+      hostId,
+      mayEdit: mayAlways,
+      mayConfirm: mayAlways,
+      canRetain: mayAlways,
+    }),
+    [hostId, tile],
+  );
+  const owner = useMemo<RestoredComposerOwner>(
+    () => ({
+      binding,
+      acceptsLiveSlot: props.routeMatches,
+      pending: false,
+      dock,
+      dockRows,
+      clear: (id) =>
+        setLive((current) => (current?.id === id ? null : current)),
+      update: (next) => setLive((previous) => sameLiveSlot(previous, next)),
+      refused: false,
+      settle: () => undefined,
+    }),
+    [binding, dock, dockRows, props.routeMatches],
+  );
+  const inherited = useComposerSlotContexts();
+  const liveInert = live !== null && props.liveReadOnly && !props.composing;
+  const { preLive } = props;
+  const openingInput = useMemo<ChatComposerProps | null>(
+    () =>
+      preLive === null
+        ? null
+        : {
+            ...pendingComposerInput(binding),
+            ...preLive,
+            restoredDraft: undefined,
+            sendDisabled: false,
+            // The first message is on its way, as a running turn: Stop
+            // shows, and it acts once the chat can take it.
+            activeTurnStatus: "running",
+          },
+    [binding, preLive],
+  );
+  const preLiveInput = props.liveCommitted ? null : openingInput;
+  return (
+    <RestoredComposerContext value={owner}>
+      {props.children}
+      <ComposerDockPane
+        binding={binding}
+        hidden={!props.presented}
+        dockInert={liveInert}
+        rowsInert={liveInert}
+        onDock={setDock}
+        onDockRows={setDockRows}
+        contexts={live?.contexts ?? inherited}
+        input={props.routeMatches ? (live?.input ?? preLiveInput) : null}
+      />
+    </RestoredComposerContext>
+  );
+}
+
+function sameLiveSlot(
+  previous: LiveRestoredComposerSlot | null,
+  next: LiveRestoredComposerSlot,
+): LiveRestoredComposerSlot {
+  return previous?.id === next.id &&
+    shallow(previous.input, next.input) &&
+    shallow(previous.contexts, next.contexts)
+    ? previous
+    : next;
+}
+
+/**
+ * The record's dock: the lower rows the live chat portals in, and the one
+ * message box, carried across the live chat's arrival in the same element.
+ */
+function ComposerDockPane(props: {
+  readonly binding: BoundRestoredChatDraft;
+  readonly hidden: boolean;
+  readonly dockInert: boolean;
+  readonly rowsInert: boolean;
+  readonly onDock: (element: HTMLDivElement | null) => void;
+  readonly onDockRows: (element: HTMLDivElement | null) => void;
+  readonly contexts: ComposerSlotContexts;
+  readonly input: ChatComposerProps | null;
+}): ReactNode {
+  const {
+    binding,
+    contexts,
+    input,
+    hidden,
+    dockInert,
+    rowsInert,
+    onDock,
+    onDockRows,
+  } = props;
+  const dropClaim = contexts.drop?.claim;
+  const drop = useMemo<ComposerDropScopeBinding | null>(() => {
+    if (dropClaim === undefined) return null;
+    // A portal's events follow the composer owner. Keep both its frame
+    // handling and the pane's claim.
+    return { claim: dropClaim, eventsReachPane: false };
+  }, [dropClaim]);
+  return (
+    <div
+      data-chat-pane=""
+      data-restored-chat-dock-pane=""
+      aria-hidden={hidden || undefined}
+      className={cn(
+        "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
+        // Over the minimap's rail while a chip's list is open in it, as
+        // the chat's own layer below.
+        "has-[[data-chat-dock-overlay-list]]:z-50",
+        hidden && "invisible",
+      )}
+      style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
+    >
+      <div
+        ref={onDock}
+        data-restored-chat-composer={binding.tile.chatId}
+        className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
+        data-chat-lower-surfaces-overlay=""
+        inert={dockInert}
+      >
+        <div ref={onDockRows} className="contents" inert={rowsInert} />
+        {input === null ? null : (
+          <TabHostContext value={binding.hostId}>
+            <ComposerStartupTileContext value={binding.tile}>
+              <ChatAttachmentScopeContext value={contexts.attachments}>
+                <ComposerCompositionContext value={contexts.composition}>
+                  <ComposerDropScopeContext value={drop}>
+                    <ChatComposerBannerPortalContext
+                      value={contexts.bannerHost}
+                    >
+                      <ComposerFocusLayoutContext value={contexts.focusLayout}>
+                        <ComposerFocusSurfaceContext
+                          value={contexts.focusSurface}
+                        >
+                          <PaneActivationFocusIntentContext
+                            value={contexts.focusIntent}
+                          >
+                            <PaneFocusProbeContext value={contexts.focusProbe}>
+                              <PaneSurfaceActivityContext
+                                value={contexts.paneActivity}
+                              >
+                                <TabBodySelectedContext
+                                  value={contexts.tabSelected}
+                                >
+                                  <SurfaceActivityContext
+                                    value={contexts.surfaceActive}
+                                  >
+                                    <ChatTitleKindContext
+                                      value={contexts.titleKind}
+                                    >
+                                      <TombstonedProfileContext
+                                        value={contexts.tombstonedProfile}
+                                      >
+                                        <EpicSessionContext
+                                          value={contexts.epicSession}
+                                        >
+                                          <PanePortalContainerContext
+                                            value={contexts.panePortal}
+                                          >
+                                            <QueuedMessageStagesContext
+                                              value={
+                                                contexts.queuedMessageStages
+                                              }
+                                            >
+                                              <ChatOpencodeLineContext
+                                                value={contexts.opencodeLine}
+                                              >
+                                                <ChatOpencodeLineHeldContext
+                                                  value={
+                                                    contexts.opencodeLineHeld
+                                                  }
+                                                >
+                                                  <ComposerTopJoinContext
+                                                    value={contexts.topJoin}
+                                                  >
+                                                    <ChatComposer {...input} />
+                                                  </ComposerTopJoinContext>
+                                                </ChatOpencodeLineHeldContext>
+                                              </ChatOpencodeLineContext>
+                                            </QueuedMessageStagesContext>
+                                          </PanePortalContainerContext>
+                                        </EpicSessionContext>
+                                      </TombstonedProfileContext>
+                                    </ChatTitleKindContext>
+                                  </SurfaceActivityContext>
+                                </TabBodySelectedContext>
+                              </PaneSurfaceActivityContext>
+                            </PaneFocusProbeContext>
+                          </PaneActivationFocusIntentContext>
+                        </ComposerFocusSurfaceContext>
+                      </ComposerFocusLayoutContext>
+                    </ChatComposerBannerPortalContext>
+                  </ComposerDropScopeContext>
+                </ComposerCompositionContext>
+              </ChatAttachmentScopeContext>
+            </ComposerStartupTileContext>
+          </TabHostContext>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -110,6 +110,17 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { OpeningChatTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import {
+  LiveBodyCommitted,
+  OpeningChatRecordDock,
+} from "@/components/epic-canvas/surface-host/opening-chat-record";
+import {
+  useLiveTranscript,
+  useRecordOpening,
+  type OpeningRecord,
+} from "@/components/epic-canvas/surface-host/opening-record";
+import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -333,6 +344,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     restoreFocused,
     restoreMayConfirm,
   } = useRecordRestoredDraft(props.restored, canMountBody);
+  const opening = useRecordOpening(environment);
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const presented = isTileSurfacePresented(environment);
   const visible = presented || restoreFocused;
@@ -406,15 +418,17 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       aria-hidden={!visible}
       inert={
         !visible ||
-        (restored === null &&
-          environment?.presentation.readOnly === true &&
-          !composing)
+        heldReadOnly(
+          environment,
+          restored === null && opening === null,
+          composing,
+        )
       }
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
         // The anchor gives the pane's border box. Match its Courier toggle
         // inset so panel height units resolve against the same content box.
-        ownsDock &&
+        (ownsDock || opening !== null) &&
           "[anchor-scope:--restored-chat-pane] [&:has([data-chat-pane].pt-12)>[data-restored-chat-dock-pane]]:pt-12",
         presented && hasLiveTileEnvironment(environment)
           ? "pointer-events-auto"
@@ -450,6 +464,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           onRestoreSettled={props.onRestoreSettled}
           restoreRequested={props.restored !== null}
           ownsDock={ownsDock}
+          opening={opening}
           presented={presented}
           restoreFocused={restoreFocused}
           restoreMayConfirm={restoreMayConfirm}
@@ -461,6 +476,19 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     </div>
   );
 });
+
+/**
+ * A read-only session makes the record inert, a word being composed first
+ * finishing. Not while the record's dock holds the box for a restored draft
+ * or a new task's opening: the dock and the body each go inert themselves.
+ */
+function heldReadOnly(
+  environment: TileSurfaceEnvironment,
+  undocked: boolean,
+  composing: boolean,
+): boolean {
+  return undocked && environment?.presentation.readOnly === true && !composing;
+}
 
 function useRecordRestoredDraft(
   candidate: BoundRestoredChatDraft | null,
@@ -533,6 +561,8 @@ interface HostedTileRecordBodyProps {
   readonly onRestoreSettled: (instanceId: string) => void;
   readonly restoreRequested: boolean;
   readonly ownsDock: boolean;
+  /** The new task's opening this record drew before its task opened. */
+  readonly opening: OpeningRecord | null;
   readonly presented: boolean;
   readonly restoreFocused: boolean;
   readonly restoreMayConfirm: boolean;
@@ -589,11 +619,17 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
     instanceId,
     presented,
     ownsDock,
+    opening,
     onRestoreSettled,
     restoreRequested,
   } = props;
   const dock = useHostedDockPresentation(props);
   const paneVisible = usePaneVisible();
+  // The live chat's first commit takes the box over, and its transcript
+  // replaces the opening's once its list shows its rows.
+  const [liveCommitted, setLiveCommitted] = useState(false);
+  const markLiveCommitted = useCallback(() => setLiveCommitted(true), []);
+  const [liveTranscript, liveTranscriptListener] = useLiveTranscript();
   useLayoutEffect(() => {
     // The binding was retired, or its claim arrived after the ordinary
     // body mounted and could no longer own a startup editor.
@@ -607,15 +643,36 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
       resetKey={environment.services.geometryAnchorElement}
     >
       <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
-        <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
+        <Suspense fallback={null}>
+          <TranscriptShownContext
+            value={opening === null ? null : liveTranscriptListener}
+          >
+            {props.renderBody(environment)}
+          </TranscriptShownContext>
+          {opening === null ? null : (
+            <LiveBodyCommitted onCommitted={markLiveCommitted} />
+          )}
+        </Suspense>
       </ConcealmentKeepsBoxContext>
     </HostedTileBodyBoundary>
   ) : null;
   // The record chose its placement before the live body mounted. Keep that
   // body's tree position even when the restored draft loses its binding.
-  if (!ownsDock) return body;
+  if (!ownsDock && opening === null) return body;
   const readOnly = environment?.presentation.readOnly === true;
   const inert = !presented || (readOnly && !props.composing);
+  const surface = (
+    <div
+      className={cn("relative h-full min-h-0", !presented && "invisible")}
+      inert={inert}
+    >
+      {body}
+      {opening === null ||
+      (liveCommitted && liveTranscript !== "mounted") ? null : (
+        <OpeningChatTranscript chat={opening.chat} />
+      )}
+    </div>
+  );
   // A dock whose chat is not presented is hidden, though it keeps its box:
   // what asks whether the chat is shown (a message box taking a drop, a
   // chat marked seen) reads it, also while a restore is pending and no live
@@ -626,26 +683,31 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
         <PaneFocusProbeContext value={dock.focusProbe}>
           <PanePortalContainerContext value={dock.panePortal}>
             <PaneActivationFocusIntentContext value={dock.focusIntent}>
-              <RestoredChatComposerOwner
-                binding={restored}
-                showPending={dock.activity.focused}
-                liveRouteMatches={dock.liveRouteMatches}
-                livePresented={presented}
-                maySettle={props.restoreMayConfirm}
-                liveReadOnly={readOnly}
-                composing={props.composing}
-                onSettled={onRestoreSettled}
-              >
-                <div
-                  className={cn(
-                    "relative h-full min-h-0",
-                    !presented && "invisible",
-                  )}
-                  inert={inert}
+              {opening !== null && !ownsDock ? (
+                <OpeningChatRecordDock
+                  opening={opening}
+                  environment={environment}
+                  liveCommitted={liveCommitted}
+                  presented={presented}
+                  focused={dock.activity.focused}
+                  composing={props.composing}
                 >
-                  {body}
-                </div>
-              </RestoredChatComposerOwner>
+                  {surface}
+                </OpeningChatRecordDock>
+              ) : (
+                <RestoredChatComposerOwner
+                  binding={restored}
+                  showPending={dock.activity.focused}
+                  liveRouteMatches={dock.liveRouteMatches}
+                  livePresented={presented}
+                  maySettle={props.restoreMayConfirm}
+                  liveReadOnly={readOnly}
+                  composing={props.composing}
+                  onSettled={onRestoreSettled}
+                >
+                  {surface}
+                </RestoredChatComposerOwner>
+              )}
             </PaneActivationFocusIntentContext>
           </PanePortalContainerContext>
         </PaneFocusProbeContext>

@@ -45,6 +45,7 @@ import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -519,6 +520,11 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   const header = use(ChatTimelineHeaderContext);
   const setupTranscript = use(SandboxSetupTranscriptContext);
+  const shownListener = use(TranscriptShownContext);
+  const drawsList = rows.length > 0;
+  useLayoutEffect(() => {
+    if (drawsList) shownListener?.mounted();
+  }, [drawsList, shownListener]);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -1000,6 +1006,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
           ListFooterComponent={listFooter}
+          onLoad={shownListener?.shown}
           {...rest}
         />
       </ChatTimelineRowCtx>

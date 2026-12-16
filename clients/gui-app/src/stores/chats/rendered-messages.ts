@@ -250,6 +250,13 @@ export interface RenderedMessagesInput {
    * can trail the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * A new task's first message while it is on its way (`selectOpeningHandoff`),
+   * and the messages queued behind it, or `null`. Each is drawn until a copy
+   * of it is here, keyed by its message id. The first message and every copy
+   * of it are drawn as sent, never "Sending"; the queued ones wait for the bot.
+   */
+  readonly opening?: OpeningRows | null;
   readonly liveAssistantMessage: LiveAssistantMessage | null;
   readonly activeTurn: ChatActiveTurn | null;
   readonly pendingApprovals?: ReadonlyArray<ChatApprovalState>;
@@ -1581,12 +1588,15 @@ export function useRenderedMessages(
     ],
   );
 
+  const { opening } = input;
   const pending = useMemo(
     () =>
-      input.pendingUserMessages.map((message) =>
-        renderPendingUserMessage(message, displayContext),
+      renderPendingRows(
+        input.pendingUserMessages,
+        opening ?? null,
+        displayContext,
       ),
-    [input.pendingUserMessages, displayContext],
+    [input.pendingUserMessages, opening, displayContext],
   );
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
@@ -4290,6 +4300,47 @@ function senderUserIdField(
 }
 
 /**
+ * A new task's opening rows where no chat is drawn yet, as the chat draws them
+ * before it has a copy of any.
+ */
+export function renderOpeningRows(
+  opening: OpeningRows,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel[] {
+  return renderPendingRows([], opening, ctx);
+}
+
+/**
+ * This device's copies of its sends, and a new task's opening messages that
+ * have no copy here yet, each keyed by its message id.
+ */
+function renderPendingRows(
+  pendingUserMessages: ReadonlyArray<PendingUserMessage>,
+  opening: OpeningRows | null,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel[] {
+  const openingId = opening?.message.messageId ?? null;
+  const rows = pendingUserMessages.map((message) =>
+    message.messageId === openingId
+      ? renderUnstoredUserRow(message, null, ctx)
+      : renderPendingUserMessage(message, ctx),
+  );
+  if (opening === null) return rows;
+  const drawn = new Set(rows.map((row) => row.id));
+  const undrawn = [
+    ...(drawn.has(opening.message.messageId)
+      ? []
+      : [renderUnstoredUserRow(opening.message, null, ctx)]),
+    ...opening.followUps
+      .filter((message) => !drawn.has(message.messageId))
+      .map((message) =>
+        renderUnstoredUserRow(message, WAITING_STATUS_LABEL, ctx),
+      ),
+  ];
+  return undrawn.length === 0 ? rows : [...rows, ...undrawn];
+}
+
+/**
  * This device's copy of a send: "Sending" until the host acknowledges it,
  * then waiting for the bot like the host's own queued copy, until the stored
  * message replaces it. The receipt is the row's own, so nothing that retires
@@ -4367,16 +4418,29 @@ function awaitsHostAnswer(
   return clientActionId !== null && unansweredSendIds.has(clientActionId);
 }
 
+/** A message of a new task's opening, drawn before its chat has it. */
+export type OpeningUserRow = Pick<
+  PendingUserMessage,
+  "messageId" | "content" | "attachments" | "settings" | "timestamp" | "sender"
+>;
+
+/** A new task's first message and the messages queued behind it. */
+export interface OpeningRows {
+  readonly message: OpeningUserRow;
+  readonly followUps: ReadonlyArray<OpeningUserRow>;
+}
+
 /**
  * A user row the host has stored no message for yet: a local copy
- * ("Sending") or a message in the host's queue (`WAITING_STATUS_LABEL`).
+ * ("Sending"), a message in the host's queue (`WAITING_STATUS_LABEL`), or a
+ * new task's first message, drawn as sent (`null`).
  */
 function renderUnstoredUserRow(
   message: Pick<
     PendingUserMessage,
     "messageId" | "content" | "attachments" | "settings" | "timestamp"
   > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
-  statusLabel: "Sending" | typeof WAITING_STATUS_LABEL,
+  statusLabel: "Sending" | typeof WAITING_STATUS_LABEL | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
   const text = extractPlainTextFromComposerJSONContent(message.content);

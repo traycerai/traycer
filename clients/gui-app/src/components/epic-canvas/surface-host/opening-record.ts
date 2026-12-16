@@ -1,0 +1,122 @@
+import { useState, useSyncExternalStore } from "react";
+import type { TranscriptShownListener } from "@/components/chat/transcript-shown-context";
+import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import {
+  hasLiveTileEnvironment,
+  type TileSurfaceEnvironment,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  selectOpeningHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+
+/** The new task's first chat a hosted record was drawn for before its task opened. */
+export interface OpeningRecord {
+  readonly chat: OpeningChat;
+  readonly tile: StartupChatTile;
+}
+
+/**
+ * The opening this record was first drawn for, kept for the record's life so
+ * the dock it placed stays where the live chat finds it; `null` for a record
+ * whose task was open when it first drew.
+ */
+export function useRecordOpening(
+  environment: TileSurfaceEnvironment,
+): OpeningRecord | null {
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  const [latched, setLatched] = useState<OpeningRecord | null>(null);
+  const preHandle =
+    latched === null &&
+    userId !== null &&
+    environment !== null &&
+    !hasLiveTileEnvironment(environment) &&
+    environment.identity.tileKind === "chat"
+      ? {
+          chat: {
+            userId,
+            hostId: environment.identity.hostId,
+            epicId: environment.placement.epicId,
+            chatId: environment.identity.contentId,
+          },
+          tile: {
+            epicId: environment.placement.epicId,
+            chatId: environment.identity.contentId,
+            viewTabId: environment.placement.viewTabId,
+            tileInstanceId: environment.identity.instanceId,
+          },
+        }
+      : null;
+  const awaited = useInitialChatHandoffStore(
+    (state) =>
+      preHandle !== null &&
+      selectOpeningHandoff(state, preHandle.chat) !== null,
+  );
+  if (preHandle !== null && awaited) setLatched(preHandle);
+  return latched;
+}
+
+/** Whether the record still names the chat tile its opening was drawn for. */
+export function namesOpeningTile(
+  environment: TileSurfaceEnvironment,
+  tile: StartupChatTile,
+): boolean {
+  return (
+    environment === null ||
+    (environment.identity.contentId === tile.chatId &&
+      environment.placement.epicId === tile.epicId &&
+      environment.placement.viewTabId === tile.viewTabId)
+  );
+}
+
+/**
+ * Whether the live chat's transcript, once its body has committed, is still
+ * held unpainted by its list (`mounted`), which the opening's own transcript
+ * covers until the list shows its rows (`shown`). Kept outside React state so
+ * the opening leaves in the same commit the list's rows are shown in: both
+ * are external-store updates.
+ */
+export function useLiveTranscript(): readonly [
+  LiveTranscriptProgress,
+  TranscriptShownListener,
+] {
+  const [store] = useState(createLiveTranscriptStore);
+  const progress = useSyncExternalStore(store.subscribe, store.get, store.get);
+  return [progress, store.listener];
+}
+
+type LiveTranscriptProgress = "none" | "mounted" | "shown";
+
+interface LiveTranscriptStore {
+  readonly get: () => LiveTranscriptProgress;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly listener: TranscriptShownListener;
+}
+
+function createLiveTranscriptStore(): LiveTranscriptStore {
+  let progress: LiveTranscriptProgress = "none";
+  const listeners = new Set<() => void>();
+  const move = (next: "mounted" | "shown"): void => {
+    progress = next;
+    listeners.forEach((listener) => listener());
+  };
+  return {
+    get: () => progress,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    listener: {
+      mounted: () => {
+        if (progress === "none") move("mounted");
+      },
+      shown: () => {
+        if (progress !== "shown") move("shown");
+      },
+    },
+  };
+}

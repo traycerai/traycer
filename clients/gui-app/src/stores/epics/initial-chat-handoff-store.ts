@@ -715,6 +715,40 @@ export function selectHasActiveInitialChatHandoffForEpic(
   );
 }
 
+/**
+ * A new task's first message, still on its way to its chat: the handoff the
+ * signed-in account saved at Send for this chat on this host, not failed.
+ * Its chat draws it as a running turn until the chat's own records arrive.
+ * Presentation only: nothing reads it as the host's confirmation.
+ */
+export function selectOpeningHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  chat: {
+    readonly userId: string | null;
+    readonly hostId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+  },
+): InitialChatHandoff | null {
+  if (chat.userId === null) return null;
+  const handoff = selectInitialChatHandoff(state, {
+    userId: chat.userId,
+    hostId: chat.hostId,
+    epicId: chat.epicId,
+  });
+  if (
+    handoff === null ||
+    !handoff.opensNewTask ||
+    handoff.status === "failed" ||
+    handoff.userId !== chat.userId ||
+    handoff.hostId !== chat.hostId ||
+    handoff.chatId !== chat.chatId ||
+    handoff.messageId === null
+  )
+    return null;
+  return handoff;
+}
+
 function updateHandoff(
   set: StoreApi<InitialChatHandoffStore>["setState"],
   scope: InitialChatHandoffScope,

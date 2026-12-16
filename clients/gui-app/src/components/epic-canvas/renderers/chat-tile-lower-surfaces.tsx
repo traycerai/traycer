@@ -268,6 +268,11 @@ export interface ChatLowerInteractionSurfacesProps {
 
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
+  /**
+   * A new task's first message stands in for the snapshot (`drawsOpening`):
+   * the box and the working line show, and Enter queues behind it.
+   */
+  readonly opening?: boolean;
   readonly restoredDraft?: RestoredChatDraft | null;
 }
 
@@ -770,7 +775,8 @@ const ChatLowerInteractionSurfacesBody = memo(
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
       chatId: props.chatId,
-      snapshotLoaded: props.runtime.snapshotLoaded,
+      snapshotLoaded:
+        props.runtime.snapshotLoaded || props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers,
       stopTargets: activeAgents,
@@ -780,7 +786,8 @@ const ChatLowerInteractionSurfacesBody = memo(
     // What the open requests' reader, where they are answered, hands the line.
     const requestsShown = useOpenRequestsShown();
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
-      snapshotLoaded: props.runtime.snapshotLoaded,
+      snapshotLoaded:
+        props.runtime.snapshotLoaded || props.runtime.opening === true,
       selfAgent: stopControls.self,
       workers: courierWorkers.working.length,
     });
@@ -2077,7 +2084,8 @@ function composerSlotHidden(
   footerBlocksComposer: boolean,
 ): boolean {
   return (
-    !model.runtime.snapshotLoaded || (ownerUnavailable && footerBlocksComposer)
+    (!model.runtime.snapshotLoaded && model.runtime.opening !== true) ||
+    (ownerUnavailable && footerBlocksComposer)
   );
 }
 
@@ -2193,12 +2201,17 @@ function composerSendGate(
   const editing = model.queue.editingItem !== null;
   const restingMessage = model.access.restingSandbox !== undefined && !editing;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
+  // Before the chat can take it, a message queues behind the first one.
+  const openingMessage = model.runtime.opening === true && !editing;
   return {
     disabled:
       model.access.isViewer ||
-      (!model.access.canAct && !restingMessage && !evictedMessage),
+      (!model.access.canAct &&
+        !restingMessage &&
+        !evictedMessage &&
+        !openingMessage),
     hint:
-      restingMessage || evictedMessage
+      restingMessage || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };
