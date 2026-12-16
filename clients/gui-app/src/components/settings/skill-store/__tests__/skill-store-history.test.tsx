@@ -82,7 +82,6 @@ describe("what History draws", () => {
         at: minutesAgo(3 * 60),
         settled: {
           took: "request",
-          version: "v1-asked",
           by: byBot("Scribe"),
           reason: "Tightened the steps.",
         },

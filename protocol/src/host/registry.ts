@@ -18013,7 +18013,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
           contract: chatSubscribeV160,
         },
-        // @1.61: a host-written card's `skillChange` (stripped below).
+        // @1.61: a host-written card's `skillChange` (no such card below).
         [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
           contract: chatSubscribeV161,
         },

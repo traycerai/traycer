@@ -742,3 +742,40 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(screen.queryByText(CHANGED)).toBeNull();
   });
 });
+
+describe("a skill opened from a chat's skill card onto the Skills page", () => {
+  it("opens the skill itself, with no version asked, when the confirmed list holds it though the page's list predates it", async () => {
+    const shell = shellWith([]);
+    shell.skills = [draftWith([])];
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    shell.skills = [draftWith([]), skillWith([])];
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "notes",
+        version: null,
+      }),
+    );
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
+    mountSkillsPage(shellWith([]), "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "never-listed",
+        version: null,
+      }),
+    );
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

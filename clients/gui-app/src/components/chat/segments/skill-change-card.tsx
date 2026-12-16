@@ -6,7 +6,8 @@ import {
   openSkillReview,
 } from "@/components/settings/environment/open-environment-page";
 import { Button } from "@/components/ui/button";
-import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   useRereadSkillStoreOnFocus,
   useSkillHistoryQuery,
@@ -38,13 +39,21 @@ const SKILL_KIND = "Skill";
  */
 export function SkillChangeCard(props: {
   readonly change: ToolCallSkillChange;
+  /** When the host wrote the card (epoch ms). */
+  readonly at: number;
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change } = props;
   const list = useSkillListQuery(change.environmentId);
   useRereadSkillStoreOnFocus(change.environmentId);
   const configurationId = useConfigurationOf(change.environmentId);
-  const state = skillCardState(change, list.data?.skills ?? null);
+  // A list read before the change was made does not hold it yet: while the
+  // read this mount began is out, the stamp stands in for it.
+  const skills =
+    list.isFetching && list.dataUpdatedAt < props.at
+      ? null
+      : (list.data?.skills ?? null);
+  const state = skillCardState(change, skills);
   const skill = { environmentId: change.environmentId, skillId: change.skillId };
   return (
     <ObjectCardFrame
@@ -56,7 +65,7 @@ export function SkillChangeCard(props: {
       struckLabel="This skill was deleted."
       kindLine={<SkillKindLine change={change} state={state} />}
       onOpen={
-        configurationId === null || state.gone
+        configurationId === null || !state.openable
           ? null
           : () => openSkill(configurationId, skill)
       }
@@ -86,7 +95,10 @@ export function SkillChangeCard(props: {
 /** Where a change stands for the person viewing it. */
 interface SkillCardState {
   readonly name: string;
+  /** The environment no longer lists the skill. */
   readonly gone: boolean;
+  /** There is a skill to open: a copy in use, or one Traycer ships. */
+  readonly openable: boolean;
   /** Still waiting for an admin. */
   readonly waiting: boolean;
   /** It waited, and an admin has decided it. */
@@ -103,19 +115,23 @@ function skillCardState(
   change: ToolCallSkillChange,
   skills: readonly ListedSkill[] | null,
 ): SkillCardState {
-  if (skills === null)
+  if (skills === null) {
+    const gone = change.operation === "delete" && !change.waiting;
     return {
       name: change.name,
-      gone: change.operation === "delete" && !change.waiting,
+      gone,
+      openable: !gone,
       waiting: change.waiting,
       decided: false,
       reviewer: false,
     };
+  }
   const listed = skills.find((skill) => skill.skillId === change.skillId);
   if (listed === undefined)
     return {
       name: change.name,
       gone: true,
+      openable: false,
       waiting: false,
       decided: change.waiting,
       reviewer: false,
@@ -125,7 +141,9 @@ function skillCardState(
     listed.waiting.some((entry) => entry.version === change.version);
   return {
     name: skillName(listed),
-    gone: isRemoved(listed),
+    gone: false,
+    // A new skill that only waits has nothing to open yet; Review shows it.
+    openable: listed.inUse !== null || listed.builtIn !== null,
     waiting,
     decided: change.waiting && !waiting,
     reviewer: listed.reviewer,
@@ -142,10 +160,10 @@ function SkillKindLine(props: {
 }
 
 /**
- * The kind line of a change an admin has decided: plain once accepted,
- * "Declined" otherwise. Only the decision that took a change names it, so a
- * change no decision took was declined, by a decision on it or on another
- * change to the same skill.
+ * The kind line of a change whose wait has ended: "Declined" when the
+ * settling that ended it settled on something else, plain otherwise (taken as
+ * it was, made live by an unfreeze, replaced by a later change from the same
+ * environment, or taken into a merge).
  */
 function DecidedKindLine(props: {
   readonly change: ToolCallSkillChange;
@@ -154,28 +172,26 @@ function DecidedKindLine(props: {
     props.change.environmentId,
     props.change.skillId,
   );
-  const versions = history.data?.versions;
-  if (versions === undefined) return SKILL_KIND;
-  const accepted = versions.some(
-    (entry) =>
-      entry.settled?.took === "request" &&
-      entry.settled.version === props.change.version,
+  const entry = history.data?.versions.find(
+    (version) => version.version === props.change.version,
   );
-  return accepted ? SKILL_KIND : `${SKILL_KIND} · Declined`;
+  return entry?.decided === "declined"
+    ? `${SKILL_KIND} · Declined`
+    : SKILL_KIND;
 }
 
-/** A skill the environment no longer has: no copy in use, none following the app, nothing waiting. */
-function isRemoved(skill: ListedSkill): boolean {
-  return (
-    skill.inUse === null && skill.builtIn === null && skill.waiting.length === 0
-  );
-}
-
-/** The Settings configuration whose Skills page holds `environmentId`'s skills; null until Personal's id is read. */
+/**
+ * The Settings configuration whose Skills page holds `environmentId`'s
+ * skills: Personal's or a team's. Null while the person's environments are
+ * read, and for an environment that is not one of theirs.
+ */
 function useConfigurationOf(environmentId: string): ConfigurationId | null {
-  const personal = usePersonalEnvironment(true);
-  if (!personal.resolved) return null;
-  return personal.environmentId === environmentId
+  const environments = environmentReadData(useEnvironmentListQuery(true));
+  const environment = environments?.environments.find(
+    (entry) => entry.environmentId === environmentId,
+  );
+  if (environment === undefined) return null;
+  return environment.ownerKind === "user"
     ? PERSONAL_CONFIGURATION_ID
     : environmentId;
 }

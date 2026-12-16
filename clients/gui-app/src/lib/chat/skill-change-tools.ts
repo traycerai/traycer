@@ -13,6 +13,6 @@ const SKILL_CHANGE_TOOLS: ReadonlySet<string> = new Set([
  * refused one included.
  */
 export function isSkillChangeToolName(toolName: string): boolean {
-  const bare = toolName.replace(/^(mcp__traycer_a2a__|traycer_a2a[/._])/, "");
+  const bare = toolName.replace(/^(mcp__traycer_a2a__|traycer_a2a(__|[/._]))/, "");
   return SKILL_CHANGE_TOOLS.has(bare);
 }

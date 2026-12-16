@@ -320,9 +320,9 @@ function projectToolSegment(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * a send to the person, an artifact call and a skill card by the call's own start, and the
- * person's file-edit decision by its event. A segment the data gives no time
- * is absent, and its turn's other times stand around it.
+ * a send to the person, an artifact call and a skill card by the call's own
+ * start, and the person's file-edit decision by its event. A segment the data
+ * gives no time is absent, and its turn's other times stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -373,8 +373,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * The artifact-stamped calls and the clean sends to the person a subagent
- * made, at any depth, in block order, each send as the text the person reads.
+ * The artifact-stamped calls, the skill cards and the clean sends to the
+ * person a subagent made, at any depth, in block order, each send as the text
+ * the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */

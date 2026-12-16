@@ -170,10 +170,9 @@ export const deletedSkillsSchema = z.object({
 });
 
 const settlingSchema = z.discriminatedUnion("took", [
-  /** It accepted the waiting change `version` as it was: who asked, and why. */
+  /** It accepted a waiting change as it was: who asked, and why. */
   z.object({
     took: z.literal("request"),
-    version: z.string(),
     by: authorSchema,
     reason: z.string(),
   }),
@@ -190,6 +189,12 @@ const historyVersionSchema = z.object({
   shared: z.boolean(),
   /** What a reviewer's settling did; null on every other version, and on a settling that did neither. */
   settled: settlingSchema.nullable(),
+  /**
+   * For a change that waited: whether the settling that ended its wait took it
+   * as it was or settled on something else; null otherwise, and from a server
+   * that predates the field.
+   */
+  decided: z.enum(["accepted", "declined"]).nullable().default(null),
 });
 export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 

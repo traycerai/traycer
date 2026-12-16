@@ -234,14 +234,20 @@ function usePageSelection(
 } {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
-  // A skill opens over the list as its row opens it: a built-in on Built-in.
+  // A skill opens over the list as its row opens it: a built-in on Built-in,
+  // where one that follows the app opens as Traycer's.
   const showSkill = (skill: ListedSkill): void => {
-    const builtIn = skill.builtIn !== null;
-    if (builtIn) setTab("built-in");
-    setOpen({
-      kind: builtIn && skill.inUse === null ? "built-in-waiting" : "skill",
-      skillId: skill.skillId,
-    });
+    if (skill.builtIn === null || skill.inUse !== null) {
+      if (skill.builtIn !== null) setTab("built-in");
+      setOpen({ kind: "skill", skillId: skill.skillId });
+      return;
+    }
+    setTab("built-in");
+    setOpen(
+      skill.waiting.length > 0
+        ? { kind: "built-in-waiting", skillId: skill.skillId }
+        : { kind: "built-in", name: skill.builtIn.name },
+    );
   };
   const { confirmed, clearReview } = useBellReview(
     environmentId,

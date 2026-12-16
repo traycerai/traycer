@@ -10603,9 +10603,10 @@ export const chatSubscribeV160 = defineStreamRpcContract({
  * and on `tool_call.completed`. Optional and reader-only. The open request and
  * the client frames are 1.60's.
  *
- * `1.60` and every older line bind the frozen tool block and completed event;
- * the host strips the key below 1.61 (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`),
- * and a client reading an older host simply never sees it.
+ * `1.60` and every older line bind the frozen tool block and completed event
+ * and are sent no such card: the host drops the completion and projection
+ * drops the block from rows (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). A client
+ * reading an older host simply never sees one.
  */
 export const chatSubscribeV161 = defineStreamRpcContract({
   method: "chat.subscribe",

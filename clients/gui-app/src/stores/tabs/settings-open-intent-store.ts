@@ -118,7 +118,7 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
   });
 }
 
-/** A review the bell asked the Skills page to open, with the act that asked. */
+/** A skill or review the bell or a skill card asked the Skills page to open, with the act that asked. */
 export interface SkillReviewIntent {
   readonly id: number;
   readonly act: number;
@@ -126,8 +126,8 @@ export interface SkillReviewIntent {
 }
 
 /**
- * The review asked of the Skills page showing `environmentId`, while that
- * Review is still the person's newest act: a pick or another account since
+ * The skill or review asked of the Skills page showing `environmentId`, while
+ * that ask is still the person's newest act: a pick or another account since
  * then drops it before it moves the page.
  */
 export function useSkillReviewAsked(
@@ -145,18 +145,19 @@ export function useSkillReviewAsked(
   return { id: intent.id, act: intent.act, review: intent.review };
 }
 
-/** Whether no act has happened since the Review that asked for `intent`. */
+/** Whether no act has happened since the ask that recorded `intent`. */
 export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
 /**
- * A Review belongs to the Settings visit that went to Skills for it. Moving
- * that visit to another section, or on a phone back to the list of sections
- * (`null`), ends it, before a configuration still being read could hand its
- * Skills page the Review: a later return to Skills opens nothing. Arriving at
- * Skills, the Review's own move, keeps it. Called by each Settings surface,
- * which stays mounted while its section changes.
+ * A skill or review asked of the Skills page belongs to the Settings visit
+ * that went to Skills for it. Moving that visit to another section, or on a
+ * phone back to the list of sections (`null`), ends it, before a
+ * configuration still being read could hand its Skills page the ask: a later
+ * return to Skills opens nothing. Arriving at Skills, the ask's own move,
+ * keeps it. Called by each Settings surface, which stays mounted while its
+ * section changes.
  */
 export function useSkillReviewEndsWithSkills(
   section: SettingsSectionId | null,
