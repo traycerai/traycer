@@ -45,6 +45,16 @@ export function useSandboxWakeForOpenedTile(
     if (!known || firedRef.current) return;
     firedRef.current = true;
     // No row of its own: the directory entry says whether it asks.
-    if (needsWake) void startSandboxWake(queryClient, binding, hostId, gesture);
+    if (needsWake && binding !== null)
+      void startSandboxWake(
+        queryClient,
+        {
+          auth: binding.auth,
+          directory: binding.directory,
+          automaticTileOpen: true,
+        },
+        hostId,
+        gesture,
+      );
   }, [binding, gesture, hostId, known, needsWake, queryClient]);
 }

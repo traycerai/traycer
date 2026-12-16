@@ -17,6 +17,7 @@ import {
   NO_AGENT_SENTENCE,
   type HostAnswers,
   mocks,
+  settleAsyncWork,
   NEW_TARGET,
   RESUME_TARGET,
   START_TARGET,
@@ -2747,7 +2748,9 @@ describe("a send recovered without its message going back to a task", () => {
 describe("a send whose sandbox rests while it waits for the agent", () => {
   const FRESH = Date.now() + 60_000;
 
-  function rowIn(state: "suspended" | "stopped" | "awake"): SandboxSummary {
+  function rowIn(
+    state: "suspended" | "stopped" | "awake" | "resuming",
+  ): SandboxSummary {
     return sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
@@ -2755,6 +2758,50 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
+
+  it("keeps a rehydrated message visible while its sandbox waits for capacity", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      phase: "creating",
+      created: true,
+      elapsedSeconds: 240,
+    });
+    const queued = {
+      ...rowIn("resuming"),
+      capacityWait: {
+        operationId: "550e8400-e29b-41d4-a716-446655440000",
+        since: Date.now() - 240_000,
+      },
+      wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+      capacityWaitSupported: true as const,
+    } satisfies SandboxSummary;
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [queued];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+    mount();
+
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(
+        queued.wakeOperationId,
+      );
+    });
+    const setupLine = screen.getByTestId("sandbox-setup-line");
+    expect(setupLine.textContent).toContain("Waiting for capacity");
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      "fix the login bug",
+    );
+    expect(
+      screen.getByRole("button", { name: "Cancel the message" }),
+    ).toBeDefined();
+    expect(mocks.wake).not.toHaveBeenCalled();
+
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(createChatCalls()).toEqual([]);
+  });
 
   it.each(["suspended", "stopped"] as const)(
     "brings the message back past handoff when a %s sandbox rests, and wakes nothing",
@@ -2999,6 +3046,92 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
     expect(mocks.wake).toHaveBeenCalledTimes(1);
     expect(createChatCalls()).toEqual([]);
+  });
+
+  it("holds an unclaimed message on 'Wake cancelled' when its capacity wait is cancelled, keeps it in the thread, and wakes again only on Retry", async () => {
+    const target: RestingChatSandbox = {
+      kind: "resting",
+      sandbox: { ...rowIn("suspended"), guestConfigured: true },
+      configuration: { kind: "personal" },
+    };
+    mocks.sandboxCatalogue = { providers: [] };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.wake.mockResolvedValueOnce({
+      kind: "stopped",
+      detail: "capacity-wait-cancelled",
+    });
+    const message: ChatComposerSubmitInput = {
+      content: MESSAGE_CONTENT,
+      contentText: "continue the review",
+      attachments: [],
+      settings: PICKED_SETTINGS,
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+      restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        target,
+      }),
+    );
+    expect(result.current(message)).toBe(true);
+
+    mountInChat();
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+
+    // The cancelled wait is a failed wake with its code, not a rest.
+    await waitFor(() =>
+      expect(
+        Object.values(useStagedSandboxStore.getState().bySurface)[0]?.failure,
+      ).toMatchObject({
+        kind: "failed",
+        code: "wake",
+        failureCode: "capacity-wait-cancelled",
+      }),
+    );
+    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      message.contentText,
+    );
+    expect(
+      Object.values(usePendingSandboxSendStore.getState().sends),
+    ).toMatchObject([
+      { request: { kind: "message", chatId: "existing-chat" }, delivery: null },
+    ]);
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("existing-chat"))
+      ]?.content,
+    ).not.toEqual(MESSAGE_CONTENT);
+    expect(createChatCalls()).toEqual([]);
+    // No automatic second wake while the hold stands.
+    await settleAsyncWork();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+
+    // The person's own Retry starts a fresh wake through the real wake, over a
+    // recording lifecycle route, on a resting row that supports waiting.
+    mocks.realWake = true;
+    mocks.capacityWaitSupported = true;
+    mocks.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [{ ...rowIn("suspended"), capacityWaitSupported: true }],
+      },
+    });
+    mocks.runSandboxVerb.mockReturnValue(new Promise<never>(() => undefined));
+    fireEvent.click(await screen.findByTestId("sandbox-setup-retry"));
+    await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1));
+    // The explicit Retry opts in; the cancelled wake it replaces was a mock.
+    expect(mocks.runSandboxVerb).toHaveBeenCalledWith(
+      SANDBOX_ID,
+      "resume",
+      expect.objectContaining({ waitForCapacity: true }),
+      expect.any(Number),
+    );
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
   });
 
   it.each([

@@ -50,6 +50,7 @@ interface HostChoiceListProps {
   readonly onDismiss: () => void;
   /** Primary content only. The option owns detail, consequence, selection and gestures. */
   readonly renderRow: ((choice: HostChoice) => ReactNode) | null;
+  readonly renderAction?: (choice: HostChoice) => ReactNode;
   readonly getRowDetails?: (choice: HostChoice) => string | null;
   readonly footer: ReactNode;
 }
@@ -647,6 +648,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                     />
                   ) : null}
                 </button>
+                {props.renderAction?.(choice)}
                 {info.trigger(choice)}
               </div>
             );

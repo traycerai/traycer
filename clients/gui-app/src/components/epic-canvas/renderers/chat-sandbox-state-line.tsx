@@ -1,3 +1,5 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { SandboxFailedChatActions } from "@/components/hosts/sandbox-failed-row-actions";
 import type { ChatSandboxLine } from "@/lib/sandboxes/chat-sandbox-state";
@@ -19,6 +21,14 @@ export function chatSandboxStateLine(
     line: line.text,
   };
   switch (state.kind) {
+    case "moving":
+      return {
+        ...description,
+        actions:
+          sandboxCapacityWait(state.sandbox) === null ? null : (
+            <SandboxCapacityWait summary={state.sandbox} actionOnly />
+          ),
+      };
     case "destroyed":
       return { ...description, actions: endActions };
     case "failed":
