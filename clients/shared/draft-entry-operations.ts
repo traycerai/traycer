@@ -108,7 +108,7 @@ export const draftEntryOperationSchemas = [
       .nullable(),
     pendingEditId: z.string().nullable(),
     windowId: z.string().nullable(),
-    hostId: z.string().min(1),
+    hostId: z.string().min(1).nullable(),
   }),
   // Submitted drafts' delete fences moved from a retired draft id to the id
   // the host holds the row under. A fence moves only while it is still at

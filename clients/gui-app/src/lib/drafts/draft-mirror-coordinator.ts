@@ -2408,7 +2408,28 @@ export async function submitCarriedComposerDraft(
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  if (before.draftId === null || hostId === null) {
+  if (before.draftId === null && destination === null) {
+    store.clearDraft(address);
+    return;
+  }
+  // The source comparison is independent of whether this window can
+  // reach a host. Only an accepted move can create a delete or retract.
+  const detach = detachDesktopComposerDraft(
+    address,
+    before.draftId,
+    hostId,
+    destination,
+  );
+  if (detach !== null) {
+    if (before.draftId !== null) discardComposerUploads(before.draftId);
+    const accepted = await detach;
+    if (accepted === null) return;
+    if (before.supersedes !== null)
+      await retrySubmittedDraftDelete(before.supersedes);
+    await retrySubmittedDraftDelete(accepted);
+    return;
+  }
+  if (hostId === null || before.draftId === null) {
     store.clearDraft(address);
     return;
   }
@@ -2424,23 +2445,12 @@ export async function submitCarriedComposerDraft(
   // re-dirty the id, the mirror could upsert it, and the tombstone that
   // follows would remove that content and mark it synced. Fenced first,
   // the next edit mints a fresh id and a fresh host row.
-  let deleteId = before.draftId;
-  const detach = foreign
-    ? null
-    : detachDesktopComposerDraft(address, before.draftId, hostId, destination);
-  if (detach === null) {
-    store.clearDraft(address);
-    store.fenceAndDetachSubmittedDraft(
-      address,
-      before.draftId,
-      foreign ? null : hostId,
-    );
-  } else {
-    discardComposerUploads(before.draftId);
-    const accepted = await detach;
-    if (accepted === null) return;
-    deleteId = accepted;
-  }
+  store.clearDraft(address);
+  store.fenceAndDetachSubmittedDraft(
+    address,
+    before.draftId,
+    foreign ? null : hostId,
+  );
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never
@@ -2449,18 +2459,15 @@ export async function submitCarriedComposerDraft(
   // row's ownership reads; a host that already retracted it (the ack raced
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
-    if (detach !== null) await retrySubmittedDraftDelete(before.supersedes);
-    else {
-      store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
-      await retractDraftThroughHost(hostId, before.supersedes);
-    }
+    store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
+    await retractDraftThroughHost(hostId, before.supersedes);
   }
   if (foreign) {
     store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
     await retractDraftThroughHost(hostId, before.draftId);
     return;
   }
-  await retrySubmittedDraftDelete(deleteId);
+  await retrySubmittedDraftDelete(before.draftId);
 }
 
 /**

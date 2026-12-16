@@ -9,6 +9,7 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
+  parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
 } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
@@ -85,7 +86,10 @@ export interface DraftSelection {
 // restore. A symbol keeps that distinction out of persisted and mirrored rows.
 export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 
+const hostClearSource = Symbol("hostClearSource");
+
 export interface DraftState {
+  readonly [hostClearSource]?: string;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -511,7 +515,15 @@ function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
   if (saved !== undefined) return saved;
   const row = persistedDraftRow(draft);
-  const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
+  const deletedId = draft[hostClearSource];
+  const next =
+    draftHome.kind === "desktop"
+      ? JSON.stringify(
+          deletedId !== undefined && draft.draftId === null
+            ? { ...row, hostClearSource: deletedId }
+            : row,
+        )
+      : row;
   savedRows.set(draft, next);
   return next;
 }
@@ -970,8 +982,8 @@ function restoreDeclinedSource(
  * original, since the editor may still be waiting for a sibling's change. */
 export function detachDesktopComposerDraft(
   address: ChatDraftAddress,
-  draftId: string,
-  hostId: string,
+  draftId: string | null,
+  hostId: string | null,
   destination: ChatDraftAddress | null,
 ): Promise<string | null> | null {
   if (
@@ -1006,7 +1018,7 @@ export function detachDesktopComposerDraft(
     hostId,
     windowId: draftHome.windowId,
   };
-  detachingComposerIds.add(resolvedId);
+  if (resolvedId !== null) detachingComposerIds.add(resolvedId);
   detachComposerDraftAfterDispatch(address);
   const cleared = readComposerDraftSnapshot(address);
   let restoredId: string | null = null;
@@ -1032,6 +1044,7 @@ export function detachDesktopComposerDraft(
         );
         return null;
       }
+      if (resolvedId === null || hostId === null) return null;
       const acceptedId = acceptedDetachId(
         record,
         resolvedId,
@@ -1065,7 +1078,7 @@ export function detachDesktopComposerDraft(
       return acceptedId;
     })
     .finally(() => {
-      detachingComposerIds.delete(resolvedId);
+      if (resolvedId !== null) detachingComposerIds.delete(resolvedId);
       // Restoration bypasses the usual draft projection. A connected mirror
       // can schedule it only after this window releases the temporary guard.
       if (restoredId !== null && composerDraftIsDirty(restoredId))
@@ -1130,12 +1143,22 @@ function rowsServedAsHeld(
     // The same string is this window's own write; only a different one is
     // decoded, to compare it without main's admission stamp.
     const own = savedRow(draft);
-    if (
-      saved === own ||
-      serializeUnstampedMirroredDraft(saved) ===
-        serializeUnstampedMirroredDraft(own)
-    )
+    if (saved === own) {
       kept[key] = draft;
+      continue;
+    }
+    if (
+      serializeUnstampedMirroredDraft(saved) !==
+      serializeUnstampedMirroredDraft(own)
+    )
+      continue;
+    // Main may be confirming a lost authorship reply. Keep the live
+    // document and caret, but use its admitted stamp on subsequent writes.
+    const stamp = parseMirroredDraftRow(saved)?.draftEditId;
+    kept[key] =
+      typeof stamp === "string" && stamp === replacementEditId(key, draft)
+        ? { ...draft, draftEditId: stamp }
+        : draft;
   }
   return kept;
 }
@@ -1861,6 +1884,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
   useComposerDraftStore.setState({
     drafts: withRowAt(drafts, key, {
       ...current,
+      [hostClearSource]: draftId,
       content: EMPTY_COMPOSER_CONTENT,
       selection: EMPTY_COMPOSER_SELECTION,
       resetEpoch: current.resetEpoch + 1,

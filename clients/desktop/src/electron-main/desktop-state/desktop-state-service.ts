@@ -310,8 +310,9 @@ interface WriteStreak {
 }
 
 interface DetachedComposer {
+  readonly deleteOnHost: boolean;
   readonly receipts: readonly string[];
-  readonly draftId: string;
+  readonly draftId: string | null;
   readonly key: string;
 }
 
@@ -615,7 +616,7 @@ export class DesktopStateService {
   private readonly uncommittedDetaches = new Map<string, DetachedComposer>();
   // A sibling may have collected a write before a carry. It can outlive
   // the receipt, which disappears as soon as the host answers the delete.
-  private readonly detachedComposerIds = new Set<string>();
+  private readonly detachedComposerIds = new Map<string, boolean>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -4099,13 +4100,15 @@ export class DesktopStateService {
       // Like a Send, a carry closes this id to publication but still lets
       // an editor on the same chat submit unseen typing to its successor.
       this.uncommittedDetaches.set(requestId, detached);
-      this.detachedComposerIds.add(detached.draftId);
-      const address: DraftTakeAddress = {
-        kind: "chat-composer",
-        key: detached.key,
-      };
-      this.takenDraftAddresses.set(detached.draftId, address);
-      this.forgetDraftSlot(draftTakeSlotKey(address), detached.draftId);
+      if (detached.draftId !== null) {
+        this.detachedComposerIds.set(detached.draftId, detached.deleteOnHost);
+        const address: DraftTakeAddress = {
+          kind: "chat-composer",
+          key: detached.key,
+        };
+        this.takenDraftAddresses.set(detached.draftId, address);
+        this.forgetDraftSlot(draftTakeSlotKey(address), detached.draftId);
+      }
       // Project the empty source immediately. Only the successful rename
       // authorizes another device to lose its copy of the source.
       return { applied, published: this.publishRecord(null, unit, null, true) };
@@ -4502,10 +4505,10 @@ export class DesktopStateService {
     draftId: string,
     phase: "applied" | "durable",
   ): boolean {
-    return (
-      this.detachedComposerIds.has(draftId) &&
-      (phase === "applied" || !this.receiptIsPendingCommit(draftId))
-    );
+    return phase === "applied"
+      ? this.detachedComposerIds.has(draftId)
+      : this.detachedComposerIds.get(draftId) === true &&
+          !this.receiptIsPendingCommit(draftId);
   }
 
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
@@ -4845,7 +4848,7 @@ export class DesktopStateService {
   private canRetireComposerSource(
     unit: RecordUnit,
     state: DesktopStateRecordValue | null,
-    current: SerializedMirroredDraftRow,
+    current: ComposerSourceRow,
     operation: Extract<
       PreferenceEdit["operation"],
       { kind: "composer-detach" }
@@ -4861,7 +4864,7 @@ export class DesktopStateService {
       )
         return false;
     }
-    if (destination === null) return true;
+    if (destination === null) return current.draftId !== null;
     // The clone is shown immediately, but its earlier write might have
     // been refused. The same commit must contain the copied document.
     const copy = serializedDraftRow(
@@ -4900,7 +4903,7 @@ export class DesktopStateService {
     const { key, windowId, hostId, pendingEditId, accountId } = operation;
     const state = asRecordValue(record?.state ?? null);
     const drafts = asRecordValue(state?.drafts ?? null);
-    const current = serializedDraftRow(
+    const current = composerSourceRow(
       drafts?.[key],
       mirroredComposerChatId(unit, key),
     );
@@ -4918,9 +4921,7 @@ export class DesktopStateService {
       current === null ||
       observed === null ||
       (current.draftId !== observed.draftId && !pendingRemap) ||
-      current.origin === "replica" ||
-      (typeof current.ownerHostId === "string" &&
-        current.ownerHostId !== hostId) ||
+      !sameComposerOwnership(current, observed, hostId) ||
       (slot !== undefined &&
         (slot.draftId !== current.draftId ||
           (slot.editId !== null && slot.editId !== stamp))) ||
@@ -4932,28 +4933,44 @@ export class DesktopStateService {
         current.browserAnnotations ?? [],
         observed.browserAnnotations,
       ) ||
-      this.landingStagingRetirements?.retiredState(current.draftId) ===
-        "retired"
+      (current.draftId !== null &&
+        this.landingStagingRetirements?.retiredState(current.draftId) ===
+          "retired")
     )
       return { version, fields: [] };
     if (!this.canRetireComposerSource(unit, state, current, operation))
       return { version, fields: [] };
     const fields: PreferenceFieldEdit[] = [
       { kind: "delete", path: ["drafts", key] },
-      {
+    ];
+    if (windowId !== null)
+      fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
+    // An annotation can be the first content in the composer. The copy
+    // still needs validation, but there is no host draft to retire.
+    if (current.draftId === null)
+      return {
+        version,
+        fields,
+        detached: { draftId: null, key, receipts: [], deleteOnHost: false },
+      };
+    const receipts: string[] = [];
+    const retract =
+      current.origin === "replica" ||
+      (typeof current.ownerHostId === "string" &&
+        current.ownerHostId !== hostId);
+    if (hostId !== null) {
+      receipts.push(current.draftId);
+      fields.push({
         kind: "set",
         path: ["pendingSubmittedDraftDeletes", current.draftId],
         value: {
           hostId,
           accountId,
-          retract: false,
-          // A lost reply leaves the submitting window with the provisional
-          // id. Correlate this receipt in the record returned for that edit.
+          retract,
           ...(current.draftId === observed.draftId ? {} : { pendingEditId }),
         },
-      },
-    ];
-    const receipts = [current.draftId];
+      });
+    }
     // An offline fork still owes its ancestor a retract. Its last reference
     // disappears with the source, even if the submitting window closes.
     const ancestor =
@@ -4961,6 +4978,7 @@ export class DesktopStateService {
         ? migratedLegacyComposerDraftId(current.supersedes)
         : null;
     if (
+      hostId !== null &&
       ancestor !== null &&
       ancestor !== current.draftId &&
       asRecordValue(state?.pendingSubmittedDraftDeletes ?? null)?.[ancestor] ===
@@ -4973,8 +4991,6 @@ export class DesktopStateService {
         value: { hostId, accountId, retract: true },
       });
     }
-    if (windowId !== null)
-      fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
     if (asRecordValue(leases?.[key] ?? null)?.draftId === current.draftId) {
       // A pending Send must see that its kept draft was consumed even on
@@ -4988,7 +5004,12 @@ export class DesktopStateService {
     return {
       version,
       fields,
-      detached: { draftId: current.draftId, key, receipts },
+      detached: {
+        draftId: current.draftId,
+        key,
+        receipts,
+        deleteOnHost: hostId !== null && !retract,
+      },
     };
   }
 
@@ -5049,6 +5070,20 @@ export class DesktopStateService {
           kind === null
             ? undefined
             : this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        // A delayed host tombstone can only clear its own source, never
+        // a fresh quote installed at the same address without a keystroke.
+        if (kind === "chat-composer" && "hostClearSource" in written) {
+          const { hostClearSource, ...cleared } = written;
+          if (
+            row !== null ||
+            current?.draftId !== hostClearSource ||
+            (slot !== undefined &&
+              (slot.draftId !== hostClearSource ||
+                (slot.editId !== null && slot.editId !== written.draftEditId)))
+          )
+            return [];
+          return [{ ...field, value: JSON.stringify(cleared) }];
+        }
         // A quote may still name the retired input. Only the exact admitted
         // edit can move it to the live successor.
         if (kind === "chat-composer" && "pendingReplacement" in written) {
@@ -5484,6 +5519,35 @@ function mirroredComposerChatId(
   return unit.route.file === "composer-drafts-by-task"
     ? chatDraftAddressFromKey(key)?.chatId
     : undefined;
+}
+
+type ComposerSourceRow = Readonly<Record<string, unknown>> & {
+  readonly draftId: string | null;
+};
+
+function composerSourceRow(
+  raw: JsonValue | undefined,
+  chatId: string | undefined,
+): ComposerSourceRow | null {
+  const row = parseMirroredDraftRow(raw);
+  if (row === null || chatId === undefined) return null;
+  return { ...row, draftId: persistedComposerDraftId(row, chatId) };
+}
+
+function sameComposerOwnership(
+  current: ComposerSourceRow,
+  observed: Readonly<Record<string, unknown>>,
+  hostId: string | null,
+): boolean {
+  if ((current.origin === "replica") !== (observed.origin === "replica"))
+    return false;
+  const owner = observed.ownerHostId ?? null;
+  // A sibling can acknowledge the exact document on our host before
+  // we receive the first projection with its owner.
+  return (
+    (current.ownerHostId ?? null) === owner ||
+    (owner === null && current.ownerHostId === hostId)
+  );
 }
 
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {

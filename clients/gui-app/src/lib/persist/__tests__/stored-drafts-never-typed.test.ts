@@ -670,6 +670,32 @@ it("keeps the quoting window's edit when it lost its own authorship reply", asyn
   await expectUpsert(reader, id, quoted);
 });
 
+it("saves the writer's host acknowledgement after a lost edit reply and quote", async () => {
+  const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+  const host = await connectedHost(renderer);
+  ledger.loseNextReply("w1", "author-draft");
+  const id = authorSource(renderer);
+  await main.flush();
+  const quoted = typedDocument("typed with quote");
+  bindSource(renderer);
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await act(() => host.session.flush(null));
+  await main.flush();
+  expect(host.upserts).toMatchObject([
+    { draftId: id, portable: { content: quoted } },
+  ]);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).hostRevision,
+  ).toBe(1);
+  const reader = await harness.openRenderer(main, ledger, "w2");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  expect(reader.composer.composerDraftIsDirty(id)).toBe(false);
+});
+
 it("keeps both tasks when a legacy source has the same derived id as another draft", async () => {
   const other = { ...address, epicId: "other-task" };
   const clone = { ...address, chatId: "clone" };
@@ -725,42 +751,46 @@ it("keeps both tasks when a legacy source has the same derived id as another dra
   ).toBe(false);
 });
 
-it("leaves the source intact if the clone write cannot reach main", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
-  const { editor, bridge } = await openCarryEditor(main, ledger);
-  bindSource(editor);
-  const host = await connectedHost(editor);
-  await main.flush();
-  const clone = { ...address, chatId: "clone" };
-  const { carryComposerDraft } =
-    await import("../../drafts/carry-composer-draft");
-  const write = bridge.setItem.bind(bridge);
-  let rejected = false;
-  const spy = vi.spyOn(bridge, "setItem").mockImplementation((request) => {
-    if (
-      request.edit?.fields.some(
-        (field) =>
-          field.kind === "set" && field.path[1] === chatDraftKey(clone),
-      )
-    ) {
-      rejected = true;
-      return Promise.reject(new Error("lost clone write"));
-    }
-    return write(request);
-  });
-  harness.cleanup.push(() => spy.mockRestore());
-  carryComposerDraft(address, clone);
-  expect(editor.composer.readComposerDraftSnapshot(clone).content).toEqual(
-    typedDocument("typed"),
-  );
-  await main.flush();
-  expect(rejected).toBe(true);
-  const reader = await harness.openRenderer(main, ledger, "w3");
-  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
-    typedDocument("typed"),
-  );
-  expect(host.deletes).toEqual([]);
-});
+it.each([false, true])(
+  "leaves the source intact if the clone write cannot reach main (replica %s)",
+  async (replica) => {
+    const { main, ledger } = await openSavedSource(nodeDesktopStateFs, replica);
+    const { editor, bridge } = await openCarryEditor(main, ledger);
+    bindSource(editor);
+    const host = await connectedHost(editor);
+    await main.flush();
+    const clone = { ...address, chatId: "clone" };
+    const { carryComposerDraft } =
+      await import("../../drafts/carry-composer-draft");
+    const write = bridge.setItem.bind(bridge);
+    let rejected = false;
+    const spy = vi.spyOn(bridge, "setItem").mockImplementation((request) => {
+      if (
+        request.edit?.fields.some(
+          (field) =>
+            field.kind === "set" && field.path[1] === chatDraftKey(clone),
+        )
+      ) {
+        rejected = true;
+        return Promise.reject(new Error("lost clone write"));
+      }
+      return write(request);
+    });
+    harness.cleanup.push(() => spy.mockRestore());
+    carryComposerDraft(address, clone);
+    expect(editor.composer.readComposerDraftSnapshot(clone).content).toEqual(
+      typedDocument("typed"),
+    );
+    await main.flush();
+    expect(rejected).toBe(true);
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      typedDocument("typed"),
+    );
+    expect(host.deletes).toEqual([]);
+    expect(host.retracts).toEqual([]);
+  },
+);
 
 it.each([false, true])(
   "allows a second carry after a lost reply and file recovery (same ID %s)",
@@ -915,10 +945,24 @@ it("keeps the fork delete and ancestor retract together before the detach reply"
   await submitted;
 });
 
-async function openSavedSource(fs: typeof nodeDesktopStateFs) {
+async function openSavedSource(
+  fs: typeof nodeDesktopStateFs,
+  replica: boolean,
+) {
   return launchOverSeededFile(
     {
-      drafts: { [key(address.chatId)]: typedRow(address.chatId, "typed") },
+      drafts: {
+        [key(address.chatId)]: replica
+          ? caretOnlyRow(address.chatId, {
+              content: typedDocument("typed"),
+              revision: 1,
+              hostRevision: 1,
+              syncedGeneration: 1,
+              ownerHostId: "other-host",
+              origin: "replica",
+            })
+          : typedRow(address.chatId, "typed"),
+      },
       pendingSubmittedDraftDeletes: NO_FENCES,
       draftSlotsByAddress: NO_FENCES,
     },
@@ -927,10 +971,71 @@ async function openSavedSource(fs: typeof nodeDesktopStateFs) {
   );
 }
 
+it.each(["unbound", "replica"])(
+  "preserves an unseen quote on a stale %s carry",
+  async (mode) => {
+    const { main, ledger } = await openSavedSource(
+      nodeDesktopStateFs,
+      mode === "replica",
+    );
+    const sibling = await harness.openRenderer(main, ledger, "w1");
+    const { editor } = await openCarryEditor(main, ledger);
+    const { carryComposerDraft } =
+      await import("../../drafts/carry-composer-draft");
+    const clone = { ...address, chatId: "clone" };
+    const host = await connectedHost(editor);
+    if (mode === "replica") bindSource(editor);
+    const quoted = typedDocument("typed with quote");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    carryComposerDraft(address, clone);
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(clone).content).toEqual(
+      typedDocument("typed"),
+    );
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      quoted,
+    );
+    expect(host.retracts).toEqual([]);
+    expect(host.deletes).toEqual([]);
+  },
+);
+
+it.each(["unbound", "replica"])(
+  "moves a matching %s source with only the intended host action",
+  async (mode) => {
+    const { main, ledger } = await openSavedSource(
+      nodeDesktopStateFs,
+      mode === "replica",
+    );
+    const { editor } = await openCarryEditor(main, ledger);
+    const { carryComposerDraft } =
+      await import("../../drafts/carry-composer-draft");
+    const clone = { ...address, chatId: "clone" };
+    const host = await connectedHost(editor);
+    if (mode === "replica") bindSource(editor);
+    const id = editor.composer.readComposerDraftSnapshot(address).draftId;
+    carryComposerDraft(address, clone);
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(clone).content).toEqual(
+      typedDocument("typed"),
+    );
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      EMPTY_DOCUMENT,
+    );
+    expect(host.retracts).toEqual(mode === "replica" ? [id] : []);
+    expect(host.deletes).toEqual([]);
+  },
+);
+
 it.each([false, true])(
   "protects the sibling quote from a host echo (failed detach handoff %s)",
   async (failed) => {
-    const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+    const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
     const sibling = await harness.openRenderer(main, ledger, "w1");
     const { editor, bridge } = await openCarryEditor(main, ledger);
     bindSource(editor);
@@ -974,7 +1079,7 @@ it.each([false, true])(
 );
 
 it("queues the restored quote on an already connected host after a declined carry", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
   const { editor } = await openCarryEditor(main, ledger);
   bindSource(editor);
   const host = await connectedHost(editor);
@@ -1001,7 +1106,7 @@ it("queues the restored quote on an already connected host after a declined carr
 });
 
 it("publishes the latest sibling quote when the declined carry reply arrives late", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
   const sibling = await harness.openRenderer(main, ledger, "w1");
   const { editor, bridge } = await openCarryEditor(main, ledger);
   bindSource(editor);
@@ -1036,7 +1141,7 @@ it("publishes the latest sibling quote when the declined carry reply arrives lat
 it.each(["typing", "clear", "sibling quote"])(
   "keeps later %s when the detach handoff fails",
   async (action) => {
-    const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+    const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
     const sibling = await harness.openRenderer(main, ledger, "w1");
     const { editor, bridge } = await openCarryEditor(main, ledger);
     bindSource(editor);
@@ -1080,7 +1185,7 @@ it.each(["typing", "clear", "sibling quote"])(
 );
 
 it("leaves newer typing alone when the declined carry reply arrives late", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
   const sibling = await harness.openRenderer(main, ledger, "w1");
   const { editor, bridge } = await openCarryEditor(main, ledger);
   bindSource(editor);
@@ -1108,14 +1213,17 @@ it("leaves newer typing alone when the declined carry reply arrives late", async
 
 it("holds the host delete until the clone and detach reach disk", async () => {
   let fail = false;
-  const { main, ledger } = await openSavedSource({
-    ...nodeDesktopStateFs,
-    rename: async (from, to) => {
-      if (fail && to.endsWith(COMPOSER_FILE))
-        throw Object.assign(new Error("disk unavailable"), { code: "EIO" });
-      await nodeDesktopStateFs.rename(from, to);
+  const { main, ledger } = await openSavedSource(
+    {
+      ...nodeDesktopStateFs,
+      rename: async (from, to) => {
+        if (fail && to.endsWith(COMPOSER_FILE))
+          throw Object.assign(new Error("disk unavailable"), { code: "EIO" });
+        await nodeDesktopStateFs.rename(from, to);
+      },
     },
-  });
+    false,
+  );
   const editor = await harness.openRenderer(main, ledger, "w1");
   bindSource(editor);
   const host = await connectedHost(editor);
@@ -1160,7 +1268,7 @@ it("holds the host delete until the clone and detach reach disk", async () => {
 });
 
 it("keeps the mounted editor's empty caret local when another window changed the saved draft", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
   const sibling = await harness.openRenderer(main, ledger, "w1");
   const { editor, bridge } = await openCarryEditor(main, ledger);
   const view = await mountSourceEditor();
@@ -1198,7 +1306,7 @@ it("keeps the mounted editor's empty caret local when another window changed the
 });
 
 it("keeps Send invalid after a third window types into the empty source", async () => {
-  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
   const notices = holdComposerProjections(main, "w1");
   const reader = await harness.openRenderer(main, ledger, "w1");
   const intent = reader.composer.readComposerDraftSnapshot(address);
@@ -1332,6 +1440,106 @@ it("invalidates an outstanding Send when a sibling carries the draft", async () 
   expect(next.resetEpoch).not.toBe(intent.resetEpoch);
 });
 
+it.each([true, false])(
+  "ignores a delayed host delete after a new quote (already synced in editor %s)",
+  async (synced) => {
+    const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
+    const editor = await harness.openRenderer(main, ledger, "w1");
+    bindSource(editor);
+    if (synced) await connectedHost(editor);
+    await main.flush();
+    const notices = holdComposerProjections(main, "w2");
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    bindSource(sibling);
+    const host = await connectedHost(sibling);
+    await main.flush();
+    const id = sibling.composer.readComposerDraftSnapshot(address).draftId;
+    if (id === null) throw new Error("missing source");
+    expect(sibling.composer.composerDraftIsDirty(id)).toBe(false);
+    notices.hold();
+    await editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(
+      editor.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    const quoted = typedDocument("new quote");
+    editor.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    const fresh = editor.composer.readComposerDraftSnapshot(address).draftId;
+    expect(fresh).not.toBeNull();
+    expect(fresh).not.toBe(id);
+    host.emitDelete(id, 5);
+    expect(
+      sibling.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    await main.flush();
+    notices.release();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      quoted,
+    );
+  },
+);
+
+function addNote(renderer: Renderer) {
+  const { payload } = createStubBrowserAnnotationPayloadFor({
+    annotationId: "new-note",
+    tabId: "tab",
+    sessionId: "session",
+    comment: "new note",
+  });
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .addBrowserAnnotation(address, {
+      ...payload,
+      kind: "browser-annotation",
+      source: {
+        kind: "browser",
+        tabId: payload.tabId,
+        sessionId: payload.sessionId,
+        origin: payload.origin,
+        pageUrl: payload.pageUrl,
+        pageTitle: payload.pageTitle,
+      },
+      imageHash: "a".repeat(64),
+      imageFileName: "note.png",
+    });
+}
+
+it.each([true, false])(
+  "checks an annotation-only source before removal (sibling quoted %s)",
+  async (changed) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    addNote(renderer);
+    await main.flush();
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    const { carryComposerDraft } =
+      await import("../../drafts/carry-composer-draft");
+    expect(
+      sibling.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    const quoted = typedDocument("keep my quote");
+    if (changed) {
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, quoted, null);
+      await main.flush();
+    }
+    const clone = { ...address, chatId: "clone" };
+    carryComposerDraft(address, clone);
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(
+      reader.composer.readComposerDraftSnapshot(clone).browserAnnotations,
+    ).toMatchObject([{ annotationId: "new-note" }]);
+    const source = reader.composer.readComposerDraftSnapshot(address);
+    expect(source.content).toEqual(changed ? quoted : EMPTY_DOCUMENT);
+    expect(source.browserAnnotations).toHaveLength(changed ? 1 : 0);
+  },
+);
+
 it.each(["annotation", "quote"])(
   "saves a new %s without a keystroke after a carry",
   async (kind) => {
@@ -1343,26 +1551,7 @@ it.each(["annotation", "quote"])(
     await main.flush();
     const store = renderer.composer.useComposerDraftStore.getState();
     if (kind === "annotation") {
-      const { payload } = createStubBrowserAnnotationPayloadFor({
-        annotationId: "new-note",
-        tabId: "tab",
-        sessionId: "session",
-        comment: "new note",
-      });
-      store.addBrowserAnnotation(address, {
-        ...payload,
-        kind: "browser-annotation",
-        source: {
-          kind: "browser",
-          tabId: payload.tabId,
-          sessionId: payload.sessionId,
-          origin: payload.origin,
-          pageUrl: payload.pageUrl,
-          pageTitle: payload.pageTitle,
-        },
-        imageHash: "a".repeat(64),
-        imageFileName: "note.png",
-      });
+      addNote(renderer);
     } else {
       store.replaceDraft(address, typedDocument("new quote"), null);
     }
