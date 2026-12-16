@@ -415,6 +415,22 @@ test("a new task's box takes text only before the host answers, nothing it does 
     await nextFrames(page, 5);
   }
   await expect(box).toBeFocused();
+  // No control of the box takes the focus from its editor.
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    expect(
+      await page.evaluate(() => {
+        const focused = document.activeElement;
+        if (focused === null) return false;
+        return (
+          focused.closest("[data-chat-composer]") !== null &&
+          focused.closest("[data-composer-editor]") === null
+        );
+      }),
+      `${key} focused a control of the box`,
+    ).toBe(false);
+    await box.click();
+  }
   await page.keyboard.press("End");
   await page.keyboard.type(`${FOLLOW_UP} @`);
   for (const key of ["/", "$"]) {
@@ -536,34 +552,163 @@ test("a new task's box takes text only before the host answers, nothing it does 
   });
 });
 
-test("the answer keeps a draft the chat already holds, with the box's text below it, written once, and the caret where it was", async ({
+for (const storedFirst of [false, true]) {
+  test(`a draft another window stores for the chat ${storedFirst ? "before the first keystroke" : "after the box is typed in"} stays out of the box until the answer, which keeps it above the box's text, each once, with the caret where it was`, async ({
+    page,
+  }) => {
+    const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
+    const reservation = await pressSend(page, draft);
+    const box = taskBox(page);
+    await expect(box).toBeFocused();
+    const storeEarlier = () =>
+      page.evaluate(
+        (text) => window.__newTaskChat?.storeChatDraft(text),
+        EARLIER,
+      );
+    if (storedFirst) await storeEarlier();
+    await page.keyboard.type(UNSENT);
+    for (let index = 0; index < CARET_BACK; index += 1)
+      await page.keyboard.press("ArrowLeft");
+    if (!storedFirst) await storeEarlier();
+    await nextFrames(page, 5);
+    await expect(box).toHaveText(UNSENT);
+
+    await acknowledge(page, reservation);
+    await nextFrames(page, 10);
+
+    // The caret stays where the person left it, below what the chat held.
+    await expect(box).toHaveText(`${EARLIER}${UNSENT}`);
+    await expect(box).toBeFocused();
+    expect(await caretOffset(box)).toBe(
+      EARLIER.length + UNSENT.length - CARET_BACK,
+    );
+    const rows = await storedComposerRows(page);
+    expect(rows.split(EARLIER).length - 1).toBe(1);
+    expect(rows.split(UNSENT).length - 1).toBe(1);
+  });
+}
+
+test("a draft the chat holds when its box is drawn stays out of the box until the answer, which shows it with nothing typed, and the next keystroke adds to it", async ({
+  page,
+}) => {
+  const draft = await openDraftWithText(
+    page,
+    PROMPT,
+    `ack=held&pending=1&prior=${encodeURIComponent(EARLIER)}`,
+  );
+  const reservation = await pressSend(page, draft);
+  const box = taskBox(page);
+  await expect(box).toBeFocused();
+  await nextFrames(page, 5);
+  await expect(box).toHaveText("");
+
+  await acknowledge(page, reservation);
+  await nextFrames(page, 10);
+
+  await expect(box).toHaveText(EARLIER);
+  await expect(box).toBeFocused();
+  await page.keyboard.type(" and more");
+  await expect(box).toHaveText(`${EARLIER} and more`);
+  await expect
+    .poll(() => storedComposerRows(page))
+    .toContain(`${EARLIER} and more`);
+  const rows = await storedComposerRows(page);
+  expect(rows.split(EARLIER).length - 1).toBe(1);
+});
+
+/** Text a richer box would turn into a code block, lists, a link and marks. */
+const TYPED_AS_IS = [
+  "```ts",
+  "```js const a = 1",
+  "- a list item",
+  "1. a numbered item",
+  "see https://example.com/a and **bold** _it_ `code` ~~gone~~",
+];
+
+test("whatever is typed in a new task's box before the answer is queued and sent exactly as typed", async ({
   page,
 }) => {
   const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
   const reservation = await pressSend(page, draft);
   const box = taskBox(page);
   await expect(box).toBeFocused();
-  await page.keyboard.type(UNSENT);
-  for (let index = 0; index < CARET_BACK; index += 1)
-    await page.keyboard.press("ArrowLeft");
-  await nextFrames(page, 5);
-  await page.evaluate(
-    (text) => window.__newTaskChat?.storeChatDraft(text),
-    EARLIER,
-  );
+  for (const [index, text] of TYPED_AS_IS.entries()) {
+    await page.keyboard.type(text);
+    await nextFrames(page, 3);
+    await expect(box).toHaveText(text);
+    // Lines of text, and nothing else: no block, link or mark.
+    await expect(box.locator("*:not(p):not(br)")).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(page.locator(BUBBLE)).toHaveCount(index + 2);
+    await expect(box).toHaveText("");
+  }
 
   await acknowledge(page, reservation);
-  await nextFrames(page, 10);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect
+    .poll(() => chatTransport(page))
+    .toEqual([
+      "stream:chat.subscribe",
+      "chat.snapshot",
+      `chat.send ${PROMPT}`,
+      ...TYPED_AS_IS.map((text) => `chat.send ${text}`),
+    ]);
+});
 
-  // The caret stays where the person left it, below what the chat held.
-  await expect(box).toHaveText(`${EARLIER}${UNSENT}`);
-  await expect(box).toBeFocused();
-  expect(await caretOffset(box)).toBe(
-    EARLIER.length + UNSENT.length - CARET_BACK,
-  );
-  const rows = await storedComposerRows(page);
-  expect(rows.split(EARLIER).length - 1).toBe(1);
-  expect(rows.split(UNSENT).length - 1).toBe(1);
+test.describe("on a phone", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("a new task's box queues from its Queue button before the answer, and its grabber and Expand do nothing", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("new-draft-shortcut")}?ack=held&pending=1`);
+    const editor = page.locator(
+      '[data-visible="true"] [data-testid="composer-editor"]',
+    );
+    await expect(editor).toBeVisible();
+    await editor.tap();
+    await page.keyboard.type(PROMPT);
+    await page.getByRole("button", { name: "Send" }).tap();
+    await expect
+      .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
+      .not.toBeNull();
+    const box = taskBox(page);
+    await box.tap();
+    await page.keyboard.type(FOLLOW_UP);
+
+    // Pulling the card up, and its Expand, leave it where it is.
+    const grabber = page.locator(
+      "[data-chat-composer] [data-composer-grabber]",
+    );
+    const grab = await grabber.boundingBox();
+    if (grab === null) throw new Error("expected the box's grabber");
+    const x = grab.x + grab.width / 2;
+    const y = grab.y + grab.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let step = 1; step <= 10; step += 1)
+      await page.mouse.move(x, y - step * 30);
+    await page.mouse.up();
+    await page
+      .locator("[data-chat-composer] button", { hasText: "Expand composer" })
+      .dispatchEvent("click");
+    await nextFrames(page, 10);
+    await expect(
+      page.locator("[data-chat-composer] [data-composer-expanded]"),
+    ).toHaveCount(0);
+
+    await page
+      .locator("[data-chat-composer] [data-queues-follow-up] button")
+      .tap();
+    await expect(page.locator(BUBBLE)).toHaveCount(2);
+    await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+    await expect(box).toHaveText("");
+  });
 });
 
 test("a quit before the host answers leaves no chat draft stored under the task", async ({

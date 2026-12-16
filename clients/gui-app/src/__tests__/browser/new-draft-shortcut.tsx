@@ -384,6 +384,7 @@ const heldCreate = ackHeld
       userId: FIXTURE_USER_ID,
       snapshotArtifact:
         new URLSearchParams(window.location.search).get("artifact") === "1",
+      priorDraft: new URLSearchParams(window.location.search).get("prior"),
     })
   : null;
 

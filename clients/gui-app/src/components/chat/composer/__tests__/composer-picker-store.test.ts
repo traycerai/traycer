@@ -612,19 +612,19 @@ describe("composer picker store", () => {
     expect(store.getState().knownSlashCommands).toBe(commands);
   });
 
-  it("keeps the menus flag through close and reset", () => {
+  it("keeps the text-only flag through close and reset", () => {
     const store = createComposerPickerStore();
-    expect(store.getState().menusAllowed).toBe(true);
-    store.getState().setMenusAllowed(false);
+    expect(store.getState().textOnly).toBe(false);
+    store.getState().setTextOnly(true);
     open(store, "src", NOOP_COMMIT);
 
     store.getState().close();
-    expect(store.getState().menusAllowed).toBe(false);
+    expect(store.getState().textOnly).toBe(true);
     store.getState().reset();
-    expect(store.getState().menusAllowed).toBe(false);
+    expect(store.getState().textOnly).toBe(true);
 
-    store.getState().setMenusAllowed(true);
-    expect(store.getState().menusAllowed).toBe(true);
+    store.getState().setTextOnly(false);
+    expect(store.getState().textOnly).toBe(false);
   });
 
   it("updateRange ignores no-op updates", () => {

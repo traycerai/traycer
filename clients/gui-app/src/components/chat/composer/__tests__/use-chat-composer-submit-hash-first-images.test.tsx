@@ -190,7 +190,7 @@ function mountSubmit(args: {
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
       draftStored: true,
-      commandsRead: true,
+      textOnly: false,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,

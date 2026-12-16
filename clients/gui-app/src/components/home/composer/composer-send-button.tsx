@@ -222,7 +222,11 @@ function SendButton(props: SendButtonProps) {
     >
       {/* The send/stop control is non-editable chrome and dims while a
           layout session is live (4.2). */}
-      <span data-layout-passive className="inline-flex">
+      <span
+        data-layout-passive
+        data-queues-follow-up={queueing ? "" : undefined}
+        className="inline-flex"
+      >
         <Button
           type="button"
           size="icon"

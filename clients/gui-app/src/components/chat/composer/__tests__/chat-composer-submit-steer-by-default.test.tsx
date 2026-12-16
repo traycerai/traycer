@@ -96,7 +96,7 @@ function mount(input: Mount) {
       taskId: "task-steer-1",
       draftAddress: epic1Chat("task-steer-1"),
       draftStored: true,
-      commandsRead: true,
+      textOnly: false,
       editorRef,
       pickerStore,
       toolbarStore,

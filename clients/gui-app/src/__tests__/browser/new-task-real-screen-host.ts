@@ -16,7 +16,10 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import {
+  subscribeTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
@@ -109,13 +112,34 @@ export function stackTerminalsUnderBots(): void {
 /** The one artifact a first snapshot holds under `&artifact=1`. */
 export const SNAPSHOT_ARTIFACT_ID = "new-task-artifact";
 
+/**
+ * `priorDraft` (`&prior=<text>`): another window stores this draft for the
+ * new task's chat as the Send reserves it, so it is there before the task's
+ * message box is drawn.
+ */
 export function installNewTaskRealScreen(input: {
   readonly hostId: string;
   readonly userId: string;
   readonly snapshotArtifact: boolean;
+  readonly priorDraft: string | null;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
+  const { priorDraft } = input;
+  if (priorDraft !== null) {
+    const stop = subscribeTaskReservations(() => {
+      const [reserved = null] = taskReservationsSnapshot().values();
+      if (reserved === null) return;
+      stop();
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          { epicId: reserved.epicId, chatId: reserved.chatId },
+          { type: "doc", content: plainTextParagraphs(priorDraft) },
+          null,
+        );
+    });
+  }
   const acknowledged = Promise.withResolvers<void>();
   const granted = Promise.withResolvers<void>();
   let answered = false;

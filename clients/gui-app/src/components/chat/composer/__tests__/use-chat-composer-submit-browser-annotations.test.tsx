@@ -214,7 +214,7 @@ function mountSubmit(args: {
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
       draftStored: true,
-      commandsRead: true,
+      textOnly: false,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -820,6 +820,7 @@ describe("browser annotation image gating", () => {
     const draft = renderHook(() =>
       useChatComposerDraft({
         address: epic1Chat(taskId),
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef,
         editorReadyTick: 1,
@@ -912,7 +913,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
           taskId,
           draftAddress: epic1Chat(taskId),
           draftStored: true,
-          commandsRead: true,
+          textOnly: false,
           editorRef: { current: editor },
           pickerStore,
           toolbarStore,

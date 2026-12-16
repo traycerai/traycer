@@ -191,7 +191,7 @@ function mountComposer(
         taskId: "chat-account",
         draftAddress: epic1Chat("chat-account"),
         draftStored: true,
-        commandsRead: true,
+        textOnly: false,
         editorRef: { current: editor },
         pickerStore,
         toolbarStore,

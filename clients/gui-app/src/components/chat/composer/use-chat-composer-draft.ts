@@ -42,6 +42,12 @@ interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
   readonly address: ChatDraftAddress;
   readonly hostId: string;
+  /**
+   * Whether the box shows the chat's stored draft. A box that takes text only
+   * neither reads nor applies it: its text is this window's alone. A box that
+   * starts to follow it then shows it, as nothing of it was applied before.
+   */
+  readonly followsStoredDraft: boolean;
   readonly awaitingRestoredChat?: boolean;
   readonly hasPendingEdit?: (() => boolean) | undefined;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
@@ -68,12 +74,15 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const { awaitingRestoredChat, hasPendingEdit, hostId } = args;
+  const { awaitingRestoredChat, followsStoredDraft, hasPendingEdit, hostId } =
+    args;
+  // The row this box reads: none while it does not follow the stored draft.
+  const storedAddress = followsStoredDraft ? args.address : undefined;
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
   const [initialDraft] = useState(() =>
-    readComposerDraftSnapshot(args.address),
+    readComposerDraftSnapshot(storedAddress),
   );
   const initialSelection = initialDraft.selection;
   // Invariant, for every editor that follows the applied clear: key on the
@@ -88,21 +97,26 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       ? initialDraft.content
       : EMPTY_COMPOSER_DRAFT.content;
 
-  const draftResetEpoch = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
+  const draftResetEpoch = useComposerDraftStore((state) =>
+    storedAddress === undefined
+      ? -1
+      : (selectComposerDraft(state.drafts, storedAddress)?.resetEpoch ?? -1),
   );
   // What the composer reads of the document is booleans, so a keystroke
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
-  const draftHasText = useDraftContentFact(args.address, hasText);
-  const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
-  const draftHasFiles = useDraftContentFact(args.address, hasFiles);
-  const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
-  const draftAnnotationCount = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.browserAnnotations
-        .length ?? 0,
+  const draftHasText = useDraftContentFact(storedAddress, hasText);
+  const draftHasImageAtoms = useDraftContentFact(storedAddress, hasImageAtoms);
+  const draftHasFiles = useDraftContentFact(storedAddress, hasFiles);
+  const draftHasPendingFile = useDraftContentFact(
+    storedAddress,
+    hasPendingFile,
+  );
+  const draftAnnotationCount = useComposerDraftStore((state) =>
+    storedAddress === undefined
+      ? 0
+      : (selectComposerDraft(state.drafts, storedAddress)?.browserAnnotations
+          .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
@@ -152,8 +166,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const appliedResetEpochRef = useRef(draftResetEpoch);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
-    const editor = editorRef.current;
-    if (editor === null || !editor.isReady()) return;
+    const editor = followsStoredDraft ? readyEditor(editorRef) : null;
+    if (editor === null) return;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       address,
@@ -177,7 +191,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     } else if (shouldSyncDraft(editor, draft)) {
       editor.syncContent(draft.content, draft.selection);
     }
-  }, [editorRef, address, hasPendingEdit]);
+  }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
@@ -261,15 +275,24 @@ const hasPendingFile = factPerDocument(containsPendingFileAttachment);
 
 /** `fact` of the document saved at `address`, the empty document when none. */
 function useDraftContentFact(
-  address: ChatDraftAddress,
+  address: ChatDraftAddress | undefined,
   fact: (content: JsonContent) => boolean,
 ): boolean {
   return useComposerDraftStore((state) =>
     fact(
-      selectComposerDraft(state.drafts, address)?.content ??
+      (address === undefined
+        ? undefined
+        : selectComposerDraft(state.drafts, address)?.content) ??
         EMPTY_COMPOSER_DRAFT.content,
     ),
   );
+}
+
+function readyEditor(
+  editorRef: RefObject<ComposerPromptEditorHandle | null>,
+): ComposerPromptEditorHandle | null {
+  const editor = editorRef.current;
+  return editor !== null && editor.isReady() ? editor : null;
 }
 
 function shouldSyncDraft(

@@ -1,7 +1,8 @@
 /**
- * Whether a submitted `/review this` is read as a command. A box that takes
- * text only (`commandsRead: false`) sends it as the text it is, even when
- * "review" is a command the harness lists.
+ * What a box that takes text only (`textOnly`) sends. A leading `/review this`
+ * goes as the text it is, even when "review" is a command the harness lists,
+ * and the chat's stored draft is no part of it: a browser annotation its row
+ * holds is neither sent nor in the way, and no delivery of it is consulted.
  */
 import "../../../../../__tests__/test-browser-apis";
 import { act, renderHook } from "@testing-library/react";
@@ -12,9 +13,55 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-composer-submit";
 import type { SlashCommand } from "@/lib/composer/types";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+
+const deliveries = vi.hoisted(() => ({ consulted: 0 }));
+vi.mock("@/lib/drafts/draft-mirror-coordinator", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/drafts/draft-mirror-coordinator")
+    >();
+  return {
+    ...actual,
+    captureComposerDraftDeliveries: (
+      ...args: Parameters<typeof actual.captureComposerDraftDeliveries>
+    ) => {
+      deliveries.consulted += 1;
+      return actual.captureComposerDraftDeliveries(...args);
+    },
+  };
+});
+
+const ADDRESS = epic1Chat("chat-commands-read");
+
+const ANNOTATION: BrowserAnnotationRecord = {
+  kind: "browser-annotation",
+  annotationId: "ann-held",
+  tabId: "t-1",
+  sessionId: "s-1",
+  origin: "https://example.com",
+  pageUrl: "https://example.com/",
+  pageTitle: "Example Domain",
+  source: {
+    kind: "browser",
+    tabId: "t-1",
+    sessionId: "s-1",
+    origin: "https://example.com",
+    pageUrl: "https://example.com/",
+    pageTitle: "Example Domain",
+  },
+  capturedAt: 1_700_000_000_000,
+  comment: "annotate",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [STUB_ANNOTATION_ELEMENT],
+  imageFileName: "browser-annotation-ann-held.png",
+  imageHash: "hash-ann-held",
+  droppedElementCount: 0,
+};
 
 const REVIEW: SlashCommand = {
   harnessId: "claude",
@@ -67,8 +114,13 @@ function fakeEditor(): ComposerPromptEditorHandle {
   };
 }
 
-/** Submits "/review this" with "review" a known command; returns what was sent. */
-async function sentContent(commandsRead: boolean): Promise<JsonContent> {
+const TEXT_ONLY = true;
+const READS_COMMANDS = false;
+
+/** Submits "/review this" with "review" a known command; the input sent, or null for none. */
+async function submitted(
+  textOnly: boolean,
+): Promise<ChatComposerSubmitInput | null> {
   const pickerStore = createComposerPickerStore();
   pickerStore.getState().setKnownSlashCommands(new Map([["review", REVIEW]]));
   const toolbarStore = createComposerToolbarStore({
@@ -91,9 +143,9 @@ async function sentContent(commandsRead: boolean): Promise<JsonContent> {
   const { result } = renderHook(() =>
     useChatComposerSubmit({
       taskId: "chat-commands-read",
-      draftAddress: epic1Chat("chat-commands-read"),
+      draftAddress: ADDRESS,
       draftStored: true,
-      commandsRead,
+      textOnly,
       editorRef: { current: fakeEditor() },
       pickerStore,
       toolbarStore,
@@ -119,8 +171,12 @@ async function sentContent(commandsRead: boolean): Promise<JsonContent> {
     result.current.submitDraft("enter");
     await Promise.resolve();
   });
-  const sent = submit.mock.lastCall?.[0];
-  if (sent === undefined) throw new Error("nothing was sent");
+  return submit.mock.lastCall?.[0] ?? null;
+}
+
+async function sentContent(textOnly: boolean): Promise<JsonContent> {
+  const sent = await submitted(textOnly);
+  if (sent === null) throw new Error("nothing was sent");
   return sent.content;
 }
 
@@ -130,11 +186,12 @@ function leadingNodeTypes(content: JsonContent): string[] {
 
 afterEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
+  deliveries.consulted = 0;
 });
 
 describe("a submitted leading /command", () => {
   it("is sent as text when the box does not read commands, even for a known command", async () => {
-    const content = await sentContent(false);
+    const content = await sentContent(TEXT_ONLY);
 
     expect(content.content?.[0]?.type).toBe("paragraph");
     expect(leadingNodeTypes(content)).toEqual(["text"]);
@@ -142,8 +199,39 @@ describe("a submitted leading /command", () => {
   });
 
   it("becomes the command atom when the box reads commands", async () => {
-    const content = await sentContent(true);
+    const content = await sentContent(READS_COMMANDS);
 
     expect(leadingNodeTypes(content)[0]).toBe("slashCommand");
+  });
+});
+
+describe("a text-only box's send, with a browser annotation in the chat's stored draft", () => {
+  function storeAnnotation(): void {
+    useComposerDraftStore.getState().addBrowserAnnotation(ADDRESS, ANNOTATION);
+  }
+
+  it("sends the typed text alone: the annotation is not sent, and does not hold the send back", async () => {
+    storeAnnotation();
+
+    const sent = await submitted(TEXT_ONLY);
+
+    if (sent === null) throw new Error("nothing was sent");
+    expect(sent.contentText).toBe("/review this");
+    expect(
+      sent.attachments.filter(
+        (attachment) => attachment.kind === "browser-annotation",
+      ),
+    ).toEqual([]);
+    expect(sent.restore.browserAnnotations).toEqual([]);
+  });
+
+  it("consults no delivery of the stored draft, while a box that follows it does", async () => {
+    storeAnnotation();
+
+    await submitted(TEXT_ONLY);
+    expect(deliveries.consulted).toBe(0);
+
+    await submitted(READS_COMMANDS);
+    expect(deliveries.consulted).toBeGreaterThan(0);
   });
 });

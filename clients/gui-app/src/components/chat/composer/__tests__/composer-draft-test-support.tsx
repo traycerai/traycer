@@ -38,6 +38,7 @@ export function ComposerDraftEditorHarness(
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const draft = useChatComposerDraft({
     address: { epicId, chatId },
+    followsStoredDraft: true,
     hostId,
     editorRef,
     editorReadyTick,

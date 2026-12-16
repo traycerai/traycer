@@ -217,11 +217,12 @@ export interface ComposerPickerState {
    */
   readonly onMentionPick: ((entry: MentionMenuEntry) => void) | null;
   /**
-   * Whether `@`, `/` and `$` open their menus. Off for a box that takes text
-   * only (`TextOnlyBoxGate`), where they are characters. Hook-owned like
-   * `knownSlashCommands`, so it survives close/reset.
+   * The box takes text only (`TextOnlyBoxGate`): `@`, `/` and `$` are
+   * characters, and nothing typed or pasted becomes more than plain lines
+   * (`text-only-guard-extension.ts`). Hook-owned like `knownSlashCommands`,
+   * so it survives close/reset.
    */
-  readonly menusAllowed: boolean;
+  readonly textOnly: boolean;
   /**
    * Which suggestion session currently owns this store.
    *
@@ -297,7 +298,7 @@ export interface ComposerPickerActions {
   readonly setMentionPickObserver: (
     observer: ((entry: MentionMenuEntry) => void) | null,
   ) => void;
-  readonly setMenusAllowed: (allowed: boolean) => void;
+  readonly setTextOnly: (textOnly: boolean) => void;
   /** Unconditional close, for callers that are not a suggestion session. */
   readonly close: () => void;
   /** Close only if `sessionId` still owns the store. See {@link ComposerPickerState.sessionId}. */
@@ -336,7 +337,7 @@ const INITIAL_STATE: ComposerPickerState = {
   clientRect: null,
   knownSlashCommands: null,
   onMentionPick: null,
-  menusAllowed: true,
+  textOnly: false,
 };
 
 /** The state a composer's hooks own, which a popover's close keeps. */
@@ -344,12 +345,12 @@ function hookOwned(
   state: ComposerPickerState,
 ): Pick<
   ComposerPickerState,
-  "knownSlashCommands" | "onMentionPick" | "menusAllowed"
+  "knownSlashCommands" | "onMentionPick" | "textOnly"
 > {
   return {
     knownSlashCommands: state.knownSlashCommands,
     onMentionPick: state.onMentionPick,
-    menusAllowed: state.menusAllowed,
+    textOnly: state.textOnly,
   };
 }
 
@@ -667,9 +668,9 @@ export function createComposerPickerStore(): ComposerPickerStore {
       set({ onMentionPick: observer });
     },
 
-    setMenusAllowed: (allowed) => {
-      if (get().menusAllowed === allowed) return;
-      set({ menusAllowed: allowed });
+    setTextOnly: (textOnly) => {
+      if (get().textOnly === textOnly) return;
+      set({ textOnly });
     },
 
     // `close`/`reset` clear transient popover state but preserve the hook-owned

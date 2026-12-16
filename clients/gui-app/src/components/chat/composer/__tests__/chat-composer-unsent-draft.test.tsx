@@ -11,6 +11,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   address,
@@ -51,6 +53,34 @@ function doc(text: string): JsonContent {
   };
 }
 
+function storedAnnotation(): BrowserAnnotationRecord {
+  const source = {
+    kind: "browser",
+    tabId: "t-1",
+    sessionId: "s-1",
+    origin: "https://example.com",
+    pageUrl: "https://example.com/",
+    pageTitle: "Example Domain",
+  } as const;
+  return {
+    kind: "browser-annotation",
+    annotationId: "ann-stored",
+    tabId: source.tabId,
+    sessionId: source.sessionId,
+    origin: source.origin,
+    pageUrl: source.pageUrl,
+    pageTitle: source.pageTitle,
+    source,
+    capturedAt: 1_700_000_000_000,
+    comment: "annotate",
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [STUB_ANNOTATION_ELEMENT],
+    imageFileName: "browser-annotation-ann-stored.png",
+    imageHash: "hash-ann-stored",
+    droppedElementCount: 0,
+  };
+}
+
 function unsentDraft(
   start: JsonContent | null,
   hold: (content: JsonContent) => void,
@@ -70,7 +100,7 @@ function unsentDraft(
 
 /** The new task's box before its chat draws its own, as the opening record mounts it. */
 async function openingBox(
-  restoredDraft: RestoredChatDraft,
+  restoredDraft: RestoredChatDraft | undefined,
 ): Promise<ReactNode> {
   const { OpeningChatComposerOwner } =
     await import("../restored-chat-composer");
@@ -111,20 +141,24 @@ async function mountUnsent(
 }
 
 /** The box with its confirmation held, as the owner holds it until the create is answered. */
-async function mountConfirmable(): Promise<{ readonly confirm: () => void }> {
+async function mountConfirmable(
+  start: JsonContent | null,
+  startSelection: { readonly from: number; readonly to: number } | null,
+) {
   const held: { confirm: (() => void) | null } = { confirm: null };
-  render(
-    await openingBox(
-      unsentDraft(null, vi.fn(), (confirm) => {
-        held.confirm = confirm;
-        return () => {
-          held.confirm = null;
-        };
-      }),
-    ),
+  const draft = unsentDraft(start, vi.fn(), (confirm) => {
+    held.confirm = confirm;
+    return () => {
+      held.confirm = null;
+    };
+  });
+  if (draft.unsent === undefined) throw new Error("expected an unsent draft");
+  const view = render(
+    await openingBox({ ...draft, unsent: { ...draft.unsent, startSelection } }),
   );
   await waitFor(() => expect(held.confirm).not.toBeNull());
   return {
+    view,
     confirm: () => {
       held.confirm?.();
     },
@@ -275,6 +309,21 @@ describe("an unsent chat's message box", () => {
     expect(stop.closest("[inert]")).not.toBeNull();
   });
 
+  it("draws no attachment strip over an annotation the stored draft holds, which its remove button could write", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(address, storedAnnotation());
+    const view = await mountUnsent(null, vi.fn());
+    await screen.findByRole("textbox");
+    expect(screen.queryByTestId("browser-annotation-cards")).toBeNull();
+
+    view.rerender(await openingBox(undefined));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("browser-annotation-cards")).not.toBeNull(),
+    );
+  });
+
   it("draws the real model picker, where an ordinary restored draft draws the loading one", async () => {
     answers.showToolbar = true;
     answers.harnesses = [harnessRow("claude", {})];
@@ -292,7 +341,7 @@ describe("an unsent chat's message box", () => {
 
 describe("an unsent chat's box at the create's answer", () => {
   it("leaves a row that holds text from elsewhere below the person's own, instead of writing the box over it", async () => {
-    const { confirm } = await mountConfirmable();
+    const { confirm } = await mountConfirmable(null, null);
     await userEvent.type(await screen.findByRole("textbox"), "mine");
     const both: JsonContent = {
       type: "doc",
@@ -316,7 +365,7 @@ describe("an unsent chat's box at the create's answer", () => {
   });
 
   it("writes the box's selection when the row already holds all of its text", async () => {
-    const { confirm } = await mountConfirmable();
+    const { confirm } = await mountConfirmable(null, null);
     await userEvent.type(await screen.findByRole("textbox"), "mine");
     act(() => {
       draftStore.useComposerDraftStore
@@ -337,7 +386,7 @@ describe("an unsent chat's box at the create's answer", () => {
     draftStore.useComposerDraftStore
       .getState()
       .replaceDraft(address, doc("earlier"), null);
-    const { confirm } = await mountConfirmable();
+    const { confirm } = await mountConfirmable(null, null);
     await userEvent.type(await screen.findByRole("textbox"), "mine");
     const both: JsonContent = {
       type: "doc",
@@ -358,5 +407,52 @@ describe("an unsent chat's box at the create's answer", () => {
     // The caret is after "mine" (position 5 in the box's own document), below
     // the row's paragraph of "earlier" (7 characters and two boundaries).
     expect(storedRow()?.selection).toEqual({ from: 5 + 9, to: 5 + 9 });
+  });
+
+  it("writes nothing for a box with nothing typed, and shows the row once the box follows it", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, doc("earlier"), null);
+    const before = storedRow();
+    const { view, confirm } = await mountConfirmable(null, null);
+    const editor = await screen.findByRole("textbox");
+    expect(editor.textContent).not.toContain("earlier");
+
+    act(() => {
+      confirm();
+    });
+    expect(storedRow()).toBe(before);
+    view.rerender(await openingBox({ mayEdit: () => true }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toContain("earlier"),
+    );
+    expect(storedRow()).toBe(before);
+  });
+
+  it("stores the caret the person moved with no edit, below the row, for a box that started from a held caret", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, doc("earlier"), null);
+    const { confirm } = await mountConfirmable(doc("mine"), {
+      from: 5,
+      to: 5,
+    });
+    const editor = await screen.findByRole("textbox");
+    const text = editor.querySelector("p")?.firstChild;
+    if (text === null || text === undefined) throw new Error("no text node");
+    act(() => {
+      editor.focus();
+      // The caret moves after "m", with no key typed.
+      window.getSelection()?.setBaseAndExtent(text, 1, text, 1);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    act(() => {
+      confirm();
+    });
+
+    expect(JSON.stringify(storedRow()?.content)).toContain("mine");
+    expect(storedRow()?.selection).toEqual({ from: 2 + 9, to: 2 + 9 });
   });
 });

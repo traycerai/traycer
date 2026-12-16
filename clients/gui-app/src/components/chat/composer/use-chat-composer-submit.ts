@@ -121,10 +121,10 @@ interface UseChatComposerSubmitArgs {
    */
   readonly draftStored: boolean;
   /**
-   * Whether a leading `/name` is read as a command. A box that takes text only
-   * sends it as written.
+   * The box takes text only: it sends its text as written, a leading `/name`
+   * included, and reads nothing of the chat's stored draft.
    */
-  readonly commandsRead: boolean;
+  readonly textOnly: boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -295,7 +295,7 @@ export function useChatComposerSubmit(
     taskId,
     draftAddress,
     draftStored,
-    commandsRead,
+    textOnly,
     editorRef,
     pickerStore,
     toolbarStore,
@@ -319,6 +319,9 @@ export function useChatComposerSubmit(
     getDraftBlobBridgeSupported,
     getQueuedSteerRestartConfirmationSupported,
   } = args;
+  // The stored draft this submit reads: none for a box that takes text only,
+  // whose draft is its editor's text and nothing else.
+  const storedDraft = textOnly ? undefined : draftAddress;
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
   const { connectionStatus } = use(QueuedMessageStagesContext);
@@ -495,15 +498,15 @@ export function useChatComposerSubmit(
       }
       // Cleared only while the draft is still the question that was asked: an
       // edit made while the create was out is newer, and stays.
-      const askedRevision = readComposerDraftSnapshot(draftAddress).revision;
+      const askedRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((created) => {
         if (!created) return;
-        if (readComposerDraftSnapshot(draftAddress).revision !== askedRevision)
+        if (readComposerDraftSnapshot(storedDraft).revision !== askedRevision)
           return;
         clearAcceptedDraft(false);
       });
     },
-    [clearAcceptedDraft, draftAddress],
+    [clearAcceptedDraft, storedDraft],
   );
 
   const finalizeSend = useCallback(
@@ -536,16 +539,16 @@ export function useChatComposerSubmit(
       // mirror can replace it meanwhile; `revision` moves on every real
       // change (see `DraftState.revision`), and a newer draft is not the
       // sent text, so it stays.
-      const sentRevision = readComposerDraftSnapshot(draftAddress).revision;
+      const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
         if (!confirmed) return;
-        if (readComposerDraftSnapshot(draftAddress).revision !== sentRevision)
+        if (readComposerDraftSnapshot(storedDraft).revision !== sentRevision)
           return;
         clearAcceptedDraft(deferHostDelete);
       });
       return true;
     },
-    [appendMessage, clearAcceptedDraft, draftAddress, onSubmitMessage, taskId],
+    [appendMessage, clearAcceptedDraft, onSubmitMessage, storedDraft, taskId],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
@@ -646,7 +649,7 @@ export function useChatComposerSubmit(
         // editor finishes initializing from that same stale initial content.
         if (editor === null || !editor.isReady()) return null;
         if (annotationPrepFlight.current) return null;
-        const { annotationRecords } = readDraftSidecars(draftAddress);
+        const { annotationRecords } = readDraftSidecars(storedDraft);
         const editorContent = editor.getJSON();
         const contentText =
           extractPlainTextFromComposerJSONContent(editorContent);
@@ -728,25 +731,22 @@ export function useChatComposerSubmit(
         // therefore describes the records read back on this line, which is what
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
-          readDraftSidecars(draftAddress);
+          readDraftSidecars(storedDraft);
         const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
-          commandsRead
-            ? buildSubmittedChatJSONContent(
+          textOnly
+            ? normalizeComposerContent(sendableContent)
+            : buildSubmittedChatJSONContent(
                 sendableContent,
                 pickerStore.getState().knownSlashCommands,
-              )
-            : normalizeComposerContent(sendableContent),
+              ),
           annotationImages,
         );
         const attachments: ReadonlyArray<Attachment> = [
           ...buildAttachmentsFromJSONContent(submittedContent),
           ...liveAnnotationRecords,
         ];
-        const custody = captureComposerDraftDeliveries(
-          draftAddress,
-          targetHostId,
-        );
+        const custody = storedDraftDeliveries(storedDraft, targetHostId);
         const restore: ChatSendRestore = {
           content: liveContent,
           browserAnnotations: liveAnnotationRecords,
@@ -966,7 +966,7 @@ export function useChatComposerSubmit(
       // draft stands - and the user's next Enter goes through.
       const intent = {
         queueEditTargetId,
-        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
       };
       // The draft this submit is FOR, by its OTHER carrier. `resetEpoch` above
       // answers "is this still the same submit"; this answers "is this still the
@@ -979,7 +979,7 @@ export function useChatComposerSubmit(
       // attached or taken back during the read moves it, the same as a
       // keystroke, and neither needs a guard of its own.
       const generation = captureComposerSubmitGeneration(
-        () => readComposerDraftSnapshot(draftAddress).revision,
+        () => readComposerDraftSnapshot(storedDraft).revision,
       );
 
       if (annotationRecords.length === 0 && pendingImageHashes.length === 0) {
@@ -1079,7 +1079,7 @@ export function useChatComposerSubmit(
               // item's destination. The only plain abort here.
               if (
                 queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-                readComposerDraftSnapshot(draftAddress).resetEpoch !==
+                readComposerDraftSnapshot(storedDraft).resetEpoch !==
                   intent.resetEpoch
               ) {
                 return;
@@ -1205,8 +1205,8 @@ export function useChatComposerSubmit(
       // longer reads.
       takeWritePress,
       submitSideChat,
-      draftAddress,
-      commandsRead,
+      storedDraft,
+      textOnly,
       editorRef,
       finalizeSend,
       onSideChat,
@@ -1370,7 +1370,7 @@ export function useChatComposerSubmit(
       const staged = pendingConflict;
       const intent = {
         queueEditTargetId: queueEditTargetIdRef.current,
-        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
       };
       void reinlineRefusedSendContent({
         content: staged.content,
@@ -1391,7 +1391,7 @@ export function useChatComposerSubmit(
           // replaced, across this newly added wait.
           if (
             queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-            readComposerDraftSnapshot(draftAddress).resetEpoch !==
+            readComposerDraftSnapshot(storedDraft).resetEpoch !==
               intent.resetEpoch
           ) {
             return;
@@ -1430,10 +1430,10 @@ export function useChatComposerSubmit(
     }
     restartStagedConflict(pendingConflict);
   }, [
-    draftAddress,
     getDraftBlobBridgeSupported,
     noteRefusedSubmit,
     pendingConflict,
+    storedDraft,
     restartStagedConflict,
     targetHostId,
     taskId,
@@ -1494,12 +1494,22 @@ interface ComposerDraftSidecars {
   readonly annotationRecords: ReadonlyArray<BrowserAnnotationRecord>;
 }
 
+/** The deliveries a stored draft is held by; a box with none has none. */
+function storedDraftDeliveries(
+  storedDraft: ChatDraftAddress | undefined,
+  hostId: string | null,
+): Pick<ChatSendRestore, "draftDeliveries"> {
+  return storedDraft === undefined
+    ? {}
+    : captureComposerDraftDeliveries(storedDraft, hostId);
+}
+
 /**
  * The draft's non-document sidecar array, read live. Both the pre-flight read
  * and the post-async finalize go through here so they can never diverge.
  */
 function readDraftSidecars(
-  draftAddress: ChatDraftAddress,
+  draftAddress: ChatDraftAddress | undefined,
 ): ComposerDraftSidecars {
   const draft = readComposerDraftSnapshot(draftAddress);
   return { annotationRecords: draft.browserAnnotations };

@@ -116,7 +116,7 @@ describe("chat-composer submit gate (path resolution)", () => {
           taskId: "task-1",
           draftAddress: epic1Chat("task-1"),
           draftStored: true,
-          commandsRead: true,
+          textOnly: false,
           editorRef,
           pickerStore,
           toolbarStore,
@@ -280,6 +280,7 @@ describe("chat-composer submit gate (editor readiness)", () => {
       (tick: number) =>
         useChatComposerDraft({
           address: epic1Chat(taskId),
+          followsStoredDraft: true,
           hostId: "host-1",
           editorRef,
           editorReadyTick: tick,
@@ -468,6 +469,7 @@ describe("chat-composer submit multi-surface clear", () => {
     renderHook(() =>
       useChatComposerDraft({
         address: epic1Chat(taskId),
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef: editorRefA,
         editorReadyTick: 1,
@@ -478,6 +480,7 @@ describe("chat-composer submit multi-surface clear", () => {
     renderHook(() =>
       useChatComposerDraft({
         address: epic1Chat(taskId),
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef: editorRefB,
         editorReadyTick: 1,
@@ -975,7 +978,7 @@ function mountSubmitHookWith(args: {
         taskId: args.taskId,
         draftAddress: epic1Chat(args.taskId),
         draftStored: true,
-        commandsRead: true,
+        textOnly: false,
         editorRef: args.editorRef,
         pickerStore,
         toolbarStore,

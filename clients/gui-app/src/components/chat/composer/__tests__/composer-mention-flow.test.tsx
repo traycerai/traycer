@@ -74,9 +74,9 @@ function pressKey(editor: Editor, key: string): void {
 }
 
 describe("composer mention flow", () => {
-  it("opens no menu for @ while menus are off, and opens it for the next @ once they are on", async () => {
+  it("opens no menu for @ while the box takes text only, and opens it for the next @ once it takes more", async () => {
     const { editor, pickerStore } = makeFixture();
-    pickerStore.getState().setMenusAllowed(false);
+    pickerStore.getState().setTextOnly(true);
 
     editor.commands.insertContent("@");
     await flush();
@@ -84,7 +84,7 @@ describe("composer mention flow", () => {
     expect(pickerStore.getState().open).toBe(false);
     expect(editor.getText()).toBe("@");
 
-    pickerStore.getState().setMenusAllowed(true);
+    pickerStore.getState().setTextOnly(false);
     editor.commands.insertContent(" @");
     await flush();
 

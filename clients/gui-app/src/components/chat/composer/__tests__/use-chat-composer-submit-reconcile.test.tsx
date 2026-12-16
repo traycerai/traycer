@@ -155,7 +155,7 @@ function mountSubmit(
       taskId,
       draftAddress: epic1Chat(taskId),
       draftStored: true,
-      commandsRead: true,
+      textOnly: false,
       editorRef: { current: editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,

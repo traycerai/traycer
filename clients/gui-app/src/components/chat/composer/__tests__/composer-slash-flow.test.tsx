@@ -131,10 +131,10 @@ function skillCommand(name: string): SlashCommand {
 
 describe("composer slash flow", () => {
   it.each(["/", "$"])(
-    "opens no menu for %s while menus are off, and opens it for the next one once they are on",
+    "opens no menu for %s while the box takes text only, and opens it for the next one once it takes more",
     async (trigger) => {
       const { editor, pickerStore } = makeFixture();
-      pickerStore.getState().setMenusAllowed(false);
+      pickerStore.getState().setTextOnly(true);
 
       editor.commands.insertContent(trigger);
       await flush();
@@ -143,7 +143,7 @@ describe("composer slash flow", () => {
       expect(editor.getText()).toBe(trigger);
 
       editor.commands.clearContent();
-      pickerStore.getState().setMenusAllowed(true);
+      pickerStore.getState().setTextOnly(false);
       editor.commands.insertContent(trigger);
       await flush();
 
