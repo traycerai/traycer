@@ -3,7 +3,6 @@ import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import {
   reachableHost,
   teamEnvironments,
@@ -14,9 +13,12 @@ import {
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -98,8 +100,8 @@ async function askToRemove(
   return screen.findByRole("dialog", { name: "Remove notes?" });
 }
 
-/** The Skills page under the skills-section boundary, whose list names `role`. */
-function mountThroughSkillsBoundary(
+/** The Skills page opened on Acme, whose environment list names `role`. */
+function mountSkillsPageAs(
   shell: SkillStoreShell,
   role: "viewer" | "editor",
   failed: { current: boolean },
@@ -148,15 +150,11 @@ function mountThroughSkillsBoundary(
     contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
   });
   shell.environmentId = ENVIRONMENT_ID;
+  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   render(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>
-        <ConfigurationSourceBoundary
-          section="skills"
-          target={{ kind: "team", environmentId: ENVIRONMENT_ID }}
-        >
-          <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
-        </ConfigurationSourceBoundary>
+        <SkillsSettingsPage />
         <Toaster />
       </RunnerHostProvider>
     </harness.Wrapper>,
@@ -351,7 +349,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     };
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
     await findNotice("Sent for approval");
@@ -462,7 +460,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
 describe("Built-in controls follow the store on the Skills page", () => {
   it("shows a configuration viewer the real Built-in row and its store-offered actions", async () => {
     const shell = shellWithChangedBuiltIn();
-    mountThroughSkillsBoundary(shell, "viewer", { current: false });
+    mountSkillsPageAs(shell, "viewer", { current: false });
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: "Built-in" }));
@@ -482,7 +480,7 @@ describe("Built-in controls follow the store on the Skills page", () => {
 
   it("says nothing to an editor, who can change Built-in", async () => {
     const shell = shellWithChangedBuiltIn();
-    mountThroughSkillsBoundary(shell, "editor", { current: false });
+    mountSkillsPageAs(shell, "editor", { current: false });
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: "Built-in" }));
@@ -497,7 +495,7 @@ describe("Built-in controls follow the store on the Skills page", () => {
   it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
     const failed = { current: false };
     const shell = shellWithChangedBuiltIn();
-    const harness = mountThroughSkillsBoundary(shell, "viewer", failed);
+    const harness = mountSkillsPageAs(shell, "viewer", failed);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Built-in" }));
     expect(

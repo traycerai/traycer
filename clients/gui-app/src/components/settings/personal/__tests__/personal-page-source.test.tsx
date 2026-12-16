@@ -1260,7 +1260,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
     {
       section: "skills" as const,
-      page: <SkillsSettingsPage environmentId="env-personal" />,
+      page: <SkillsSettingsPage />,
     },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
