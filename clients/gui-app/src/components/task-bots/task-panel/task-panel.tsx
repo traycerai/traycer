@@ -271,9 +271,6 @@ function TaskPanelPanelBody(props: {
 }): ReactNode {
   const { epicId, tabId, panelId, sessionHostId, bots, frontBotId } = props;
   const close = useTaskPanelDrawerClose() ?? keepOpen;
-  const session = useMaybeOpenEpicHandle();
-  if (session === null && panelId !== "bots" && panelId !== "artifacts")
-    return null;
   switch (panelId) {
     case "bots":
       return (

@@ -542,6 +542,7 @@ type LeftPanelSlots = Pick<
 interface LeftPanelModeSlots {
   readonly live: LeftPanelSlots;
   readonly loading: LeftPanelSlots;
+  readonly opening?: LeftPanelSlots;
 }
 
 const emptyLoadingSlots = (
@@ -564,6 +565,7 @@ const botsRailSlots = (
   slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
   live: { ...slots, Subtitle: null },
+  opening: { ...slots, Subtitle: null },
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
@@ -587,6 +589,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
+    opening: emptyLoadingSlots(TerminalsPanelBody),
     loading: emptyLoadingSlots(TerminalsLoadingPanelBody),
   },
   browsers: {
@@ -597,6 +600,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: BrowsersPanelActions,
       Subtitle: null,
     },
+    opening: emptyLoadingSlots(BrowsersPanelBody),
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   simulators: {
@@ -607,6 +611,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
+    opening: emptyLoadingSlots(SimulatorsPanelBody),
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   artifacts: {
@@ -616,6 +621,10 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
+    },
+    opening: {
+      ...emptyLoadingSlots(EmptyArtifacts),
+      Actions: OpeningArtifactActions,
     },
     loading: emptyLoadingSlots(ArtifactsLoadingPanelBody),
   },
@@ -637,6 +646,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
+    opening: emptyLoadingSlots(PrPanelBody),
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   "file-tree": {
@@ -667,6 +677,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,
     },
+    opening: emptyLoadingSlots(EmptyTaskComments),
     loading: emptyLoadingSlots(CommentsLoadingPanelBody),
   },
 };
@@ -677,10 +688,13 @@ function buildLeftPanelDefinitionsById(
   mode: LeftPanelDefinitionMode,
 ): ReadonlyMap<RailPanelId, LeftPanelDefinition> {
   return new Map(
-    LEFT_PANEL_DEFINITIONS.map((definition) => [
-      definition.id,
-      { ...definition, ...PANEL_SLOTS_BY_ID[definition.id][mode] },
-    ]),
+    LEFT_PANEL_DEFINITIONS.map((definition) => {
+      const slots = PANEL_SLOTS_BY_ID[definition.id];
+      return [
+        definition.id,
+        { ...definition, ...(slots[mode] ?? slots.loading) },
+      ];
+    }),
   );
 }
 
@@ -694,17 +708,14 @@ const EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID: ReadonlyMap<
   LeftPanelDefinition
 > = buildLeftPanelDefinitionsById("loading");
 
-const OPENING_PANEL_DEFINITIONS = new Map(
-  EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID,
-);
-for (const panel of EPIC_LEFT_PANEL_DEFINITIONS_BY_ID.values()) {
-  if (panel.id === "bots") OPENING_PANEL_DEFINITIONS.set(panel.id, panel);
-  if (panel.id === "artifacts")
-    OPENING_PANEL_DEFINITIONS.set(panel.id, {
-      ...panel,
-      Body: EmptyArtifacts,
-      Actions: OpeningArtifactActions,
-    });
+const OPENING_PANEL_DEFINITIONS = buildLeftPanelDefinitionsById("opening");
+
+function usePanelDefinitions(epicId: string) {
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handoff = useNewTaskHandoff(epicId);
+  return !sessionReady && handoff !== null
+    ? OPENING_PANEL_DEFINITIONS
+    : EPIC_LEFT_PANEL_DEFINITIONS_BY_ID;
 }
 
 function getLeftPanelDefinition(
@@ -720,12 +731,12 @@ function getLeftPanelDefinition(
 
 /** Hands a panel's live title, body and header slots to a surface that lays them out without the rail. */
 export function EpicLeftPanelSlots(props: {
+  readonly epicId: string;
   readonly panelId: RailPanelId;
   readonly children: (panel: LeftPanelDefinition) => ReactNode;
 }): ReactNode {
-  return props.children(
-    getLeftPanelDefinition(EPIC_LEFT_PANEL_DEFINITIONS_BY_ID, props.panelId),
-  );
+  const definitions = usePanelDefinitions(props.epicId);
+  return props.children(getLeftPanelDefinition(definitions, props.panelId));
 }
 
 /**
@@ -779,12 +790,7 @@ function getDisplayedPanels(
 
 export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
   const { epicId, tabId } = props;
-  const sessionReady = useMaybeOpenEpicHandle() !== null;
-  const handoff = useNewTaskHandoff(epicId);
-  const opening = !sessionReady && handoff !== null;
-  const definitions = opening
-    ? OPENING_PANEL_DEFINITIONS
-    : EPIC_LEFT_PANEL_DEFINITIONS_BY_ID;
+  const definitions = usePanelDefinitions(epicId);
   const activePanelId = useActiveLeftPanelId(tabId);
   const rail = useLayoutRail();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
@@ -841,7 +847,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       data-epic-id={epicId}
       data-left-panel-id={displayed.active.id}
     >
-      {!opening && (
+      {definitions === EPIC_LEFT_PANEL_DEFINITIONS_BY_ID && (
         <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
       )}
       {/* A5a: the sidebar renders GitHub and markdown links (PR rows, comment
@@ -927,18 +933,12 @@ export function EpicLeftPanelLoneSection(props: {
   readonly tabId: string;
   readonly panelId: RailPanelId;
 }): ReactNode {
-  const sessionReady = useMaybeOpenEpicHandle() !== null;
-  const handoff = useNewTaskHandoff(props.epicId);
+  const definitions = usePanelDefinitions(props.epicId);
   return (
     <LeftPanelSection
       epicId={props.epicId}
       tabId={props.tabId}
-      panel={getLeftPanelDefinition(
-        !sessionReady && handoff !== null
-          ? OPENING_PANEL_DEFINITIONS
-          : EPIC_LEFT_PANEL_DEFINITIONS_BY_ID,
-        props.panelId,
-      )}
+      panel={getLeftPanelDefinition(definitions, props.panelId)}
       collapsible={false}
       collapsed={false}
     />
@@ -1375,8 +1375,13 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
 }
 
 function CommentsPanelBody(props: LeftPanelBodyProps) {
+  const opening = useNewTaskHandoff(props.epicId);
   return (
-    <SnapshotGate skeleton={COMMENTS_PANEL_SKELETON}>
+    <SnapshotGate
+      skeleton={
+        opening === null ? COMMENTS_PANEL_SKELETON : <EmptyTaskComments />
+      }
+    >
       <CommentsPanelBodyLive epicId={props.epicId} tabId={props.tabId} />
     </SnapshotGate>
   );
@@ -1416,25 +1421,27 @@ function GenericPanelSkeleton(): ReactNode {
   );
 }
 
+function EmptyTaskComments() {
+  return (
+    <SidebarPanelEmptyState
+      icon={MessageSquareText}
+      title="No artifact open"
+      description="Open an artifact to see and add comments on it."
+      action={null}
+      testId="epic-comments-empty"
+    />
+  );
+}
+
 function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
   const activeArtifactId = useActiveEpicArtifactId(props.tabId);
-  // Normally unreachable - the panel is revealed by an artifact that has
-  // comments. Reachable once a user checks Comments in the rail context menu,
-  // which keeps the panel there regardless of what the canvas is showing.
-  if (activeArtifactId === null) {
-    return (
-      <SidebarPanelEmptyState
-        icon={MessageSquareText}
-        title="No artifact open"
-        description="Open an artifact to see and add comments on it."
-        action={null}
-        testId="epic-comments-empty"
-      />
-    );
-  }
+  const artifact = useEpicArtifact(activeArtifactId);
+  // A pinned Comments panel stays visible when the active tile is a chat.
+  if (activeArtifactId === null || (artifact !== null && !("kind" in artifact)))
+    return <EmptyTaskComments />;
   return (
     <CommentSidebarPanel
       epicId={props.epicId}

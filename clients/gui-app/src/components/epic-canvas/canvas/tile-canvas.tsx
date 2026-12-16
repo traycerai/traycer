@@ -20,7 +20,7 @@ import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import {
-  selectHasActiveInitialChatHandoffForEpic,
+  selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
@@ -61,7 +61,7 @@ export function TileCanvas(props: TileCanvasProps) {
   const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+    selectShowsInitialChatHandoff(state, epicId, userId),
   );
   // Render the live canvas as soon as the epic snapshot is loaded OR a
   // freshly-created epic still has a live initial-chat handoff. The latter
@@ -203,6 +203,8 @@ function TileCanvasLive(
   if (root === null) {
     // The layout effect places the first chat before the browser paints.
     if (openingTask && !restoredOnly) return null;
+    // An eager tab or restored pane is on its way. Showing the empty opener
+    // would displace it for a frame.
     if (hasActiveHandoff || restoredOnly) {
       return <CanvasSkeleton />;
     }

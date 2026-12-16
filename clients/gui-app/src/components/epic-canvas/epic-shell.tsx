@@ -60,7 +60,7 @@ import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
-  selectHasActiveInitialChatHandoffForEpic,
+  selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 
@@ -98,7 +98,7 @@ export function EpicShell(props: EpicShellProps) {
   );
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+    selectShowsInitialChatHandoff(state, epicId, userId),
   );
   const firstChatId = useNewTaskHandoff(epicId)?.chatId ?? null;
   // A restored layout may also contain other tiles. Those readers need their session.
@@ -140,6 +140,11 @@ export function EpicShell(props: EpicShellProps) {
           openingHostId={openingHostId}
         />
       ) : null}
+      {/* A first open or a move can keep trying past its deadline. Keep the
+          editor reachable beside the delay and recovery actions. A failure
+          overlays the mounted body so Retry preserves every tile's draft,
+          editor state and scroll position. The full-bleed fallback handles
+          an ordinary open that has no session body to preserve. */}
       {sessionReady || (openingFirstChat && failure === null) ? (
         <>
           <EpicShellSessionBody
@@ -231,7 +236,6 @@ function EpicShellSessionBody(
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
-
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -270,7 +274,12 @@ function EpicShellServices(props: EpicShellProps) {
     <>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
       {props.active ? <ChatMigrationProgressWindow /> : null}
+      {/* The task's one Usage dialog for a sandbox's request. The task's
+          own Usage opens from its menu. */}
       {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
+      {/* This epic's resource chips lease its stream themselves, so the pane
+          opens one only to feed an old host's global fallback while a global
+          monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
     </>

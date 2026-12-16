@@ -3,6 +3,9 @@ import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostRpcRegistry } from "@/lib/host";
+import { DEFAULT_RAIL, railStackId } from "@/lib/layout/rail";
+import { applyRail } from "@/lib/layout/rail-view";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   getOpenEpicRegistry,
   handleHostIds,
@@ -39,6 +42,25 @@ declare global {
   interface Window {
     __newTaskRealScreen?: NewTaskRealScreenApi;
   }
+}
+
+/**
+ * `?stack=terminals`: Terminals joins Bots and Artifacts in their one stack,
+ * a rail the person arranged, not the shipped one (Terminals alone).
+ */
+export function stackTerminalsUnderBots(): void {
+  const stack = railStackId(["railBots", "railArtifacts", "railTerminals"]);
+  applyRail(
+    DEFAULT_RAIL.map((entry) =>
+      entry.kind === "stack" &&
+      entry.id === railStackId(["railBots", "railArtifacts"])
+        ? { ...entry, id: stack }
+        : entry,
+    ),
+  );
+  useLayoutStore
+    .getState()
+    .setRegionValues("railTerminals", { shown: "shown" });
 }
 
 export function installNewTaskRealScreen(input: {

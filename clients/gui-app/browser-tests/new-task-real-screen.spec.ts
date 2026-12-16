@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A new task, from the host's acknowledgement of `epic.create` to its first
-// snapshot, on the Start Page fixture (`?ack=held`, see
+// A new task, on the stack of Bots, Artifacts and Terminals, from the host's acknowledgement of `epic.create` to its first
+// snapshot, on the Start Page fixture (`?ack=held&stack=terminals`, see
 // `src/__tests__/browser/new-task-real-screen-host.ts`). The page records the
 // sidebar and the tab strip in every animation frame; the spec reads that
 // record. The chat tile's own contents belong to the chat ticket, so nothing
@@ -28,6 +28,8 @@ interface Frame {
   readonly botsHeadingText: string | null;
   readonly artifactsHeading: Rect | null;
   readonly artifactsEmpty: boolean;
+  readonly terminalsText: string | null;
+  readonly terminalsHeading: Rect | null;
   readonly tabLabels: readonly string[];
 }
 
@@ -55,6 +57,8 @@ function startRecording(page: Page): Promise<void> {
       const { x, y, width, height } = element.getBoundingClientRect();
       return { x, y, width, height };
     };
+    const rectOrNull = (element: Element | null): Rect | null =>
+      element === null ? null : rectOf(element);
     const section = (id: string): Element | null =>
       document.querySelector(
         `[data-testid="epic-sidebar-column"] [data-left-panel-section-id="${id}"]`,
@@ -99,24 +103,32 @@ function startRecording(page: Page): Promise<void> {
             ?.getAttribute("data-session-ready") ?? null,
         busy,
         placeholder:
-          /waiting for|loading|connecting/i.exec(
-            [sidebar, ...document.querySelectorAll('[role="tablist"]')]
-              .map((region) => region?.textContent ?? "")
-              .join("\n"),
-          )?.[0] ?? null,
+          [sidebar, ...document.querySelectorAll('[role="tablist"]')]
+            .flatMap((region) => [...(region?.querySelectorAll("*") ?? [])])
+            .filter(
+              (element) =>
+                element.children.length === 0 &&
+                /waiting for|loading|connecting/i.test(element.textContent),
+            )
+            .map(
+              (element) =>
+                `${element.textContent} in ${element.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"}`,
+            )[0] ?? null,
         botRows: document.querySelectorAll('[data-testid="task-panel-bot-row"]')
           .length,
         botRow: row === null ? null : rectOf(row),
         botRowText: row?.textContent ?? null,
-        botsHeading: bots === null ? null : rectOf(bots),
+        botsHeading: rectOrNull(bots),
         botsHeadingText:
           section("bots")
             ?.querySelector("p")
             ?.parentElement?.textContent.trim() ?? null,
-        artifactsHeading: artifacts === null ? null : rectOf(artifacts),
+        artifactsHeading: rectOrNull(artifacts),
         artifactsEmpty:
           section("artifacts")?.textContent.includes("No artifacts yet.") ===
           true,
+        terminalsText: section("terminals")?.textContent ?? null,
+        terminalsHeading: rectOrNull(heading("terminals")),
         tabLabels: [...document.querySelectorAll('[role="tab"]')].map(
           (tab) => tab.textContent,
         ),
@@ -156,7 +168,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`${fixture("new-draft-shortcut")}?ack=held`);
+  await page.goto(`${fixture("new-draft-shortcut")}?ack=held&stack=terminals`);
   const editor = page.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
@@ -220,6 +232,9 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     expect(frame.botsHeadingText, `bots heading ${where}`).toMatch(
       /bots\s*1$/i,
     );
+    expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
+      "TerminalsNo terminals yet.",
+    );
     expect(frame.artifactsEmpty, `empty Artifacts ${where}`).toBe(true);
     expect(frame.tabLabels.join("|"), `the chat's tab ${where}`).toMatch(
       /New bot|Inspect project/,
@@ -235,6 +250,11 @@ test("a new task's sidebar and tab strip never show a loading state or move from
       frame.botsHeading,
       reference.botsHeading,
       `Bots heading ${where}`,
+    );
+    expectSameRect(
+      frame.terminalsHeading,
+      reference.terminalsHeading,
+      `Terminals heading ${where}`,
     );
     expectSameRect(
       frame.artifactsHeading,

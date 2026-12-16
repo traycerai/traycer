@@ -140,6 +140,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const mainCollapsed = useMainPanelCollapsed(tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const handoff = useNewTaskHandoff(epicId);
+  const showPanels = sessionReady || handoff !== null;
   const sidebarWidthPx = useSidebarWidthPx();
   // Widened past the persisted preference when this (or another open) tab's
   // rail currently needs more room than that (`sidebar-rail-width-store.ts`).
@@ -154,7 +155,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   // warning about the task's sync, and its actions stay one press away.
   const collapsedRail = mainCollapsed ? (
     <div className="flex shrink-0 flex-col overflow-clip bg-background">
-      {sessionReady || handoff !== null ? (
+      {showPanels ? (
         <div
           data-testid="epic-sidebar-collapsed-menu"
           className="flex w-12 shrink-0 justify-center pt-2"
@@ -173,7 +174,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           epicId={epicId}
           tabId={tabId}
           orientation="vertical"
-          sessionReady={sessionReady || handoff !== null}
+          showPanels={showPanels}
         />
       </div>
     </div>
@@ -211,11 +212,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
             epicId={epicId}
             tabId={tabId}
             orientation="horizontal"
-            sessionReady={sessionReady || handoff !== null}
+            showPanels={showPanels}
           />
         )}
         <SidebarKeybindingBridge tabId={tabId} />
-        {sessionReady || handoff !== null ? (
+        {showPanels ? (
           <SidebarSnapshotScope>
             <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
               <div className="min-h-0 flex-1">
@@ -268,8 +269,8 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
 }
 
 /**
- * Live rail when the session handle is available, static rail (no
- * session-bound selectors) while it is not. The vertical and horizontal
+ * A fresh Send already knows which panels to show. Other task opens
+ * use the static rail until the session arrives. The vertical and horizontal
  * variants are never mounted together: both register the same dnd-kit
  * droppable ids.
  */
@@ -277,9 +278,9 @@ function ColumnRail(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly orientation: "vertical" | "horizontal";
-  readonly sessionReady: boolean;
+  readonly showPanels: boolean;
 }) {
-  if (props.sessionReady) {
+  if (props.showPanels) {
     return (
       <EpicLeftPanelRail
         epicId={props.epicId}
@@ -479,8 +480,7 @@ function usePanelTaskTitleRename(
 
 /**
  * Panel bodies gate on snapshot state via `SnapshotGate`; this scope feeds
- * them the same context the canvas side provides in `epic-shell.tsx`. Only
- * rendered while the session handle is non-null (the selectors require it).
+ * them the same snapshot and error state as the canvas in `epic-shell.tsx`.
  */
 function SidebarSnapshotScope(props: { readonly children: ReactNode }) {
   const snapshotLoaded = useEpicSnapshotLoaded();

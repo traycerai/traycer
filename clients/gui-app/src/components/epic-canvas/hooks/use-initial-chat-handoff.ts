@@ -30,6 +30,7 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
+  selectNewTaskHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
@@ -96,10 +97,9 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   );
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const handoff = useInitialChatHandoffStore((state) => {
-    const entry = selectInitialChatHandoff(state, scope);
-    return sessionReady || (userId !== null && entry?.opensNewTask === true)
-      ? entry
-      : null;
+    return sessionReady
+      ? selectInitialChatHandoff(state, scope)
+      : selectNewTaskHandoff(state, epicId, userId);
   });
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();

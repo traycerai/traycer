@@ -29,7 +29,10 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { sendableCodexHandlers } from "./landing-sendable-host";
-import { installNewTaskRealScreen } from "./new-task-real-screen-host";
+import {
+  installNewTaskRealScreen,
+  stackTerminalsUnderBots,
+} from "./new-task-real-screen-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
@@ -229,6 +232,9 @@ const controllerStarted = create<boolean>(() => false);
 // `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
 const ackHeld =
   new URLSearchParams(window.location.search).get("ack") === "held";
+if (new URLSearchParams(window.location.search).get("stack") === "terminals") {
+  stackTerminalsUnderBots();
+}
 const heldCreate = ackHeld
   ? installNewTaskRealScreen({
       hostId: localHost.hostId,
