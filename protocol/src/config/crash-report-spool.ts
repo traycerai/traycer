@@ -119,16 +119,13 @@ async function sizeOf(path: string): Promise<number | null> {
 
 /**
  * The records in the spool, oldest first, after dropping what the bounds do
- * not allow: records past the age limit or the attempt limit, anything that is
- * not a record, and then the oldest until the count and total size fit with
- * `room` more records of `roomBytes` in all.
+ * not allow: expired, oversized or exhausted records, then the oldest until
+ * the count and total size fit.
  */
-async function pruneSpool(
+export async function listSpooledCrashReports(
   dir: string,
   now: number,
-  room: number,
-  roomBytes: number,
-): Promise<SpooledReportEntry[]> {
+): Promise<readonly SpooledReportEntry[]> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -167,8 +164,8 @@ async function pruneSpool(
   let total = kept.reduce((sum, entry) => sum + entry.bytes, 0);
   while (
     kept.length > 0 &&
-    (kept.length + room > CRASH_REPORT_SPOOL_MAX_RECORDS ||
-      total + roomBytes > CRASH_REPORT_SPOOL_MAX_TOTAL_BYTES)
+    (kept.length > CRASH_REPORT_SPOOL_MAX_RECORDS ||
+      total > CRASH_REPORT_SPOOL_MAX_TOTAL_BYTES)
   ) {
     const oldest = kept.shift();
     if (oldest === undefined) break;
@@ -201,11 +198,11 @@ export async function spoolCrashReport(
   now: number,
 ): Promise<boolean> {
   if (!isSpoolableUrl(url)) return false;
+  const size = Buffer.byteLength(url) + 1 + Buffer.byteLength(body);
+  if (size > CRASH_REPORT_SPOOL_MAX_RECORD_BYTES) return false;
   const record = encodeRecord(url, body);
-  if (record.byteLength > CRASH_REPORT_SPOOL_MAX_RECORD_BYTES) return false;
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    await pruneSpool(dir, now, 1, record.byteLength);
     const id = Math.random().toString(36).slice(2).padEnd(12, "0").slice(0, 12);
     const temporary = join(dir, `.tmp-${now}-${id}`);
     await writeFile(temporary, record, { mode: 0o600 });
@@ -215,18 +212,12 @@ export async function spoolCrashReport(
         throw error;
       },
     );
+    // Prune after publication so the last writer sees every concurrent rename.
+    await listSpooledCrashReports(dir, now);
     return true;
   } catch {
     return false;
   }
-}
-
-/** The records still held, oldest first, after the bounds are applied. */
-export function listSpooledCrashReports(
-  dir: string,
-  now: number,
-): Promise<readonly SpooledReportEntry[]> {
-  return pruneSpool(dir, now, 0, 0);
 }
 
 /** One record's request; `null` for a record that is gone or malformed. */

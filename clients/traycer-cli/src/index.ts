@@ -37,6 +37,7 @@ import {
   forceInsideHostTreeError,
   posixHostAncestry,
 } from "./host/host-process-tree";
+import { armSandboxReportSpool } from "./host/crash-telemetry";
 import { triggerFromEnvironment } from "./host/update-run";
 import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
@@ -4393,6 +4394,8 @@ if (
         await finishAndExit(1);
         return;
       }
+      // Slot refresh and parsing can fail before the supervisor resumes reports.
+      if (supervisedStart) armSandboxReportSpool(config.environment);
       // A person at a terminal hears about a populated default data folder
       // that is not a known migration backup (Desktop shows its own notice);
       // a service or Desktop-spawned invocation does not repeat it.

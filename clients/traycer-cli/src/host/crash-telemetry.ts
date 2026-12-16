@@ -975,7 +975,7 @@ export async function settleHostCrashThrottleWrites(): Promise<void> {
  * spool instead, which the host delivers through its own transport. On any
  * other computer this leaves the transport alone. Never throws.
  */
-function armSandboxReportSpool(environment: Environment): void {
+export function armSandboxReportSpool(environment: Environment): void {
   const dataDir = hostHomeDir(environment);
   if (isSandboxHostDataDir(dataDir)) {
     spoolSentryEnvelopesTo(crashReportSpoolDir(dataDir));

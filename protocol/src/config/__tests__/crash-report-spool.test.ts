@@ -4,6 +4,7 @@ import {
   readdir,
   rm,
   symlink,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,6 +79,41 @@ describe("crash report spool", () => {
     expect(total).toBeLessThanOrEqual(CRASH_REPORT_SPOOL_MAX_TOTAL_BYTES);
     expect(entries.at(-1)?.writtenAt).toBe(T0 + fits + 1);
     expect(entries[0]?.writtenAt).toBeGreaterThan(T0);
+  });
+
+  it("keeps raw directory count and size bounded after concurrent small and large writes", async () => {
+    const smallWrites = await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        spoolCrashReport(dir, URL_OK, `small-${i}`, T0 + i),
+      ),
+    );
+    const afterSmallWrites = await readdir(dir);
+    expect(smallWrites.every(Boolean)).toBe(true);
+    expect(afterSmallWrites.length).toBeGreaterThan(0);
+    expect
+      .soft(afterSmallWrites.length)
+      .toBeLessThanOrEqual(CRASH_REPORT_SPOOL_MAX_RECORDS);
+
+    const largeBody = new Uint8Array(200 * 1024);
+    const largeWrites = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        spoolCrashReport(dir, URL_OK, largeBody, T0 + 100 + i),
+      ),
+    );
+    const afterLargeWrites = await readdir(dir);
+    const totalBytes = (
+      await Promise.all(afterLargeWrites.map((name) => stat(join(dir, name))))
+    ).reduce((sum, stats) => sum + stats.size, 0);
+
+    expect(largeWrites.every(Boolean)).toBe(true);
+    expect(afterLargeWrites.length).toBeGreaterThan(0);
+    expect
+      .soft(afterLargeWrites.length)
+      .toBeLessThanOrEqual(CRASH_REPORT_SPOOL_MAX_RECORDS);
+    expect(totalBytes).toBeGreaterThan(0);
+    expect
+      .soft(totalBytes)
+      .toBeLessThanOrEqual(CRASH_REPORT_SPOOL_MAX_TOTAL_BYTES);
   });
 
   it("refuses a record over the per-record size with nothing written", async () => {
