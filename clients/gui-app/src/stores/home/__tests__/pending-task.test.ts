@@ -210,6 +210,27 @@ describe("PendingTask's reserved task", () => {
       expect(recordOf(first.epicId)).not.toBeNull();
     });
 
+    it("keeps the record of a lost create when a Retry under its ids fails before its own create", () => {
+      const content = text("hello");
+      const input = beginInput(content);
+      expect(pending.begin(input)).toBe(true);
+      const first = reservedIds();
+      const lost = { ...sendingAttempt(draftId, content), createStarted: true };
+      pending.attach(lost, HOST_ID);
+      pending.request(lost, CREATE_REQUEST, input.launch, () =>
+        Promise.resolve("unknown"),
+      );
+      pending.finish(lost);
+
+      expect(pending.begin(beginInput(content))).toBe(true);
+      expect(reservedIds()).toEqual(first);
+      const retry = sendingAttempt(draftId, content);
+      pending.attach(retry, HOST_ID);
+      pending.finish(retry);
+
+      expect(recordOf(first.epicId)).not.toBeNull();
+    });
+
     it("withdraws the record of a first Send that made no create", () => {
       expect(pending.begin(beginInput(text("hello")))).toBe(true);
       const first = reservedIds();

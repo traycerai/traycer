@@ -907,6 +907,13 @@ function queueFrameMark(page: Page): Promise<number> {
   );
 }
 
+/** The recorder's latest frame: a step waits for a sample of its own state. */
+function latestQueueFrame(page: Page): Promise<QueueFrame | null> {
+  return page.evaluate(
+    () => (Reflect.get(window, "__queueFrames") as QueueFrame[]).at(-1) ?? null,
+  );
+}
+
 async function queueFrames(page: Page): Promise<readonly QueueFrame[]> {
   return page.evaluate(
     () => Reflect.get(window, "__queueFrames") as QueueFrame[],
@@ -946,10 +953,19 @@ test("in Detailed view a message typed before the task opens is a row in the Mes
   await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
   await expect(page.locator(`${QUEUE_PANEL}[inert]`)).toHaveCount(0);
   await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+  await expect
+    .poll(async () => (await latestQueueFrame(page))?.panelInert)
+    .toBe(false);
   const queued = await queueFrameMark(page);
   await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
   await expect(page.locator(BUBBLE)).toHaveCount(2);
   await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const frame = await latestQueueFrame(page);
+      return [frame?.bubbles.length, frame?.panel.count];
+    })
+    .toEqual([2, 0]);
 
   const all = await queueFrames(page);
   const entered = await page.evaluate(

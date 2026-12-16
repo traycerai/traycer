@@ -665,7 +665,8 @@ export class PendingTask {
       return;
     }
     this.giveBack(
-      attempt.createStarted && this.nothingMade?.attempt !== attempt,
+      (attempt.createStarted && this.nothingMade?.attempt !== attempt) ||
+        this.sharesIssuedRecord(),
     );
     this.view.setState({ failed: true });
   }
@@ -678,11 +679,13 @@ export class PendingTask {
   /** Returns everything to the draft and closes the task, unsent. */
   edit(): void {
     if (this.view.getState() === null) return;
-    // A Retry under a lost create's ids shares that create's record.
-    this.giveBack(
-      this.issued !== null && this.reservation?.ids === this.issued.ids,
-    );
+    this.giveBack(this.sharesIssuedRecord());
     this.hide();
+  }
+
+  /** A Retry under a lost create's ids shares that create's record. */
+  private sharesIssuedRecord(): boolean {
+    return this.issued !== null && this.reservation?.ids === this.issued.ids;
   }
 
   /**
