@@ -148,12 +148,8 @@ vi.mock("@/components/task-bots/factory-label", async () => {
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly onChange: (color: string | null) => void;
-    readonly onDefault?: () => void;
   }) => (
     <div>
-      <button type="button" aria-label="Default" onClick={props.onDefault}>
-        Default
-      </button>
       <button
         type="button"
         aria-label="Choose color"

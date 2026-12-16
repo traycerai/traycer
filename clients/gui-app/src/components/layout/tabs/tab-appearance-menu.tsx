@@ -11,7 +11,7 @@ import {
 import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { CSSProperties } from "react";
-import { useEffect, useId, useRef } from "react";
+import { useId } from "react";
 import { Check, Pipette } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -26,28 +26,8 @@ export function TabColorPicker(props: {
   readonly menu: boolean;
   readonly color: string | null;
   readonly onChange: (color: string) => void;
-  readonly onDefault?: () => void;
-  /**
-   * When set, the native picker reports each color it passes over here and
-   * `onChange` once, when it commits. Without it every color goes to
-   * `onChange`.
-   */
-  readonly onCustomPreview?: (color: string) => void;
 }) {
   const customColorId = useId();
-  const customInputRef = useRef<HTMLInputElement>(null);
-  const { onChange, onCustomPreview } = props;
-  const commitsOnce = onCustomPreview !== undefined;
-  // React's `onChange` is the DOM `input` event, which a color control fires
-  // for every color passed over. Its commit is the DOM `change` event, which
-  // React does not expose.
-  useEffect(() => {
-    const input = customInputRef.current;
-    if (!commitsOnce || input === null) return;
-    const commit = (): void => onChange(input.value);
-    input.addEventListener("change", commit);
-    return () => input.removeEventListener("change", commit);
-  }, [commitsOnce, onChange]);
   const selectedColor = props.color?.toLowerCase() ?? null;
   const customColor =
     selectedColor !== null &&
@@ -55,39 +35,15 @@ export function TabColorPicker(props: {
   const customInput = (
     <input
       id={customColorId}
-      ref={customInputRef}
       type="color"
       aria-label="Custom tab color"
       value={props.color ?? TAB_COLORS[1].value}
-      onChange={(event) =>
-        (onCustomPreview ?? onChange)(event.currentTarget.value)
-      }
+      onChange={(event) => props.onChange(event.currentTarget.value)}
       className="absolute inset-0 size-full min-w-0 cursor-pointer appearance-none rounded-full border-0 p-0 opacity-0"
     />
   );
   return (
     <div role="group" aria-label="Color" className="flex flex-wrap gap-1 p-1">
-      {props.onDefault ? (
-        <button
-          type="button"
-          aria-label="Default"
-          aria-pressed={selectedColor === null}
-          onClick={props.onDefault}
-          className={cn(
-            "flex size-6 items-center justify-center rounded-full border border-input bg-popover text-foreground ring-offset-2 ring-offset-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            selectedColor === null && "ring-2 ring-ring",
-          )}
-        >
-          {selectedColor === null ? (
-            <Check className="size-3.5" aria-hidden />
-          ) : (
-            <span
-              className="size-3 rounded-full border border-current"
-              aria-hidden
-            />
-          )}
-        </button>
-      ) : null}
       {TAB_COLORS.map(({ name, value }) => {
         const button = (
           <button

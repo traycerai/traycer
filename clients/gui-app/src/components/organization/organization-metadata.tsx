@@ -1,6 +1,7 @@
 import { ImportedUnseenDot } from "@/components/session-import/imported-unseen-dot";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { compareLabels } from "./label-order";
 import {
   hasSharedLabelOwner,
   labelOwnerName,
@@ -54,27 +55,29 @@ export function OrganizationDetails(props: {
           <span>Group: {data.group.name}</span>
         </div>
       ) : null}
-      {data.labels.map((label) => (
-        <div
-          key={`${label.ownerId}:${label.labelId}`}
-          className="flex min-w-0 items-center gap-1.5"
-        >
-          <Tag className="size-3 shrink-0" />
-          <span className="min-w-0 break-words">
-            {label.name}
-            {label.kind === "system" || showOwners
-              ? ` · ${
-                  label.ownerId === organization?.userId
-                    ? "You"
-                    : (collaborators.data?.flatRows.find(
-                        (row) => row.userId === label.ownerId,
-                      )?.displayName ??
-                      labelOwnerName(label, organization?.userId ?? null))
-                }`
-              : null}
-          </span>
-        </div>
-      ))}
+      {[...data.labels]
+        .sort(compareLabels(organization?.userId ?? null))
+        .map((label) => (
+          <div
+            key={`${label.ownerId}:${label.labelId}`}
+            className="flex min-w-0 items-center gap-1.5"
+          >
+            <Tag className="size-3 shrink-0" />
+            <span className="min-w-0 break-words">
+              {label.name}
+              {label.kind === "system" || showOwners
+                ? ` · ${
+                    label.ownerId === organization?.userId
+                      ? "You"
+                      : (collaborators.data?.flatRows.find(
+                          (row) => row.userId === label.ownerId,
+                        )?.displayName ??
+                        labelOwnerName(label, organization?.userId ?? null))
+                  }`
+                : null}
+            </span>
+          </div>
+        ))}
       <OrganizationSyncNote taskId={props.taskId} labels={data.labels} />
     </div>
   );
@@ -87,15 +90,20 @@ export function OrganizationMetadata(props: {
   const organization = useOrganization();
   const data = useTaskOrganization(props.taskId, props.fallback);
   if (!data || (!data.group && data.labels.length === 0)) return null;
-  const visible = data.labels.slice(0, data.group ? 1 : 2);
-  const overflow = data.labels.length - visible.length;
+  // The order every surface draws labels in, so the chips shown first are the
+  // labels whose colours lead the task's sidebar bar.
+  const labels = [...data.labels].sort(
+    compareLabels(organization?.userId ?? null),
+  );
+  const visible = labels.slice(0, data.group ? 1 : 2);
+  const overflow = labels.length - visible.length;
   const showOwners = hasSharedLabelOwner(
     data.labels,
     organization?.userId ?? null,
   );
   const description = [
     data.group ? `Group: ${data.group.name}` : "",
-    ...data.labels.map(
+    ...labels.map(
       (l) =>
         `Label: ${l.name}${l.kind === "system" || showOwners ? ` (${labelOwnerName(l, organization?.userId ?? null)})` : ""}`,
     ),

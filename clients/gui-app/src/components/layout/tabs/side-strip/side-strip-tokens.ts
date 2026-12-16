@@ -150,13 +150,14 @@ export const SIDE_TAB_ACCENT_BAR_CLASS =
 export const SIDE_TAB_ACCENT_PIECE_CLASS =
   "min-h-0 flex-1 rounded-full bg-(--side-tab-accent)";
 /**
- * The bar's last piece when there are more colours than it draws: three 2px
- * dots, which keep their size while the colour pieces above share the rest.
+ * The bar's third place when there are more colours than it draws: three 1px
+ * dots, centred in a share of the bar's height like a colour piece's, so the
+ * two pieces above it keep a bar's shape and the dots fit a 32px row's place.
  */
 export const SIDE_TAB_ACCENT_MORE_CLASS =
-  "flex flex-none flex-col items-center gap-px";
+  "flex min-h-0 flex-1 flex-col items-center justify-center gap-px";
 export const SIDE_TAB_ACCENT_MORE_DOT_CLASS =
-  "size-0.5 rounded-full bg-muted-foreground";
+  "size-px rounded-full bg-muted-foreground";
 /**
  * The first colour, as a ring around the collapsed 40px tile (no room for a left
  * bar there). `z-22` is one above the sheet-join bridge (`z-index: 21` in

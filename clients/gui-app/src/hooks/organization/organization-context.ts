@@ -15,7 +15,6 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import { compareLabels } from "@/components/organization/label-order";
-import { labelOwnerName } from "@/components/organization/organization-label-owner";
 
 /**
  * Every organization edit this app sends. A task's personal appearance is
@@ -164,17 +163,13 @@ export function useTaskLabelColors(taskId: string | null): readonly string[] {
     const labels =
       taskId === null ? undefined : view?.taskLabels[taskId]?.labels;
     if (labels === undefined) return NO_COLORS;
-    return (
-      labels
-        .filter(
-          (label): label is TaskLabel & { readonly color: string } =>
-            label.kind === "custom" && label.color !== null,
-        )
-        // A row has no owners' names to hand, so other people's labels go by
-        // the panel's stand-in for a name, which orders them by account.
-        .sort(compareLabels(userId, (label) => labelOwnerName(label, userId)))
-        .map((label) => label.color)
-    );
+    return labels
+      .filter(
+        (label): label is TaskLabel & { readonly color: string } =>
+          label.kind === "custom" && label.color !== null,
+      )
+      .sort(compareLabels(userId))
+      .map((label) => label.color);
   }, sameColors);
 }
 

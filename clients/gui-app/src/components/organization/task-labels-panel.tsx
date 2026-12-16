@@ -340,7 +340,7 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
       .filter((label) => label.kind === "custom" && label.ownerId === userId)
       // The host lists them in no particular order, so a new label would
       // jump once the host's copy of it arrived.
-      .sort(compareLabels(userId, (label) => labelOwnerName(label, userId))),
+      .sort(compareLabels(userId)),
     shared: (applied ?? []).filter(
       (label) => label.kind === "custom" && label.ownerId !== userId,
     ),
@@ -657,7 +657,7 @@ function SharedLabels(props: {
     collaborators.data?.flatRows.find((row) => row.userId === label.ownerId)
       ?.displayName ?? labelOwnerName(label, userId);
   const rows = [...props.labels]
-    .sort(compareLabels(userId, ownerOf))
+    .sort(compareLabels(userId))
     .map((label) => ({ label, owner: ownerOf(label) }));
   const copy = (label: TaskLabel): void =>
     organization?.openDialog({
