@@ -1398,7 +1398,7 @@ html[data-chips-as-twins]
   overflow-wrap: break-word;
 }
 
-.traycer-md-table-wrap a > code {
+.traycer-md-table-wrap a code {
   white-space: nowrap;
 }
 

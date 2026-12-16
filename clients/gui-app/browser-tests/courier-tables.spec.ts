@@ -18,7 +18,8 @@ test("wide reports scroll inside the reply and compact tables fit", async ({
     await page.setViewportSize({ width, height: 900 });
     await expect(report).toHaveCSS("mask-image", /linear-gradient/);
     await expect(summary).toHaveCSS("mask-image", "none");
-    const link = report.locator("a code");
+    const link = report.locator("a strong code");
+    await expect(link).toHaveCSS("white-space", "nowrap");
     expect(await link.evaluate((el) => el.getClientRects().length)).toBe(1);
     expect(
       await report.evaluate((el) => el.scrollWidth - el.clientWidth),

@@ -601,7 +601,7 @@ function conversation(): ChatMessage[] {
     const report = [
       "| PR | Scope | Merge commit | Reviews and checks | Conflicts | Landing | Final state |",
       "| --- | --- | --- | --- | --- | --- | --- |",
-      "| [`traycer-internal#14045`](https://github.com/traycerai/traycer-internal/pull/14045) | Fix `node-pty` file descriptor leaks | `f9c537e7fbc` | Darwin census and Linux smoke passed | None | Squash via `pr_land.py` | Merged |",
+      "| [**`traycer-internal#14045`**](https://github.com/traycerai/traycer-internal/pull/14045) | Fix `node-pty` file descriptor leaks | `f9c537e7fbc` | Darwin census and Linux smoke passed | None | Squash via `pr_land.py` | Merged |",
       "",
       "| Check | Result |",
       "| --- | --- |",
