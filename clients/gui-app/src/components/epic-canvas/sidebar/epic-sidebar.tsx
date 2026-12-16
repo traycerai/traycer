@@ -93,7 +93,7 @@ import {
   EmptyArtifacts,
   ArtifactTreePanelBody,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { useArtifactFolderKeysOf } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
+import { artifactFolderKeysIn } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
 import {
   useNewTaskHandoff,
@@ -2120,27 +2120,26 @@ function useCollapseAllPanelAction(
   const rootIds = usePanelRootIds(panelId);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const ancestorIdsOfActive = useAncestorIds(activeArtifactId);
-  // The artifacts panel also holds open the folders above the active artifact.
-  const folderKeysOfActive = useArtifactFolderKeysOf(
-    panelId === "artifacts" ? activeArtifactId : null,
-  );
-  const openForActive = useMemo(
-    () =>
-      folderKeysOfActive.length === 0
-        ? ancestorIdsOfActive
-        : new Set([...ancestorIdsOfActive, ...folderKeysOfActive]),
-    [ancestorIdsOfActive, folderKeysOfActive],
-  );
   const expandedIds = useEpicSidebarEffectiveExpanded(
     tabId,
     panelId,
     rootIds,
-    openForActive,
+    ancestorIdsOfActive,
   );
   const collapseAll = useEpicSidebarExpansionStore((s) => s.collapseAll);
+  const epicHandle = useOpenEpicHandle();
   return useCallback(() => {
-    collapseAll(tabId, panelId, expandedIds);
-  }, [collapseAll, expandedIds, panelId, tabId]);
+    if (panelId !== "artifacts") {
+      collapseAll(tabId, panelId, expandedIds);
+      return;
+    }
+    // Every folder closes, as every root does, including one the active
+    // artifact, a reveal or a filter holds open.
+    const folderKeys = artifactFolderKeysIn(
+      epicHandle.store.getState().artifacts,
+    );
+    collapseAll(tabId, panelId, new Set([...expandedIds, ...folderKeys]));
+  }, [collapseAll, epicHandle, expandedIds, panelId, tabId]);
 }
 
 export function TreePanelActions(props: TreePanelActionsProps) {

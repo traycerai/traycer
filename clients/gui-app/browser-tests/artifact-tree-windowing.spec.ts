@@ -26,6 +26,7 @@ declare global {
       readonly dragging: () => boolean;
       readonly reveal: (id: string) => void;
       readonly unreadIds: ReadonlyArray<string>;
+      readonly showUnreadOnly: () => void;
       readonly expandAllFolders: () => void;
       readonly collapseAllFolders: () => void;
       readonly parentOf: (id: string) => string | null;
@@ -573,4 +574,32 @@ test("at the largest UI font size a reveal of a far row lands on it", async ({
   expect(targetBox.y + targetBox.height).toBeLessThanOrEqual(
     view.y + view.height,
   );
+});
+
+test("Collapse all closes the folders a filter holds open", async ({
+  page,
+}) => {
+  await open(page, "");
+  await page.evaluate(() => {
+    window.__artifactTreeProbe?.showUnreadOnly();
+  });
+  const folders = page.locator('[data-testid^="epic-sidebar-folder-"]');
+  const unread = row(page, "file-1500");
+  // The filter opens every folder above its matches.
+  await expect(unread).toBeVisible();
+  const items = page.locator("[role=treeitem]").filter({ has: folders });
+  await expect(items.first()).toHaveAttribute("aria-expanded", "true");
+
+  await page.getByRole("button", { name: "More artifact actions" }).click();
+  await page.getByRole("menuitem", { name: "Collapse all" }).click();
+
+  await expect(unread).toHaveCount(0);
+  const openCount = await items.evaluateAll(
+    (elements) =>
+      elements.filter(
+        (element) => element.getAttribute("aria-expanded") === "true",
+      ).length,
+  );
+  expect(openCount).toBe(0);
+  await expect(folders.first()).toBeVisible();
 });

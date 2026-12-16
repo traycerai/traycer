@@ -72,6 +72,8 @@ interface ArtifactTreeProbe {
   /** The task's "Reveal in Sidebar" for an artifact. */
   readonly reveal: (id: string) => void;
   readonly unreadIds: ReadonlyArray<string>;
+  /** Sets the panel's Unread filter. */
+  readonly showUnreadOnly: () => void;
   /** Opens every folder row, as a person pressing each one would. */
   readonly expandAllFolders: () => void;
   readonly collapseAllFolders: () => void;
@@ -246,6 +248,9 @@ export function Toolbar(): ReactNode {
         requestSidebarNodeReveal(VIEW_TAB_ID, id);
       },
       unreadIds: UNREAD_IDS,
+      showUnreadOnly: () => {
+        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      },
       expandAllFolders: () => {
         expandFolders(true);
       },

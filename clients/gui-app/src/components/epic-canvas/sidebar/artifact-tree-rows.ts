@@ -212,6 +212,20 @@ function artifactFolderKeysForPath(path: string | null): readonly string[] {
   );
 }
 
+/**
+ * The key of every folder the task's root artifacts sit in, whatever a
+ * filter keeps.
+ */
+export function artifactFolderKeysIn(
+  artifacts: ArtifactsSlice,
+): readonly string[] {
+  const keys = new Set<string>();
+  for (const path of Object.values(rootArtifactFolderPaths(artifacts))) {
+    for (const key of artifactFolderKeysForPath(path)) keys.add(key);
+  }
+  return [...keys];
+}
+
 interface FolderGroup {
   readonly key: string;
   readonly path: string;
