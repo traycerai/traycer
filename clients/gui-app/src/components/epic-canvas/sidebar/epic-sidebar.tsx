@@ -2295,6 +2295,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       disabledTypes={undefined}
       disabled={artifactsAddDisabled}
       disabledTooltip={artifactsDisabledTooltip}
+      onCloseAutoFocus={undefined}
     >
       <Button
         type="button"

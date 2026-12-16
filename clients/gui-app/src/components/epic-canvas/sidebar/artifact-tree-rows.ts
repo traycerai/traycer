@@ -16,13 +16,14 @@
  *   as a root. An artifact with a parent keeps its place under that parent,
  *   whatever its path.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
-  DEFAULT_SORT_MODE,
-  makeNodeComparator,
+  SORT_DIRECTION,
+  SORT_FIELD,
   type NodeComparator,
-  type SortableNode,
+  type SortDirection,
+  type SortField,
 } from "@/lib/epic-sort";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type {
@@ -72,6 +73,7 @@ function rootArtifactFolderPath(artifact: ArtifactProjection): string | null {
 }
 
 const NO_FOLDER_PATHS: Readonly<Record<string, string>> = Object.freeze({});
+const NO_CHILD_IDS: readonly string[] = Object.freeze([]);
 
 /**
  * The projector keeps an unchanged record's object across writes, so a
@@ -171,22 +173,23 @@ export function useArtifactFolderKeysOf(
   nodeId: string | null,
 ): readonly string[] {
   const path = useEpicStore((state: OpenEpicState) =>
-    artifactNodeFolderPath(
-      nodeId,
-      state.tree.nodeById,
-      rootArtifactFolderPaths(state.artifacts),
-    ),
+    nodeId === null
+      ? null
+      : artifactNodeFolderPath(nodeId, state.tree.nodeById, state.artifacts),
   );
   return useMemo(() => artifactFolderKeysForPath(path), [path]);
 }
 
-/** The folder path a node is drawn under: its root's, or `null`. */
+/**
+ * The folder path a node is drawn under: its root's, or `null`. Reads the one
+ * root's record, so a reader with the panel hidden pays a walk up the node's
+ * ancestors per write, not a pass over every artifact.
+ */
 function artifactNodeFolderPath(
-  nodeId: string | null,
+  nodeId: string,
   nodeById: Readonly<Record<string, TreeNode>>,
-  rootFolderPaths: Readonly<Record<string, string>>,
+  artifacts: ArtifactsSlice,
 ): string | null {
-  if (nodeId === null) return null;
   const visited = new Set<string>();
   let current = nodeId;
   while (Object.hasOwn(nodeById, current) && !visited.has(current)) {
@@ -195,8 +198,8 @@ function artifactNodeFolderPath(
     if (parentId === null) break;
     current = parentId;
   }
-  return Object.hasOwn(rootFolderPaths, current)
-    ? rootFolderPaths[current]
+  return Object.hasOwn(artifacts.byId, current)
+    ? recordFolderPath(artifacts.byId[current])
     : null;
 }
 
@@ -213,35 +216,41 @@ interface FolderGroup {
   readonly key: string;
   readonly path: string;
   readonly name: string;
-  /** Records directly in this folder, in the panel's root order. */
-  readonly recordIds: string[];
-  /** Sub-folders, in the order their first record appeared. */
+  /** Sub-folders, in no particular order: a level sorts its folders. */
   readonly folders: FolderGroup[];
-  /** Every record in this folder or below it. */
+  /** Every record in this folder or below it, in no particular order. */
   readonly memberIds: string[];
 }
 
+/**
+ * Which folders the panel's roots sit in. It says nothing of their order,
+ * which the rows take from the roots themselves, so a write that only
+ * reorders roots keeps it.
+ */
 interface ArtifactRootGrouping {
-  /** Roots outside any folder, in the panel's root order. */
-  readonly looseRootIds: readonly string[];
+  /** The folder a root sits directly in, for each root that has one. */
+  readonly folderPaths: Readonly<Record<string, string>>;
   readonly folders: readonly FolderGroup[];
   /** The key of every folder row the grouping draws. */
   readonly folderKeys: readonly string[];
 }
 
+const NO_GROUPING: ArtifactRootGrouping = Object.freeze({
+  folderPaths: NO_FOLDER_PATHS,
+  folders: [],
+  folderKeys: [],
+});
+
 /**
  * Sort the panel's roots into folders. Takes the roots the panel shows (its
- * kinds, its filter, its sort), so a folder holds only what the filter keeps
- * and a folder holding nothing visible does not exist.
+ * kinds, its filter), so a folder holds only what the filter keeps and a
+ * folder holding nothing visible does not exist.
  */
 export function groupArtifactRootsByFolder(
   rootIds: readonly string[],
   rootFolderPaths: Readonly<Record<string, string>>,
 ): ArtifactRootGrouping {
-  if (rootFolderPaths === NO_FOLDER_PATHS) {
-    return { looseRootIds: rootIds, folders: [], folderKeys: [] };
-  }
-  const looseRootIds: string[] = [];
+  if (rootFolderPaths === NO_FOLDER_PATHS) return NO_GROUPING;
   const topFolders: FolderGroup[] = [];
   const byPath = new Map<string, FolderGroup>();
   const ensureFolder = (path: string): FolderGroup => {
@@ -252,7 +261,6 @@ export function groupArtifactRootsByFolder(
       key: artifactFolderKey(path),
       path,
       name: slash < 0 ? path : path.slice(slash + 1),
-      recordIds: [],
       folders: [],
       memberIds: [],
     };
@@ -262,29 +270,72 @@ export function groupArtifactRootsByFolder(
     return folder;
   };
   for (const id of rootIds) {
-    const path = Object.hasOwn(rootFolderPaths, id)
-      ? rootFolderPaths[id]
-      : null;
-    if (path === null) {
-      looseRootIds.push(id);
-      continue;
-    }
-    const folder = ensureFolder(path);
-    folder.recordIds.push(id);
+    if (!Object.hasOwn(rootFolderPaths, id)) continue;
+    const path = rootFolderPaths[id];
+    ensureFolder(path);
     for (let at: string | null = path; at !== null;) {
       byPath.get(at)?.memberIds.push(id);
       const slash = at.lastIndexOf("/");
       at = slash < 0 ? null : at.slice(0, slash);
     }
   }
-  if (byPath.size === 0) {
-    return { looseRootIds: rootIds, folders: [], folderKeys: [] };
-  }
+  if (byPath.size === 0) return NO_GROUPING;
   return {
-    looseRootIds,
+    folderPaths: rootFolderPaths,
     folders: topFolders,
     folderKeys: [...byPath.values()].map((folder) => folder.key),
   };
+}
+
+/**
+ * The grouping for `rootIds`, held while the same roots sit in the same
+ * folders. The projector orders roots by recency, so a write inside a folder
+ * can reorder them without moving anything drawn; the held grouping keeps
+ * each folder's member list, and every answer keyed on one, unchanged.
+ */
+export function useArtifactRootGrouping(
+  rootIds: readonly string[],
+  rootFolderPaths: Readonly<Record<string, string>>,
+): ArtifactRootGrouping {
+  const [held, setHeld] = useState(() => ({
+    rootIds,
+    rootFolderPaths,
+    grouping: groupArtifactRootsByFolder(rootIds, rootFolderPaths),
+  }));
+  if (held.rootIds === rootIds && held.rootFolderPaths === rootFolderPaths) {
+    return held.grouping;
+  }
+  const grouping =
+    held.rootFolderPaths === rootFolderPaths &&
+    sameMembers(held.rootIds, rootIds)
+      ? held.grouping
+      : groupArtifactRootsByFolder(rootIds, rootFolderPaths);
+  setHeld({ rootIds, rootFolderPaths, grouping });
+  return grouping;
+}
+
+/** The top level's key in a map of levels; a folder's path is never empty. */
+const TOP_LEVEL = "";
+
+/**
+ * The panel's roots by the level they are drawn directly in (the top level,
+ * or a folder's path), each in the panel's root order.
+ */
+function rootsByLevel(
+  rootIds: readonly string[],
+  grouping: ArtifactRootGrouping,
+): ReadonlyMap<string, readonly string[]> {
+  if (grouping.folders.length === 0) return new Map([[TOP_LEVEL, rootIds]]);
+  const levels = new Map<string, string[]>([[TOP_LEVEL, []]]);
+  for (const id of rootIds) {
+    const level = Object.hasOwn(grouping.folderPaths, id)
+      ? grouping.folderPaths[id]
+      : TOP_LEVEL;
+    const ids = levels.get(level);
+    if (ids === undefined) levels.set(level, [id]);
+    else ids.push(id);
+  }
+  return levels;
 }
 
 /**
@@ -339,102 +390,128 @@ export interface ArtifactPendingRootRow {
   readonly name: string;
 }
 
-interface ArtifactTreeRowsInput {
+export interface ArtifactTreeRowsInput {
   /** Root creates still in flight, drawn first. */
   readonly pendingRoots: ReadonlyArray<ArtifactPendingRootRow>;
+  /** The panel's roots, in its order. */
+  readonly rootIds: readonly string[];
   readonly grouping: ArtifactRootGrouping;
   readonly nodeById: Readonly<Record<string, TreeNode>>;
   readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
   readonly expandedIds: ReadonlySet<string>;
   readonly visibleIds: ReadonlySet<string> | null;
+  /** The panel's sort, `null` for the default one; `sortField` is its key. */
   readonly comparator: NodeComparator | null;
+  readonly sortField: SortField;
+  /** The folders' name order: the sort's direction under a name sort. */
+  readonly folderDirection: SortDirection;
   readonly treeFilter: PanelTreeFilter;
   readonly pendingChildNames: ReadonlyMap<string, string>;
 }
 
-type LevelEntry =
-  | { readonly kind: "artifact"; readonly id: string }
-  | { readonly kind: "folder"; readonly folder: FolderGroup };
+/** A tree node as the flattening found it, `undefined` when absent. */
+type ReadNode = (id: string) => TreeNode | undefined;
 
-const DEFAULT_COMPARATOR = makeNodeComparator(DEFAULT_SORT_MODE);
-
-/**
- * A folder sorts as a node whose name is its own, whose last update is its
- * newest member's and whose creation is its oldest member's, so the panel's
- * sort places it among artifacts the way the person would expect.
- */
-function folderSortNode(
-  folder: FolderGroup,
-  nodeById: Readonly<Record<string, TreeNode>>,
-): SortableNode {
-  let createdAt = Number.POSITIVE_INFINITY;
-  let updatedAt = Number.NEGATIVE_INFINITY;
-  for (const id of folder.memberIds) {
-    if (!Object.hasOwn(nodeById, id)) continue;
-    const node = nodeById[id];
-    if (node.createdAt < createdAt) createdAt = node.createdAt;
-    if (node.updatedAt > updatedAt) updatedAt = node.updatedAt;
-  }
-  return {
-    id: folder.key,
-    title: folder.name,
-    createdAt: Number.isFinite(createdAt) ? createdAt : 0,
-    updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
-  };
-}
+/** An artifact's id, or a folder. */
+type LevelEntry = string | FolderGroup;
 
 /**
- * One level's entries in order. The records arrive already sorted by the
- * panel (the projector's order is the default sort's), so only the folders
- * are sorted, and then merged in.
+ * One level's entries in order: its folders first, by name, then its records
+ * in the panel's order (the projector's order is the default sort's). A
+ * folder's place reads nothing inside it, so activity in a folder never
+ * re-sorts the level above it.
  */
 function levelEntries(
   recordIds: readonly string[],
   folders: readonly FolderGroup[],
-  nodeById: Readonly<Record<string, TreeNode>>,
-  comparator: NodeComparator | null,
+  folderDirection: SortDirection,
 ): readonly LevelEntry[] {
-  const records = recordIds.map((id): LevelEntry => ({ kind: "artifact", id }));
-  if (folders.length === 0) return records;
-  const compare = comparator ?? DEFAULT_COMPARATOR;
-  const sortedFolders = folders
-    .map((folder) => ({ folder, node: folderSortNode(folder, nodeById) }))
-    .sort((a, b) => compare(a.node, b.node));
-  const merged: LevelEntry[] = [];
-  let recordIndex = 0;
-  for (const { folder, node } of sortedFolders) {
-    while (
-      recordIndex < recordIds.length &&
-      Object.hasOwn(nodeById, recordIds[recordIndex]) &&
-      compare(nodeById[recordIds[recordIndex]], node) <= 0
-    ) {
-      merged.push(records[recordIndex]);
-      recordIndex += 1;
-    }
-    merged.push({ kind: "folder", folder });
-  }
-  for (; recordIndex < records.length; recordIndex += 1) {
-    merged.push(records[recordIndex]);
-  }
-  return merged;
+  if (folders.length === 0) return recordIds;
+  const sign = folderDirection === SORT_DIRECTION.Asc ? 1 : -1;
+  const sortedFolders = folders.toSorted((a, b) => {
+    const byName = sign * a.name.localeCompare(b.name);
+    if (byName !== 0) return byName;
+    // Names that collate equal break by key, in either direction, so their
+    // order never comes from which folder saw activity first.
+    if (a.key === b.key) return 0;
+    return a.key < b.key ? -1 : 1;
+  });
+  return [...sortedFolders, ...recordIds];
 }
 
-function hasShownChild(
+/** The first child the panel shows, or `null`; reads up to that child. */
+function firstShownChild(
   childIds: readonly string[],
+  read: ReadNode,
   input: ArtifactTreeRowsInput,
-): boolean {
-  return childIds.some(
-    (childId) =>
-      Object.hasOwn(input.nodeById, childId) &&
-      input.treeFilter(input.nodeById[childId].type) &&
-      (input.visibleIds === null || input.visibleIds.has(childId)),
-  );
+): string | null {
+  const shown = childIds.find((childId) => {
+    const child = read(childId);
+    return (
+      child !== undefined &&
+      input.treeFilter(child.type) &&
+      (input.visibleIds === null || input.visibleIds.has(childId))
+    );
+  });
+  return shown ?? null;
+}
+
+/** The panel's rows, and what they were derived from beside the inputs. */
+interface FlatArtifactTree {
+  readonly rows: readonly ArtifactTreeRow[];
+  /** Every tree node the rows were derived from. */
+  readonly readNodeIds: ReadonlySet<string>;
+  /** Each open artifact row's children as drawn, by the row's id. */
+  readonly openChildIds: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Each closed artifact row's first shown child, the one its "has children"
+   * answer rests on, or `null` when it has none.
+   */
+  readonly closedFirstChild: ReadonlyMap<string, string | null>;
+  /** The child lists whose order a custom sort decided, as drawn. */
+  readonly sortedLevels: ReadonlyArray<readonly string[]>;
+  /** The roots drawn directly in each level walked, by level, as drawn. */
+  readonly rootLevels: ReadonlyMap<string, readonly string[]>;
+}
+
+function nodeOf(
+  nodeById: Readonly<Record<string, TreeNode>>,
+  id: string,
+): TreeNode | undefined {
+  return Object.hasOwn(nodeById, id) ? nodeById[id] : undefined;
+}
+
+function childIdsOf(
+  childrenByParent: Readonly<Record<string, readonly string[]>>,
+  parentId: string,
+): readonly string[] | undefined {
+  return Object.hasOwn(childrenByParent, parentId)
+    ? childrenByParent[parentId]
+    : undefined;
 }
 
 /** The panel's rows, top to bottom. */
 export function flattenArtifactTree(
   input: ArtifactTreeRowsInput,
-): readonly ArtifactTreeRow[] {
+): FlatArtifactTree {
+  const readNodeIds = new Set<string>();
+  const openChildIds = new Map<string, readonly string[]>();
+  const closedFirstChild = new Map<string, string | null>();
+  const read: ReadNode = (id) => {
+    readNodeIds.add(id);
+    return nodeOf(input.nodeById, id);
+  };
+  const sortedLevels: Array<readonly string[]> = [];
+  const rootsIn = rootsByLevel(input.rootIds, input.grouping);
+  const rootLevels = new Map<string, readonly string[]>();
+  const level = (
+    levelKey: string,
+    folders: readonly FolderGroup[],
+  ): readonly LevelEntry[] => {
+    const recordIds = rootsIn.get(levelKey) ?? NO_CHILD_IDS;
+    rootLevels.set(levelKey, recordIds);
+    return levelEntries(recordIds, folders, input.folderDirection);
+  };
   const rows: ArtifactTreeRow[] = input.pendingRoots.map(
     (pending, index): ArtifactPendingTreeRow => ({
       kind: "pending",
@@ -444,6 +521,29 @@ export function flattenArtifactTree(
       gapAbove: index > 0,
     }),
   );
+  // An open row's children as drawn, or `null` for a closed row, whose first
+  // shown child alone decides its "has children".
+  const shownChildrenOf = (
+    nodeId: string,
+    open: boolean,
+  ): readonly string[] | null => {
+    const childIds = childIdsOf(input.childrenByParent, nodeId) ?? NO_CHILD_IDS;
+    if (!open) {
+      closedFirstChild.set(nodeId, firstShownChild(childIds, read, input));
+      return null;
+    }
+    // The filter reads every child's kind, and the sort its key.
+    for (const childId of childIds) read(childId);
+    const shown = filterPanelChildIds(childIds, input.nodeById, {
+      treeFilter: input.treeFilter,
+      visibleIds: input.visibleIds,
+      comparator: input.comparator,
+      clock: null,
+    });
+    openChildIds.set(nodeId, shown);
+    if (input.comparator !== null && shown.length > 1) sortedLevels.push(shown);
+    return shown;
+  };
   // A malformed tree can hold a parent cycle; each node is drawn once.
   const emitted = new Set<string>();
   const walk = (
@@ -458,60 +558,40 @@ export function flattenArtifactTree(
         setSize: entries.length,
         gapAbove: index > 0 || afterPending,
       };
-      if (entry.kind === "folder") {
-        const { folder } = entry;
-        const expanded = input.expandedIds.has(folder.key);
+      if (typeof entry !== "string") {
+        const expanded = input.expandedIds.has(entry.key);
         rows.push({
           kind: "folder",
-          key: folder.key,
-          path: folder.path,
-          name: folder.name,
+          key: entry.key,
+          path: entry.path,
+          name: entry.name,
           expanded,
-          memberIds: folder.memberIds,
+          memberIds: entry.memberIds,
           ...place,
         });
         if (expanded) {
-          walk(
-            levelEntries(
-              folder.recordIds,
-              folder.folders,
-              input.nodeById,
-              input.comparator,
-            ),
-            depth + 1,
-            false,
-          );
+          walk(level(entry.path, entry.folders), depth + 1, false);
         }
         return;
       }
-      const nodeId = entry.id;
-      if (emitted.has(nodeId) || !Object.hasOwn(input.nodeById, nodeId)) {
-        return;
-      }
+      const nodeId = entry;
+      if (emitted.has(nodeId) || read(nodeId) === undefined) return;
       emitted.add(nodeId);
-      const childIds = Object.hasOwn(input.childrenByParent, nodeId)
-        ? input.childrenByParent[nodeId]
-        : [];
       const expanded = input.expandedIds.has(nodeId);
       const pendingChildName = input.pendingChildNames.get(nodeId) ?? null;
       // A child being created is shown with its siblings even under a
       // collapsed row, as the nested tree did.
-      const open = expanded || pendingChildName !== null;
-      const shownChildIds = open
-        ? filterPanelChildIds(childIds, input.nodeById, {
-            treeFilter: input.treeFilter,
-            visibleIds: input.visibleIds,
-            comparator: input.comparator,
-            clock: null,
-          })
-        : null;
+      const shownChildIds = shownChildrenOf(
+        nodeId,
+        expanded || pendingChildName !== null,
+      );
       rows.push({
         kind: "artifact",
         key: nodeId,
         nodeId,
         hasChildren:
           shownChildIds === null
-            ? hasShownChild(childIds, input)
+            ? closedFirstChild.get(nodeId) !== null
             : shownChildIds.length > 0,
         expanded,
         pendingChildName,
@@ -527,24 +607,234 @@ export function flattenArtifactTree(
         });
       }
       if (shownChildIds !== null && shownChildIds.length > 0) {
-        walk(
-          shownChildIds.map((id): LevelEntry => ({ kind: "artifact", id })),
-          depth + 1,
-          pendingChildName !== null,
-        );
+        walk(shownChildIds, depth + 1, pendingChildName !== null);
       }
     });
   };
   walk(
-    levelEntries(
-      input.grouping.looseRootIds,
-      input.grouping.folders,
-      input.nodeById,
-      input.comparator,
-    ),
+    level(TOP_LEVEL, input.grouping.folders),
     0,
     input.pendingRoots.length > 0,
   );
+  return {
+    rows,
+    readNodeIds,
+    openChildIds,
+    closedFirstChild,
+    sortedLevels,
+    rootLevels,
+  };
+}
+
+function sortKey(node: TreeNode, sortField: SortField): number | string {
+  switch (sortField) {
+    case SORT_FIELD.Updated:
+      return node.updatedAt;
+    case SORT_FIELD.Created:
+      return node.createdAt;
+    case SORT_FIELD.Name:
+      return node.title;
+  }
+}
+
+/**
+ * Whether a child list is still in the sort's order. The sort is total (ties
+ * break by id), so a list still in order is the one a new walk would draw.
+ */
+function stillInSortOrder(
+  ids: readonly string[],
+  nodeById: Readonly<Record<string, TreeNode>>,
+  comparator: NodeComparator,
+): boolean {
+  let previous: TreeNode | undefined;
+  for (const id of ids) {
+    const node = nodeOf(nodeById, id);
+    if (node === undefined) return false;
+    if (previous !== undefined && comparator(previous, node) > 0) return false;
+    previous = node;
+  }
+  return true;
+}
+
+/** The input the rows were last derived for, and what they were. */
+interface HeldArtifactTreeRows {
+  readonly input: ArtifactTreeRowsInput;
+  readonly flat: FlatArtifactTree;
+}
+
+function sameMembers(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const members = new Set(a);
+  return b.every((id) => members.has(id));
+}
+
+/**
+ * Whether reordered roots still draw the same rows. The grouping is the same,
+ * so the same roots sit in the same folders; only the levels the rows walked
+ * (the top one, and each open folder) must keep their order. A closed folder's
+ * roots may reorder freely.
+ */
+function rootLevelsHold(
+  drawn: ReadonlyMap<string, readonly string[]>,
+  input: ArtifactTreeRowsInput,
+): boolean {
+  const now = rootsByLevel(input.rootIds, input.grouping);
+  for (const [levelKey, ids] of drawn) {
+    if (!sameIds(ids, now.get(levelKey) ?? NO_CHILD_IDS)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether every child list the rows read still draws them, in a new table.
+ * The projector keeps an unchanged list's identity, and it orders a list by
+ * recency, so a stamp can hand a list back reordered. An open row's list may
+ * come back with the same children: under a custom sort its drawn order is
+ * the sort's (its keys are checked with the sorted levels), and under the
+ * default one it must filter to the same sequence. A closed row's list may
+ * come back with any children that keep its first shown child, or, when it
+ * had none, the same children. Any other change is drawn again, because a
+ * child the walk never read could not be checked later.
+ */
+function childListsHold(
+  previous: HeldArtifactTreeRows,
+  input: ArtifactTreeRowsInput,
+): boolean {
+  const before = previous.input.childrenByParent;
+  for (const [parentId, drawn] of previous.flat.openChildIds) {
+    const was = childIdsOf(before, parentId) ?? NO_CHILD_IDS;
+    const now = childIdsOf(input.childrenByParent, parentId) ?? NO_CHILD_IDS;
+    if (was === now) continue;
+    if (!sameMembers(was, now)) return false;
+    if (
+      input.comparator === null &&
+      !sameIds(
+        drawn,
+        filterPanelChildIds(now, input.nodeById, {
+          treeFilter: input.treeFilter,
+          visibleIds: input.visibleIds,
+          comparator: null,
+          clock: null,
+        }),
+      )
+    ) {
+      return false;
+    }
+  }
+  for (const [parentId, firstChild] of previous.flat.closedFirstChild) {
+    const was = childIdsOf(before, parentId) ?? NO_CHILD_IDS;
+    const now = childIdsOf(input.childrenByParent, parentId) ?? NO_CHILD_IDS;
+    if (was === now) continue;
+    if (
+      firstChild === null ? !sameMembers(was, now) : !now.includes(firstChild)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether `previous` still draws `input`'s rows. The rows were last confirmed
+ * against `previous.input`'s tree; they stand while every other input is the
+ * same, every child list they read still draws them (`childListsHold`), and
+ * no node they read appeared, went, changed kind or moved in a custom sort. A
+ * write that only stamps a node (a body write moves `updatedAt`) re-checks the
+ * custom-sorted lists' order, which is linear, instead of walking and sorting
+ * the tree again; a write the rows never read (a hidden branch reordering)
+ * checks nothing more.
+ */
+function flatArtifactTreeHolds(
+  previous: HeldArtifactTreeRows,
+  input: ArtifactTreeRowsInput,
+): boolean {
+  const before = previous.input;
+  return (
+    sameSettledInputs(before, input) &&
+    (before.rootIds === input.rootIds ||
+      rootLevelsHold(previous.flat.rootLevels, input)) &&
+    (before.childrenByParent === input.childrenByParent ||
+      childListsHold(previous, input)) &&
+    (before.nodeById === input.nodeById || readNodesHold(previous, input))
+  );
+}
+
+/** Whether every input the rows take whole is the same. */
+function sameSettledInputs(
+  before: ArtifactTreeRowsInput,
+  input: ArtifactTreeRowsInput,
+): boolean {
+  return (
+    before.pendingRoots === input.pendingRoots &&
+    before.grouping === input.grouping &&
+    before.expandedIds === input.expandedIds &&
+    before.visibleIds === input.visibleIds &&
+    before.comparator === input.comparator &&
+    before.sortField === input.sortField &&
+    before.folderDirection === input.folderDirection &&
+    before.treeFilter === input.treeFilter &&
+    before.pendingChildNames === input.pendingChildNames
+  );
+}
+
+/**
+ * Whether no node the rows read appeared, went, changed kind or moved in a
+ * custom sort.
+ */
+function readNodesHold(
+  previous: HeldArtifactTreeRows,
+  input: ArtifactTreeRowsInput,
+): boolean {
+  const before = previous.input.nodeById;
+  let sortKeyMoved = false;
+  for (const id of previous.flat.readNodeIds) {
+    const was = nodeOf(before, id);
+    const now = nodeOf(input.nodeById, id);
+    if (now === was) continue;
+    if (now === undefined || was === undefined || now.type !== was.type) {
+      return false;
+    }
+    if (sortKey(now, input.sortField) !== sortKey(was, input.sortField)) {
+      sortKeyMoved = true;
+    }
+  }
+  const { comparator } = input;
+  return (
+    !sortKeyMoved ||
+    comparator === null ||
+    previous.flat.sortedLevels.every((ids) =>
+      stillInSortOrder(ids, input.nodeById, comparator),
+    )
+  );
+}
+
+/**
+ * The panel's rows for `input`, walked again only when they could differ.
+ *
+ * The projector re-mints the tree slice on every body write without moving
+ * any row. The rows as last drawn stand while `flatArtifactTreeHolds` says
+ * so; a walk that draws the same rows hands back the previous array too, so
+ * a write re-renders only the row whose own subscriptions answer differently.
+ * Rows that stand take the new input as the one they were confirmed against,
+ * so the next write is compared with this one.
+ */
+export function useArtifactTreeRows(
+  input: ArtifactTreeRowsInput,
+): readonly ArtifactTreeRow[] {
+  const [held, setHeld] = useState((): HeldArtifactTreeRows => ({
+    input,
+    flat: flattenArtifactTree(input),
+  }));
+  if (held.input === input) return held.flat.rows;
+  if (flatArtifactTreeHolds(held, input)) {
+    setHeld({ input, flat: held.flat });
+    return held.flat.rows;
+  }
+  const flat = flattenArtifactTree(input);
+  const rows = sameArtifactTreeRows(held.flat.rows, flat.rows)
+    ? held.flat.rows
+    : flat.rows;
+  setHeld({ input, flat: { ...flat, rows } });
   return rows;
 }
 
@@ -597,7 +887,7 @@ function sameRow(a: ArtifactTreeRow, b: ArtifactTreeRow): boolean {
 }
 
 /** Whether two row lists would draw the same rows in the same places. */
-export function sameArtifactTreeRows(
+function sameArtifactTreeRows(
   a: readonly ArtifactTreeRow[],
   b: readonly ArtifactTreeRow[],
 ): boolean {

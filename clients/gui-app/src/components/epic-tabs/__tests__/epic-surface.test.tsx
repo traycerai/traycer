@@ -199,6 +199,11 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
   };
 });
 
+// The bridge reads the open task's store, which this suite's fake handle lacks.
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
+  ArtifactFolderActivationBridge: () => null,
+}));
+
 /** Probe consumer under EpicBrowserSessionsScope (real cold/ready context). */
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-column", async () => {
   const { useBrowserSessionsContext } =

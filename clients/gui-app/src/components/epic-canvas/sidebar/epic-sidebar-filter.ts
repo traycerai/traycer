@@ -33,21 +33,6 @@ export function useSidebarVisibleIds(): ReadonlySet<string> | null {
 }
 
 /**
- * The per-node content clock the panel's sort reads in place of a node's
- * `updatedAt` (see `NodeSortClock`), or `null` when the panel has none - the
- * artifact panel, whose nodes carry no replicated stamp. Published by the
- * panel body so a nested child list sorts by the same clock the root list and
- * the row's idle-time chip do.
- */
-export const SidebarSortClockContext = createContext<NodeSortClock | null>(
-  null,
-);
-
-function useSidebarSortClock(): NodeSortClock | null {
-  return use(SidebarSortClockContext);
-}
-
-/**
  * The own-cloud fold a surface OUTSIDE a chat panel cannot supply. Frozen at
  * module scope so the derived clock below keeps a stable input.
  */
@@ -65,14 +50,11 @@ function noStoreUnsubscribe(): void {}
 /**
  * The chat content clock for ANY surface that orders chats, panel or not.
  *
- * The chat panel builds this clock once for the whole projection and publishes
- * it through {@link SidebarSortClockContext}; a surface rendered inside that
- * panel takes it verbatim, so the two can never disagree about an order. A
- * surface with no panel above it - the send-to-chat picker, reached from a
- * terminal quote, an artifact quote or a browser annotation - derives the same
- * clock from the same store inputs instead of sorting on the projection's raw
- * `updatedAt`, which for a foreign row is a metadata stamp that a publication
- * does not move.
+ * A surface with no chat panel above it - the send-to-chat picker, reached
+ * from a terminal quote, an artifact quote or a browser annotation - derives
+ * the clock the panel sorts by from the same store inputs, instead of sorting
+ * on the projection's raw `updatedAt`, which for a foreign row is a metadata
+ * stamp that a publication does not move.
  *
  * ## What the derived clock does not have, and why it does not matter
  *
@@ -93,8 +75,7 @@ function noStoreUnsubscribe(): void {}
  * that DIFFER from a node's own stamp, so a shallow compare hands back the
  * previous map whenever no chat's content time moved.
  */
-export function useEpicChatSortClock(): NodeSortClock | null {
-  const provided = useSidebarSortClock();
+export function useEpicChatSortClock(): NodeSortClock {
   const sessionHostId = useEpicSessionHostId();
   const handle = useMaybeOpenEpicHandle();
   const select = useShallow((state: OpenEpicState): NodeSortClock =>
@@ -134,12 +115,7 @@ export function useEpicChatSortClock(): NodeSortClock | null {
       handle === null ? EMPTY_SORT_CLOCK : select(handle.store.getState()),
     [handle, select],
   );
-  const derived = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getEmptySortClock,
-  );
-  return provided ?? derived;
+  return useSyncExternalStore(subscribe, getSnapshot, getEmptySortClock);
 }
 
 /**

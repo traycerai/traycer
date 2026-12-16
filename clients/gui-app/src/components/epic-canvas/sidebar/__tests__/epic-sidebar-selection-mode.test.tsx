@@ -1294,7 +1294,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       ticket: undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
-    uiFontSize: 16,
+    uiFontSize: actual.DEFAULT_UI_FONT_SIZE,
   };
   return {
     ...actual,

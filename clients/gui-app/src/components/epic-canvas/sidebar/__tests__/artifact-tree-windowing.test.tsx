@@ -92,6 +92,7 @@ beforeEach(() => {
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
+    collapseResetOccasionByScope: {},
   });
 });
 
@@ -196,8 +197,8 @@ describe("the windowed artifact tree", () => {
       );
     });
     expect(scrollIntoView.mock.instances).toContain(rowButton("deep-file"));
-    // The folders are above the file; bring the end of the list into view.
-    taskPanelLayout.scrollTo(ROW_PX * 100);
+    // The folders lead the list; bring its top into view.
+    taskPanelLayout.scrollTo(0);
     for (const path of ["scratch", "scratch/a"]) {
       expect(
         screen

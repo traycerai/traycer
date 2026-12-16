@@ -202,12 +202,10 @@ function ProviderlessClockProbe() {
   // once - rather than a ref, because reading a ref during render is banned
   // here. A snapshot that is not identity-stable is not merely churn: React
   // requires `useSyncExternalStore`'s snapshot to be cached, and re-mints loop.
-  const [firstClock] = useState<NodeSortClock | null>(clock);
+  const [firstClock] = useState<NodeSortClock>(clock);
   return (
     <>
-      <output data-testid="clock-size">
-        {clock === null ? "null" : clock.size}
-      </output>
+      <output data-testid="clock-size">{clock.size}</output>
       <output data-testid="clock-stable">{String(clock === firstClock)}</output>
     </>
   );
@@ -227,7 +225,7 @@ function CountingSessionClockProbe(props: { readonly label: string }) {
   const clock = useEpicChatSortClock();
   return (
     <output data-testid="session-clock">
-      {props.label}:{clock === null ? "null" : clock.size}
+      {props.label}:{clock.size}
     </output>
   );
 }
@@ -332,15 +330,14 @@ describe("useSidebarChatOrder", () => {
  * The picker follows the publication clock, at BOTH tree levels.
  *
  * The send-to-chat picker is reached from a terminal quote, an artifact quote
- * and a browser annotation - none of them inside a chat panel - so it has no
- * `SidebarSortClockContext` to read and used to sort on the projection's raw
- * `updatedAt`. For a FOREIGN row that stamp is a metadata timestamp a
- * publication never moves, so a collaborator's chat that had just streamed a
- * turn stayed wherever its last rename left it, one or more places off the
- * order the sidebar renders.
+ * and a browser annotation - none of them inside a chat panel. Sorting on the
+ * projection's raw `updatedAt` there is wrong for a FOREIGN row, whose stamp
+ * is a metadata timestamp a publication never moves: a collaborator's chat
+ * that had just streamed a turn would stay wherever its last rename left it,
+ * one or more places off the order the sidebar renders.
  *
- * `useEpicChatSortClock` derives the same clock the panel publishes from the
- * same store inputs. The head arrives on `chatRecordHeads`, which the record
+ * `useEpicChatSortClock` derives the clock the panel sorts by from the same
+ * store inputs. The head arrives on `chatRecordHeads`, which the record
  * stream feeds - so this is the head-only delta case end to end: nothing about
  * the row's METADATA moves, and the order still changes.
  */

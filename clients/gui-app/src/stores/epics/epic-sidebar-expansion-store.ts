@@ -50,9 +50,30 @@ function tabScopePrefix(tabId: string): string {
   return `${tabId}${SCOPE_SEPARATOR}`;
 }
 
+/**
+ * What a panel reopens collapsed nodes for: the active artifact, or the
+ * filter. Each is done once per occasion (which artifact, which filter).
+ */
+type CollapseResetReason = "active" | "filter";
+
+/** Nodes whose collapse a panel drops, for a reason, on an occasion. */
+interface CollapseReset {
+  readonly reason: CollapseResetReason;
+  readonly occasion: string;
+  readonly nodeIds: readonly string[];
+}
+
+type CollapseResetOccasions = Readonly<
+  Partial<Record<CollapseResetReason, string>>
+>;
+
 interface EpicSidebarExpansionStore {
   readonly userExpandedByScope: Readonly<Record<string, ReadonlySet<string>>>;
   readonly userCollapsedByScope: Readonly<Record<string, ReadonlySet<string>>>;
+  /** The occasion each reason last reset collapses for, per scope. */
+  readonly collapseResetOccasionByScope: Readonly<
+    Record<string, CollapseResetOccasions>
+  >;
 
   readonly expand: (
     tabId: string,
@@ -71,13 +92,15 @@ interface EpicSidebarExpansionStore {
   ) => void;
   /**
    * Drops the person's earlier collapse of these nodes, without expanding
-   * them: the implicit set (the active artifact's ancestors, a filter's
-   * matches) decides them again.
+   * them, so the implicit set (the active artifact's ancestors, a filter's
+   * matches) decides them again. Once per occasion: the same reason and
+   * occasion again, as when the panel remounts, leaves a collapse the person
+   * has made since in place.
    */
   readonly forgetCollapsed: (
     tabId: string,
     panelId: RootCreatePanelId,
-    nodeIds: readonly string[],
+    reset: CollapseReset,
   ) => void;
   readonly copyTabState: (sourceTabId: string, targetTabId: string) => void;
 }
@@ -113,11 +136,12 @@ function copySet(set: ReadonlySet<string>): ReadonlySet<string> {
 // Remap every `${sourceTabId}::<panel>` scope onto `${targetTabId}::<panel>`,
 // leaving unrelated tabs untouched. Returns the same reference when nothing
 // for the source tab exists so callers can skip a no-op set.
-function remapTabScopes(
-  byScope: Readonly<Record<string, ReadonlySet<string>>>,
+function remapTabScopes<T>(
+  byScope: Readonly<Record<string, T>>,
   sourceTabId: string,
   targetTabId: string,
-): Readonly<Record<string, ReadonlySet<string>>> {
+  copy: (value: T) => T,
+): Readonly<Record<string, T>> {
   const prefix = tabScopePrefix(sourceTabId);
   const sourceEntries = Object.entries(byScope).filter(([key]) =>
     key.startsWith(prefix),
@@ -126,7 +150,7 @@ function remapTabScopes(
   const next = { ...byScope };
   for (const [key, value] of sourceEntries) {
     const panelId = key.slice(prefix.length);
-    next[`${targetTabId}${SCOPE_SEPARATOR}${panelId}`] = copySet(value);
+    next[`${targetTabId}${SCOPE_SEPARATOR}${panelId}`] = copy(value);
   }
   return next;
 }
@@ -135,6 +159,7 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
   (set) => ({
     userExpandedByScope: {},
     userCollapsedByScope: {},
+    collapseResetOccasionByScope: {},
 
     expand: (tabId, panelId, nodeId) => {
       set((state) => {
@@ -175,14 +200,23 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
       });
     },
 
-    forgetCollapsed: (tabId, panelId, nodeIds) => {
+    forgetCollapsed: (tabId, panelId, { reason, occasion, nodeIds }) => {
       set((state) => {
         const key = scopeKey(tabId, panelId);
+        const occasions = state.collapseResetOccasionByScope[key] ?? {};
+        if (occasions[reason] === occasion) return state;
         const collapsed = state.userCollapsedByScope[key] ?? EMPTY_SET;
-        if (!nodeIds.some((nodeId) => collapsed.has(nodeId))) return state;
         const next = new Set(collapsed);
         for (const nodeId of nodeIds) next.delete(nodeId);
-        return patchCollapsed(state, key, next.size === 0 ? EMPTY_SET : next);
+        return {
+          collapseResetOccasionByScope: {
+            ...state.collapseResetOccasionByScope,
+            [key]: { ...occasions, [reason]: occasion },
+          },
+          ...(next.size === collapsed.size
+            ? {}
+            : patchCollapsed(state, key, next.size === 0 ? EMPTY_SET : next)),
+        };
       });
     },
 
@@ -193,19 +227,33 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
           state.userExpandedByScope,
           sourceTabId,
           targetTabId,
+          copySet,
         );
         const userCollapsedByScope = remapTabScopes(
           state.userCollapsedByScope,
           sourceTabId,
           targetTabId,
+          copySet,
+        );
+        // Immutable records, shared as they are.
+        const collapseResetOccasionByScope = remapTabScopes(
+          state.collapseResetOccasionByScope,
+          sourceTabId,
+          targetTabId,
+          (occasions) => occasions,
         );
         if (
           userExpandedByScope === state.userExpandedByScope &&
-          userCollapsedByScope === state.userCollapsedByScope
+          userCollapsedByScope === state.userCollapsedByScope &&
+          collapseResetOccasionByScope === state.collapseResetOccasionByScope
         ) {
           return state;
         }
-        return { userExpandedByScope, userCollapsedByScope };
+        return {
+          userExpandedByScope,
+          userCollapsedByScope,
+          collapseResetOccasionByScope,
+        };
       });
     },
   }),

@@ -237,6 +237,30 @@ test("Tab walks from the last visible row onto the next one and scrolls it into 
   ).toHaveCount(1);
 });
 
+for (const trigger of ["more", "add"]) {
+  test(`the ${trigger} menu of a row scrolled out of the window closes onto its own button`, async ({
+    page,
+  }) => {
+    await open(page, "");
+    const button = page.getByTestId(`epic-sidebar-${trigger}-spec-0`);
+    await row(page, "spec-0").hover();
+    await button.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    // Far past the overscan: only the menu's hold keeps the row in the page.
+    await region(page).evaluate((node) => {
+      node.scrollTop = node.scrollHeight / 2;
+    });
+    await nextFrames(page, 4);
+    await expect(row(page, "spec-0")).toHaveCount(1);
+
+    await page.keyboard.press("Escape");
+
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+}
+
 /** Presses on `source`, drags past the activation distance, then holds at the region's bottom edge. */
 async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   const from = await boxOf(source);

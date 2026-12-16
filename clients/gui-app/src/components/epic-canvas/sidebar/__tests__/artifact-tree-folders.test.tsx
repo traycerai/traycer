@@ -14,7 +14,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import {
+  ArtifactFolderActivationBridge,
+  ArtifactTreePanelBody,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import {
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
@@ -57,23 +60,44 @@ function SelectionProbe() {
   return null;
 }
 
+const treeView: { current: TreeView | null } = { current: null };
+
 function mountTree(
   artifacts: readonly SeededArtifact[],
   tabId: string,
 ): OpenedStoreForTest {
   const handle = openSeededArtifactStore(EPIC_ID, artifacts, null);
   opened.push(handle);
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  treeView.current = renderTree(handle, tabId);
+  return handle;
+}
+
+interface TreeView {
+  /** Draws or removes the panel body; the bridge stays, as in the sidebar. */
+  readonly showPanel: (shown: boolean) => void;
+}
+
+function renderTree(handle: OpenedStoreForTest, tabId: string): TreeView {
+  const draw = (panelShown: boolean) => (
+    <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={handle}>
         <SidebarBulkSelectionProvider panelId="artifacts">
           <SelectionProbe />
-          <ArtifactTreePanelBody epicId={EPIC_ID} tabId={tabId} />
+          <ArtifactFolderActivationBridge tabId={tabId} />
+          {panelShown ? (
+            <ArtifactTreePanelBody epicId={EPIC_ID} tabId={tabId} />
+          ) : null}
         </SidebarBulkSelectionProvider>
       </EpicSessionContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return handle;
+  const queryClient = new QueryClient();
+  const view = render(draw(true));
+  return {
+    showPanel: (shown) => {
+      view.rerender(draw(shown));
+    },
+  };
 }
 
 /** Every drawn row, top to bottom: `<level> folder:<path>` or `<level> <id>`. */
@@ -98,9 +122,11 @@ function folderRow(path: string): HTMLElement {
 beforeEach(() => {
   taskPanelLayout.reset();
   selection.current = null;
+  treeView.current = null;
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
+    collapseResetOccasionByScope: {},
   });
   useArtifactReadStateStore.setState({
     seedAtByEpic: {},
@@ -175,7 +201,7 @@ describe("folder rows in the artifact tree", () => {
 
     // `support` has a parent artifact, so it stays under it whatever its path;
     // the same directory holding a parentless file still groups that one.
-    expect(outline()).toEqual(["1 page", "2 support", "1 folder:images"]);
+    expect(outline()).toEqual(["1 folder:images", "1 page", "2 support"]);
   });
 
   it("offers a folder row no rename, delete, menu, drag or selection", () => {
@@ -282,7 +308,7 @@ describe("folder rows in the artifact tree", () => {
       ],
       tabId,
     );
-    expect(outline()).toEqual(["1 folder:scratch", "1 folder:other"]);
+    expect(outline()).toEqual(["1 folder:other", "1 folder:scratch"]);
 
     act(() => {
       useEpicCanvasStore.getState().openTileInTab(tabId, {
@@ -295,10 +321,10 @@ describe("folder rows in the artifact tree", () => {
     });
 
     expect(outline()).toEqual([
+      "1 folder:other",
       "1 folder:scratch",
       "2 folder:scratch/a",
       "3 deep",
-      "1 folder:other",
     ]);
   });
 
@@ -341,7 +367,7 @@ describe("folder rows in the artifact tree", () => {
       );
       fireEvent.click(folderRow("scratch"));
       fireEvent.click(folderRow("scratch"));
-      expect(outline()).toEqual(["1 folder:scratch", "1 folder:other"]);
+      expect(outline()).toEqual(["1 folder:other", "1 folder:scratch"]);
 
       act(() => {
         useEpicCanvasStore.getState().openTileInTab(tabId, {
@@ -353,15 +379,91 @@ describe("folder rows in the artifact tree", () => {
         });
       });
       expect(outline()).toEqual([
+        "1 folder:other",
         "1 folder:scratch",
         "2 deep",
-        "1 folder:other",
       ]);
 
       // Nothing about the active artifact or the filter changed, so the close
       // the person makes now is theirs to keep.
       fireEvent.click(folderRow("scratch"));
-      expect(outline()).toEqual(["1 folder:scratch", "1 folder:other"]);
+      expect(outline()).toEqual(["1 folder:other", "1 folder:scratch"]);
+    });
+
+    it("opens again for an artifact activated while another left panel shows", () => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+      mountTree(
+        [
+          seededFile("deep", "scratch/deep.txt", 2, null),
+          seededFile("elsewhere", "other/x.txt", 1, null),
+        ],
+        tabId,
+      );
+      const activate = (id: string, name: string) => {
+        act(() => {
+          useEpicCanvasStore.getState().openTileInTab(tabId, {
+            id,
+            instanceId: `tile-${id}`,
+            type: "file",
+            name,
+            hostId: "test-host",
+          });
+        });
+      };
+      activate("deep", "deep.txt");
+      expect(outline()).toContain("2 deep");
+      fireEvent.click(folderRow("scratch"));
+      expect(outline()).not.toContain("2 deep");
+
+      act(() => {
+        treeView.current?.showPanel(false);
+      });
+      activate("elsewhere", "x.txt");
+      activate("deep", "deep.txt");
+      act(() => {
+        treeView.current?.showPanel(true);
+      });
+
+      expect(outline()).toContain("2 deep");
+    });
+
+    it("stays closed through a remount of the panel, for the active artifact and for a filter", () => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+      useArtifactReadStateStore
+        .getState()
+        .seedEpicArtifacts(EPIC_ID, [{ id: "old-docs", updatedAt: 9 }]);
+      const handle = mountTree(
+        [
+          seededFile("deep", "scratch/deep.txt", 2, null),
+          seededFile("old-docs", "docs/old.txt", 9, null),
+          seededFile("new-docs", "docs/new.txt", 8, null),
+        ],
+        tabId,
+      );
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(tabId, {
+          id: "deep",
+          instanceId: "tile-deep",
+          type: "file",
+          name: "deep.txt",
+          hostId: "test-host",
+        });
+        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      });
+      expect(outline()).toEqual([
+        "1 folder:docs",
+        "2 new-docs",
+        "1 folder:scratch",
+        "2 deep",
+      ]);
+      fireEvent.click(folderRow("docs"));
+      fireEvent.click(folderRow("scratch"));
+      expect(outline()).toEqual(["1 folder:docs", "1 folder:scratch"]);
+
+      cleanup();
+      renderTree(handle, tabId);
+
+      expect(outline()).toEqual(["1 folder:docs", "1 folder:scratch"]);
     });
   });
 
@@ -433,19 +535,6 @@ describe("folder rows in the artifact tree", () => {
         );
       });
       expect(probe.paths).toEqual({ "file-a": "docs", "file-b": "other" });
-    });
-
-    it("does not move them with a kind filter on either", () => {
-      act(() => {
-        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
-      });
-      const probe = mountFolderPathsProbe();
-      const before = { renders: probe.renders, paths: probe.paths };
-
-      stampFileA(probe);
-
-      expect(probe.renders).toBe(before.renders);
-      expect(probe.paths).toBe(before.paths);
     });
   });
 });

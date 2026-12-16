@@ -8,7 +8,10 @@ import {
   makeNodeComparator,
   SORT_DIRECTION,
   SORT_FIELD,
+  sortNodeIds,
   type NodeComparator,
+  type SortDirection,
+  type SortField,
 } from "@/lib/epic-sort";
 import type { TreeNode } from "@/stores/epics/open-epic/types";
 
@@ -52,14 +55,18 @@ function rowsOf(overrides: {
   readonly comparator: NodeComparator | null;
   readonly treeFilter: (type: string | null | undefined) => boolean;
 }): string[] {
-  const rows: readonly ArtifactTreeRow[] = flattenArtifactTree({
-    pendingRoots: [],
-    grouping: groupArtifactRootsByFolder(["parent", "other"], {}),
-    nodeById: NODE_BY_ID,
-    childrenByParent: CHILDREN,
-    pendingChildNames: new Map(),
-    ...overrides,
-  });
+  const { rows }: { readonly rows: readonly ArtifactTreeRow[] } =
+    flattenArtifactTree({
+      pendingRoots: [],
+      rootIds: ["parent", "other"],
+      grouping: groupArtifactRootsByFolder(["parent", "other"], {}),
+      nodeById: NODE_BY_ID,
+      childrenByParent: CHILDREN,
+      pendingChildNames: new Map(),
+      sortField: SORT_FIELD.Updated,
+      folderDirection: SORT_DIRECTION.Asc,
+      ...overrides,
+    });
   return rows.map((row) => row.key);
 }
 
@@ -118,5 +125,124 @@ describe("the artifact panel's flat row list", () => {
         treeFilter: (type) => type === "chat",
       }),
     ).toEqual(["parent", "other"]);
+  });
+});
+
+describe("a level's folder rows", () => {
+  // Loose artifacts `alpha` (oldest) and `zulu` (newest), and two folders
+  // whose members are newer and older than both.
+  const NODES: Readonly<Record<string, TreeNode>> = {
+    alpha: { ...node("alpha", null, 2), title: "alpha", createdAt: 2 },
+    zulu: { ...node("zulu", null, 3), title: "zulu", createdAt: 3 },
+    "in-docs": { ...node("in-docs", null, 100), createdAt: 100 },
+    "in-assets": { ...node("in-assets", null, 1), createdAt: 1 },
+  };
+
+  function levelOf(
+    sortField: SortField,
+    direction: SortDirection,
+    nodeById: Readonly<Record<string, TreeNode>>,
+  ): string[] {
+    const comparator = makeNodeComparator({ field: sortField, direction });
+    // The panel hands the roots over already in the sort's order.
+    const roots = sortNodeIds(
+      ["zulu", "alpha", "in-docs", "in-assets"],
+      nodeById,
+      comparator,
+    );
+    const { rows } = flattenArtifactTree({
+      pendingRoots: [],
+      rootIds: roots,
+      grouping: groupArtifactRootsByFolder(roots, {
+        "in-docs": "docs",
+        "in-assets": "assets",
+      }),
+      nodeById,
+      childrenByParent: {},
+      expandedIds: new Set(),
+      visibleIds: null,
+      comparator,
+      sortField,
+      folderDirection:
+        sortField === SORT_FIELD.Name ? direction : SORT_DIRECTION.Asc,
+      treeFilter: ANY_KIND,
+      pendingChildNames: new Map(),
+    });
+    return rows.map((row) => row.key);
+  }
+
+  it("come before the artifacts, by name", () => {
+    expect(levelOf(SORT_FIELD.Name, SORT_DIRECTION.Asc, NODES)).toEqual([
+      "artifact-folder:assets",
+      "artifact-folder:docs",
+      "alpha",
+      "zulu",
+    ]);
+  });
+
+  it("go Z to A under Name descending, and the artifacts reverse with them", () => {
+    expect(levelOf(SORT_FIELD.Name, SORT_DIRECTION.Desc, NODES)).toEqual([
+      "artifact-folder:docs",
+      "artifact-folder:assets",
+      "zulu",
+      "alpha",
+    ]);
+  });
+
+  it.each([SORT_FIELD.Updated, SORT_FIELD.Created])(
+    "stay A to Z under a %s sort in either direction, with the artifacts in the sort's order",
+    (field) => {
+      expect(levelOf(field, SORT_DIRECTION.Desc, NODES)).toEqual([
+        "artifact-folder:assets",
+        "artifact-folder:docs",
+        "zulu",
+        "alpha",
+      ]);
+      expect(levelOf(field, SORT_DIRECTION.Asc, NODES)).toEqual([
+        "artifact-folder:assets",
+        "artifact-folder:docs",
+        "alpha",
+        "zulu",
+      ]);
+    },
+  );
+
+  it("do not move for activity inside them", () => {
+    const stamped = {
+      ...NODES,
+      "in-assets": { ...node("in-assets", null, 1_000), createdAt: 1 },
+    };
+
+    expect(levelOf(SORT_FIELD.Updated, SORT_DIRECTION.Desc, stamped)).toEqual(
+      levelOf(SORT_FIELD.Updated, SORT_DIRECTION.Desc, NODES),
+    );
+  });
+
+  it("keep one order, whichever saw activity last, when their names collate equal", () => {
+    // `é` as one code point and as `e` plus a combining accent.
+    const precomposed = "\u00e9";
+    const decomposed = "e\u0301";
+    const levelWith = (roots: readonly string[]): string[] => {
+      const { rows } = flattenArtifactTree({
+        pendingRoots: [],
+        rootIds: roots,
+        grouping: groupArtifactRootsByFolder(roots, {
+          one: precomposed,
+          two: decomposed,
+        }),
+        nodeById: { one: node("one", null, 1), two: node("two", null, 2) },
+        childrenByParent: {},
+        expandedIds: new Set(),
+        visibleIds: null,
+        comparator: null,
+        sortField: SORT_FIELD.Updated,
+        folderDirection: SORT_DIRECTION.Asc,
+        treeFilter: ANY_KIND,
+        pendingChildNames: new Map(),
+      });
+      return rows.map((row) => row.key);
+    };
+
+    expect(levelWith(["one", "two"])).toEqual(levelWith(["two", "one"]));
   });
 });

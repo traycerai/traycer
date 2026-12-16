@@ -137,7 +137,8 @@ function armSpringLoadForRow(
   armSpringLoad(target.nodeId, target.panelId, target.viewTabId, springLoadRef);
 }
 
-export function clearSidebarReparentPreview(refs: ReparentRefs): void {
+/** Clears the row/panel highlight and the drop the commit would read. */
+function clearSidebarReparentDrop(refs: ReparentRefs): void {
   useEpicDndStore.getState().sidebarReparentPreviewChanged({
     targetNodeId: null,
     targetViewTabId: null,
@@ -145,6 +146,10 @@ export function clearSidebarReparentPreview(refs: ReparentRefs): void {
     rootViewTabId: null,
   });
   refs.lastReparent.current = null;
+}
+
+export function clearSidebarReparentPreview(refs: ReparentRefs): void {
+  clearSidebarReparentDrop(refs);
   clearSpringLoad(refs.springLoad);
 }
 
@@ -204,7 +209,8 @@ export function updateSidebarReparentPreview(
   // A folder row holds no drop of its own and covers the panel behind it, so
   // nothing is recorded to commit; it only opens to let the drag reach in.
   if (target.kind === "sidebar-reparent-folder") {
-    clearSidebarReparentPreview(refs);
+    // Every move over the same folder lands here; the hover timer runs on.
+    clearSidebarReparentDrop(refs);
     armSpringLoad(
       target.folderKey,
       target.panelId,

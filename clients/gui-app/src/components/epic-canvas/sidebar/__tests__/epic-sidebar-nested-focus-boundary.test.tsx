@@ -551,6 +551,7 @@ vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
       collapse: vi.fn(),
       collapseAll: vi.fn(),
       expand: vi.fn(),
+      forgetCollapsed: vi.fn(),
     }),
 }));
 
@@ -757,6 +758,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       ticket: undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
+    uiFontSize: actual.DEFAULT_UI_FONT_SIZE,
   };
   return {
     ...actual,

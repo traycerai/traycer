@@ -506,10 +506,10 @@ export function useSidebarChatOrder(epicId: string): readonly string[] {
   const tree = useMaybeEpicTreeIndex();
   const sort = useChatSort(epicId);
   const archiveHiddenIds = useSidebarArchiveHiddenIds(epicId);
-  // The same publication clock the rendered panel sorts by - taken from the
-  // panel's context when this picker is opened inside one, and derived from
-  // the same store inputs when it is not (a terminal quote, an artifact
-  // quote, a browser annotation). Applied at BOTH levels, because a foreign
+  // The same publication clock the rendered panel sorts by, derived from the
+  // same store inputs, since the picker is opened outside the panel too (a
+  // terminal quote, an artifact quote, a browser annotation). Applied at BOTH
+  // levels, because a foreign
   // chat can be a root as easily as a child: `sidebarTreeRootIds` orders the
   // roots and `collectVisibleSidebarTreeIds` orders every level under them,
   // and clocking only one of the two leaves the list half-corrected.

@@ -21,7 +21,10 @@ import {
 } from "@/lib/disabled-presentation";
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
 import type { TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
@@ -38,7 +41,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { ContextMenuContent } from "@/components/ui/context-menu";
-import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
+import {
+  useMenuAnchorHold,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import {
   TaskPanelVirtualList,
@@ -58,6 +64,8 @@ import {
 import {
   isDefaultSort,
   makeNodeComparator,
+  SORT_DIRECTION,
+  SORT_FIELD,
   sortNodeIds,
   type NodeComparator,
 } from "@/lib/epic-sort";
@@ -149,14 +157,14 @@ import {
 import { useMaybeSidebarBulkSelection } from "./epic-sidebar-selection";
 import {
   artifactPendingRowKey,
-  flattenArtifactTree,
-  groupArtifactRootsByFolder,
   isArtifactPendingRowKey,
-  sameArtifactTreeRows,
   useArtifactFolderKeysOf,
+  useArtifactRootGrouping,
+  useArtifactTreeRows,
   useRootArtifactFolderPaths,
   type ArtifactPendingRootRow,
   type ArtifactTreeRow,
+  type ArtifactTreeRowsInput,
 } from "./artifact-tree-rows";
 import {
   ARTIFACT_FILTER_EMPTY_DESCRIPTION,
@@ -165,6 +173,7 @@ import {
 } from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { arrayShallowEq } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
@@ -285,6 +294,89 @@ function artifactPanelRoots(tree: TreeSlice): readonly string[] {
   return roots;
 }
 
+interface SortedPanelRoots {
+  readonly roots: readonly string[];
+  readonly nodeById: TreeSlice["nodeById"];
+  readonly members: ReadonlySet<string>;
+  readonly sorted: readonly string[];
+}
+
+/** Each non-default sort's last answer, keyed by the panel's comparator. */
+const sortedPanelRootsByComparator = new WeakMap<
+  NodeComparator,
+  SortedPanelRoots
+>();
+
+function sameMembers(
+  members: ReadonlySet<string>,
+  roots: readonly string[],
+): boolean {
+  return (
+    members.size === roots.length && roots.every((root) => members.has(root))
+  );
+}
+
+/**
+ * Whether `sorted`, in order under `before`, is still in order under `after`.
+ * Only a pair holding a node the write replaced is compared again.
+ */
+function stillInSortOrder(
+  sorted: readonly string[],
+  before: TreeSlice["nodeById"],
+  after: TreeSlice["nodeById"],
+  comparator: NodeComparator,
+): boolean {
+  for (let index = 1; index < sorted.length; index += 1) {
+    const a = after[sorted[index - 1]];
+    const b = after[sorted[index]];
+    if (a === before[sorted[index - 1]] && b === before[sorted[index]]) {
+      continue;
+    }
+    if (comparator(a, b) > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * The panel's roots in a non-default sort. The previous order is handed back
+ * while it holds the same roots and is still in order (the sort is total, so
+ * it is then the only order), so a store notification costs at most a pass
+ * over the roots, not a copy and a sort. The projector's own order moving
+ * under a stamp does not count: the roots are the same.
+ */
+function sortPanelRoots(
+  roots: readonly string[],
+  nodeById: TreeSlice["nodeById"],
+  comparator: NodeComparator | null,
+): readonly string[] {
+  if (comparator === null) return roots;
+  const previous = sortedPanelRootsByComparator.get(comparator);
+  if (previous !== undefined) {
+    if (previous.roots === roots && previous.nodeById === nodeById) {
+      return previous.sorted;
+    }
+    if (
+      (previous.roots === roots || sameMembers(previous.members, roots)) &&
+      stillInSortOrder(previous.sorted, previous.nodeById, nodeById, comparator)
+    ) {
+      sortedPanelRootsByComparator.set(comparator, {
+        ...previous,
+        roots,
+        nodeById,
+      });
+      return previous.sorted;
+    }
+  }
+  const sorted = sortNodeIds(roots, nodeById, comparator);
+  sortedPanelRootsByComparator.set(comparator, {
+    roots,
+    nodeById,
+    members: new Set(roots),
+    sorted,
+  });
+  return sorted;
+}
+
 function usePanelRootIds(
   comparator: NodeComparator | null,
 ): ReadonlyArray<string> {
@@ -311,13 +403,13 @@ function usePanelRootIds(
   // what actually has to change before anything downstream should move, and it
   // does not move when one row's `updatedAt` is stamped. `useRootIds()`'s own
   // subscription is already identity-stable (`stabilizeTree` preserves
-  // `rootIds` when the id set is unchanged); `artifactPanelRoots` keeps this
-  // hook's filtered list stable the same way.
+  // `rootIds` when the id set is unchanged); `artifactPanelRoots` and
+  // `sortPanelRoots` keep this hook's list stable the same way.
   return useEpicStore(
     useShallow((state: OpenEpicState): ReadonlyArray<string> =>
       // `rootIds` arrive in projector (default) order; re-sort only for a
       // non-default mode (`comparator !== null`).
-      sortNodeIds(
+      sortPanelRoots(
         artifactPanelRoots(state.tree),
         state.tree.nodeById,
         comparator,
@@ -362,6 +454,41 @@ function sameIdSet(
     if (!b.has(id)) return false;
   }
   return true;
+}
+
+/**
+ * The pending rows as last returned, while each derivation draws the same
+ * ones. They are filtered against the roots, so every reorder of the roots
+ * derives them again, usually as an empty list.
+ */
+function useStablePendingRoots(
+  next: ReadonlyArray<ArtifactPendingRootRow>,
+): ReadonlyArray<ArtifactPendingRootRow> {
+  const [held, setHeld] = useState(next);
+  if (
+    held === next ||
+    (held.length === next.length &&
+      held.every(
+        (row, index) =>
+          row.key === next[index].key && row.name === next[index].name,
+      ))
+  ) {
+    return held;
+  }
+  setHeld(next);
+  return next;
+}
+
+/**
+ * The list as last returned, while each write produces the same ids in the
+ * same order. A filter drops roots from the panel's list, so a write that
+ * reorders only roots it hides hands back an equal list.
+ */
+function useStableIdList(next: readonly string[]): readonly string[] {
+  const [held, setHeld] = useState(next);
+  if (held === next || arrayShallowEq(held, next)) return held;
+  setHeld(next);
+  return next;
 }
 
 /**
@@ -722,21 +849,43 @@ export function ArtifactReadLifecycleBridge(props: {
 }
 
 /**
- * The rows as last drawn, while the derivation keeps producing the same rows.
- *
- * The rows are derived from the tree slice, which the projector re-mints on
- * every body write (a node's `updatedAt` moves) without moving any row. Handing
- * the list a fresh but equal array there would rebuild every row element and
- * re-render every mounted row; holding the previous array keeps a body write
- * to the one row whose own subscriptions answer differently.
+ * Opens the folders above the active artifact when it changes: a folder the
+ * person closed earlier drops that collapse, so it does not hide the artifact
+ * the task shows them now. Mounted once per task view for as long as the view
+ * is kept, not with whatever shows the tree (the desktop sidebar, a phone's
+ * drawer, neither in a phone's landscape layout), so a change made while the
+ * tree is not shown still counts. The store does this once per activation, so
+ * closing the folder again holds until the next change, a remount included.
  */
-function useStableArtifactTreeRows(
-  next: readonly ArtifactTreeRow[],
-): readonly ArtifactTreeRow[] {
-  const [held, setHeld] = useState(next);
-  if (held === next || sameArtifactTreeRows(held, next)) return held;
-  setHeld(next);
-  return next;
+export function ArtifactFolderActivationBridge(props: {
+  readonly tabId: string;
+}) {
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  return sessionReady ? (
+    <ActiveArtifactFolderReset tabId={props.tabId} />
+  ) : null;
+}
+
+function ActiveArtifactFolderReset(props: { readonly tabId: string }) {
+  const { tabId } = props;
+  const activeArtifactId = useActiveEpicArtifactId(tabId);
+  const folderKeysOfActive = useArtifactFolderKeysOf(activeArtifactId);
+  const forgetCollapsed = useEpicSidebarExpansionStore(
+    (s) => s.forgetCollapsed,
+  );
+  useEffect(() => {
+    // Where the artifact sits is part of the occasion: moved, it opens again.
+    const occasion =
+      activeArtifactId === null
+        ? ""
+        : [activeArtifactId, ...folderKeysOfActive].join("\n");
+    forgetCollapsed(tabId, "artifacts", {
+      reason: "active",
+      occasion,
+      nodeIds: folderKeysOfActive,
+    });
+  }, [activeArtifactId, folderKeysOfActive, forgetCollapsed, tabId]);
+  return null;
 }
 
 /** What every row element is drawn with, beside its own row. */
@@ -853,27 +1002,30 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const folderKeysOfReveal = useArtifactFolderKeysOf(
     revealRequest?.nodeId ?? null,
   );
-  const visibleIds = useMemo(() => {
-    if (
-      visibleRevealRequest === null ||
-      filteredVisibleIds === null ||
-      !Object.hasOwn(tree.nodeById, visibleRevealRequest.nodeId)
-    ) {
-      return filteredVisibleIds;
-    }
-    return new Set([
-      ...filteredVisibleIds,
-      ...collectWithAncestors([visibleRevealRequest.nodeId], tree.nodeById),
-    ]);
-  }, [filteredVisibleIds, tree, visibleRevealRequest]);
-  const rootIds = useMemo(
-    () => applyVisibleFilter(allRootIds, visibleIds),
-    [allRootIds, visibleIds],
+  // Held by its ids: the union with a reveal's chain is built again on every
+  // write to the task while the reveal is up.
+  const visibleIds = useStableIdSet(
+    useMemo(() => {
+      if (
+        visibleRevealRequest === null ||
+        filteredVisibleIds === null ||
+        !Object.hasOwn(tree.nodeById, visibleRevealRequest.nodeId)
+      ) {
+        return filteredVisibleIds;
+      }
+      return new Set([
+        ...filteredVisibleIds,
+        ...collectWithAncestors([visibleRevealRequest.nodeId], tree.nodeById),
+      ]);
+    }, [filteredVisibleIds, tree, visibleRevealRequest]),
   );
-  const grouping = useMemo(
-    () => groupArtifactRootsByFolder(rootIds, rootFolderPaths),
-    [rootIds, rootFolderPaths],
+  const rootIds = useStableIdList(
+    useMemo(
+      () => applyVisibleFilter(allRootIds, visibleIds),
+      [allRootIds, visibleIds],
+    ),
   );
+  const grouping = useArtifactRootGrouping(rootIds, rootFolderPaths);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -944,24 +1096,30 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   );
 
   // Folders start closed, so a folder the person closed earlier must not keep
-  // hiding what the task shows them later: when the active artifact changes,
-  // or a filter is set or changed, the folders above it drop that collapse and
-  // open as forced. Closing one again holds until the next change.
+  // hiding what a filter shows them: when a filter is set or changed, the
+  // folders above its matches drop that collapse and open as forced. The
+  // store does this once per filter, so closing one again holds until the
+  // next change, a remount of the panel included. The active artifact's
+  // folders are opened the same way by `ArtifactFolderActivationBridge`.
   const forgetCollapsed = useEpicSidebarExpansionStore(
     (s) => s.forgetCollapsed,
   );
-  useEffect(() => {
-    if (activeArtifactId === null) return;
-    forgetCollapsed(tabId, panelId, folderKeysOfActive);
-  }, [activeArtifactId, folderKeysOfActive, forgetCollapsed, panelId, tabId]);
   const artifactFilter = useArtifactFilter(epicId);
-  const forgetFolderCollapsesAboveMatches = useEffectEvent(() => {
-    forgetCollapsed(tabId, panelId, grouping.folderKeys);
-  });
+  const forgetFolderCollapsesAboveMatches = useEffectEvent(
+    (occasion: string) => {
+      forgetCollapsed(tabId, panelId, {
+        reason: "filter",
+        occasion,
+        nodeIds: occasion === "" ? [] : grouping.folderKeys,
+      });
+    },
+  );
   useEffect(() => {
-    if (isArtifactFilterActive(artifactFilter)) {
-      forgetFolderCollapsesAboveMatches();
-    }
+    forgetFolderCollapsesAboveMatches(
+      isArtifactFilterActive(artifactFilter)
+        ? JSON.stringify(artifactFilter)
+        : "",
+    );
   }, [artifactFilter]);
 
   // Opens the way to a revealed row. The list scrolls to it, highlights it
@@ -1004,61 +1162,72 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     },
     [],
   );
-  const pendingRoots = useMemo(
-    (): ReadonlyArray<ArtifactPendingRootRow> => [
-      ...(localRootPending === null
-        ? []
-        : [
-            {
-              key: artifactPendingRowKey("local"),
-              name: localRootPending.name,
-            },
-          ]),
-      ...(acknowledgedRootPending === null
-        ? []
-        : [
-            {
-              key: artifactPendingRowKey("acknowledged"),
-              name: acknowledgedRootPending.name,
-            },
-          ]),
-      ...preAckRootCreates.map((entry) => ({
-        key: artifactPendingRowKey(`pre-ack:${entry.tempId}`),
-        name: entry.name,
-      })),
-      ...visiblePendingRootCreates.map((entry) => ({
-        key: artifactPendingRowKey(`root:${entry.id}`),
-        name: entry.name,
-      })),
-    ],
-    [
-      acknowledgedRootPending,
-      localRootPending,
-      preAckRootCreates,
-      visiblePendingRootCreates,
-    ],
-  );
-  const rows = useStableArtifactTreeRows(
+  const pendingRoots = useStablePendingRoots(
     useMemo(
-      () =>
-        flattenArtifactTree({
-          pendingRoots,
-          grouping,
-          nodeById: tree.nodeById,
-          childrenByParent: tree.childrenByParent,
-          expandedIds,
-          visibleIds,
-          comparator,
-          treeFilter: ARTIFACTS_TREE_FILTER,
-          pendingChildNames,
-        }),
+      (): ReadonlyArray<ArtifactPendingRootRow> => [
+        ...(localRootPending === null
+          ? []
+          : [
+              {
+                key: artifactPendingRowKey("local"),
+                name: localRootPending.name,
+              },
+            ]),
+        ...(acknowledgedRootPending === null
+          ? []
+          : [
+              {
+                key: artifactPendingRowKey("acknowledged"),
+                name: acknowledgedRootPending.name,
+              },
+            ]),
+        ...preAckRootCreates.map((entry) => ({
+          key: artifactPendingRowKey(`pre-ack:${entry.tempId}`),
+          name: entry.name,
+        })),
+        ...visiblePendingRootCreates.map((entry) => ({
+          key: artifactPendingRowKey(`root:${entry.id}`),
+          name: entry.name,
+        })),
+      ],
+      [
+        acknowledgedRootPending,
+        localRootPending,
+        preAckRootCreates,
+        visiblePendingRootCreates,
+      ],
+    ),
+  );
+  const rows = useArtifactTreeRows(
+    useMemo(
+      (): ArtifactTreeRowsInput => ({
+        pendingRoots,
+        rootIds,
+        grouping,
+        nodeById: tree.nodeById,
+        childrenByParent: tree.childrenByParent,
+        expandedIds,
+        visibleIds,
+        comparator,
+        sortField: sort.field,
+        // Folders come first in a level, by name in either direction under
+        // a name sort and ascending under any other.
+        folderDirection:
+          sort.field === SORT_FIELD.Name ? sort.direction : SORT_DIRECTION.Asc,
+        treeFilter: ARTIFACTS_TREE_FILTER,
+        pendingChildNames,
+      }),
       [
         comparator,
         expandedIds,
         grouping,
         pendingChildNames,
         pendingRoots,
-        tree,
+        rootIds,
+        sort.direction,
+        sort.field,
+        tree.childrenByParent,
+        tree.nodeById,
         visibleIds,
       ],
     ),
@@ -2247,7 +2416,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
     onKeyDown,
     onClick,
   } = useSidebarRowDropdownMount(disabled);
-  useOverlayAnchorHold(open);
+  const onCloseAutoFocus = useMenuAnchorHold(open);
   const dropdownTriggerProps = disabled
     ? {}
     : {
@@ -2318,6 +2487,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       disabledTypes={undefined}
       disabled={false}
       disabledTooltip={disabledTooltip}
+      onCloseAutoFocus={onCloseAutoFocus}
     >
       {trigger}
     </AddNodeDropdown>
