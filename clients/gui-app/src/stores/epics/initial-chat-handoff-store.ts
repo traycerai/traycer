@@ -1,4 +1,3 @@
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -144,17 +143,9 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
-// A confirmed chat no longer owns a send. Only the canvas and sidebar
-// need this window's layout hints until the task snapshot arrives.
-type DeliveredTaskPreview = Pick<
-  InitialChatHandoff,
-  "epicId" | "chatId" | "hostId" | "userId" | "createdAt" | "workspaceBindings"
-> & { readonly status: "delivered" };
-
 interface NewTaskOpening {
   readonly handoffKey: string;
   readonly clientActionId: string;
-  readonly preview?: DeliveredTaskPreview;
 }
 
 interface InitialChatHandoffStore {
@@ -193,9 +184,7 @@ interface InitialChatHandoffStore {
     clientActionId: string,
     reason: string,
   ) => boolean;
-  consume: (
-    scope: InitialChatHandoffScope & { readonly keepTaskPreview?: boolean },
-  ) => void;
+  consume: (scope: InitialChatHandoffScope) => void;
   finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
@@ -449,8 +438,12 @@ const handoffState: StateCreator<
         return false;
       },
       markChatCreated: (scope, chatId) =>
-        advanceHandoff(set, scope, (handoff) => {
-          if (handoff.status !== "pending" || handoff.importedPending === true)
+        updateHandoff(set, scope, (handoff) => {
+          if (
+            handoff.status === "failed" ||
+            handoff.status === "sending" ||
+            handoff.importedPending === true
+          )
             return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
           return {
@@ -462,7 +455,7 @@ const handoffState: StateCreator<
           };
         }),
       markWaitingChat: (scope) =>
-        advanceHandoff(set, scope, (handoff) => {
+        updateHandoff(set, scope, (handoff) => {
           if (handoff.status !== "waitingProjection") return null;
           return {
             ...handoff,
@@ -471,7 +464,7 @@ const handoffState: StateCreator<
           };
         }),
       markSending: (scope, chatId, clientActionId, messageId) =>
-        advanceHandoff(set, scope, (handoff) => {
+        updateHandoff(set, scope, (handoff) => {
           if (handoff.status !== "waitingChat") return null;
           if (handoff.chatId !== chatId) return null;
           return {
@@ -484,7 +477,7 @@ const handoffState: StateCreator<
           };
         }),
       markInitialTurnStarted: (scope, chatId) =>
-        advanceHandoff(set, scope, (handoff) => {
+        updateHandoff(set, scope, (handoff) => {
           // Allow from any pre-send, non-terminal status: `epic.create` resolves
           // (and calls this) while the handoff may still be `pending`, or the
           // projection-driven adoption may have already advanced it.
@@ -530,37 +523,7 @@ const handoffState: StateCreator<
           if (!Object.hasOwn(state.handoffs, key)) return state;
           const next = { ...state.handoffs };
           delete next[key];
-          const opening = state.newTaskOpenings.get(scope.epicId);
-          const row = state.handoffs[key];
-          if (
-            !scope.keepTaskPreview ||
-            opening === undefined ||
-            opening.clientActionId !== row.clientActionId ||
-            opening.handoffKey !== key
-          )
-            return { handoffs: next };
-          const {
-            epicId,
-            chatId,
-            hostId,
-            userId,
-            createdAt,
-            workspaceBindings,
-          } = row;
-          const newTaskOpenings = new Map(state.newTaskOpenings);
-          newTaskOpenings.set(epicId, {
-            ...opening,
-            preview: {
-              status: "delivered",
-              epicId,
-              chatId,
-              hostId,
-              userId,
-              createdAt,
-              workspaceBindings,
-            },
-          });
-          return { handoffs: next, newTaskOpenings };
+          return { handoffs: next };
         });
       },
       finishImportedPending: (handoff, landed) => {
@@ -866,18 +829,6 @@ export function selectNewTaskHandoff(
     : null;
 }
 
-/** Only the task UI reads this. The chat driver reads the delivery record alone. */
-export function selectNewTaskPresentation(
-  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
-  epicId: string | null,
-  userId: string | null,
-): InitialChatHandoff | DeliveredTaskPreview | null {
-  if (epicId === null || userId === null) return null;
-  const preview = state.newTaskOpenings.get(epicId)?.preview;
-  if (preview !== undefined) return preview.userId === userId ? preview : null;
-  return selectNewTaskHandoff(state, epicId, userId);
-}
-
 /** An added chat keeps its live tab while loading; a new-task preview is window-local. */
 export function selectShowsInitialChatHandoff(
   state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
@@ -890,11 +841,10 @@ export function selectShowsInitialChatHandoff(
     userId,
     hostId: null,
   });
+  if (handoff === null || handoff.status === "failed") return false;
   return (
-    (handoff !== null &&
-      handoff.status !== "failed" &&
-      !handoff.opensNewTask) ||
-    selectNewTaskPresentation(state, epicId, userId) !== null
+    !handoff.opensNewTask ||
+    selectNewTaskHandoff(state, epicId, userId) !== null
   );
 }
 
@@ -918,11 +868,6 @@ useInitialChatHandoffStore.subscribe((state, previous) => {
   if (state.handoffs === previous.handoffs) return;
   for (const [epicId, opening] of state.newTaskOpenings) {
     const row = state.handoffs[opening.handoffKey];
-    if (
-      opening.preview !== undefined &&
-      !Object.hasOwn(state.handoffs, opening.handoffKey)
-    )
-      continue;
     if (
       !Object.hasOwn(state.handoffs, opening.handoffKey) ||
       row.clientActionId !== opening.clientActionId ||
@@ -999,46 +944,6 @@ export function selectOpeningHandoff(
   )
     return null;
   return handoff;
-}
-
-/**
- * The prompt and queue are already saved. Persist writes memory before
- * storage, so an out-of-space error on a status change must not prevent
- * placement or delivery. Registration and queue edits still fail closed.
- */
-function advanceHandoff(
-  set: StoreApi<InitialChatHandoffStore>["setState"],
-  scope: InitialChatHandoffScope,
-  updater: (handoff: InitialChatHandoff) => InitialChatHandoff | null,
-): boolean {
-  let advanced = false;
-  try {
-    return updateHandoff(set, scope, (handoff) => {
-      const next = updater(handoff);
-      advanced = next !== null;
-      return next;
-    });
-  } catch (error) {
-    if (
-      !(error instanceof DOMException) ||
-      (error.name !== "QuotaExceededError" && error.name !== "SecurityError")
-    )
-      throw error;
-    reportableErrorToast(
-      "Couldn’t save message progress.",
-      {
-        id: "initial-chat-progress",
-        description: "Keep this window open until your message is delivered.",
-      },
-      {
-        title: "Could not save message progress",
-        message: "The device could not save the initial message status.",
-        code: null,
-        source: "Task creation",
-      },
-    );
-    return advanced;
-  }
 }
 
 function updateHandoff(

@@ -1789,15 +1789,17 @@ export function useLandingComposerActions(
                 if (!hostRunsOlderTraycer(activeHostId)) {
                   noteNewTaskBot(activeHostId, epicId, chatId);
                 }
-                // Both boolean answers confirm the folded chat exists. A detached
-                // start still needs the first send, but the independent bot list
-                // can arrive well after the deadline for an unconfirmed create.
-                const handoffs = useInitialChatHandoffStore.getState();
-                const scope = { hostId: activeHostId, userId, epicId };
+                // The host already kicked the provider turn from `initialMessage`;
+                // jump the handoff straight to `sending` so the driver does not
+                // re-send. (Re-sends are harmless - the host dedupes on
+                // `messageId` - but skipping the round-trip is cheaper.)
                 if (response.initialTurnStarted === true) {
-                  handoffs.markInitialTurnStarted(scope, chatId);
-                } else if (response.initialTurnStarted === false) {
-                  handoffs.markChatCreated(scope, chatId);
+                  useInitialChatHandoffStore
+                    .getState()
+                    .markInitialTurnStarted(
+                      { hostId: activeHostId, userId, epicId },
+                      chatId,
+                    );
                 }
                 try {
                   placeLandedEpic(settlement);

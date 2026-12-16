@@ -77,7 +77,6 @@ import {
   type TaskReservation,
 } from "@/stores/home/pending-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -1002,50 +1001,6 @@ it("places the task and tells the person the follow-up is still in the box when 
   );
   expect(pendingTaskText(epicId)).toBeNull();
 });
-
-it.each([
-  { initialTurnStarted: false, status: "waitingProjection" },
-  { initialTurnStarted: true, status: "sending" },
-])(
-  "places the accepted task and keeps the follow-up when storage refuses the $status transition",
-  async ({ initialTurnStarted, status }) => {
-    const { answer, task } = await sendFromDraftInStrip();
-    typeInTask(["queued words"], "unfinished words");
-    const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
-    const write = Storage.prototype.setItem.bind(window.localStorage);
-    let refused = 0;
-    const storage = vi.spyOn(Storage.prototype, "setItem");
-    onTestFinished(() => {
-      storage.mockRestore();
-    });
-    storage.mockImplementation((key: string, value: string) => {
-      if (key === handoffKey && value.includes(`"status":"${status}"`)) {
-        refused += 1;
-        throw new DOMException("quota exceeded", "QuotaExceededError");
-      }
-      write(key, value);
-    });
-
-    await act(async () => {
-      answer.resolve({ initialTurnStarted });
-      await answer.promise;
-    });
-    await advance(0);
-
-    expect(refused).toBe(1);
-    expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
-    expect(useEpicCanvasStore.getState().openTabOrder).toContain(
-      task.reservation.tabId,
-    );
-    expect(draftIsInStrip()).toBe(false);
-    expect(
-      selectInitialChatHandoff(
-        useInitialChatHandoffStore.getState(),
-        task.scope,
-      )?.followUps?.map((followUp) => followUp.text),
-    ).toEqual(["queued words"]);
-  },
-);
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {
   const { answer, task } = await sendFromDraftInStrip();

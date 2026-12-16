@@ -8,7 +8,6 @@ import {
   expect,
   it,
   onTestFinished,
-  vi,
 } from "vitest";
 import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
 import {
@@ -201,23 +200,6 @@ describe("PendingTask's reserved task", () => {
     pending.begin(beginInput(text("hello")));
 
     expect(nameOf()).toBe(UNTITLED_EPIC_TITLE);
-  });
-
-  it("drops the adopted reservation when its tab is closed before its route shows it", () => {
-    const content = text("hello");
-    expect(pending.begin(beginInput(content))).toBe(true);
-    const ids = reservedIds();
-    const draftAttempt = sendingAttempt(draftId, content);
-    pending.attach(draftAttempt, HOST_ID);
-    const landed = pending.landed(draftAttempt);
-    if (landed === null) throw new Error("expected the reserved tab");
-    useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
-    pending.settleLanded();
-    expect(taskReservationsSnapshot().get(draftId)?.state).toBe("adopted");
-
-    useEpicCanvasStore.getState().closeTab(ids.tabId);
-
-    expect(taskReservationsSnapshot().has(draftId)).toBe(false);
   });
 
   it("keeps what the task's box holds only while its create is pending", () => {
@@ -486,40 +468,6 @@ describe("PendingTask's reserved task", () => {
       expect(pendingTaskSelection(moved.epicId)).toEqual(CARET);
       expect(pendingTaskSelection(first.epicId)).toBeNull();
     });
-  });
-
-  it("releases every reservation and empties the held maps when one release throws", () => {
-    const second = new PendingTask(`${draftId}-second`, () => undefined);
-    expect(pending.begin(beginInput(text("hello")))).toBe(true);
-    expect(second.begin(beginInput(text("again")))).toBe(true);
-    const firstIds = reservedIds();
-    const secondIds = taskReservationsSnapshot().get(`${draftId}-second`);
-    if (secondIds === undefined) throw new Error("expected a reservation");
-    holdPendingTaskText(firstIds.epicId, text("typed"));
-    holdPendingTaskSelection(firstIds.epicId, { from: 1, to: 2 });
-    const state = useEpicCanvasStore.getState();
-    const released = state.releaseReservedEpicTab;
-    const release = vi
-      .spyOn(state, "releaseReservedEpicTab")
-      .mockImplementationOnce((tab) => {
-        // The write lands, then reports failure.
-        released(tab);
-        throw new Error("the canvas write failed");
-      });
-    onTestFinished(() => {
-      release.mockRestore();
-    });
-
-    expect(() => {
-      clearTaskReservations();
-    }).not.toThrow();
-
-    expect(
-      useEpicCanvasStore.getState().tabsById[secondIds.tabId],
-    ).toBeUndefined();
-    expect(pendingTaskText(firstIds.epicId)).toBeNull();
-    expect(pendingTaskSelection(firstIds.epicId)).toBeNull();
-    expect(taskReservationsSnapshot().size).toBe(0);
   });
 
   it("empties the held text when the reservations are cleared", () => {

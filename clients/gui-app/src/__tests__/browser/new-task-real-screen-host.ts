@@ -4,7 +4,7 @@ import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostRpcRegistry } from "@/lib/host";
-import { RAIL_REGION_IDS, railStackId } from "@/lib/layout/rail";
+import { DEFAULT_RAIL, railStackId } from "@/lib/layout/rail";
 import { applyRail } from "@/lib/layout/rail-view";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
@@ -110,25 +110,22 @@ declare global {
 }
 
 /**
- * A custom stack is a contiguous run of panels in the saved rail. `&comments=1`
- * puts a shown Comments panel last in the panels stack; without it the stack
- * keeps its five sections.
+ * `?stack=terminals`: Terminals joins Bots and Artifacts in their one stack,
+ * a rail the person arranged, not the shipped one (Terminals alone).
  */
-export function stackUnderBots(stack: "terminals" | "panels"): void {
-  const withComments =
-    new URLSearchParams(window.location.search).get("comments") === "1";
-  const panels = ["railGitDiff", "railFileTree", "railSharing"] as const;
-  const added = stack === "terminals" ? (["railTerminals"] as const) : panels;
-  const extra = withComments ? (["railComments"] as const) : [];
-  const members = ["railBots", "railArtifacts", ...added, ...extra] as const;
-  const grouped = new Set<string>(members);
-  const rest = RAIL_REGION_IDS.filter((id) => !grouped.has(id));
-  applyRail([
-    { kind: "stack", id: railStackId(members) },
-    ...[...members, ...rest].map((id) => ({ kind: "panel" as const, id })),
-  ]);
-  for (const region of [...added, ...extra])
-    useLayoutStore.getState().setRegionValues(region, { shown: "shown" });
+export function stackTerminalsUnderBots(): void {
+  const stack = railStackId(["railBots", "railArtifacts", "railTerminals"]);
+  applyRail(
+    DEFAULT_RAIL.map((entry) =>
+      entry.kind === "stack" &&
+      entry.id === railStackId(["railBots", "railArtifacts"])
+        ? { ...entry, id: stack }
+        : entry,
+    ),
+  );
+  useLayoutStore
+    .getState()
+    .setRegionValues("railTerminals", { shown: "shown" });
 }
 
 /** The one artifact a first snapshot holds under `&artifact=1`. */

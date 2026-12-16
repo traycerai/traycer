@@ -21,7 +21,6 @@ import {
 } from "@/lib/browser-tab-identity";
 import { setMobileApp } from "@/lib/mobile-app";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
   prepareGuardedEpicTab,
@@ -585,57 +584,6 @@ describe("tab command coordinator transactions", () => {
       expect(refs).toContain(tabRefKey(placed.ref));
       expect(refs).toContain(tabRefKey(draftRef));
       expect(refs).not.toContain("epic:reserved-tab");
-    });
-
-    describe("discardUnissued on the adopted reservation", () => {
-      function adopt(beforeAdoption: () => void) {
-        const draftRef = openDraftSource();
-        const claim = prepareGuardedEpicTab(
-          "reserved-tab",
-          "epic-sent",
-          undefined,
-        );
-        useEpicCanvasStore.getState().reserveEpicTab(claim);
-        beforeAdoption();
-        const result = replaceGuarded(draftRef.id, claim.tab, true);
-        if (result.kind !== "replaced") throw new Error("expected a replace");
-        return result;
-      }
-
-      function drawIntoCanvas(): void {
-        useEpicCanvasStore.getState().openTileInTab(
-          "reserved-tab",
-          makeOpenableNodeRef({
-            id: "spec-drawn",
-            instanceId: "instance-drawn",
-            type: "spec",
-            name: "Drawn",
-            hostId: "host-1",
-          }),
-        );
-      }
-
-      it("refuses once the canvas changed after the adoption", () => {
-        const result = adopt(() => undefined);
-        drawIntoCanvas();
-
-        expect(result.discardUnissued(() => true)).toBe(false);
-        expect(useEpicCanvasStore.getState().openTabOrder).toContain(
-          "reserved-tab",
-        );
-        expect(
-          useEpicCanvasStore.getState().tabsById["reserved-tab"],
-        ).toBeDefined();
-      });
-
-      it("discards a canvas that changed only before the adoption", () => {
-        const result = adopt(drawIntoCanvas);
-
-        expect(result.discardUnissued(() => true)).toBe(true);
-        const canvas = useEpicCanvasStore.getState();
-        expect(canvas.tabsById["reserved-tab"]).toBeUndefined();
-        expect(canvas.openTabOrder).not.toContain("reserved-tab");
-      });
     });
   });
 

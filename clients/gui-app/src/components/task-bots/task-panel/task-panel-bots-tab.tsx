@@ -1549,9 +1549,7 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
       chatActivityIndicator(handle.store.getState()) === "turn",
   );
   const firstMessage =
-    opening?.chatId === chat.id &&
-    opening.hostId === chat.hostId &&
-    opening.status !== "delivered";
+    opening?.chatId === chat.id && opening.hostId === chat.hostId;
   if (
     state.activity !== "idle" ||
     state.needsYou !== null ||

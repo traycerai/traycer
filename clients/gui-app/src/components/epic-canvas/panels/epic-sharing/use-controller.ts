@@ -1,10 +1,5 @@
 import { useMemo, useReducer } from "react";
 import {
-  useNewTaskHandoff,
-  useTaskAwaitingFirstSession,
-  useTaskInventoryLoading,
-} from "@/stores/epics/use-new-task-handoff";
-import {
   useEpicBatchUpdateRoles,
   useEpicGrantAccess,
   useEpicRevokeCollaborator,
@@ -118,9 +113,6 @@ export interface SharingRefreshProps {
 }
 
 export interface SharingPanelController {
-  readonly awaitingSession: boolean;
-  readonly awaitingAccess: boolean;
-  readonly awaitingRole: boolean;
   readonly canInvitePeople: boolean;
   readonly showTeams: boolean;
   readonly inviteCardProps: InviteCardProps;
@@ -136,8 +128,6 @@ export function useEpicSharingPanelController(
   epicId: string,
 ): SharingPanelController {
   const currentRole = useEpicPermissionRole();
-  const awaitingSession = useTaskAwaitingFirstSession(epicId);
-  const opening = useNewTaskHandoff(epicId) !== null;
   // Every affordance below is a CLOUD grant operation - `epic.grantAccess`,
   // `epic.batchUpdateRoles`, `epic.revokeCollaborator`, `epic.sendInvites` all
   // act on the account, not on this device. The role says what this user is
@@ -148,8 +138,7 @@ export function useEpicSharingPanelController(
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const { isOwner, canInvitePeople, awaitingRole } = buildSharingCapabilities({
-    opening,
+  const { isOwner, canInvitePeople } = buildSharingCapabilities({
     currentRole,
     cloudAuthorized,
   });
@@ -164,7 +153,7 @@ export function useEpicSharingPanelController(
   const collaboratorsHostClient = useEpicSessionHostClient();
   const collaboratorsQuery = useEpicCollaboratorsQuery(epicId, {
     client: collaboratorsHostClient,
-    enabled: cloudAuthorized && !awaitingSession,
+    enabled: cloudAuthorized,
     poll: true,
     staleTime: EPIC_COLLABORATORS_OPEN_REFRESH_MS,
   });
@@ -200,8 +189,6 @@ export function useEpicSharingPanelController(
     isOwner,
   );
   const isLoading = computeIsLoading(collaboratorsQuery);
-  const pending = awaitingSession || isLoading;
-  const loading = useTaskInventoryLoading(epicId, opening, pending);
   const loadState = buildSharingAccessLoadState(
     isLoading,
     collaboratorsQuery.isError,
@@ -395,9 +382,6 @@ export function useEpicSharingPanelController(
   };
 
   return {
-    awaitingSession,
-    awaitingAccess: pending && !loading,
-    awaitingRole,
     canInvitePeople,
     // `loadState === "unauthorized"` belongs here beside the other two
     // non-`ready` states, or the section that carries the "can't be checked"
@@ -643,8 +627,6 @@ function buildPeopleHint(
 }
 
 interface SharingCapabilities {
-  /** The creator can see the invite form before the role allows input. */
-  readonly awaitingRole: boolean;
   /** Owner-only affordances: team sharing, role changes, revoke. */
   readonly isOwner: boolean;
   /** Owner AND editor may invite. */
@@ -661,13 +643,11 @@ interface SharingCapabilities {
  * thing to copy.
  */
 function buildSharingCapabilities(input: {
-  readonly opening: boolean;
   readonly currentRole: PermissionRole | null;
   readonly cloudAuthorized: boolean;
 }): SharingCapabilities {
   const { currentRole, cloudAuthorized } = input;
   return {
-    awaitingRole: input.opening && cloudAuthorized && currentRole === null,
     isOwner: currentRole === "owner" && cloudAuthorized,
     canInvitePeople:
       (currentRole === "owner" || currentRole === "editor") && cloudAuthorized,

@@ -1,38 +1,10 @@
-import { useMemo, useSyncExternalStore } from "react";
-import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
-import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import { useMemo } from "react";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import type { TaskBotActivity, TaskBotSummary } from "./task-bots-model";
-
-const subscribeToNothing = () => () => undefined;
-
-function useUnlistedBotActivity(
-  epicId: string,
-  chatId: string | null,
-  hostId: string | null,
-): TaskBotActivity {
-  // Once the handoff is consumed the chat can finish a turn before its
-  // bot record arrives. Its activity drives both the row and Add folder.
-  const handle = useExistingChatSessionHandle(
-    epicId,
-    chatId ?? "",
-    chatId === null ? null : hostId,
-  );
-  return useSyncExternalStore(
-    handle?.store.subscribe ?? subscribeToNothing,
-    (): TaskBotActivity => {
-      const live = handle?.store.getState();
-      if (!live?.snapshotLoaded) return "working";
-      const indicator = chatActivityIndicator(live);
-      if (indicator === "turn") return "working";
-      return indicator === "background" ? "waiting" : "idle";
-    },
-  );
-}
+import type { TaskBotSummary } from "./task-bots-model";
 
 /** Presentation only. The record list still decides when the chat exists. */
 export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
@@ -46,13 +18,6 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
   const projected = useMaybeEpicStore(
     (state) => chatId !== null && Object.hasOwn(state.chats.byId, chatId),
     false,
-  );
-  const activity = useUnlistedBotActivity(
-    epicId,
-    (handoff === null || handoff.status === "delivered") && !projected
-      ? chatId
-      : null,
-    hostId,
   );
   return useMemo(
     () =>
@@ -77,7 +42,7 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
               pendingMove: false,
             },
             state: {
-              activity,
+              activity: "working",
               needsYou: null,
               failed: false,
               ownFailed: false,
@@ -88,6 +53,6 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
             failedHostIds: [],
             archivedThreads: [],
           },
-    [activity, chatId, createdAt, hostId, projected, userId],
+    [chatId, createdAt, hostId, projected, userId],
   );
 }

@@ -24,7 +24,6 @@ export function useAddFolderAction(props: {
   return useMemo(() => {
     if (bot === null) return null;
     return {
-      opening: bot.opening === true,
       onAddFolder: () => {
         requestAddFolder(bot.chat.id, Date.now());
         openBotTab(epicId, bot.chat, sessionHostId);

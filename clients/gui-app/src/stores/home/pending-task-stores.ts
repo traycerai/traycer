@@ -19,24 +19,7 @@ import { contentHasInput } from "@/lib/composer/composer-content";
 import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import {
-  retireAdoptedTaskReservation,
-  taskReservationsSnapshot,
-  type ReservedTask,
-  type TaskReservationStores,
-} from "./pending-task";
-
-// A background tab can close before its task route has ever rendered.
-useEpicCanvasStore.subscribe((state, previous) => {
-  if (state.openTabOrder === previous.openTabOrder) return;
-  const reservations = taskReservationsSnapshot();
-  if (reservations.size === 0) return;
-  const open = new Set(state.openTabOrder);
-  for (const { tabId, state: phase } of reservations.values()) {
-    if (phase === "adopted" && !open.has(tabId))
-      retireAdoptedTaskReservation(tabId);
-  }
-});
+import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
 function scopeOf(task: ReservedTask) {
   return { hostId: task.hostId, userId: task.userId, epicId: task.ids.epicId };

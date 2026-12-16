@@ -212,11 +212,14 @@ export function useInitialChatHandoffDriver(
       ),
       deliveryMessageId: delivery?.messageId ?? null,
     });
+    if (
+      step.kind === "consume" &&
+      handoff?.opensNewTask === true &&
+      !taskReady &&
+      delivery?.state.phase !== "withdrawn"
+    )
+      return;
     applyInitialChatHandoffStep({
-      keepTaskPreview:
-        !taskReady &&
-        handoff?.opensNewTask === true &&
-        delivery?.state.phase !== "withdrawn",
       draftAddress,
       handoff,
       isQueueEditOpen,
@@ -388,7 +391,6 @@ function useSeededSendContent(
 }
 
 interface ApplyInitialChatHandoffStepInput {
-  readonly keepTaskPreview: boolean;
   readonly handoff: InitialChatHandoff | null;
   readonly nodeId: string;
   /**
@@ -649,10 +651,7 @@ function consumeOpening(
     !settleFollowUps(input, handoff, followUps)
   )
     return;
-  useInitialChatHandoffStore.getState().consume({
-    ...input.scope,
-    keepTaskPreview: input.keepTaskPreview,
-  });
+  useInitialChatHandoffStore.getState().consume(input.scope);
   const claim = followUps === null ? null : followUpsClaim(input);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   if (actionId !== null) input.state.ackAcceptedAction(actionId);

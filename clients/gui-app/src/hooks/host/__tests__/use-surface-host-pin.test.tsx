@@ -84,12 +84,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import {
-  registerInitialChatHandoff,
-  useInitialChatHandoffStore,
-} from "@/stores/epics/initial-chat-handoff-store";
-import { useOpeningTaskHostId } from "@/stores/epics/use-new-task-handoff";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 
 const TASK_PANEL_KINDS = [
   "git-diff",
@@ -611,69 +605,4 @@ describe("reactivity", () => {
       "task-host",
     );
   });
-});
-
-describe("the opening task's host", () => {
-  const SETTINGS: ChatRunSettings = {
-    ultracode: false,
-    harnessId: "codex",
-    model: "gpt-5-codex",
-    permissionMode: "supervised",
-    reasoningEffort: null,
-    serviceTier: null,
-    agentMode: "regular",
-    profileId: null,
-  };
-
-  beforeEach(() => {
-    useInitialChatHandoffStore.getState().resetForTests();
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: "user-1", userName: "user-1", email: "u@example.com" },
-    });
-    registerInitialChatHandoff({
-      hostId: "host-b",
-      userId: "user-1",
-      epicId: "epic-1",
-      chatId: "chat-1",
-      content: { type: "doc", content: [{ type: "paragraph" }] },
-      settings: SETTINGS,
-      worktreeIntent: null,
-      placement: null,
-      opensNewTask: true,
-      messageId: "message-1",
-      clientActionId: "action-1",
-      createdAt: 1,
-    });
-    boundary.effectiveHostId = "host-a";
-    boundary.leases = [ready("host-a"), ready("host-b")];
-    boundary.authorityAttached = true;
-  });
-
-  afterEach(() => {
-    useInitialChatHandoffStore.getState().resetForTests();
-    useAuthStore.setState({ status: "signed-out", profile: null });
-  });
-
-  it.each(["git-diff", "file-tree"] as const)(
-    "moves an unpinned %s panel to the new task's host, and an explicit healthy pin still wins",
-    (kind) => {
-      const surfaceKey = panelKey(kind);
-      const { result } = renderHook(() =>
-        useSurfaceHostPinWithDefault(
-          surfaceKey,
-          useOpeningTaskHostId("epic-1"),
-        ),
-      );
-      expect(result.current.resolvedHostId).toBe("host-b");
-
-      act(() => {
-        useSurfaceHostSelectionStore
-          .getState()
-          .setSelection(surfaceKey, "host-a");
-      });
-      expect(result.current.resolvedHostId).toBe("host-a");
-      expect(result.current.resolvedFrom).toBe("pin");
-    },
-  );
 });
