@@ -47,12 +47,25 @@ declare global {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
       readonly answered: () => boolean;
+      readonly claimsFor: (tabId: string, epicId: string) => number;
+      readonly reserved: () => { epicId: string; tabId: string } | null;
       readonly grantOwnership: () => void;
       readonly deliverSnapshot: () => void;
       readonly taskSurfaceLoaded: () => Promise<void>;
     };
     __newTaskRecorder?: Recorder;
   }
+}
+
+/** Ownership claims the window has made for a task's tab and epic. */
+function claimsForTask(
+  page: Page,
+  task: { readonly tabId: string; readonly epicId: string },
+): Promise<number> {
+  return page.evaluate(
+    (ids) => window.__newTaskRealScreen?.claimsFor(ids.tabId, ids.epicId) ?? -1,
+    task,
+  );
 }
 
 function startRecording(page: Page): Promise<void> {
@@ -207,7 +220,15 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     .not.toBeNull();
   await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
   const slot = await page.getByTestId("tile-surface-slot").elementHandle();
+  // The main process hears nothing of the task until its tab is placed. The
+  // reservation is read now: it is gone once the task's route shows.
+  const reserved = await page.evaluate(
+    () => window.__newTaskRealScreen?.reserved() ?? null,
+  );
+  if (reserved === null) throw new Error("expected the Send's reservation");
+  expect(await claimsForTask(page, reserved)).toBe(0);
   await nextFrames(page, 2);
+  expect(await claimsForTask(page, reserved)).toBe(0);
 
   // The host answers, and the main process holds the window's ownership
   // claim: the controller acquires nothing until it is granted, and the task
@@ -223,6 +244,9 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     )
     .toBe(true);
   await nextFrames(page, 4);
+  // The placed tab's claim has arrived and is held: the controller has
+  // acquired nothing.
+  await expect.poll(() => claimsForTask(page, reserved)).toBe(1);
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
     "false",

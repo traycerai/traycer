@@ -773,6 +773,8 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
       admitIntroDraft: () => null,
+      // The press reserves the task's ids before the submit, as the real one does.
+      beginTask: () => true,
       submit: (args: LandingComposerSubmitArgs) => {
         const refusal: unknown = testState.submit(args);
         // The real submit tells `settled` once its create went out.

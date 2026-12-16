@@ -34,6 +34,16 @@ interface FrameRecord {
   stopped: boolean;
 }
 
+/** What the Start Page's slot showed in each frame since the keydown of Enter. */
+interface SlotFrames {
+  frames: number;
+  /** Frames showing neither the draft's composer nor the task's surface. */
+  emptyFrames: number[];
+  sawDraft: boolean;
+  sawTask: boolean;
+  stopped: boolean;
+}
+
 declare global {
   interface Window {
     __instantTaskSend?: {
@@ -57,11 +67,14 @@ declare global {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
       readonly answered: () => boolean;
+      readonly claimsFor: (tabId: string, epicId: string) => number;
+      readonly reserved: () => { epicId: string; tabId: string } | null;
       readonly grantOwnership: () => void;
       readonly deliverSnapshot: () => void;
       readonly taskSurfaceLoaded: () => Promise<void>;
     };
     __sendFrames?: FrameRecord;
+    __slotFrames?: SlotFrames;
   }
 }
 
@@ -159,6 +172,44 @@ async function stopRecording(page: Page): Promise<FrameRecord> {
   });
 }
 
+/** From the keydown of Enter, records what the slot shows in every frame. */
+function watchSlotFromEnter(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const record: SlotFrames = {
+      frames: 0,
+      emptyFrames: [],
+      sawDraft: false,
+      sawTask: false,
+      stopped: false,
+    };
+    window.__slotFrames = record;
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        const watch = (): void => {
+          if (record.stopped) return;
+          record.frames += 1;
+          const draft =
+            document.querySelector(
+              '[data-visible="true"] [data-testid="composer-editor"]',
+            ) !== null;
+          const task =
+            document.querySelector(
+              '[data-visible="true"] [data-epic-surface], [data-visible="true"][data-epic-surface]',
+            ) !== null;
+          record.sawDraft ||= draft;
+          record.sawTask ||= task;
+          if (!draft && !task) record.emptyFrames.push(record.frames);
+          requestAnimationFrame(watch);
+        };
+        requestAnimationFrame(watch);
+      },
+      { once: true, capture: true },
+    );
+  });
+}
+
 async function reservedIds(page: Page) {
   const reservation = await page.evaluate(() =>
     window.__instantTaskSend?.reservation(),
@@ -166,6 +217,17 @@ async function reservedIds(page: Page) {
   if (reservation === null || reservation === undefined)
     throw new Error("expected the Send's reservation");
   return reservation;
+}
+
+/** Ownership claims the window has made for a task's tab and epic. */
+function claimsForTask(
+  page: Page,
+  task: { readonly tabId: string; readonly epicId: string },
+): Promise<number> {
+  return page.evaluate(
+    (ids) => window.__newTaskRealScreen?.claimsFor(ids.tabId, ids.epicId) ?? -1,
+    task,
+  );
 }
 
 async function namesTheTask(page: Page): Promise<readonly string[]> {
@@ -254,7 +316,11 @@ test("Send shows the real task screen from the frame after Enter, and every part
     4,
   );
   expect(await namesTheTask(page)).toEqual(["epic.create"]);
+  // The main process hears nothing of the task until its tab is placed.
+  expect(await claimsForTask(page, reservation)).toBe(0);
 
+  await nextFrames(page, 2);
+  expect(await claimsForTask(page, reservation)).toBe(0);
   await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
   await expect
     .poll(() =>
@@ -265,6 +331,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
     )
     .not.toBeNull();
   await nextFrames(page, 2);
+  await expect.poll(() => claimsForTask(page, reservation)).toBe(1);
   await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
@@ -346,4 +413,84 @@ test("a refused create brings the draft back with its text and a Retry that send
       page.evaluate(() => window.__instantTaskSend?.reservation()?.state),
     )
     .toBe("reserved");
+});
+
+test("a create answered before the task surface's code arrives keeps the draft in its slot until it does, and no frame shows an empty slot", async ({
+  page,
+}) => {
+  // The task surface's module is held in the dev server until the test
+  // releases it, so the answer comes first and the code second.
+  const code = Promise.withResolvers<void>();
+  await page.route("**/src/components/epic-tabs/epic-surface.tsx*", (route) =>
+    code.promise.then(() => route.continue()),
+  );
+  const editor = await openDraftWithText(
+    page,
+    "A task whose code is slow",
+    "ack=held&pending=1",
+  );
+  await watchSlotFromEnter(page);
+  await editor.click();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
+    .not.toBeNull();
+  const reservation = await reservedIds(page);
+  const draftSurface = `[data-surface-ref="draft:${reservation.draftId}"][data-visible="true"]`;
+  const taskSurface = page.locator(
+    `[data-epic-surface="${reservation.tabId}"]`,
+  );
+
+  // The press hold: the task cannot draw yet, so the draft keeps the slot.
+  await expect(
+    page.locator(`${draftSurface} [data-testid="composer-editor"]`),
+  ).toBeVisible();
+  await expect(taskSurface).toHaveCount(0);
+
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.answered()))
+    .toBe(true);
+  await nextFrames(page, 4);
+
+  // Answered, and still the draft's slot: nothing is placed.
+  expect(
+    await page.evaluate(() => window.__instantTaskSend?.reservation()?.state),
+  ).toBe("reserved");
+  expect(
+    await page.evaluate(
+      (ref) => window.__instantTaskSend?.headerTabName(ref),
+      `draft:${reservation.draftId}`,
+    ),
+  ).not.toBeNull();
+  await expect(
+    page.locator(`${draftSurface} [data-testid="composer-editor"]`),
+  ).toBeVisible();
+  await expect(taskSurface).toHaveCount(0);
+  expect(await claimsForTask(page, reservation)).toBe(0);
+
+  // The code arrives second, and the task takes the slot.
+  code.resolve();
+  await expect(taskSurface).toBeVisible();
+  await expect.poll(() => claimsForTask(page, reservation)).toBe(1);
+  await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
+  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
+    "data-session-ready",
+    "true",
+  );
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  await nextFrames(page, 2);
+
+  const frames = await page.evaluate(() => {
+    if (window.__slotFrames === undefined)
+      throw new Error("the slot record was never started");
+    window.__slotFrames.stopped = true;
+    return window.__slotFrames;
+  });
+  expect(frames.sawDraft, "the draft held the slot").toBe(true);
+  expect(frames.sawTask, "the task took the slot").toBe(true);
+  expect(frames.emptyFrames, "frames with an empty slot").toEqual([]);
 });

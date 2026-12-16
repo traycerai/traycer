@@ -37,9 +37,11 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
 import {
+  isEpicSurfaceLoaded,
   preloadEpicSurface,
   useEpicSurfaceLoaded,
 } from "@/stores/tabs/kinds/epic";
+import { installTaskSurfaceWait } from "@/stores/home/task-surface-wait";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
@@ -187,6 +189,15 @@ export function TopLevelTabHost() {
   useEffect(() => {
     if (waitingForTaskSurface) preloadEpicSurface().catch(() => undefined);
   }, [waitingForTaskSurface]);
+  // So does an answered create's placement, which would otherwise swap the
+  // draft for a task that cannot draw yet.
+  useEffect(
+    () =>
+      installTaskSurfaceWait(() =>
+        isEpicSurfaceLoaded() ? null : preloadEpicSurface(),
+      ),
+    [],
+  );
   // A hosted tile resolves the surface it is in; a pending task's surface is
   // selected as its draft.
   const ownersBySurfaceKey = useMemo(() => {
