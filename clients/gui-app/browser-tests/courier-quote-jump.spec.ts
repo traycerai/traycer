@@ -1220,12 +1220,16 @@ for (const layout of LAYOUTS) {
         await openGlideFixture(page, "");
         const targets = await prepareVisibleGlideTargets(page);
         const targetRow = rowOf(page, targets.secondMessageId);
+        await page.clock.install();
         await startScrollSampler(page, {
           targetSelector: `${SCROLLER} [data-message-id="${targets.secondMessageId}"]`,
           requestMessageId: targets.secondMessageId,
           midGlideMode: "none",
           retargetMessageId: null,
         });
+        // Advance requestAnimationFrame at the browser clock's fixed cadence,
+        // so runner load cannot turn a normal first frame into a late sample.
+        await page.clock.runFor(1_000);
         const result = await finishScrollSampler(
           page,
           testInfo,
@@ -1235,10 +1239,9 @@ for (const layout of LAYOUTS) {
         const travel = result.endScrollTop - targets.startScrollTop;
         expect(travel).toBeGreaterThanOrEqual(300);
         expect(result.motion.length).toBeGreaterThan(1);
-        expect(
-          Math.abs(result.motion[1] - result.motion[0]),
-          "the first sampled frame does not complete the jump",
-        ).toBeLessThan(Math.abs(travel));
+        expect(Math.abs(result.motion[1] - result.motion[0])).toBeLessThan(
+          travel * 0.25,
+        );
         expectMonotonicMotion(
           result.motion,
           result.startScrollTop,
