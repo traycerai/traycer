@@ -241,7 +241,8 @@ function renderWithReader(
     type: "chat",
     name: "Chat title",
     hostId: "host-a",
-    ...(options.tileOwnerUserId == null
+    ...(options.tileOwnerUserId === null ||
+    options.tileOwnerUserId === undefined
       ? {}
       : { ownerUserId: options.tileOwnerUserId }),
   };
@@ -488,7 +489,6 @@ describe("bot tab state marks", () => {
     if (handle === null) throw new Error("task was not opened");
     const chats = handle.store.getState().chats;
     const chat = chats.byId.chat;
-    if (chat === undefined) throw new Error("bot row was not projected");
     act(() =>
       handle.store.setState({
         chats: {
@@ -497,7 +497,7 @@ describe("bot tab state marks", () => {
         },
       }),
     );
-    expect(handle.store.getState().chats.byId.chat?.userId).toBe("owner-b");
+    expect(handle.store.getState().chats.byId.chat.userId).toBe("owner-b");
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
   });
 
@@ -585,7 +585,7 @@ describe("bot tab state marks", () => {
     },
   );
 
-  it("a working bot loses its mark when its bound host becomes unreachable", () => {
+  it("a working bot loses its mark when its bound host becomes unreachable", async () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },
       "local",
@@ -607,10 +607,10 @@ describe("bot tab state marks", () => {
         browserPresentation={null}
       />
     );
-    act(() => unreachableHostIds.add("host-a"));
+    await act(() => unreachableHostIds.add("host-a"));
     view.rerender(icon());
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
-    act(() => unreachableHostIds.delete("host-a"));
+    await act(() => unreachableHostIds.delete("host-a"));
     view.rerender(icon());
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
