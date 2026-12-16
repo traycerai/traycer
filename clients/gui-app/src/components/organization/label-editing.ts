@@ -32,10 +32,11 @@ export function refusesSystemLabelName(
   name: string,
   currentName: string | null,
 ): boolean {
-  const normalized = name.trim().toLocaleLowerCase();
+  // Not locale-aware: in Turkish, "IMPORTED" would lower to "ımported".
+  const normalized = name.trim().toLowerCase();
   return (
     SYSTEM_LABEL_NAMES.has(normalized) &&
-    normalized !== currentName?.trim().toLocaleLowerCase()
+    normalized !== currentName?.trim().toLowerCase()
   );
 }
 

@@ -31,6 +31,7 @@ import {
   useOrganizationTasks,
   useOrganizationView,
 } from "@/hooks/organization/organization-context";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -550,6 +551,16 @@ function OwnLabelLine(props: {
   readonly onEdit: () => void;
 }) {
   const toggle = useTaskLabelToggle(props.taskId, props.label);
+  // Read from the mutation cache, so a tick still on its way when the row
+  // was filtered out and back in keeps it waiting.
+  const pending =
+    useIsMutatingOf({
+      mutationKey: organizationKeys.labelToggle(
+        props.taskId,
+        props.label.ownerId,
+        props.label.labelId,
+      ),
+    }) > 0;
   return (
     <div
       data-labels-panel-line=""
@@ -562,18 +573,18 @@ function OwnLabelLine(props: {
         disabled={!props.editable}
         // Only this row waits for its own tick: it stays focusable, so the
         // keyboard keeps its place, and other rows can be ticked meanwhile.
-        aria-disabled={toggle.isPending || undefined}
+        aria-disabled={pending || undefined}
         data-labels-panel-row=""
         data-label-id={props.label.labelId}
         data-active={props.active ? "" : undefined}
         className={PANEL_ROW_CLASS}
         onClick={() => {
-          if (!toggle.isPending) toggle.mutate(props.attached);
+          if (!pending) toggle.mutate(props.attached);
         }}
       >
         <OrganizationDot color={props.label.color} />
         <span className="min-w-0 flex-1 truncate">{props.label.name}</span>
-        {toggle.isPending ? (
+        {pending ? (
           <PendingDots />
         ) : (
           <Check
@@ -601,7 +612,11 @@ function OwnLabelLine(props: {
 function useTaskLabelToggle(taskId: string, label: LabelDefinition) {
   const organization = useOrganization();
   return useMutation({
-    mutationKey: organizationKeys.workflow("toggle-label"),
+    mutationKey: organizationKeys.labelToggle(
+      taskId,
+      label.ownerId,
+      label.labelId,
+    ),
     mutationFn: async (attached: boolean) => {
       if (organization === null) return;
       await organization.command({
@@ -801,6 +816,8 @@ function InlineLabelEditor(props: {
         maxLength={LABEL_NAME_MAX_LENGTH}
         aria-label={editing === null ? "Name of the new label" : "Label name"}
         aria-invalid={refusal !== null}
+        // What is being saved is what the editor shows when it closes.
+        readOnly={pending}
         value={name}
         data-labels-panel-home=""
         ref={nameRef}
@@ -814,7 +831,13 @@ function InlineLabelEditor(props: {
           setRefusal(null);
         }}
       />
-      <LabelColorSwatches value={color} onChange={setColor} onEnter={save} />
+      <LabelColorSwatches
+        value={color}
+        onChange={(next) => {
+          if (!pending) setColor(next);
+        }}
+        onEnter={save}
+      />
       {refusal === null ? null : (
         <p role="alert" className="text-ui-xs text-destructive">
           {refusal}
@@ -1129,10 +1152,15 @@ function focusRequested(panel: HTMLElement | null, request: FocusRequest) {
     target = panel.querySelector<HTMLElement>("input[data-labels-panel-row]");
   else if (request.kind === "new-label")
     target = panel.querySelector<HTMLElement>("[data-labels-panel-new]");
-  else
-    target = [...panel.querySelectorAll<HTMLElement>("[data-label-id]")].find(
-      (row) => row.dataset.labelId === request.labelId,
-    );
+  else {
+    const row = [
+      ...panel.querySelectorAll<HTMLElement>("[data-label-id]"),
+    ].find((candidate) => candidate.dataset.labelId === request.labelId);
+    // A row that cannot be ticked yet cannot take focus: its pencil does.
+    target = row?.matches(":disabled")
+      ? row.parentElement?.querySelector<HTMLElement>("button:not(:disabled)")
+      : row;
+  }
   // A row that has gone (its label deleted elsewhere) leaves the search.
   (target ?? panel.querySelector<HTMLElement>("input"))?.focus({
     preventScroll: true,
