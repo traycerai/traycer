@@ -230,6 +230,12 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   return { view, panelTree };
 }
 
+export function setBotsListLoaded(loaded: boolean): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => handle.store.setState({ snapshotLoaded: loaded }));
+}
+
 /** The chat ids of the bots the list draws, in order. */
 export function botRowIds(): string[] {
   return screen

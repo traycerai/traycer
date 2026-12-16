@@ -10,10 +10,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
+  archived,
   bot,
   botRow,
   cleanupBotsListAfterEach,
@@ -22,7 +22,12 @@ import {
   mountBotsList,
   OWNER,
   resetBotsListBeforeEach,
+  setBotsListLoaded,
 } from "./task-panel-bots-list-test-fixture";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 
 const startFreshThreadSpy = vi.hoisted(() => vi.fn());
 
@@ -138,6 +143,32 @@ afterEach(() => {
 });
 
 describe("a bot row's three-dot and right-click menu", () => {
+  it("shows the empty message only after load when no bot or archived row is listed", () => {
+    mountBotsList([]);
+    expect(screen.getByText("No bots in this task yet.")).toBeTruthy();
+
+    act(() => setBotsListLoaded(false));
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+    expect(
+      screen.getByText("Loading", { selector: "span.sr-only" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByText("Loading", { selector: "span.sr-only" })
+        .parentElement?.getAttribute("aria-busy"),
+    ).toBe("true");
+  });
+
+  it("does not show the empty message while an archived row is listed", () => {
+    mountBotsList([archived(bot("archived", 20))]);
+    act(() =>
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All),
+    );
+    expect(screen.queryByText("No bots in this task yet.")).toBeNull();
+  });
+
   it("shows one three-dot button, with no Bot settings gear and no standalone New thread button", () => {
     mountBotsList([bot("a", 20), bot("b", 10)]);
     const row = botRow("a");
@@ -244,7 +275,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(startFreshThreadSpy).toHaveBeenCalledWith(EPIC_ID, "a");
   });
 
-  it("keeps Archive and Delete enabled on the task's only bot and blocks inside each confirm with the last-bot reason", async () => {
+  it("offers Archive and Delete in the confirms of the task's only bot", async () => {
     mountBotsList([bot("a", 20)]);
     const user = userEvent.setup();
 
@@ -256,12 +287,10 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await user.click(archive);
     const archiveDialog = await screen.findByRole("dialog");
-    expect(within(archiveDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
-    expect(
-      within(archiveDialog)
-        .getByRole("button", { name: "Archive" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const archiveConfirm = within(archiveDialog).getByRole("button", {
+      name: "Archive",
+    });
+    expect(isDisabled(archiveConfirm)).toBe(false);
     await user.click(
       within(archiveDialog).getByRole("button", { name: "Cancel" }),
     );
@@ -269,12 +298,10 @@ describe("a bot row's three-dot and right-click menu", () => {
     await openMore("a");
     await user.click(await screen.findByTestId("task-panel-bot-delete-a"));
     const deleteDialog = await screen.findByRole("dialog");
-    expect(within(deleteDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
-    expect(
-      within(deleteDialog)
-        .getByRole("button", { name: "Delete" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const deleteConfirm = within(deleteDialog).getByRole("button", {
+      name: "Delete",
+    });
+    expect(isDisabled(deleteConfirm)).toBe(false);
   });
 
   it.each([

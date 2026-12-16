@@ -686,7 +686,7 @@ describe("a bot's Archive bot", () => {
     });
   });
 
-  it("archives nothing, workers included, when the task's last bot is the one asked", async () => {
+  it("archives the task's only bot and its workers", async () => {
     const mounted = mountScenario(
       scenarioOf(
         [
@@ -705,9 +705,15 @@ describe("a bot's Archive bot", () => {
 
     const archive = screen.getByRole("button", { name: "Archive bot" });
 
-    expect(archive.hasAttribute("disabled")).toBe(true);
+    expect(archive.hasAttribute("disabled")).toBe(false);
     fireEvent.click(archive);
-    expect(mounted.archives).toEqual([]);
+    const confirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+    await waitFor(() => {
+      expect(mounted.archives).toEqual([WORKER_ID, BOT_ID]);
+    });
   });
 });
 
@@ -863,12 +869,6 @@ describe("a bot's Delete bot", () => {
       note: "Delete bot: Someone else has a chat under this bot.",
     },
     {
-      why: "it is the task's only bot",
-      chats: [botChat({})],
-      notInTree: [] as string[],
-      note: "A task needs at least one bot.",
-    },
-    {
       why: "the bot has no row in the task's tree yet",
       chats: ownFamily,
       notInTree: [BOT_ID],
@@ -896,50 +896,20 @@ describe("a bot's Delete bot", () => {
     expect(mounted.deletes).toEqual([]);
   });
 
-  it("turns Archive and Delete off, with the task's last-bot note, when the only other bot is a provisional stand-in", async () => {
-    const mounted = mountScenario(scenarioOf(ownFamily, {}));
-    act(() => {
-      mounted.store.setState((state) => ({
-        recordStandIns: {
-          ...state.recordStandIns,
-          provisionalChatSourceHosts: { [SIBLING_ID]: HOST_ID },
-        },
-      }));
+  it("deletes the task's only bot", async () => {
+    const mounted = mountScenario(scenarioOf([botChat({})], {}));
+    const confirm = await openDeleteConfirm();
+
+    expect(
+      within(confirm)
+        .getByRole("button", { name: "Delete" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => {
+      expect(mounted.deletes).toEqual([BOT_ID]);
     });
-    await screen.findByRole("dialog");
-
-    const note = "A task needs at least one bot.";
-    expectDeleteBotOff(note);
-    const archive = screen.getByRole("button", { name: "Archive bot" });
-    expect(archive.hasAttribute("disabled")).toBe(true);
-    expect(archive.getAttribute("aria-describedby")).toBe(
-      screen.getByText(note).id,
-    );
-    fireEvent.click(archive);
-    expect(mounted.requested).toEqual([]);
-  });
-
-  it("stops before the thread when the only other bot is archived while the worker's delete is in flight", async () => {
-    const mounted = mountScenario(scenarioOf(ownFamily, {}));
-    const { confirm, release } = await pressDeleteHolding(mounted, WORKER_ID);
-
-    act(() => {
-      mounted.store.setState((state) => ({
-        chats: {
-          ...state.chats,
-          byId: {
-            ...state.chats.byId,
-            [SIBLING_ID]: { ...state.chats.byId[SIBLING_ID], archivedAt: 1 },
-          },
-        },
-      }));
-    });
-    release();
-
-    expect((await within(confirm).findByRole("alert")).textContent).toBe(
-      "Deleted 1 of 3 agents; stopped at “Changelog thread”: “Release helper” is the task's last bot. A task needs at least one bot.",
-    );
-    expect(mounted.deletes).toEqual([WORKER_ID]);
   });
 
   it.each([
@@ -1058,42 +1028,7 @@ describe("a bot's Delete bot", () => {
       botChat({ id: SIBLING_ID, title: "Docs helper" }),
     ];
 
-    it("turns the other bot's Archive off, and its settings say the task needs a bot", async () => {
-      const mounted = mountScenario(scenarioOf(pair, {}));
-      const { release } = await pressDeleteHolding(mounted, BOT_ID);
-
-      act(() => {
-        closeBotSettings();
-      });
-      act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null, null);
-      });
-      await screen.findByRole("dialog");
-
-      expectDeleteBotOff("A task needs at least one bot.");
-      const archive = screen.getByRole("button", { name: "Archive bot" });
-      expect(archive.hasAttribute("disabled")).toBe(true);
-      expect(archive.getAttribute("aria-describedby")).toBe(
-        screen.getByText("A task needs at least one bot.").id,
-      );
-      fireEvent.click(archive);
-      release();
-
-      await waitFor(() => {
-        expect(mounted.deletes).toEqual([BOT_ID]);
-      });
-      // The bot stays recorded as leaving until the task no longer lists it.
-      act(() => {
-        seedTask(mounted.store, [pair[1]], []);
-      });
-      await waitFor(() => {
-        expect(useBotLeavingStore.getState().leaving).toEqual({});
-      });
-      expect(mounted.deletes).toEqual([BOT_ID]);
-      expect(mounted.archives).toEqual([]);
-    });
-
-    it("refuses an Archive already open when the delete starts, and archives nothing", async () => {
+    it("refuses an Archive confirmation when the same bot starts deleting", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       act(() => {
         closeBotSettings();
@@ -1109,7 +1044,7 @@ describe("a bot's Delete bot", () => {
 
       // Before the form redraws: the press itself has to ask again.
       act(() => {
-        beginBotLeaving(TASK_ID, BOT_ID, "delete");
+        beginBotLeaving(TASK_ID, SIBLING_ID, "delete");
         fireEvent.click(
           within(confirm).getByRole("button", { name: "Archive" }),
         );
@@ -1117,7 +1052,7 @@ describe("a bot's Delete bot", () => {
 
       expect(
         await screen.findByText(
-          "A task needs at least one bot. Docs helper stays.",
+          "Docs helper is already being deleted or archived.",
         ),
       ).toBeTruthy();
       expect(mounted.archives).toEqual([]);
@@ -1178,21 +1113,17 @@ describe("a bot's Delete bot", () => {
       });
     };
 
-    function expectOtherBotLeftAlone(mounted: Mounted): void {
-      const note = "A task needs at least one bot.";
-      expectDeleteBotOff(note);
+    function expectOtherBotAvailable(): void {
+      expect(
+        screen
+          .getByRole("button", { name: "Delete bot" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
       const archive = screen.getByRole("button", { name: "Archive bot" });
-      expect(archive.hasAttribute("disabled")).toBe(true);
-      expect(archive.getAttribute("aria-describedby")).toBe(
-        screen.getByText(note).id,
-      );
-      fireEvent.click(archive);
-      fireEvent.click(screen.getByRole("button", { name: "Delete bot" }));
-      expect(mounted.deletes).toEqual([]);
-      expect(mounted.archives).toEqual([SIBLING_ID]);
+      expect(archive.hasAttribute("disabled")).toBe(false);
     }
 
-    it("leaves the other bot neither deletable nor archivable while the archive is in flight, and after it lands", async () => {
+    it("keeps another bot available while this bot is being archived", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       const release = mounted.holdArchive(SIBLING_ID);
       openSettingsOf(SIBLING_ID);
@@ -1203,7 +1134,7 @@ describe("a bot's Delete bot", () => {
 
       openSettingsOf(BOT_ID);
       await screen.findByRole("dialog");
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
 
       release();
       projectArchived(mounted);
@@ -1211,8 +1142,7 @@ describe("a bot's Delete bot", () => {
       await waitFor(() => {
         expect(useBotLeavingStore.getState().leaving).toEqual({});
       });
-      // Still the last bot, now because the other one is archived.
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
     });
 
     it("keeps the archived bot recorded as leaving until the task shows it archived", async () => {
@@ -1233,7 +1163,7 @@ describe("a bot's Delete bot", () => {
       });
       openSettingsOf(BOT_ID);
       await screen.findByRole("dialog");
-      expectOtherBotLeftAlone(mounted);
+      expectOtherBotAvailable();
 
       projectArchived(mounted);
 
@@ -1354,14 +1284,9 @@ describe("a bot's Delete bot", () => {
         [leavingKey]: "delete",
       });
 
-      openSettingsOf(SIBLING_ID);
-      const note = await screen.findByText("A task needs at least one bot.");
-      for (const name of ["Delete bot", "Archive bot"]) {
-        const button = screen.getByRole("button", { name, hidden: true });
-        expect(button.hasAttribute("disabled")).toBe(true);
-        expect(button.getAttribute("aria-describedby")).toBe(note.id);
-        fireEvent.click(button);
-      }
+      openSettingsOf(BOT_ID);
+      await screen.findByRole("dialog");
+      expectDeleteBotOff("Delete bot: It is being deleted.");
       expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       expect(mounted.archives).toEqual([]);
 
