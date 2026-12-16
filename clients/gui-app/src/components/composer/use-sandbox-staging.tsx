@@ -1020,9 +1020,9 @@ function teamSandboxTerms(
 /**
  * A sandbox row's own line: an agent sandbox says who created it and, while
  * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
- * destroys itself after 10 idle min`); one the person started says whose it
- * is and what it cost today
- * (`Personal · $0.03 today`). A computer has none here.
+ * destroys itself after 10 idle min`); any other sandbox says whose it is
+ * and what it cost today (`Personal · $0.03 today`). A computer has none
+ * here.
  */
 function sandboxRowLines(
   host: HostScopeOption,
