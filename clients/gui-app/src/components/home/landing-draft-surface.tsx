@@ -47,6 +47,12 @@ import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
+// A Send shows its task in the frame after the press, so the task surface's
+// code is part of this module's: wherever a draft can be drawn, its task can.
+import "@/components/epic-tabs/epic-surface";
+
+// The task tab's view of that code, ready before any draft can be sent.
+preloadEpicSurface().catch(() => undefined);
 
 /**
  * Route-independent landing body. Its exact draft runtime remains the
@@ -106,12 +112,6 @@ export function LandingDraftSurface() {
     appearanceSurfaceRef,
     `${composerKey}:${layout.placement}`,
   );
-
-  // A Send shows its task once the task surface's code is here, so it loads
-  // while the draft is written; a load that failed is tried again.
-  useEffect(() => {
-    preloadEpicSurface().catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     const surface = surfaceRef.current;

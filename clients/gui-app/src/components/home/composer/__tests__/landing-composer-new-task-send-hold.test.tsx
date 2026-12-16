@@ -5,6 +5,7 @@
  * gives it. The composer, its real send actions and the real draft store are
  * under test; the create request is the harness's.
  */
+import { z } from "zod";
 import {
   act,
   fireEvent,
@@ -54,7 +55,6 @@ import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fi
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
-import { installTaskSurfaceWait } from "@/stores/home/task-surface-wait";
 import { tabItemId } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
 import {
@@ -857,18 +857,49 @@ async function answerCreate(answer: PromiseWithResolvers<unknown>) {
   await advance(0);
 }
 
-function isSubmitting(): boolean {
-  return (
-    draftRuntimeRegistry.getOrHydrate(DRAFT_ID)?.store.getState()
-      .isSubmitting === true
-  );
-}
-
 function draftIsInStrip(): boolean {
   return useTabsStore
     .getState()
     .stripOrder.some((ref) => ref.kind === "draft" && ref.id === DRAFT_ID);
 }
+
+const storedDrafts = z.object({
+  drafts: z.array(z.object({ id: z.string() })),
+});
+
+/** The ids of the drafts a reload would restore, as the persist storage holds them. */
+async function restorableDraftIds(): Promise<string[]> {
+  const { storage, name } = useLandingDraftStore.persist.getOptions();
+  if (storage === undefined || name === undefined) {
+    throw new Error("The landing draft store has no persist storage");
+  }
+  const stored = await storage.getItem(name);
+  if (stored === null) return [];
+  return storedDrafts.parse(stored.state).drafts.map((draft) => draft.id);
+}
+
+it("places the task and consumes the draft as the answer is handled, leaving no draft for a reload to send again", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  vi.useRealTimers();
+  // Persisted while the create is out, so the check below can see it go.
+  await vi.waitFor(async () => {
+    expect(await restorableDraftIds()).toContain(DRAFT_ID);
+  });
+
+  answer.resolve({ roomInfo: null });
+  await vi.waitFor(() => {
+    expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
+  });
+
+  expect(draftIsInStrip()).toBe(false);
+  expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+    task.reservation.tabId,
+  );
+  expect(
+    useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+  ).not.toContain(DRAFT_ID);
+  expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
+});
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {
   const { answer, task } = await sendFromDraftInStrip();
@@ -894,55 +925,6 @@ it("keeps the task's reservation and opening mark when the answered create place
       scope.userId,
     )?.clientActionId,
   ).toBe(clientActionId);
-});
-
-describe("a create answered before the task surface's code is here", () => {
-  it.each([
-    { how: "loads", settle: "resolve" },
-    { how: "fails to load", settle: "reject" },
-  ])(
-    "keeps the draft in its slot, the task reserved, until the code $how, then places the task",
-    async ({ settle }) => {
-      const { answer, task } = await sendFromDraftInStrip();
-      const load = Promise.withResolvers<void>();
-      onTestFinished(installTaskSurfaceWait(() => load.promise));
-
-      await answerCreate(answer);
-
-      expect(draftIsInStrip()).toBe(true);
-      expect(isSubmitting()).toBe(true);
-      expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("reserved");
-      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
-        task.reservation.tabId,
-      );
-
-      await act(async () => {
-        if (settle === "resolve") load.resolve();
-        else load.reject(new Error("chunk missing"));
-        await load.promise.catch(() => undefined);
-      });
-      await advance(0);
-
-      expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
-      expect(useEpicCanvasStore.getState().openTabOrder).toContain(
-        task.reservation.tabId,
-      );
-      expect(draftIsInStrip()).toBe(false);
-      expect(isSubmitting()).toBe(false);
-    },
-  );
-
-  it("places the task at once when the code is already here", async () => {
-    const { answer, task } = await sendFromDraftInStrip();
-    onTestFinished(installTaskSurfaceWait(() => null));
-
-    await answerCreate(answer);
-
-    expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
-    expect(useEpicCanvasStore.getState().openTabOrder).toContain(
-      task.reservation.tabId,
-    );
-  });
 });
 
 it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {

@@ -51,7 +51,6 @@ declare global {
       readonly reserved: () => { epicId: string; tabId: string } | null;
       readonly grantOwnership: () => void;
       readonly deliverSnapshot: () => void;
-      readonly taskSurfaceLoaded: () => Promise<void>;
     };
     __newTaskRecorder?: Recorder;
   }
@@ -210,7 +209,6 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.type("Fix the flaky upload test");
-  await page.evaluate(() => window.__newTaskRealScreen?.taskSurfaceLoaded());
   await startRecording(page);
   await page.keyboard.press("Enter");
   await expect

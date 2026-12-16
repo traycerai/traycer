@@ -1,11 +1,4 @@
-import {
-  use,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -63,7 +56,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { whenTaskSurfaceDraws } from "@/stores/home/task-surface-wait";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 
@@ -212,39 +204,6 @@ vi.mock(
       ),
   }),
 );
-
-// Whether the epic surface's code counts as loaded, steered by the suite that
-// holds a sending draft's slot on the draft until it is (`null`: the real one).
-const epicSurfaceLoadedTestState = vi.hoisted(() => ({
-  override: null as boolean | null,
-  listeners: new Set<() => void>(),
-  preloads: 0,
-  preloadResult: null as Promise<void> | null,
-}));
-vi.mock("@/stores/tabs/kinds/epic", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/stores/tabs/kinds/epic")>();
-  return {
-    ...actual,
-    preloadEpicSurface: (): Promise<void> => {
-      epicSurfaceLoadedTestState.preloads += 1;
-      return epicSurfaceLoadedTestState.preloadResult ?? Promise.resolve();
-    },
-    isEpicSurfaceLoaded: (): boolean =>
-      epicSurfaceLoadedTestState.override ?? actual.isEpicSurfaceLoaded(),
-    useEpicSurfaceLoaded: (): boolean => {
-      const real = actual.useEpicSurfaceLoaded();
-      const override = useSyncExternalStore(
-        (listener) => {
-          epicSurfaceLoadedTestState.listeners.add(listener);
-          return () => epicSurfaceLoadedTestState.listeners.delete(listener);
-        },
-        () => epicSurfaceLoadedTestState.override,
-      );
-      return override ?? real;
-    },
-  };
-});
 
 vi.mock("@/components/epic-tabs/epic-surface", async () => {
   const React = await import("react");
@@ -1783,9 +1742,6 @@ describe("TopLevelTabHost: a draft whose Send is pending", () => {
   afterEach(() => {
     cleanup();
     resetPaneActivationFocusIntentsForTests();
-    epicSurfaceLoadedTestState.override = null;
-    epicSurfaceLoadedTestState.preloads = 0;
-    epicSurfaceLoadedTestState.preloadResult = null;
     clearTaskReservations();
     stableTileSurfaceHostTestState.enabled = false;
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -1803,23 +1759,11 @@ describe("TopLevelTabHost: a draft whose Send is pending", () => {
     return { kind: "epic", id: reservation.tabId };
   }
 
-  it("keeps the draft in its slot with no task mounted until the task surface's code is here, then swaps them and keeps the task's node", async () => {
-    epicSurfaceLoadedTestState.override = false;
+  it("shows the task in the draft's slot at once, the draft mounted hidden, and keeps the task's node", async () => {
     seedSources([SENDING]);
     setSingle(SENDING, [SENDING]);
     const task = sendDraft();
-    render(<TopLevelTabHost />);
-
-    expect(surfaceRef(SENDING).dataset.visible).toBe("true");
-    expect(
-      screen.queryByTestId(`top-level-surface-${task.kind}-${task.id}`),
-    ).toBeNull();
-    expect(screen.queryByTestId(`epic-surface-content-${task.id}`)).toBeNull();
-
-    act(() => {
-      epicSurfaceLoadedTestState.override = true;
-      for (const listener of epicSurfaceLoadedTestState.listeners) listener();
-    });
+    const { rerender } = render(<TopLevelTabHost />);
 
     const mounted = surfaceRef(task);
     expect(mounted.dataset.visible).toBe("true");
@@ -1827,82 +1771,11 @@ describe("TopLevelTabHost: a draft whose Send is pending", () => {
     const content = await screen.findByTestId(
       `epic-surface-content-${task.id}`,
     );
-    act(() => {
-      for (const listener of epicSurfaceLoadedTestState.listeners) listener();
-    });
-    expect(surfaceRef(task)).toBe(mounted);
-    expect(screen.getByTestId(`epic-surface-content-${task.id}`)).toBe(content);
-  });
-
-  describe("the wait an answered create's placement makes", () => {
-    /** Places at once when the host's wait says the code is here. */
-    function placesAtOnce(): boolean {
-      let placed = false;
-      whenTaskSurfaceDraws(() => {
-        placed = true;
-      });
-      return placed;
-    }
-
-    it("is none when the task surface's code is loaded", () => {
-      epicSurfaceLoadedTestState.override = true;
-      seedSources([SENDING]);
-      setSingle(SENDING, [SENDING]);
-      render(<TopLevelTabHost />);
-
-      expect(placesAtOnce()).toBe(true);
-    });
-
-    it("lasts until the code's load settles when it is not loaded", async () => {
-      epicSurfaceLoadedTestState.override = false;
-      const load = Promise.withResolvers<void>();
-      epicSurfaceLoadedTestState.preloadResult = load.promise;
-      seedSources([SENDING]);
-      setSingle(SENDING, [SENDING]);
-      render(<TopLevelTabHost />);
-      let placed = false;
-
-      whenTaskSurfaceDraws(() => {
-        placed = true;
-      });
-      expect(placed).toBe(false);
-      await act(async () => {
-        load.resolve();
-        await load.promise;
-      });
-
-      expect(placed).toBe(true);
-    });
-
-    it("is gone once the host unmounts", () => {
-      epicSurfaceLoadedTestState.override = false;
-      seedSources([SENDING]);
-      setSingle(SENDING, [SENDING]);
-      const { unmount } = render(<TopLevelTabHost />);
-      unmount();
-
-      expect(placesAtOnce()).toBe(true);
-    });
-  });
-
-  it("asks for the task surface's code once when a Send starts waiting for it, and not again while it waits", () => {
-    epicSurfaceLoadedTestState.override = false;
-    seedSources([SENDING]);
-    setSingle(SENDING, [SENDING]);
-    const { rerender } = render(<TopLevelTabHost />);
-    const before = epicSurfaceLoadedTestState.preloads;
-
-    act(() => {
-      sendDraft();
-    });
-    const asked = epicSurfaceLoadedTestState.preloads - before;
 
     rerender(<TopLevelTabHost />);
-    act(() => {
-      for (const listener of epicSurfaceLoadedTestState.listeners) listener();
-    });
-    expect(asked).toBe(1);
-    expect(epicSurfaceLoadedTestState.preloads - before).toBe(1);
+
+    expect(surfaceRef(task)).toBe(mounted);
+    expect(screen.getByTestId(`epic-surface-content-${task.id}`)).toBe(content);
   });
 
   it("activates the draft's side of a split, and marks the task surface's focus intent, when a press lands in the task's hosted message box", async () => {

@@ -28,26 +28,16 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   again when the code arrives;
  * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
  *   is thrown from the render waiting for it to the nearest error boundary, as
- *   a failed `React.lazy` import is. The failure stays until the next
- *   `preload()` starts a new load, which renders as loading, or until a load
- *   succeeds, the slow one late included.
+ *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
+ *   for the window's life, unless the slow load later succeeds.
  */
 export interface DeferredComponent<Props extends object> {
   readonly Component: (props: Props) => ReactNode;
   /**
-   * Starts a load if none is under way or done, so a call after a failure
-   * tries again. Calls while a load is under way return its promise, which
-   * resolves once the code is here and rejects when that load fails or times
-   * out first.
+   * Starts the load if it has not started. Every call returns the same
+   * promise; it rejects when the load fails or times out.
    */
   readonly preload: () => Promise<void>;
-  /**
-   * Whether the code is here, so `Component` renders it in the commit that
-   * mounts it. A hook.
-   */
-  readonly useLoaded: () => boolean;
-  /** {@link useLoaded}, read now. */
-  readonly isLoaded: () => boolean;
 }
 
 interface DeferredState<Props extends object> {
@@ -59,7 +49,7 @@ export function deferredComponent<Props extends object>(
   load: () => Promise<ComponentType<Props>>,
 ): DeferredComponent<Props> {
   // Replaced, never mutated: a new state is what re-renders a waiting render,
-  // a failure included. The one replacement nobody is told of is a retry's.
+  // a failure included.
   let state: DeferredState<Props> = { component: null, failure: null };
   let loading: Promise<void> | null = null;
   const listeners = new Set<() => void>();
@@ -75,31 +65,11 @@ export function deferredComponent<Props extends object>(
   };
   const snapshot = (): DeferredState<Props> => state;
 
-  // Every load attempt settles its own promise once. Only the latest reports
-  // a failure, so one that ends late, after its timeout, cannot undo a newer
-  // one; and once the code is here, by any attempt, an attempt resolves.
-  let attempts = 0;
   const preload = (): Promise<void> => {
-    if (loading !== null) return loading;
-    attempts += 1;
-    const attempt = attempts;
-    // A new attempt renders as loading, not as the failure before it. No
-    // listener is told: every render that showed the failure threw it and is
-    // gone, and `preload` may run inside a render (`kinds/draft.tsx`).
-    if (state.failure !== null) state = { component: null, failure: null };
-    loading = new Promise<void>((resolve, reject) => {
-      let failed = false;
+    loading ??= new Promise<void>((resolve, reject) => {
       const fail = (error: unknown): void => {
-        if (failed) return;
-        failed = true;
-        if (state.component !== null) {
-          resolve();
-          return;
-        }
-        if (attempt === attempts) {
-          loading = null;
-          publish({ component: null, failure: { error } });
-        }
+        if (state.component !== null) return;
+        publish({ component: null, failure: { error } });
         reject(
           error instanceof Error
             ? error
@@ -121,10 +91,11 @@ export function deferredComponent<Props extends object>(
       }).then(
         (component) => {
           if (timer !== null) window.clearTimeout(timer);
-          if (state.component === null) publish({ component, failure: null });
-          // Any success clears a failure, a late one after its timeout
-          // included, and `preload` answers as for a loaded view from then on.
-          loading = Promise.resolve();
+          const timedOut = state.failure !== null;
+          publish({ component, failure: null });
+          // A load that succeeds after its timeout clears the failure, and
+          // `preload` answers as for any loaded view from then on.
+          if (timedOut) loading = Promise.resolve();
           resolve();
         },
         (error: unknown) => {
@@ -150,10 +121,5 @@ export function deferredComponent<Props extends object>(
       : createElement(current.component, props);
   };
 
-  const useLoaded = (): boolean =>
-    useSyncExternalStore(subscribe, snapshot).component !== null;
-
-  const isLoaded = (): boolean => state.component !== null;
-
-  return { Component, preload, useLoaded, isLoaded };
+  return { Component, preload };
 }
