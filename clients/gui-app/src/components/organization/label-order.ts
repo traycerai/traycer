@@ -19,8 +19,9 @@ export function compareLabels(
     if (label.kind === "system") return 2;
     return label.ownerId === userId ? 0 : 1;
   };
+  // Owner ids compare by code unit, so every device orders them alike.
   return (a, b) =>
     rank(a) - rank(b) ||
-    a.ownerId.localeCompare(b.ownerId) ||
+    Number(a.ownerId > b.ownerId) - Number(a.ownerId < b.ownerId) ||
     NAME_ORDER.compare(a.name, b.name);
 }
