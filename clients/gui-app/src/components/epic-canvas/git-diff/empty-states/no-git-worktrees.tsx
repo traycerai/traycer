@@ -25,7 +25,7 @@ export function NoGitWorktrees(): ReactNode {
 function AddFolderButton(props: {
   readonly action: NoGitWorktreesAction;
 }): ReactNode {
-  const { disabledReason, onAddFolder } = props.action;
+  const { opening, disabledReason, onAddFolder } = props.action;
   const button = (
     <Button
       type="button"
@@ -34,7 +34,12 @@ function AddFolderButton(props: {
       // `aria-disabled` rather than `disabled`: a disabled button swallows the
       // pointer events its tooltip needs, and the tooltip is the reason.
       aria-disabled={disabledReason === null ? undefined : true}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      retainEnabledAppearance={opening}
+      className={
+        opening
+          ? undefined
+          : "aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      }
       onClick={() => {
         if (disabledReason !== null) return;
         onAddFolder();

@@ -36,6 +36,8 @@ import {
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
   useQueueEditWorkspace,
   type QueueEditSession,
@@ -516,6 +518,75 @@ function draftText(): string {
     ? ""
     : extractPlainTextFromComposerJSONContent(content);
 }
+
+describe("follow-ups queued under different account contexts", () => {
+  const PERSONAL: AccountContext = { type: "PERSONAL" };
+  const TEAM_A: AccountContext = { type: "TEAM", teamId: "team-a" };
+  const TEAM_B: AccountContext = { type: "TEAM", teamId: "team-b" };
+
+  afterEach(() => {
+    useAccountContextStore.setState({ accountContext: PERSONAL });
+  });
+
+  it("sends each under the context it was queued with, old items under the handoff's, whatever the selector says at release", async () => {
+    useAccountContextStore.setState({ accountContext: PERSONAL });
+    useInitialChatHandoffStore.getState().register({
+      ...SCOPE,
+      chatId: CHAT_ID,
+      content: textDoc("first message"),
+      accountContext: PERSONAL,
+      settings: SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: false,
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      createdAt: 1,
+    });
+    const store = useInitialChatHandoffStore.getState();
+    store.markChatCreated(SCOPE, CHAT_ID);
+    store.markWaitingChat(SCOPE);
+    store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    store.attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+      { text: "old", messageId: "q-old", clientActionId: "a-old" },
+      {
+        text: "team",
+        messageId: "q-team",
+        clientActionId: "a-team",
+        accountContext: TEAM_A,
+      },
+    ]);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({
+      messageDelivery: openingDelivery(1, { phase: "pending" }),
+    });
+    mountDriver(handle, () => false);
+    useAccountContextStore.setState({ accountContext: TEAM_B });
+
+    act(() => {
+      handle.store.setState({
+        messageDelivery: openingDelivery(2, {
+          phase: "started",
+          turnId: "turn-1",
+          assistantMessageId: "assistant-1",
+        }),
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        handle.store
+          .getState()
+          .pendingUserMessages.map((m) => [m.messageId, m.accountContext]),
+      ).toEqual([
+        ["q-old", PERSONAL],
+        ["q-team", TEAM_A],
+      ]),
+    );
+  });
+});
 
 describe("follow-ups waiting for the first message's delivery", () => {
   it("holds both messages through pending and preparing, then sends them on started", async () => {

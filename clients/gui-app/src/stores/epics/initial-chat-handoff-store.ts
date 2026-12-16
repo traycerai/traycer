@@ -51,6 +51,8 @@ export interface InitialChatHandoffScope {
 }
 
 export interface TaskFollowUp {
+  /** Older queues used the opening message's billing choice. */
+  readonly accountContext?: AccountContext;
   /** Main holds this draft under the queued message and action ids. */
   readonly desktopDraft?: true;
   readonly text: string;
@@ -437,11 +439,7 @@ const handoffState: StateCreator<
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
-          if (
-            handoff.status === "failed" ||
-            handoff.status === "sending" ||
-            handoff.importedPending === true
-          )
+          if (handoff.status !== "pending" || handoff.importedPending === true)
             return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
           return {

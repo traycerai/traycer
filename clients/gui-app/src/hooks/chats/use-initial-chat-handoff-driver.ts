@@ -529,7 +529,7 @@ function deliverFollowUps(
       content: { type: "doc", content: plainTextParagraphs(item.text) },
       sender: { type: "user", userId: owner },
       settings: handoff.settings,
-      accountContext: handoff.accountContext,
+      accountContext: item.accountContext ?? handoff.accountContext,
       worktreeIntent: null,
       deliveryPolicy: "after_turn",
     });

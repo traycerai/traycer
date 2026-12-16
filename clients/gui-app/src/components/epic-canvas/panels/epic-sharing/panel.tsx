@@ -27,6 +27,9 @@ function SharingPanelContent(props: {
   readonly controller: SharingPanelController;
 }) {
   const {
+    awaitingSession,
+    awaitingAccess,
+    awaitingRole,
     canInvitePeople,
     showTeams,
     inviteCardProps,
@@ -39,24 +42,26 @@ function SharingPanelContent(props: {
   } = props.controller;
 
   return (
-    <div className="flex flex-col">
-      <SharingPanelHeader {...refreshProps} />
+    <div className="flex flex-col" inert={awaitingSession}>
+      <SharingPanelHeader {...refreshProps} awaitingAccess={awaitingAccess} />
 
-      {canInvitePeople ? (
+      {canInvitePeople || awaitingRole ? (
         <PanelSection title={undefined} hint={undefined} className="gap-3">
-          <InviteCard {...inviteCardProps} />
+          <div inert={!canInvitePeople}>
+            <InviteCard {...inviteCardProps} />
+          </div>
         </PanelSection>
       ) : null}
 
       <PanelSection
         title="People with access"
-        hint={peopleHint}
+        hint={awaitingAccess ? undefined : peopleHint}
         className={undefined}
       >
-        <PeopleWithAccess {...peopleProps} />
+        {awaitingAccess ? null : <PeopleWithAccess {...peopleProps} />}
       </PanelSection>
 
-      {showTeams ? (
+      {showTeams && !awaitingAccess ? (
         <PanelSection title="Teams" hint={teamHint} className={undefined}>
           <TeamsAccess {...teamsProps} />
         </PanelSection>
@@ -64,7 +69,9 @@ function SharingPanelContent(props: {
 
       {/* Deliberately last: the panel's primary job is granting people access;
           the per-viewer agents default is a secondary, personal control. */}
-      <MyAgentsSharingSection epicId={props.epicId} />
+      {awaitingSession ? null : (
+        <MyAgentsSharingSection epicId={props.epicId} />
+      )}
 
       <ConfirmDestructiveDialog
         blockedReason={null}
@@ -81,7 +88,9 @@ function SharingPanelContent(props: {
   );
 }
 
-function SharingPanelHeader(props: SharingRefreshProps) {
+function SharingPanelHeader(
+  props: SharingRefreshProps & { readonly awaitingAccess: boolean },
+) {
   const { isRefreshing, lastFetchedAt, onRefresh } = props;
   const refreshCollaborators = useCallback(async () => {
     await onRefresh();
@@ -95,11 +104,10 @@ function SharingPanelHeader(props: SharingRefreshProps) {
   return (
     <div className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-1.5">
       <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
-        {lastFetchedAt !== null ? (
+        {lastFetchedAt !== null && (
           <LastFetchedLabel timestamp={lastFetchedAt} />
-        ) : (
-          "Loading…"
         )}
+        {lastFetchedAt === null && !props.awaitingAccess && "Loading…"}
       </span>
       <TooltipWrapper
         label="Refresh"
@@ -113,6 +121,7 @@ function SharingPanelHeader(props: SharingRefreshProps) {
           size="icon-sm"
           onClick={refresh.trigger}
           disabled={refresh.refreshing}
+          retainEnabledAppearance={props.awaitingAccess}
           aria-label="Refresh collaborators"
           data-testid="epic-sharing-refresh-button"
         >

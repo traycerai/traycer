@@ -12,6 +12,13 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  useWorktreeIntentStagingStore,
+  readStagedWorktreeIntent,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import {
   queueOpeningFollowUp,
   useChatTileOpening,
@@ -99,9 +106,48 @@ const CANVAS_CARD = canvasAnnotationRecordSchema.parse({
   imageHash: null,
 });
 
+const PERSONAL: AccountContext = { type: "PERSONAL" };
+const TEAM: AccountContext = { type: "TEAM", teamId: "team-1" };
+
+const OWNER_KEY: WorktreeStagingKey = {
+  surface: "owner",
+  hostId: CHAT.hostId,
+  epicId: CHAT.epicId,
+  ownerKind: "chat",
+  ownerId: CHAT.chatId,
+};
+
+const DELIVERIES: DesktopDraftDelivery[] = [
+  {
+    draftId: "draft-1",
+    target: { hostId: CHAT.hostId, accountId: CHAT.userId ?? "" },
+    sourceChatId: CHAT.chatId,
+    source: {
+      address: { kind: "chat-composer", key: "composer-key" },
+      draftId: "draft-1",
+      row: "{}",
+      clearRevision: 0,
+      observedEditId: null,
+    },
+  },
+];
+
+function withDeliveries(text: string) {
+  const content = doc(text);
+  return submit(content, {
+    deliveryPolicy: "after_turn",
+    restore: {
+      content,
+      browserAnnotations: [],
+      draftDeliveries: DELIVERIES,
+    },
+  });
+}
+
 function registerOpening(opensNewTask: boolean): void {
   registerInitialChatHandoff({
     ...SCOPE,
+    accountContext: PERSONAL,
     chatId: CHAT.chatId,
     content: doc("Fix the build"),
     settings: SETTINGS,
@@ -127,6 +173,8 @@ describe("queueOpeningFollowUp", () => {
     tracking.track.mockReturnValue(true);
     resetUndeliveredSendsForTests();
     useInitialChatHandoffStore.getState().resetForTests();
+    useWorktreeIntentStagingStore.getState().resetForTests();
+    useAccountContextStore.setState({ accountContext: PERSONAL });
   });
 
   it("appends the text as typed, with ids the driver sends it under, behind the ones already queued", () => {
@@ -335,34 +383,72 @@ describe("queueOpeningFollowUp", () => {
     expect(followUps()).toEqual([]);
   });
 
+  describe("a worktree pick staged for the chat", () => {
+    const PICK = {
+      entries: [
+        {
+          kind: "local" as const,
+          workspacePath: "/work/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+
+    it("keeps the box, the desktop draft and the pick, until the pick is gone", () => {
+      registerOpening(true);
+      useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+      useWorktreeIntentStagingStore.getState().setIntent(OWNER_KEY, PICK);
+      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
+        false,
+      );
+      expect(queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined))).toBe(
+        false,
+      );
+
+      expect(followUps()).toEqual([]);
+      expect(tracking.track).not.toHaveBeenCalled();
+      expect(readStagedWorktreeIntent(OWNER_KEY)).toEqual(PICK);
+
+      useWorktreeIntentStagingStore.getState().setIntent(OWNER_KEY, null);
+
+      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
+        true,
+      );
+      expect(followUps().map((item) => item.text)).toEqual(["Then list PRs"]);
+    });
+
+    it("does not hold a pick staged for another chat, epic or host", () => {
+      registerOpening(true);
+      for (const key of [
+        { ...OWNER_KEY, ownerId: "chat-2" },
+        { ...OWNER_KEY, epicId: "epic-2" },
+        { ...OWNER_KEY, hostId: "host-2" },
+      ]) {
+        useWorktreeIntentStagingStore.getState().setIntent(key, PICK);
+      }
+
+      expect(queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined))).toBe(
+        true,
+      );
+    });
+  });
+
+  it("captures the account context live when queued, for the item and for Main's take", () => {
+    registerOpening(true);
+    useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+    useAccountContextStore.setState({ accountContext: TEAM });
+    expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
+      true,
+    );
+
+    expect(followUps()[0]?.accountContext).toEqual(TEAM);
+    expect(tracking.track.mock.calls[0]?.[3]).toMatchObject({
+      accountContext: TEAM,
+    });
+  });
+
   describe("a follow-up taken from the desktop's composer draft", () => {
-    const DELIVERIES: DesktopDraftDelivery[] = [
-      {
-        draftId: "draft-1",
-        target: { hostId: CHAT.hostId, accountId: CHAT.userId ?? "" },
-        sourceChatId: CHAT.chatId,
-        source: {
-          address: { kind: "chat-composer", key: "composer-key" },
-          draftId: "draft-1",
-          row: "{}",
-          clearRevision: 0,
-          observedEditId: null,
-        },
-      },
-    ];
-
-    function withDeliveries(text: string) {
-      const content = doc(text);
-      return submit(content, {
-        deliveryPolicy: "after_turn",
-        restore: {
-          content,
-          browserAnnotations: [],
-          draftDeliveries: DELIVERIES,
-        },
-      });
-    }
-
     it("is queued once, after the main process takes its draft for that message", () => {
       registerOpening(true);
       useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);

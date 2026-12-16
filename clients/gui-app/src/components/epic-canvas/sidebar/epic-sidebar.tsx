@@ -321,18 +321,17 @@ interface FileTreeWorkspaceSelection {
 function useFileTreeWorkspaceSelection(
   epicId: string,
   hostId: string | null,
-  queryEnabled: boolean,
 ): FileTreeWorkspaceSelection {
   const client = useSurfaceHostClient(hostId);
   const workspacesQuery = useWorktreeListBindingsForEpicForClient({
     client,
     epicId,
-    enabled: queryEnabled,
+    enabled: hostId !== null,
   });
   const storedWorkspacePath = useSelectedFileTreeWorkspace(epicId, hostId);
   const setSelectedWorkspace = useFileTreeStore((s) => s.setSelectedWorkspace);
   const workspaceRoots = useMemo<ReadonlyArray<string>>(() => {
-    if (workspacesQuery.data === undefined) return [];
+    if (hostId === null || workspacesQuery.data === undefined) return [];
     const seenPaths = new Set<string>();
     return workspacesQuery.data.rows.flatMap((row) => {
       if (!isBrowsable(row)) return [];
@@ -340,7 +339,7 @@ function useFileTreeWorkspaceSelection(
       seenPaths.add(row.runningDir);
       return [row.runningDir];
     });
-  }, [workspacesQuery.data]);
+  }, [hostId, workspacesQuery.data]);
   const resolvedPath = resolveFileTreeWorkspaceRoot(
     workspaceRoots,
     storedWorkspacePath,
@@ -355,7 +354,7 @@ function useFileTreeWorkspaceSelection(
   // panel can't briefly show the previous host's workspace path. It is
   // also cleared once the query has finished with an explicitly empty
   // result so a removed folder doesn't linger as the selection forever.
-  const queryResolved = workspacesQuery.data !== undefined;
+  const queryResolved = hostId !== null && workspacesQuery.data !== undefined;
   const [previousHostId, setPreviousHostId] = useState<string | null>(hostId);
   const [previousResolved, setPreviousResolved] = useState<string | null>(
     resolvedPath,
@@ -542,7 +541,7 @@ type LeftPanelSlots = Pick<
 interface LeftPanelModeSlots {
   readonly live: LeftPanelSlots;
   readonly loading: LeftPanelSlots;
-  /** Override live slots for a known new task. Omit to keep the loading panel. */
+  /** A known new task uses the live panel unless it needs a local replacement. */
   readonly opening?: Partial<LeftPanelSlots>;
 }
 
@@ -566,7 +565,6 @@ const botsRailSlots = (
   slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
   live: { ...slots, Subtitle: null },
-  opening: {},
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
@@ -590,7 +588,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: {},
     loading: emptyLoadingSlots(TerminalsLoadingPanelBody),
   },
   browsers: {
@@ -601,7 +598,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: BrowsersPanelActions,
       Subtitle: null,
     },
-    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   simulators: {
@@ -612,7 +608,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   artifacts: {
@@ -647,7 +642,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   "file-tree": {
@@ -691,11 +685,8 @@ function buildLeftPanelDefinitionsById(
   return new Map(
     LEFT_PANEL_DEFINITIONS.map((definition) => {
       const slots = PANEL_SLOTS_BY_ID[definition.id];
-      const opening =
-        slots.opening === undefined
-          ? slots.loading
-          : { ...slots.live, ...slots.opening };
-      const panel = mode === "opening" ? opening : slots[mode];
+      const panel =
+        mode === "opening" ? { ...slots.live, ...slots.opening } : slots[mode];
       return [definition.id, { ...definition, ...panel }];
     }),
   );
@@ -1460,14 +1451,20 @@ function GitDiffPanelBody(props: LeftPanelBodyProps): ReactNode {
 // forking it. The `SnapshotGate` resolves against the canvas-side
 // `SnapshotLoadingProvider` that already wraps the mobile tile view.
 export function FileTreePanelBody(props: LeftPanelBodyProps) {
+  const opening = useNewTaskHandoff(props.epicId);
+  const tree = (
+    <FileTreePanelBodyLive epicId={props.epicId} tabId={props.tabId} />
+  );
   return (
-    <SnapshotGate skeleton={FILE_TREE_PANEL_SKELETON}>
-      <FileTreePanelBodyLive epicId={props.epicId} tabId={props.tabId} />
+    <SnapshotGate skeleton={opening === null ? FILE_TREE_PANEL_SKELETON : tree}>
+      {tree}
     </SnapshotGate>
   );
 }
 
 function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
+  const awaitingSession = useTaskAwaitingFirstSession(props.epicId);
+  const opening = useNewTaskHandoff(props.epicId);
   const surfaceKey = useTabSurfaceKey("file-tree", props.tabId);
   const pin = useSurfaceHostPin(surfaceKey);
   // No dead arm: a pinned host that dies resolves to `effective`, so this
@@ -1476,14 +1473,21 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
   // the resolved host's own - never the dead one's paths against a live box.
   const selection = useFileTreeWorkspaceSelection(
     props.epicId,
-    pin.resolvedHostId,
-    pin.resolvedHostId !== null,
+    awaitingSession ? null : pin.resolvedHostId,
   );
   // This panel's OWN client, for the "open in editor" opener: the button must
   // dispatch on the host the workspace selection actually names, not the
   // app-wide effective host.
   const hostClient = useSurfaceHostClient(pin.resolvedHostId);
   const resolvedHostEntry = useHostDirectoryEntryForHostId(pin.resolvedHostId);
+  // A folder label from Send can be shown immediately. Only an answered
+  // selection can open files or start a directory subscription.
+  const openingPath =
+    !selection.rootsResolved && selection.failure === null
+      ? (opening?.workspaceBindings?.find(
+          (row) => row.hostId === pin.resolvedHostId && isBrowsable(row),
+        )?.runningDir ?? null)
+      : null;
   useFileTreeRevealRouting({ tabId: props.tabId, pin, selection });
   const handleSelectPath = (workspacePath: string): void => {
     pin.latchOnFirstUse();
@@ -1499,14 +1503,14 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
   // is the model here - host section first, unconditionally, whatever the body
   // below it turns out to be.
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col" inert={awaitingSession}>
       <div className="shrink-0 px-2 pb-1.5 pt-0.5">
         <WorkspacePickerWithOpener
           picker={
             <FileTreeWorkspacePicker
               epicId={props.epicId}
               hostId={selection.hostId}
-              selectedPath={selection.selectedWorkspacePath}
+              selectedPath={selection.selectedWorkspacePath ?? openingPath}
               onSelectPath={handleSelectPath}
               surfaceKey={surfaceKey}
             />
@@ -1525,15 +1529,16 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
           hostClient={hostClient}
         />
       </div>
-      {fileTreePanelBody({
-        epicId: props.epicId,
-        tabId: props.tabId,
-        selection,
-        resolvedHostId: pin.resolvedHostId,
-        resolvedHostName: resolvedHostEntry?.label ?? null,
-        onLatchHost: pin.latchOnFirstUse,
-        computerNeeded: pin.computerNeeded,
-      })}
+      {openingPath === null &&
+        fileTreePanelBody({
+          epicId: props.epicId,
+          tabId: props.tabId,
+          selection,
+          resolvedHostId: pin.resolvedHostId,
+          resolvedHostName: resolvedHostEntry?.label ?? null,
+          onLatchHost: pin.latchOnFirstUse,
+          computerNeeded: pin.computerNeeded,
+        })}
     </div>
   );
 }

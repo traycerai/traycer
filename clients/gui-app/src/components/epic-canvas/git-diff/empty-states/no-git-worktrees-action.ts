@@ -5,6 +5,7 @@ import { createContext } from "react";
  * `disabledReason` names why it cannot run right now.
  */
 export interface NoGitWorktreesAction {
+  readonly opening: boolean;
   readonly onAddFolder: () => void;
   readonly disabledReason: string | null;
 }

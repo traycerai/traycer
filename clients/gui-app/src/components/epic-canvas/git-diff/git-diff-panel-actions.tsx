@@ -1,6 +1,7 @@
 import { use, useCallback, useState, type ReactNode } from "react";
 import { FolderTree, List, MoreHorizontal } from "lucide-react";
 import type { LeftPanelHeaderSlotProps } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -84,6 +85,7 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
 }
 
 export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const menuOpen = usePanelHeaderMenuOpen(props.tabId, "git-diff", "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const handleMenuOpenChange = useCallback(
@@ -94,7 +96,10 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
   );
 
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
+    <DropdownMenu
+      open={!opening && menuOpen}
+      onOpenChange={handleMenuOpenChange}
+    >
       <TooltipWrapper
         label="More Git Diff actions"
         side="top"
@@ -107,6 +112,8 @@ export function GitDiffPanelActions(props: LeftPanelHeaderSlotProps) {
             variant="muted"
             size="icon-sm"
             aria-label="More Git Diff actions"
+            disabled={opening}
+            retainEnabledAppearance={opening}
             data-testid="git-diff-panel-more"
             className="shrink-0"
           >

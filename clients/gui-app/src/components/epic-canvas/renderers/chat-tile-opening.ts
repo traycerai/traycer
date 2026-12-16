@@ -7,6 +7,8 @@ import type {
   WorktreeBinding,
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
@@ -122,7 +124,7 @@ export function queueOpeningFollowUp(
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
   if (handoff === null || handoff.messageId === null) return false;
-  if (!queueCarries(input, handoff.settings)) return false;
+  if (!queueCarries(chat, input, handoff.settings)) return false;
   const text = typedText(input.content);
   if (text.trim().length === 0) return false;
   const drafts = input.restore.draftDeliveries;
@@ -140,6 +142,7 @@ export function queueOpeningFollowUp(
   const previous = handoff.followUps ?? [];
   const item = {
     text,
+    accountContext: useAccountContextStore.getState().accountContext,
     messageId: uuidv4(),
     clientActionId: uuidv4(),
     ...(hasDraft ? { desktopDraft: true as const } : {}),
@@ -169,7 +172,7 @@ export function queueOpeningFollowUp(
         clientActionId: item.clientActionId,
         content: { type: "doc", content: plainTextParagraphs(text) },
         settings: handoff.settings,
-        accountContext: handoff.accountContext,
+        accountContext: item.accountContext,
         worktreeIntent: null,
         deliveryPolicy: "after_turn",
       },
@@ -182,6 +185,7 @@ export function queueOpeningFollowUp(
 
 /** Whether a queued follow-up would carry all of `input`. */
 function queueCarries(
+  chat: OpeningChat,
   input: ChatComposerSubmitInput,
   settings: ChatRunSettings,
 ): boolean {
@@ -192,7 +196,15 @@ function queueCarries(
     !input.restartConfirmed &&
     // An ordinary send waits for the turn; a steer into it is not queued.
     input.deliveryPolicy !== "after_safe_point" &&
-    jsonValuesEqual(input.settings, settings)
+    jsonValuesEqual(input.settings, settings) &&
+    // Only a live submit can ask for rebind consent and consume the pick.
+    readStagedWorktreeIntent({
+      surface: "owner",
+      hostId: chat.hostId,
+      epicId: chat.epicId,
+      ownerKind: "chat",
+      ownerId: chat.chatId,
+    }) === null
   );
 }
 

@@ -31,7 +31,7 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { sendableCodexHandlers } from "./landing-sendable-host";
 import {
   installNewTaskRealScreen,
-  stackTerminalsUnderBots,
+  stackUnderBots,
 } from "./new-task-real-screen-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -309,7 +309,7 @@ interface InstantTaskSendApi {
   } | null;
   /** Requests of `method` whose params name `epicId`, over every messenger. */
   readonly requestsFor: (method: string, epicId: string) => number;
-  /** Every request (`method`) and stream (`stream:method`) naming any of `ids`, in order. */
+  /** Requests and streams naming the ids, excluding a draft prestart already open at Send. */
   readonly methodsFor: (ids: readonly string[]) => readonly string[];
   /** The name the strip would draw for the tab of `ref` (`draft:<id>`, `epic:<id>`). */
   readonly headerTabName: (ref: string) => string | null;
@@ -319,7 +319,15 @@ declare global {
     __instantTaskSend?: InstantTaskSendApi;
   }
 }
-/** Requests and stream opens whose params name any of `ids`, streams as `stream:<method>`. */
+// Typing can already have opened a draft prestart under the ids the
+// create will adopt. Count a prestart opened by Send itself as a request.
+let streamsBeforeSend = 0;
+function captureSend(event: KeyboardEvent): void {
+  if (event.key !== "Enter") return;
+  streamsBeforeSend = streamOpens.length;
+  window.removeEventListener("keydown", captureSend, true);
+}
+
 function callsFor(...ids: readonly string[]): readonly string[] {
   const names = (params: string): boolean =>
     ids.some((id) => params.includes(id));
@@ -330,11 +338,17 @@ function callsFor(...ids: readonly string[]): readonly string[] {
         .map((call) => call.method),
     ),
     ...streamOpens
-      .filter((open) => names(open.params))
+      .filter(
+        (open, index) =>
+          names(open.params) &&
+          (index >= streamsBeforeSend ||
+            open.method !== "chat.draftPrestart.subscribe"),
+      )
       .map((open) => `stream:${open.method}`),
   ];
 }
 if (pendingMode) {
+  window.addEventListener("keydown", captureSend, true);
   window.__instantTaskSend = {
     uploads: () => uploadCount,
     released: () => uploadReleased,
@@ -381,8 +395,9 @@ if (pendingMode) {
 // `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
 const ackHeld =
   new URLSearchParams(window.location.search).get("ack") === "held";
-if (new URLSearchParams(window.location.search).get("stack") === "terminals") {
-  stackTerminalsUnderBots();
+const stackParam = new URLSearchParams(window.location.search).get("stack");
+if (stackParam === "terminals" || stackParam === "panels") {
+  stackUnderBots(stackParam);
 }
 const heldCreate = ackHeld
   ? installNewTaskRealScreen({
@@ -398,6 +413,14 @@ const heldCreate = ackHeld
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
+  ...(noFolder
+    ? {
+        "worktree.listBindingsForEpic": () => ({
+          rows: [],
+          folderlessCwd: null,
+        }),
+      }
+    : {}),
   ...(pendingMode
     ? {
         "drafts.putBlob": async () => {

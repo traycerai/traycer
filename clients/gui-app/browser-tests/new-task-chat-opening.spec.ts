@@ -742,7 +742,7 @@ test("a message queued before the create is answered stays second behind a first
   expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
 });
 
-test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out in order after the record", async ({
+test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out once, in order, as soon as the snapshot arrives without waiting for the bot record", async ({
   page,
 }) => {
   await sendAndGrant(page, "ack=held&pending=1&holdBot=1");
@@ -768,12 +768,22 @@ test("Stop pressed in a chat that is idle before the task's snapshot and bot rec
   expect(await stops()).toBe(0);
   expect(await sentMessages(page)).toEqual([]);
 
+  // The task's snapshot and the writable chat are in; the independent bot
+  // record is still held, and delivery does not wait for it.
+  const sentInOrder = [`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`];
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect.poll(() => sentMessages(page)).toEqual(sentInOrder);
   await nextFrames(page, 5);
+  expect(await sentMessages(page)).toEqual(sentInOrder);
+  expect(await stops()).toBe(0);
+  await expect(bubbles).toHaveCount(2);
+
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  await nextFrames(page, 10);
+  expect(await sentMessages(page)).toEqual(sentInOrder);
   expect(await stops()).toBe(0);
   await expect(bubbles).toHaveCount(2);
 });

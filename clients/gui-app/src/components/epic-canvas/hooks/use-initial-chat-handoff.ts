@@ -107,9 +107,8 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const connectionStatus = useEpicConnectionStatus();
   const permissionRole = useEpicPermissionRole();
-  // The authoritative "does this chat really exist yet" source - the projected
-  // epic chats. The chat tab is eager-opened (canvas state) + marked
-  // pending-create so it survives until this projection catches up.
+  // A create can confirm the chat before the task lists it. Keep the
+  // pending-create mark until the record catches up in either order.
   const chatRecords = useEpicChatRecords();
   const { openTile } = useEpicTileNavigation();
   const navigateNested = useEpicNestedFocusNavigation();
@@ -185,8 +184,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // epic (own snapshot, live connection, non-viewer) whose projection still has
   // no chat after the deadline is that case: give up, which releases the
   // pending-create mark below and lets the sweep close the tab. Armed only for
-  // `pending`: every later status implies the chat already projected, except
-  // the `markInitialTurnStarted` jump to `sending`, where the host confirmed
+  // `pending`: either a folded create answer or the chat record itself proves
   // the chat exists. Measured from dispatch (persisted) so a reload does not
   // restart the clock. Sibling of `new-chat.ts`'s CHAT_PROJECTION_WAIT_MS,
   // which bounds the same question for the in-Epic create-then-open flow.
@@ -236,10 +234,8 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     snapshotLoaded,
   ]);
 
-  // Advance the handoff out of `pending` once the folded chat projects (the
-  // common path) or a single user-owned root-level GUI chat exists (reload /
-  // legacy recovery). `epic.create` seeds the chat, so this normally fires as
-  // soon as the first epic snapshot lands.
+  // A task snapshot can release a confirmed chat. Without an answer to
+  // the create, recover from the projected chat or a single owned root.
   useEffect(() => {
     runChatProjectionTransition({
       adoptableChatId,
@@ -333,7 +329,6 @@ function runChatProjectionTransition(
   input: ChatProjectionTransitionInput,
 ): void {
   if (input.handoffChatId === null) return;
-  if (input.handoffStatus !== "pending") return;
   if (
     !epicReady(
       input.snapshotLoaded,
@@ -343,6 +338,12 @@ function runChatProjectionTransition(
   ) {
     return;
   }
+  // A confirmed folded chat still waits for the task session to be usable.
+  if (input.handoffStatus === "waitingProjection") {
+    useInitialChatHandoffStore.getState().markWaitingChat(input.scope);
+    return;
+  }
+  if (input.handoffStatus !== "pending") return;
   if (input.projectedChatId !== null) {
     useInitialChatHandoffStore
       .getState()
@@ -405,12 +406,8 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     return;
   }
 
-  // Eager-open the canvas tile so it mounts. The tile gates its
-  // `chat.subscribe` on the chat record existing in the projection and shows
-  // its loading skeleton until the seeded chat lands (~0.5s, host is
-  // local-first). `markArtifactPendingCreate` keeps the tab alive (suppresses
-  // the remote-deleted branch) while the real chat projects; once projected,
-  // the mark is cleared.
+  // The tile may already have a live stream. Its absence from the task's
+  // bot list during creation is not evidence of deletion.
   const node: EpicCanvasTileRef = {
     id: input.handoffChatId,
     instanceId: uuidv4(),
@@ -444,9 +441,6 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     if (input.markedChatIdRef.current === input.handoffChatId) {
       input.markedChatIdRef.current = null;
     }
-  }
-  if (input.handoffStatus === "waitingProjection") {
-    useInitialChatHandoffStore.getState().markWaitingChat(input.scope);
   }
 }
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // The Start Page fixture holds the create, tab claim and task snapshot
 // separately so a single frame of loading UI in any of them is observable.
@@ -21,6 +21,7 @@ interface Control {
   readonly background: string;
   /** `disabled`, `aria-disabled`, an inert ancestor or no pointer events. */
   readonly refusesInput: boolean;
+  readonly refreshing: boolean;
 }
 
 interface Frame {
@@ -43,7 +44,23 @@ interface Frame {
   readonly addTerminal: Rect | null;
   readonly addTerminalDisabled: boolean | null;
   readonly tabLabels: readonly string[];
+  /** The stacked panels' own controls, by test id; absent ones are null. */
+  readonly panelControls: Readonly<Record<string, PanelControl | null>>;
 }
+
+interface PanelControl {
+  readonly rect: Rect;
+  readonly refusesInput: boolean;
+}
+
+/** The control each of Git Diff, File Tree and Sharing draws in its first frame. */
+const PANEL_CONTROLS = [
+  "git-diff-panel-more",
+  "file-tree-workspace-picker-trigger",
+  "epic-sharing-refresh-button",
+] as const;
+
+type Stack = "terminals" | "panels";
 
 interface Recorder {
   stage: string;
@@ -78,7 +95,7 @@ function claimsForTask(
 }
 
 function startRecording(page: Page): Promise<void> {
-  return page.evaluate(() => {
+  return page.evaluate((panelTestIds) => {
     const rectOf = (element: Element): Rect => {
       const { x, y, width, height } = element.getBoundingClientRect();
       return { x, y, width, height };
@@ -136,6 +153,10 @@ function startRecording(page: Page): Promise<void> {
           cursor: style.cursor,
           color: style.color,
           background: style.backgroundColor,
+          refreshing:
+            element.querySelector(
+              '[data-testid="epic-sharing-refresh-spinner"]',
+            ) !== null,
           refusesInput,
         };
       });
@@ -228,6 +249,23 @@ function startRecording(page: Page): Promise<void> {
         tabLabels: [...document.querySelectorAll('[role="tab"]')].map(
           (tab) => tab.textContent,
         ),
+        panelControls: Object.fromEntries(
+          panelTestIds.map((id) => {
+            const element = document.querySelector(`[data-testid="${id}"]`);
+            if (element === null) return [id, null];
+            return [
+              id,
+              {
+                rect: rectOf(element),
+                refusesInput:
+                  (element instanceof HTMLButtonElement && element.disabled) ||
+                  element.getAttribute("aria-disabled") === "true" ||
+                  element.closest("[inert]") !== null ||
+                  getComputedStyle(element).pointerEvents === "none",
+              },
+            ];
+          }),
+        ),
       });
       requestAnimationFrame(sample);
     };
@@ -243,7 +281,7 @@ function startRecording(page: Page): Promise<void> {
     );
     window.__newTaskRecorder = recorder;
     requestAnimationFrame(sample);
-  });
+  }, PANEL_CONTROLS);
 }
 
 function setStage(page: Page, stage: string): Promise<void> {
@@ -270,13 +308,38 @@ function expectSameRect(
   }
 }
 
+function inputProblem(
+  frame: Frame,
+  control: Control,
+  final: Control,
+  needsSnapshot: boolean,
+): string | null {
+  if (frame.sessionReady !== "true") return null;
+  if (frame.stage === "granted" && needsSnapshot && !control.refusesInput)
+    return `${frame.stage}: ${control.key} takes input before the snapshot`;
+  // Refresh cannot start another read while the first one is in flight.
+  if (
+    control.refusesInput &&
+    !final.refusesInput &&
+    !needsSnapshot &&
+    !control.refreshing
+  )
+    return `${frame.stage}: ${control.key} refuses input with a handle`;
+  return null;
+}
+
 /**
  * Every control of the loaded (last) frame is drawn exactly as there in every
  * frame, disabled, inert or in transition included, and no frame has another
  * control: only whether it takes input may differ, and only at a real gate.
  * One line per control, difference and stage, so a failure lists them all.
  */
-function controlProblems(drawn: readonly Frame[]): string[] {
+function controlProblems(drawn: readonly Frame[], panels: boolean): string[] {
+  const needsSnapshot = new Set(["Rename task#0", "Add artifact#0"]);
+  if (panels) {
+    needsSnapshot.add("Email or GitHub handle#0");
+    needsSnapshot.add("git-diff-no-folders:BUTTON#0");
+  }
   const loaded = new Map(
     drawn[drawn.length - 1].controls.map((control) => [control.key, control]),
   );
@@ -293,8 +356,8 @@ function controlProblems(drawn: readonly Frame[]): string[] {
     ),
     "a strip action is in the sweep",
   ).not.toEqual([]);
-  // Both actions are available to this signed-in editor once the task loads.
-  HOST_GATES_WITHOUT_SNAPSHOT.forEach((key) => {
+  // These actions need the signed-in editor role carried by the task snapshot.
+  needsSnapshot.forEach((key) => {
     expect(loaded.get(key), `${key} after the writable snapshot`).toMatchObject(
       {
         refusesInput: false,
@@ -321,24 +384,13 @@ function controlProblems(drawn: readonly Frame[]): string[] {
           `${frame.stage}: ${key} drawn as ${looks(control)} (loaded ${looks(final)})`,
         );
       }
-      // With a handle, a control refuses input only at a real host gate, and
-      // a gate that needs the snapshot is still closed before it.
-      if (
-        frame.stage === "granted" &&
-        frame.sessionReady === "true" &&
-        HOST_GATES_WITHOUT_SNAPSHOT.has(key) &&
-        !control.refusesInput
-      ) {
-        problems.add(`${frame.stage}: ${key} takes input before the snapshot`);
-      }
-      if (
-        frame.sessionReady === "true" &&
-        control.refusesInput &&
-        !final.refusesInput &&
-        !HOST_GATES_WITHOUT_SNAPSHOT.has(key)
-      ) {
-        problems.add(`${frame.stage}: ${key} refuses input with a handle`);
-      }
+      const problem = inputProblem(
+        frame,
+        control,
+        final,
+        needsSnapshot.has(key),
+      );
+      if (problem !== null) problems.add(problem);
     }
     for (const control of frame.controls) {
       if (!loaded.has(control.key)) {
@@ -351,22 +403,12 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   return [...problems];
 }
 
-/** Controls whose action needs the snapshot (Add artifact: a writable role), so they stay closed once the handle exists. */
-const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
-  "Rename task#0",
-  "Add artifact#0",
-]);
-
-test("a new task keeps its sidebar, tab strip and empty folder selection from Send through the accepted send", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(
-    `${fixture("new-draft-shortcut")}?ack=held&stack=terminals&folders=none`,
-  );
+/** Opens the Start Page fixture, types the first message and presses Send; the create is held. */
+async function sendFirstMessage(page: Page, query: string): Promise<void> {
   const editor = page.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
+  await page.goto(`${fixture("new-draft-shortcut")}?${query}`);
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.type("Fix the flaky upload test");
@@ -377,17 +419,30 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
       page.evaluate(() => window.__newTaskRealScreen?.created() ?? null),
     )
     .not.toBeNull();
+}
+
+async function runNewTaskThroughSend(page: Page, stack: Stack): Promise<void> {
+  const panels = stack === "panels";
+  // Five stacked sections need the height; the Terminals stack keeps its own.
+  await page.setViewportSize({ width: 1280, height: panels ? 1400 : 800 });
+  // `pending=1` installs `__instantTaskSend`, which only the panels case reads.
+  await sendFirstMessage(
+    page,
+    `ack=held&stack=${stack}&folders=none${panels ? "&pending=1" : ""}`,
+  );
   await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
   // An early press on what needs the host does nothing: the create is still
   // held, so no menu, picker or dialog may open from the raw press.
   for (const control of [
     page.getByLabel("Add artifact", { exact: true }),
-    page.getByTestId("epic-terminals-panel-add"),
+    ...(panels
+      ? PANEL_CONTROLS.map((id) => page.getByTestId(id))
+      : [page.getByTestId("epic-terminals-panel-add")]),
     page.getByTestId("task-panel-more"),
   ]) {
-    const box = await control.boundingBox();
-    if (box === null) throw new Error("an early control has no box");
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(control).toBeVisible();
+    const { x, y } = await centreOf(control);
+    await page.mouse.click(x, y);
     // Checked after each press: a later press could close what an earlier one
     // opened before the assertion ran.
     await nextFrames(page, 3);
@@ -409,6 +464,7 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
   expect(await claimsForTask(page, reserved)).toBe(0);
   await nextFrames(page, 2);
   expect(await claimsForTask(page, reserved)).toBe(0);
+  if (panels) await expectOnlyCreate(page, reserved.tabId);
 
   // The host answers, and the main process holds the window's ownership
   // claim: the controller acquires nothing until it is granted, and the task
@@ -469,6 +525,14 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     return window.__newTaskRecorder?.frames ?? [];
   });
 
+  expect(slotConnected, "the tile slot is still in the page").toBe(true);
+  await expect(
+    page.locator('[data-chat-composer] [data-testid="folder-add"]'),
+  ).toBeVisible();
+  expectTaskFrames(frames, panels);
+}
+
+function expectTaskFrames(frames: readonly Frame[], panels: boolean): void {
   // From the first frame with the task's shell, its sidebar and tab strip
   // are whole in every frame.
   const first = frames.findIndex((frame) => frame.shell);
@@ -490,9 +554,6 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     ]),
   );
   const [reference] = drawn;
-  await expect(
-    page.locator('[data-chat-composer] [data-testid="folder-add"]'),
-  ).toBeVisible();
   for (const frame of drawn) {
     const where = `in a frame at stage ${frame.stage}`;
     expect(frame.busy, `busy elements ${where}`).toBe(0);
@@ -501,9 +562,11 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     expect(frame.botsHeadingText, `bots heading ${where}`).toMatch(
       /bots\s*1$/i,
     );
-    expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
-      "TerminalsNo terminals yet.",
-    );
+    if (!panels) {
+      expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
+        "TerminalsNo terminals yet.",
+      );
+    }
     // The bot row says Working and Add folder stays through the epic snapshot's
     // record for it (titled Inspect project), the chat's own snapshot and the
     // accepted first message.
@@ -524,21 +587,38 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
       reference.botsHeading,
       `Bots heading ${where}`,
     );
-    expectSameRect(
-      frame.addTerminal,
-      reference.addTerminal,
-      `Terminals add button ${where}`,
-    );
-    // Off while the task has no session handle; on from the ownership grant.
-    expect(
-      frame.addTerminalDisabled,
-      `Terminals add button disabled ${where}`,
-    ).toBe(frame.sessionReady !== "true");
-    expectSameRect(
-      frame.terminalsHeading,
-      reference.terminalsHeading,
-      `Terminals heading ${where}`,
-    );
+    if (panels) {
+      // Each panel's control is there from the first frame, where it stays,
+      // and takes no input until the task has its session handle.
+      for (const id of PANEL_CONTROLS) {
+        const control = frame.panelControls[id];
+        expect(control, `${id} missing ${where}`).not.toBeNull();
+        expectSameRect(
+          control?.rect ?? null,
+          reference.panelControls[id]?.rect ?? null,
+          `${id} ${where}`,
+        );
+        if (frame.sessionReady !== "true") {
+          expect(control?.refusesInput, `${id} inert ${where}`).toBe(true);
+        }
+      }
+    } else {
+      expectSameRect(
+        frame.addTerminal,
+        reference.addTerminal,
+        `Terminals add button ${where}`,
+      );
+      // Off while the task has no session handle; on from the ownership grant.
+      expect(
+        frame.addTerminalDisabled,
+        `Terminals add button disabled ${where}`,
+      ).toBe(frame.sessionReady !== "true");
+      expectSameRect(
+        frame.terminalsHeading,
+        reference.terminalsHeading,
+        `Terminals heading ${where}`,
+      );
+    }
     expectSameRect(
       frame.artifactsHeading,
       reference.artifactsHeading,
@@ -546,7 +626,7 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     );
   }
   expect(
-    controlProblems(drawn),
+    controlProblems(drawn, panels),
     "controls drawn unlike the loaded frame",
   ).toEqual([]);
   // The snapshot's bot, titled apart from the handoff's, arrived in the same
@@ -558,5 +638,62 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
   expect(drawn.some((frame) => frame.botRowText?.includes("New bot"))).toBe(
     true,
   );
-  expect(slotConnected, "the tile slot is still in the page").toBe(true);
+}
+
+test("a new task keeps its sidebar, tab strip and empty folder selection from Send through the accepted send", async ({
+  page,
+}) => {
+  await runNewTaskThroughSend(page, "terminals");
 });
+
+test("a new task with no folders draws Git Diff, File Tree and Sharing in place and gates actions until ownership", async ({
+  page,
+}) => {
+  await runNewTaskThroughSend(page, "panels");
+});
+
+test("a new task with the default folder shows it in File Tree and Git Diff while the create is held", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await sendFirstMessage(page, "ack=held&pending=1&stack=panels");
+  await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
+  await nextFrames(page, 4);
+  const fileTree = page.getByTestId("file-tree-workspace-picker-trigger");
+  const gitDiff = page.getByTestId("git-diff-repo-switcher-trigger");
+  for (const trigger of [fileTree, gitDiff]) {
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toContainText("project");
+  }
+  const reserved = await page.evaluate(
+    () => window.__newTaskRealScreen?.reserved() ?? null,
+  );
+  if (reserved === null) throw new Error("expected the held reservation");
+  const frames = await page.evaluate(() => {
+    window.__newTaskRecorder?.stop();
+    return window.__newTaskRecorder?.frames ?? [];
+  });
+  const drawn = frames.filter((frame) => frame.shell);
+  expect(drawn.length).toBeGreaterThan(0);
+  for (const frame of drawn) {
+    expect(frame.busy, "busy elements while held").toBe(0);
+    expect(frame.placeholder, "placeholder text while held").toBeNull();
+  }
+  await expectOnlyCreate(page, reserved.tabId);
+});
+
+async function expectOnlyCreate(page: Page, tabId: string): Promise<void> {
+  const methods = await page.evaluate((tab) => {
+    const created = window.__newTaskRealScreen?.created();
+    if (!created || !window.__instantTaskSend)
+      throw new Error("expected a held create with request recording");
+    return window.__instantTaskSend.methodsFor([
+      created.epicId,
+      created.chatId,
+      tab,
+    ]);
+  }, tabId);
+  expect(methods, "requests naming the task before the answer").toEqual([
+    "epic.create",
+  ]);
+}

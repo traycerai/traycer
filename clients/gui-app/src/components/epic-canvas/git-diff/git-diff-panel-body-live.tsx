@@ -1,3 +1,8 @@
+import {
+  useNewTaskHandoff,
+  useTaskAwaitingFirstSession,
+  useTaskInventoryLoading,
+} from "@/stores/epics/use-new-task-handoff";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -139,6 +144,33 @@ function usePanelRoot(
   return { selectedRootRow, unavailable, retry };
 }
 
+function usePanelBindings(
+  epicId: string,
+  hostId: string | null,
+  client: HostClient<HostRpcRegistry> | null,
+) {
+  const awaitingSession = useTaskAwaitingFirstSession(epicId);
+  const opening = useNewTaskHandoff(epicId);
+  const bindingsQuery = useWorktreeListBindingsForEpicForClient({
+    client,
+    epicId,
+    enabled: !awaitingSession && hostId !== null,
+  });
+  const bindingsPending = useTaskInventoryLoading(
+    epicId,
+    opening?.workspaceBindings?.length === 0,
+    bindingsQuery.isPending,
+  );
+  // Show the submitted folder without probing or latching a checkout
+  // until the task has a session and its host has answered.
+  const openingRoot =
+    awaitingSession || bindingsQuery.isPending
+      ? (opening?.workspaceBindings?.find((row) => row.hostId === hostId) ??
+        null)
+      : null;
+  return { awaitingSession, bindingsQuery, bindingsPending, openingRoot };
+}
+
 export function GitDiffPanelBodyLive(
   props: GitDiffPanelBodyLiveProps,
 ): ReactNode {
@@ -148,11 +180,8 @@ export function GitDiffPanelBodyLive(
   // The value to PROVIDE: ambient while following, the pin's own binding once
   // built, null while pending - never the ambient socket for a pinned host.
   const pinnedStreamBinding = useSurfaceHostStreamBinding(pin.resolvedHostId);
-  const bindingsQuery = useWorktreeListBindingsForEpicForClient({
-    client,
-    epicId: props.epicId,
-    enabled: pin.resolvedHostId !== null,
-  });
+  const { awaitingSession, bindingsQuery, bindingsPending, openingRoot } =
+    usePanelBindings(props.epicId, pin.resolvedHostId, client);
   const selectedRepo = useGitPanelStore(
     (s) => selectGitPanelEpicState(props.epicId)(s).selectedRepo,
   );
@@ -162,7 +191,7 @@ export function GitDiffPanelBodyLive(
   const rows = useMemo(
     () =>
       withoutResolvedMissingRows(
-        bindingsQuery.data?.rows ?? [],
+        awaitingSession ? [] : (bindingsQuery.data?.rows ?? []),
         selectedRepo === null
           ? null
           : {
@@ -170,7 +199,7 @@ export function GitDiffPanelBodyLive(
               runningDir: selectedRepo.rootRunningDir,
             },
       ),
-    [bindingsQuery.data?.rows, selectedRepo],
+    [awaitingSession, bindingsQuery.data?.rows, selectedRepo],
   );
   const gitRows = useMemo(() => rows.filter(isGitSelectable), [rows]);
   const ignoreWhitespace = useSettingsStore(
@@ -267,30 +296,34 @@ export function GitDiffPanelBodyLive(
   // binding is already this host's.
   return (
     <StreamRuntimeContext.Provider value={pinnedStreamBinding}>
-      {renderGitDiffPanelBody({
-        surfaceKey,
-        client,
-        latchOnFirstUse: pin.latchOnFirstUse,
-        computerNeeded: pin.computerNeeded,
-        bindingsPending: bindingsQuery.isPending,
-        bindingsFailure: classifyBindingsFailure(bindingsQuery.error),
-        gitRows,
-        rows,
-        selectedRootRow,
-        epicId: props.epicId,
-        tabId: props.tabId,
-        retryUnavailableRoots,
-        unavailableGitRootKeys: unavailable,
-        retryBindings,
-        useDefaultHost: canUseDefaultHost ? handleUseDefaultHost : null,
-        resolvedHostName: resolvedHostEntry?.label ?? null,
-        emptyStateStandsAlone,
-      })}
+      <div className="contents" inert={awaitingSession || openingRoot !== null}>
+        {renderGitDiffPanelBody({
+          surfaceKey,
+          client,
+          latchOnFirstUse: pin.latchOnFirstUse,
+          computerNeeded: pin.computerNeeded,
+          bindingsPending,
+          openingRoot,
+          bindingsFailure: classifyBindingsFailure(bindingsQuery.error),
+          gitRows,
+          rows,
+          selectedRootRow,
+          epicId: props.epicId,
+          tabId: props.tabId,
+          retryUnavailableRoots,
+          unavailableGitRootKeys: unavailable,
+          retryBindings,
+          useDefaultHost: canUseDefaultHost ? handleUseDefaultHost : null,
+          resolvedHostName: resolvedHostEntry?.label ?? null,
+          emptyStateStandsAlone,
+        })}
+      </div>
     </StreamRuntimeContext.Provider>
   );
 }
 
 function renderGitDiffPanelBody(input: {
+  readonly openingRoot: WorktreeBindingSelectorRowV12 | null;
   readonly surfaceKey: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly latchOnFirstUse: () => void;
@@ -343,18 +376,24 @@ function renderGitDiffPanelBody(input: {
   // The shared host-option model keeps an indeterminate route selectable: a
   // dial that fails is recoverable where an un-pickable row is not. That only
   // helps while the picker outlives the failure.
-  if (input.emptyStateStandsAlone && hasNothingToDiff(input)) {
+  const { openingRoot } = input;
+  if (
+    openingRoot === null &&
+    input.emptyStateStandsAlone &&
+    hasNothingToDiff(input)
+  ) {
     return <NoGitWorktrees />;
   }
   return (
     <GitDiffPanelDegraded
       surfaceKey={input.surfaceKey}
       epicId={input.epicId}
-      rows={input.rows}
+      rows={openingRoot === null ? input.rows : [openingRoot]}
+      openingRoot={openingRoot}
       client={input.client}
       onLatchHost={input.latchOnFirstUse}
     >
-      {degradedGitDiffBody(input)}
+      {openingRoot === null ? degradedGitDiffBody(input) : null}
     </GitDiffPanelDegraded>
   );
 }
@@ -434,7 +473,18 @@ function degradedGitDiffBody(input: {
   return <DiffLoadingSkeleton variant="panel" />;
 }
 
+function selectionForRoot(
+  row: WorktreeBindingSelectorRowV12,
+): GitPanelSelectedRepo {
+  return {
+    hostId: row.hostId,
+    rootRunningDir: row.runningDir,
+    repoRoot: row.runningDir,
+  };
+}
+
 interface GitDiffPanelDegradedProps {
+  readonly openingRoot: WorktreeBindingSelectorRowV12 | null;
   readonly surfaceKey: string;
   readonly epicId: string;
   readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
@@ -448,9 +498,8 @@ interface GitDiffPanelDegradedProps {
  * workspace/host picker the loaded header carries, above whatever the degraded
  * body is.
  *
- * It is a REDUCED header rather than the loaded one because the facts the
- * loaded header renders do not exist here - there is no selected root, so no
- * change counts, no submodule tree and no watcher status to qualify. The
+ * A new task may already know its folder label. Change counts, submodules
+ * and watcher status all wait for the actual root. The
  * switcher already models exactly this: `selected: null` renders "Select
  * folder", and an empty `roots` renders "No folders found." in its list.
  * What survives is the part that matters - the host section, and any rows the
@@ -501,7 +550,11 @@ function GitDiffPanelDegraded(props: GitDiffPanelDegradedProps): ReactNode {
                 onOpenChange={setRepoSwitcherOpen}
                 roots={roots}
                 activeRootSubmodules={[]}
-                selected={null}
+                selected={
+                  props.openingRoot === null
+                    ? null
+                    : selectionForRoot(props.openingRoot)
+                }
                 onSelectRoot={handleSelectRoot}
                 hostSection={
                   <WorktreePickerHostSection
@@ -598,13 +651,9 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
     enabled: true,
     changeToken: subscription.data?.fingerprint ?? null,
   });
-  const workspaceSelected = useMemo<GitPanelSelectedRepo>(
-    () => ({
-      hostId: selectedRootRow.hostId,
-      rootRunningDir: selectedRootRow.runningDir,
-      repoRoot: selectedRootRow.runningDir,
-    }),
-    [selectedRootRow.hostId, selectedRootRow.runningDir],
+  const workspaceSelected = useMemo(
+    () => selectionForRoot(selectedRootRow),
+    [selectedRootRow],
   );
 
   // Reactive read of every root's cached v1.0 change count for switcher badges.
