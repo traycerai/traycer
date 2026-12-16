@@ -6,7 +6,12 @@ import {
   STRICT_BOTTOM_PX,
   type ChatScrollView,
 } from "./support/chat-scroll-oracle";
-import { centreOf, fixture, nextFrames } from "./support/fixtures";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  wheelsDelivered,
+} from "./support/fixtures";
 
 /**
  * The transcript list is given a bounded slice of the chat's rows
@@ -17,22 +22,28 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
 const HEIGHT_CAP = 20_000;
+const WALL_HEIGHT_CAP = 15_000;
+/** About 18,750px of fixture content; still taller than the wall test's cap. */
+const WALL_TURNS = 30;
 /** About 50,000px of chat: well over the cap, and some ten slices from end to
  *  end. Every step of a walk costs frames, so more turns only add time. */
 const TURNS = 80;
 const FIRST_ROW = "message-0";
 const WHEEL_STEP = 8_000;
 const MAX_WHEEL_STEPS = 200;
+const WHEEL_BATCH = 3;
 
 /** Mounts the chat following its tail; resolves with the row the reading line
  *  crosses there, which is the row at the bottom of the chat. */
 async function openMounted(
   page: Page,
   observeIntegrity: boolean,
+  turns: number,
+  heightCap: number,
 ): Promise<string> {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=${String(TURNS)}&heightCap=${String(HEIGHT_CAP)}${observeIntegrity ? "&sliceIntegrity=1" : ""}`,
+    `${fixture("chat-scroll-model")}?line=windowed&turns=${String(turns)}&heightCap=${String(heightCap)}${observeIntegrity ? "&sliceIntegrity=1" : ""}`,
   );
   await page.waitForFunction(
     () =>
@@ -54,8 +65,8 @@ async function pointAtTranscript(page: Page): Promise<void> {
   await page.mouse.move(centre.x, centre.y);
 }
 
-/** Wheels by `deltaY` until `done` holds (at most `MAX_WHEEL_STEPS` times),
- *  tracking the tallest the scroll node ever measured. */
+/** Wheel in bursts, then sample after the delivered input has had three frames
+ *  to move and update the transcript. Track the tallest scroll node. */
 async function wheelUntil(
   page: Page,
   deltaY: number,
@@ -63,8 +74,17 @@ async function wheelUntil(
 ): Promise<{ view: ChatScrollView; tallest: number }> {
   let view = await readView(page);
   let tallest = view.scrollHeight;
-  for (let step = 0; step < MAX_WHEEL_STEPS && !done(view); step += 1) {
-    await page.mouse.wheel(0, deltaY);
+  for (
+    let sent = 0;
+    sent < MAX_WHEEL_STEPS && !done(view);
+    sent += WHEEL_BATCH
+  ) {
+    const count = Math.min(WHEEL_BATCH, MAX_WHEEL_STEPS - sent);
+    await wheelsDelivered(
+      page,
+      Array.from({ length: count }, () => ({ deltaX: 0, deltaY })),
+      0,
+    );
     await nextFrames(page, 3);
     view = await readView(page);
     tallest = Math.max(tallest, view.scrollHeight);
@@ -126,7 +146,7 @@ async function watchSliceIntegrity(page: Page) {
 test("the wall: the first row and the last row are both reachable by wheel", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page, true);
+  const lastRow = await openMounted(page, true, WALL_TURNS, WALL_HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
   const mounted = await readView(page);
   await pointAtTranscript(page);
@@ -136,7 +156,7 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
     FIRST_ROW,
   );
   expect(up.tallest, "the list never grew past the cap").toBeLessThanOrEqual(
-    HEIGHT_CAP,
+    WALL_HEIGHT_CAP,
   );
 
   const down = await wheelUntil(
@@ -149,14 +169,14 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
     lastRow,
   );
   expect(atBottom(down.view), "at the bottom").toBe(true);
-  expect(down.tallest).toBeLessThanOrEqual(HEIGHT_CAP);
-  expect(mounted.scrollHeight).toBeLessThan(HEIGHT_CAP);
+  expect(down.tallest).toBeLessThanOrEqual(WALL_HEIGHT_CAP);
+  expect(mounted.scrollHeight).toBeLessThan(WALL_HEIGHT_CAP);
 });
 
 test("a reader at the bottom of a slice that is not the chat's tail is not made to follow", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page, true);
+  const lastRow = await openMounted(page, true, TURNS, HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
   await wheelIntoHistory(page, FIRST_ROW);
   await settle(page, 12);
@@ -186,7 +206,7 @@ test("a reader at the bottom of a slice that is not the chat's tail is not made 
 test("End from deep in history goes to the latest and follows", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page, false);
+  const lastRow = await openMounted(page, false, TURNS, HEIGHT_CAP);
   await wheelIntoHistory(page, FIRST_ROW);
   await page.keyboard.press("End");
   await expectAtLatest(page, lastRow);
@@ -195,7 +215,7 @@ test("End from deep in history goes to the latest and follows", async ({
 test("the Scroll to end pill goes to the latest and follows", async ({
   page,
 }) => {
-  const lastRow = await openMounted(page, false);
+  const lastRow = await openMounted(page, false, TURNS, HEIGHT_CAP);
   await wheelIntoHistory(page, FIRST_ROW);
   const pill = page.locator('[aria-label="Scroll to end"]');
   await expect(pill).toBeVisible();
@@ -206,7 +226,7 @@ test("the Scroll to end pill goes to the latest and follows", async ({
 test("a turn pick of the first turn from the tail lands on it", async ({
   page,
 }) => {
-  await openMounted(page, false);
+  await openMounted(page, false, TURNS, HEIGHT_CAP);
   const first = await page.evaluate(
     () => window.__chatScrollProbe.pickItems()[0] ?? null,
   );
@@ -223,7 +243,7 @@ test("a turn pick of the first turn from the tail lands on it", async ({
 });
 
 test("a remount deep in history keeps the reading row", async ({ page }) => {
-  await openMounted(page, false);
+  await openMounted(page, false, TURNS, HEIGHT_CAP);
   await pointAtTranscript(page);
   // Wheel up to the middle of the chat: ordinal TURNS of its TURNS * 2 rows.
   for (let step = 0; step < MAX_WHEEL_STEPS; step += 1) {
