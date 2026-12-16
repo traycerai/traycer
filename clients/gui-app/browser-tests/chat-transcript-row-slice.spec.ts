@@ -66,7 +66,7 @@ async function pointAtTranscript(page: Page): Promise<void> {
 }
 
 /** Wheel in bursts, then sample after the delivered input has had three frames
- *  to move and update the transcript. Track the tallest scroll node. */
+ *  to move and update the transcript. Track the tallest sampled scroll node. */
 async function wheelUntil(
   page: Page,
   deltaY: number,
@@ -143,12 +143,76 @@ async function watchSliceIntegrity(page: Page) {
   };
 }
 
+async function watchWallWalk(page: Page, lastRow: string) {
+  const observer = await page.evaluateHandle((tailId) => {
+    const probe = window.__chatScrollProbe;
+    let frames = 0;
+    let maxScrollHeight = probe.geometry()?.scrollHeight ?? 0;
+    let watchingDescent = false;
+    const prematureFollow = new Set<string>();
+    let frame = 0;
+    const sample = (): void => {
+      frames += 1;
+      const geometry = probe.geometry();
+      if (geometry !== null) {
+        maxScrollHeight = Math.max(maxScrollHeight, geometry.scrollHeight);
+        const reading = probe.readingRow();
+        const atChatEnd =
+          reading?.messageId === tailId &&
+          geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <=
+            1;
+        const mode = probe.mode();
+        const pill = probe.pillShown();
+        if (
+          watchingDescent &&
+          !atChatEnd &&
+          (mode !== "free-scrolling" || !pill)
+        ) {
+          prematureFollow.add(
+            `${String(reading?.messageId)} mode=${String(mode)} pill=${String(pill)}`,
+          );
+        }
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    frame = requestAnimationFrame(sample);
+    return {
+      armDescent: (): void => {
+        watchingDescent = true;
+      },
+      stop: () => {
+        cancelAnimationFrame(frame);
+        return {
+          frames,
+          maxScrollHeight,
+          prematureFollow: [...prematureFollow],
+        };
+      },
+    };
+  }, lastRow);
+  return {
+    armDescent: async (): Promise<void> => {
+      await observer.evaluate((read) => read.armDescent());
+    },
+    finish: async (): Promise<{
+      frames: number;
+      maxScrollHeight: number;
+      prematureFollow: string[];
+    }> => {
+      const report = await observer.evaluate((read) => read.stop());
+      await observer.dispose();
+      return report;
+    },
+  };
+}
+
 test("the wall: the first row and the last row are both reachable by wheel", async ({
   page,
 }) => {
   const lastRow = await openMounted(page, true, WALL_TURNS, WALL_HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
   const mounted = await readView(page);
+  const wallWalk = await watchWallWalk(page, lastRow);
   await pointAtTranscript(page);
 
   const up = await wheelUntil(page, -WHEEL_STEP, readingRowIs(FIRST_ROW));
@@ -159,11 +223,13 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
     WALL_HEIGHT_CAP,
   );
 
+  await wallWalk.armDescent();
   const down = await wheelUntil(
     page,
     WHEEL_STEP,
     (view) => atBottom(view) && readingRowIs(lastRow)(view),
   );
+  const walk = await wallWalk.finish();
   await checkSliceIntegrity();
   expect(down.view.reading?.messageId, "wheeled down to the last row").toBe(
     lastRow,
@@ -171,6 +237,15 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
   expect(atBottom(down.view), "at the bottom").toBe(true);
   expect(down.tallest).toBeLessThanOrEqual(WALL_HEIGHT_CAP);
   expect(mounted.scrollHeight).toBeLessThan(WALL_HEIGHT_CAP);
+  expect(walk.frames).toBeGreaterThan(0);
+  expect(
+    walk.maxScrollHeight,
+    "the list never grew past the cap between samples",
+  ).toBeLessThanOrEqual(WALL_HEIGHT_CAP);
+  expect(
+    walk.prematureFollow,
+    "following or pill hidden before the chat's end",
+  ).toEqual([]);
 });
 
 test("a reader at the bottom of a slice that is not the chat's tail is not made to follow", async ({
@@ -178,27 +253,25 @@ test("a reader at the bottom of a slice that is not the chat's tail is not made 
 }) => {
   const lastRow = await openMounted(page, true, TURNS, HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
+  const rowWalk = await watchWallWalk(page, lastRow);
   await wheelIntoHistory(page, FIRST_ROW);
   await settle(page, 12);
 
   // From the head, every view on the way down, a slice's bottom edge
   // included, is free-scrolling with the pill shown until the chat's last row.
-  const premature: string[] = [];
+  await rowWalk.armDescent();
   let walked = 0;
   const { view } = await wheelUntil(page, WHEEL_STEP / 4, (sample) => {
     const atChatEnd = readingRowIs(lastRow)(sample) && atBottom(sample);
     walked += 1;
-    if (!atChatEnd && (sample.mode !== "free-scrolling" || !sample.pill)) {
-      premature.push(
-        `${String(sample.reading?.messageId)} mode=${String(sample.mode)} pill=${String(sample.pill)}`,
-      );
-    }
     return atChatEnd;
   });
+  const walk = await rowWalk.finish();
   await checkSliceIntegrity();
-  expect(premature, "following or pill hidden before the chat's end").toEqual(
-    [],
-  );
+  expect(
+    walk.prematureFollow,
+    "following or pill hidden before the chat's end",
+  ).toEqual([]);
   expect(walked, "the walk crossed several views").toBeGreaterThan(5);
   expect(view.reading?.messageId).toBe(lastRow);
 });
