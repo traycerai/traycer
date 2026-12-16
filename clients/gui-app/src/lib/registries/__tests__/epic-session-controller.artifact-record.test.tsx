@@ -5,7 +5,7 @@
  * never `pending`.
  */
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -22,6 +22,7 @@ import {
   type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -61,7 +62,21 @@ afterEach(() => {
   });
 });
 
-it("answers from the projection on the legacy arm, though the lane source says the handle reads through the lane", async () => {
+const SPEC_RECORD = {
+  id: ARTIFACT_ID,
+  kind: "spec",
+  title: "Doc",
+  folderName: "doc",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: 0,
+  updatedAt: 0,
+  status: null,
+  createdManually: true,
+} as const;
+
+/** The task open on the legacy arm, though the lane source says it reads through the lane. */
+async function openLegacyHandle() {
   setTestArtifactIndexLane(
     fakeArtifactIndexLaneSource(
       new FakeEpicIndexLane({ autoConnect: true, mode: "sync" }),
@@ -82,34 +97,64 @@ it("answers from the projection on the legacy arm, though the lane source says t
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not open");
   expect(handle.store.getState().installedArm).toBe("legacy");
-  expect(handle.readArtifactRecord?.(ARTIFACT_ID)).toEqual({
-    state: "unknown",
-  });
+  return handle;
+}
+
+it("answers from the projection on the legacy arm, though the lane source says the handle reads through the lane", async () => {
+  const handle = await openLegacyHandle();
+  expect(handle.confirmedArtifactRecord?.(ARTIFACT_ID)).toBeNull();
 
   act(() =>
     handle.store.setState({
       artifacts: {
-        byId: {
-          [ARTIFACT_ID]: {
-            id: ARTIFACT_ID,
-            kind: "spec",
-            title: "Doc",
-            folderName: "doc",
-            parentId: null,
-            artifactRoomId: null,
-            createdAt: 0,
-            updatedAt: 0,
-            status: null,
-            createdManually: true,
-          },
-        },
+        byId: { [ARTIFACT_ID]: SPEC_RECORD },
         allIds: [ARTIFACT_ID],
       },
     }),
   );
 
-  expect(handle.readArtifactRecord?.(ARTIFACT_ID)).toEqual({
-    state: "live",
-    kind: "spec",
-  });
+  expect(handle.confirmedArtifactRecord?.(ARTIFACT_ID)).toBeNull();
+});
+
+it("neither holds a viewed body's row pin nor re-judges its writers on an index pin update, on the legacy arm", async () => {
+  const handle = await openLegacyHandle();
+  const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+  if (index === null) throw new Error("the task has no index session");
+  const writer = () =>
+    handle.store.getState().displayedWriterByArtifactId[ARTIFACT_ID];
+
+  const unmount = handle.observeMountedBody?.(ARTIFACT_ID);
+  onTestFinished(() => unmount?.());
+  expect(
+    indexPinOf(index.store.getState(), ARTIFACT_ID),
+    "the store holds no pin here",
+  ).toBeNull();
+  // Everything a writer needs holds, set with no projection frame to judge it.
+  act(() =>
+    handle.store.setState((state) => ({
+      permissionRole: "editor",
+      artifacts: {
+        byId: { [ARTIFACT_ID]: SPEC_RECORD },
+        allIds: [ARTIFACT_ID],
+      },
+      artifactRooms: {
+        ...state.artifactRooms,
+        stateByArtifactId: {
+          ...state.artifactRooms.stateByArtifactId,
+          [ARTIFACT_ID]: "ready",
+        },
+      },
+    })),
+  );
+  expect(writer()).not.toBe("writable");
+
+  const release = index.acquirePin("another-artifact", "row");
+  onTestFinished(release);
+  await waitFor(() =>
+    expect(
+      indexPinOf(index.store.getState(), "another-artifact")?.answer,
+    ).toBeTruthy(),
+  );
+
+  expect(writer(), "a pin update judges nothing here").not.toBe("writable");
 });

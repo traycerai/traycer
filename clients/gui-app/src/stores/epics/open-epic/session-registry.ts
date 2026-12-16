@@ -1,4 +1,5 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import type { ArtifactRecord } from "./artifact-record";
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type {
   OpenEpicState,
@@ -837,6 +838,16 @@ export interface RetainedHandleIdentity {
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  /**
+   * What the held bytes are, from a source that reads its index lane: the
+   * record their writer was granted on, or with no writer, the source's pin
+   * answer when the body was held (`pending` if it had none). It is never
+   * the artifact's current state and never authority over it: adoption
+   * still needs a current live answer on the destination, of this kind. The
+   * source's lane closes with the move, so nothing else says what the bytes
+   * are. `null` for a source that reads its projection, read there as now.
+   */
+  readonly sourceRecord: ArtifactRecord | null;
   readonly binding: WriteBinding | undefined;
   readonly ownsBinding: () => boolean;
   readonly release: () => void;

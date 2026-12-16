@@ -68,6 +68,21 @@ describe("createArtifactRecordPort", () => {
     ).toEqual({ state: "pending" });
   });
 
+  it("tells its listeners when the lane decision moves from undecided to refused, with no session bound, and then answers nothing", () => {
+    const world = sourcesOf({ readsThroughLane: null, session: null });
+    const port = createArtifactRecordPort(world.sources);
+    const listener = vi.fn<() => void>();
+    port.subscribe(listener);
+    expect(port.read(ARTIFACT_ID)).toEqual({ state: "pending" });
+    listener.mockClear();
+
+    world.state.readsThroughLane = false;
+    world.changed();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(port.read(ARTIFACT_ID)).toBeNull();
+  });
+
   it("answers from the row pin once the session holds one", async () => {
     const session = laneSession("spec");
     const port = createArtifactRecordPort(

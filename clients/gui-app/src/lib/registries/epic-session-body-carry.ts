@@ -49,6 +49,7 @@ function holdMountedBodies(
     held.push({
       artifactId,
       source: outgoing,
+      sourceRecord: outgoing.confirmedArtifactRecord?.(artifactId) ?? null,
       binding,
       ownsBinding,
       release: lease.release,

@@ -38,6 +38,8 @@ export function createArtifactRecordPort(
   const holds = new Map<string, number>();
   const listeners = new Set<() => void>();
   let bound: BoundSession | null = null;
+  /** The lane decision `read` last answered by, while watching. */
+  let decision: boolean | null = null;
   let stopWatching: (() => void) | null = null;
 
   const notify = (): void => {
@@ -51,10 +53,16 @@ export function createArtifactRecordPort(
     bound = null;
   }
 
-  /** Binds the session the handle reads through now; `true` when it moved. */
+  /**
+   * Binds the session the handle reads through now; `true` when `read` may
+   * answer differently: the session moved, or the lane decision did, which
+   * turns `pending` into the projection's answer with no session at all.
+   */
   function rebind(): boolean {
-    const next = sources.readsThroughLane() === true ? sources.session() : null;
-    if ((bound?.session ?? null) === next) return false;
+    const previous = decision;
+    decision = sources.readsThroughLane();
+    const next = decision === true ? sources.session() : null;
+    if ((bound?.session ?? null) === next) return decision !== previous;
     unbind();
     if (next !== null) {
       bound = {

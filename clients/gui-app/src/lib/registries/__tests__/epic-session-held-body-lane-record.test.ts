@@ -28,6 +28,7 @@ import {
   type ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -202,6 +203,46 @@ describe("a held body adopted onto a computer that reads the index lane", () => 
     expect(scenario.rig.snapshot()).toMatchObject({ computerWrites: 1 });
   });
 
+  it("is not adopted when the source's own projection changes its kind after the hold, where the source reads its projection", async () => {
+    const scenario = await poolHasLeft(
+      "lane-record-source-kind",
+      "spec",
+      "sync",
+      true,
+    );
+    let sourceRecord: unknown = "the body was never held";
+
+    await computerSeedsHolding(scenario, "no rows", () => {
+      const held = __getOpenEpicRegistryForTests().heldArtifactBody(
+        scenario.epicId,
+        scenario.artifactId,
+      );
+      if (held === null) return;
+      sourceRecord = held.sourceRecord;
+      const record =
+        held.source.store.getState().artifacts.byId[scenario.artifactId];
+      held.source.projection.apply(
+        {
+          artifacts: {
+            byId: {
+              ...held.source.store.getState().artifacts.byId,
+              [scenario.artifactId]: { ...record, kind: "ticket" },
+            },
+            allIds: held.source.store.getState().artifacts.allIds,
+          },
+        },
+        3_000_000,
+      );
+    });
+    await scenario.rig.drive();
+
+    expect(sourceRecord, "the pool reads its projection").toBeNull();
+    expect(scenario.rig.snapshot()).toMatchObject({
+      computerWrites: 0,
+      held: "pool",
+    });
+  });
+
   it("is not adopted onto a record answered live as another kind than the source's", async () => {
     const scenario = await poolHasLeft(
       "lane-record-kind",
@@ -293,6 +334,60 @@ describe("a held body adopted onto a computer that reads the index lane", () => 
       },
     );
 
+    // Pending keeps a writer as it was, and a record that was deleted is not
+    // a record the writer was granted on: the way back is a live answer of the
+    // granted kind, nothing else.
+    it("stays lost through a gap with no answer after a deletion, and is writable again when the pin returns live of the granted kind", async () => {
+      const scenario = await adopted("lane-record-granted-return");
+      act(() => scenario.lane.remove([markerOf(scenario.artifactId)]));
+      await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
+      const values = writerValues(scenario);
+
+      act(() => scenario.lane.session.drop());
+
+      expect(recordOf(scenario)).toEqual({ state: "pending" });
+      expect(writerOf(scenario)).toBe("lost");
+      expect(values, "a gap restores nothing").not.toContain("writable");
+      act(() => {
+        scenario.lane.upsert([entryOf(scenario.artifactId, { kind: "spec" })]);
+        scenario.lane.session.connect();
+      });
+
+      await waitFor(() => expect(writerOf(scenario)).toBe("writable"));
+    });
+
+    it("stays lost when, after a deletion and a gap with no answer, the pin returns live of another kind than the writer was granted on", async () => {
+      const scenario = await adopted("lane-record-granted-other-kind");
+      act(() => scenario.lane.remove([markerOf(scenario.artifactId)]));
+      await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
+      const values = writerValues(scenario);
+      act(() => scenario.lane.session.drop());
+
+      act(() => {
+        scenario.lane.upsert([
+          entryOf(scenario.artifactId, { kind: "ticket" }),
+        ]);
+        scenario.lane.session.connect();
+      });
+
+      await waitFor(() =>
+        expect(recordOf(scenario)).toEqual({ state: "live", kind: "ticket" }),
+      );
+      expect(values).not.toContain("writable");
+      expect(writerOf(scenario)).toBe("lost");
+    });
+
+    it("is revoked while the pin has no answer when the computer revokes access", async () => {
+      const scenario = await adopted("lane-record-pending-revocation");
+      act(() => scenario.lane.session.drop());
+      expect(recordOf(scenario)).toEqual({ state: "pending" });
+      expect(writerOf(scenario)).toBe("writable");
+
+      await scenario.rig.computerRevokesAccess();
+
+      await waitFor(() => expect(writerOf(scenario)).toBe("lost"));
+    });
+
     it("is revoked when the subscription ends the moment the adopted writer is installed, before anything has recorded its record, and the lane returns another kind", async () => {
       const scenario = await poolHasLeft(
         "lane-record-gap-install",
@@ -349,10 +444,23 @@ describe("a held body adopted onto a computer that reads the index lane", () => 
   });
 });
 
+/** The artifact's record as the computer's index session answers it now. */
 function recordOf(scenario: Scenario) {
-  return __getOpenEpicRegistryForTests()
-    .peek(scenario.epicId)
-    ?.readArtifactRecord?.(scenario.artifactId);
+  const session = getEpicSessionController().readArtifactIndexSession(
+    scenario.epicId,
+  );
+  if (session === null) throw new Error("the computer has no index session");
+  const view = readArtifactPin(session, scenario.artifactId, "row");
+  switch (view.state) {
+    case "live":
+      return { state: "live", kind: view.row.artifact.kind };
+    case "deleted":
+      return { state: "deleted" };
+    case "unknownId":
+      return { state: "unknown" };
+    case "pending":
+      return { state: "pending" };
+  }
 }
 
 function writerOf(scenario: Scenario) {
