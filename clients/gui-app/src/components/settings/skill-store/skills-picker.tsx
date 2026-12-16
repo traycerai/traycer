@@ -69,17 +69,33 @@ export function SkillsPicker(props: {
   // Each opening is a fresh panel, even one made while the last is still
   // closing: nothing typed, All chosen, a new read.
   const [openings, setOpenings] = useState(0);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
+    null,
+  );
   const searchField = useRef<HTMLInputElement>(null);
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
-        if (next) setOpenings((count) => count + 1);
+        if (next) {
+          setDialogContainer(
+            triggerRef.current?.closest<HTMLElement>(
+              '[data-slot="dialog-content"]',
+            ) ?? null,
+          );
+          setOpenings((count) => count + 1);
+        }
         setOpen(next);
       }}
     >
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" className="max-w-full min-w-0">
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="outline"
+          className="max-w-full min-w-0"
+        >
           <PickIcon pick={props.pick} />
           <span className="truncate">{skillsPickName(props.pick)}</span>
           {props.pick.kind === "environment" ? null : (
@@ -97,6 +113,8 @@ export function SkillsPicker(props: {
       <PopoverContent
         align="start"
         aria-label="Show skills for"
+        container={dialogContainer ?? undefined}
+        collisionBoundary={dialogContainer ?? undefined}
         className="w-[min(90vw,28rem)]"
         // The picker opens to be searched. On a touch screen the keyboard
         // would cover the list instead, so focus stays where Radix puts it.
@@ -126,7 +144,12 @@ export function SkillsPicker(props: {
  * so each starts with nothing typed and All chosen, and nothing is read once
  * it has closed.
  */
-function SkillsPickerPanel(props: {
+function SkillsPickerPanel({
+  pick,
+  searchField,
+  onClose,
+  onPick,
+}: {
   readonly pick: SkillsPick;
   readonly searchField: RefObject<HTMLInputElement | null>;
   readonly onClose: () => void;
@@ -144,7 +167,7 @@ function SkillsPickerPanel(props: {
   return (
     <>
       <div className="flex items-center gap-2">
-        <PopoverTitle className="min-w-0 flex-1 ps-2">
+        <PopoverTitle className="ms-2 min-w-0 flex-1">
           Show skills for
         </PopoverTitle>
         <Button
@@ -152,7 +175,7 @@ function SkillsPickerPanel(props: {
           variant="ghost"
           size="icon-xs"
           aria-label="Close"
-          onClick={props.onClose}
+          onClick={onClose}
         >
           <X aria-hidden />
         </Button>
@@ -162,7 +185,7 @@ function SkillsPickerPanel(props: {
           <Search className="size-3.5" aria-hidden />
         </InputGroupAddon>
         <InputGroupInput
-          ref={props.searchField}
+          ref={searchField}
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -188,14 +211,14 @@ function SkillsPickerPanel(props: {
       </div>
       <PlaceList
         places={places}
-        pick={props.pick}
-        onPick={props.onPick}
+        pick={pick}
+        onPick={onPick}
         onClear={() => {
           setSearch("");
           setKind("all");
           // The pressed button leaves with the empty list; the search keeps
           // the keyboard in the picker.
-          props.searchField.current?.focus();
+          searchField.current?.focus();
         }}
       />
     </>

@@ -52,7 +52,7 @@ export const skillStoreQueryKeys = {
    * The search for the places skills apply to, its pages kept together.
    * `environmentId` is the one it keeps to, or null for every environment.
    */
-places: (userId: string | null, search: SkillPlacesSearch) =>
+  places: (userId: string | null, search: SkillPlacesSearch) =>
     [
       "skillStore",
       userId,

@@ -196,7 +196,11 @@ function environmentShownBy(
     );
     return team === undefined
       ? null
-      : { environmentId: team.environmentId, name: team.label, personal: false };
+      : {
+          environmentId: team.environmentId,
+          name: team.label,
+          personal: false,
+        };
   }
   return personalId === null
     ? null

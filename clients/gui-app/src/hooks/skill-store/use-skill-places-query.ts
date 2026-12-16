@@ -48,26 +48,28 @@ export function useSkillPlacesQuery(
     [queryClient, userId, query, kind, environmentId, taskId],
   );
   return useInfiniteQuery(
-    // `auth` only sends as the person the key already names. The user id goes
-    // with the call so a retry cannot leave as whoever is signed in now.
-    // eslint-disable-next-line @tanstack/query/exhaustive-deps
     infiniteQueryOptions<
       SkillPlacesAnswer,
       Error,
       SkillPlacesPages,
       readonly unknown[],
       string | null
-    >({
-      queryKey,
-      meta: signInReadMeta(userId, null),
-      queryFn: ({ pageParam }) => {
-        if (auth === null || userId === null) throw new Error();
-        return readSkillPlaces(auth, userId, search, pageParam);
+    >(
+      // `auth` only sends as the person the key already names. The user id goes
+      // with the call so a retry cannot leave as whoever is signed in now.
+      // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      {
+        queryKey,
+        meta: signInReadMeta(userId, null),
+        queryFn: ({ pageParam }) => {
+          if (auth === null || userId === null) throw new Error();
+          return readSkillPlaces(auth, userId, search, pageParam);
+        },
+        initialPageParam: null,
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
+        enabled: auth !== null && userId !== null,
+        gcTime: 0,
       },
-      initialPageParam: null,
-      getNextPageParam: (lastPage) => lastPage.nextCursor,
-      enabled: auth !== null && userId !== null,
-      gcTime: 0,
-    }),
+    ),
   );
 }

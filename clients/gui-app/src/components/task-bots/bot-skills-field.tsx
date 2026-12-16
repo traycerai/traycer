@@ -21,7 +21,7 @@ export function BotSkillsField(props: {
 }): ReactNode {
   const labelId = useId();
   const { auth, userId } = useSkillStoreViewer();
-  const browse = useMutation<SkillsPick, Error>({
+  const browse = useMutation<SkillsPick>({
     mutationKey: skillStoreMutationKeys.browseBot(props.taskId, props.chatId),
     mutationFn: async () => {
       if (auth === null || userId === null) throw new Error();
@@ -30,7 +30,12 @@ export function BotSkillsField(props: {
         const page = await readSkillPlaces(
           auth,
           userId,
-          { query: "", kind: "bots", environmentId: null, taskId: props.taskId },
+          {
+            query: "",
+            kind: "bots",
+            environmentId: null,
+            taskId: props.taskId,
+          },
           cursor,
         );
         const row = page.rows.find(
@@ -43,7 +48,10 @@ export function BotSkillsField(props: {
     },
   });
   return (
-    <div className="flex items-center justify-between gap-3">
+    <section
+      aria-labelledby={labelId}
+      className="flex items-center justify-between gap-3"
+    >
       <span id={labelId} className="text-ui-sm font-medium text-foreground">
         Skills
       </span>
@@ -74,6 +82,6 @@ export function BotSkillsField(props: {
           />
         ) : null}
       </Button>
-    </div>
+    </section>
   );
 }

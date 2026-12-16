@@ -4,7 +4,10 @@ import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, settingsSkillsPickKey } from "@/lib/persist";
-import { skillsPickSchema, type SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickSchema,
+  type SkillsPick,
+} from "@/lib/skill-store/skills-pick";
 
 const storedPickSchema = z.object({ pick: skillsPickSchema.nullable() });
 

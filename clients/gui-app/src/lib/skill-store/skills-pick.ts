@@ -56,7 +56,9 @@ export interface SkillPlacesSearch {
   readonly taskId: string | null;
 }
 
-export function environmentPick(environment: SkillsPickEnvironment): SkillsPick {
+export function environmentPick(
+  environment: SkillsPickEnvironment,
+): SkillsPick {
   return { kind: "environment", environment };
 }
 
