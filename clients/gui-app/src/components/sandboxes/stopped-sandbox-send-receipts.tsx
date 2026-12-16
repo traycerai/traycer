@@ -262,7 +262,7 @@ function StoppedReceiptOwner(props: {
   readonly tabId: string | null;
 }): ReactNode {
   const { receipt } = props;
-  const row = useSandboxList().data?.sandboxes.find(
+  const row = useSandboxList(true).data?.sandboxes.find(
     (sandbox) => sandbox.id === receipt.sandboxId,
   );
   const verb = useSandboxVerb(row ?? receipt.sandboxId);
@@ -350,7 +350,7 @@ function ReturnedSendReceipt(props: {
   const savedDraftPresent = useLandingDraftStore((state) =>
     state.drafts.some((draft) => draft.id === returnedDraftId),
   );
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const taskReturned = useNewConversationModalStore(
     (state) =>
       state.draftPatchesByEpicId[receipt.epicId]?.returnedSandbox ?? null,

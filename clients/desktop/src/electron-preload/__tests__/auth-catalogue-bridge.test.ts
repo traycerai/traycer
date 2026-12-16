@@ -30,9 +30,16 @@ it("forwards the contextual catalogue request and an explicit legacy null", asyn
   ]);
 });
 
-it("keeps the five-argument runSandboxVerb call for old callers and forwards the opt-in only when passed", async () => {
+it("forwards the explicit capacity decision for both Start and Resume", async () => {
   const bridge = buildAuthBridge();
-  await bridge.runSandboxVerb("test-bearer", "sbx_1", "start", "send", 87_000);
+  await bridge.runSandboxVerb(
+    "test-bearer",
+    "sbx_1",
+    "start",
+    "send",
+    87_000,
+    false,
+  );
   await bridge.runSandboxVerb(
     "test-bearer",
     "sbx_1",
@@ -49,6 +56,7 @@ it("keeps the five-argument runSandboxVerb call for old callers and forwards the
       "start",
       "send",
       87_000,
+      false,
     ],
     [
       RunnerHostInvoke.runSandboxVerb,

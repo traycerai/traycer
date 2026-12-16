@@ -100,7 +100,6 @@ function startOnAwake(
 ): Start {
   const binding = createFakeSandboxBinding();
   mocks.binding = binding;
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   if (listed !== null) {
     binding.auth.listSandboxes.mockImplementation(() =>
       Promise.resolve(listed()),
@@ -403,7 +402,6 @@ describe("finishPoolSandboxStart on a repeated Create that returns a supported r
     const resting = row({ state: "stopped", wakeOperationId: undefined });
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const firstRead = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes
       .mockReturnValueOnce(firstRead.promise)

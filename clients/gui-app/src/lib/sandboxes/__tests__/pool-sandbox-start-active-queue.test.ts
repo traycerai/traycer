@@ -72,7 +72,6 @@ function awake(operationId: string, at: number): SandboxSummary {
 function startOnQueuedA(withEntry: boolean) {
   mocks.binding = createFakeSandboxBinding();
   const binding = mocks.binding;
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   let listed: SandboxSummary = queued(OPERATION_A, BASE + 1);
   binding.auth.listSandboxes.mockImplementation(() =>
     Promise.resolve({

@@ -398,7 +398,7 @@ export async function readyTaskSandbox(
     reportWaiting(initial);
     answer = await ensureSandboxAwake({
       initial,
-      supportsCapacityWait: canCancelSandboxWake(),
+      initiator: canCancelSandboxWake() ? "user" : "agent",
       onCapacityWait: (sandboxId, operationId) => {
         if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
         reportBoundedWait(

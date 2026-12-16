@@ -32,7 +32,7 @@ export function useBoundSandboxRemedies(input: {
   readonly onCancelMessage: () => void;
 }): SandboxAgentRemedies {
   const { chatId, epicId, viewTabId, hostId, onCancelMessage } = input;
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const sandbox: SandboxSummary | null =
     input.restingSandbox?.sandbox ??
     list.data?.sandboxes.find((row) => row.hostId === hostId) ??

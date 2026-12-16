@@ -197,8 +197,6 @@ const mocks = vi.hoisted(() => ({
       gesture: SandboxVerbGesture | null,
     ) => Promise<SandboxWakeOutcome | null>
   >(() => Promise.resolve({ kind: "failed", detail: "Test wake stopped" })),
-  /** Whether the fake control plane's transport can wait for capacity. */
-  capacitySupported: false,
   /** The bounded wake an automatic, background setup is allowed to use. */
   startFiniteSandboxWake: vi.fn<
     (
@@ -258,7 +256,6 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
     auth: {
       getAccountGeneration: () => 0,
-      supportsCapacityWait: () => mocks.capacitySupported,
       createSandbox: mocks.createSandbox,
       listSandboxes: mocks.listSandboxes,
       getSandboxCatalogue: mocks.getSandboxCatalogue,
@@ -3363,7 +3360,6 @@ describe("a personal draft's background sandbox setup", () => {
     texts.clear();
     latest = null;
     windowKey = null;
-    mocks.capacitySupported = true;
     mocks.catalogue = LADDER;
     mocks.user = userWith(
       userSubscription({
@@ -3410,7 +3406,6 @@ describe("a personal draft's background sandbox setup", () => {
     releaseWorkOfA = null;
     draftRuntimeRegistry.detach(A);
     vi.useRealTimers();
-    mocks.capacitySupported = false;
     useSandboxShapeMemoryStore.setState({ autoStartByUser: {} });
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
@@ -3830,6 +3825,79 @@ describe("a personal draft's background sandbox setup", () => {
     expect(sent).toEqual(["the original input"]);
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+  });
+
+  it("holds the draft when the final scoped list read fails after the release was minted, even when the next read is a healthy A, and one explicit Retry sends the original input once", async () => {
+    const queuedA = row({
+      state: "starting",
+      wakeOperationId: QUEUE_A,
+      capacityWait: { operationId: QUEUE_A, since: Date.now() },
+    });
+    const healthyA = row({
+      state: "awake",
+      guestConfigured: true,
+      wakeOperationId: QUEUE_A,
+    });
+    let rejected = false;
+    const firstAwake = Promise.withResolvers<SandboxListFetchResult>();
+    mocks.createSandbox.mockResolvedValue(accepted(queuedA));
+    mocks.listSandboxes
+      .mockResolvedValueOnce(listing(queuedA))
+      .mockReturnValueOnce(firstAwake.promise)
+      .mockImplementation(() => {
+        const stage = readStagedSandbox(surfaceOf(A));
+        if (
+          !rejected &&
+          stage &&
+          stagedSandboxLineage(stage).preparation.release?.()
+        ) {
+          rejected = true;
+          return Promise.resolve({
+            kind: "network-error" as const,
+            detail: "offline",
+          });
+        }
+        return Promise.resolve(listing(healthyA));
+      });
+    const { client } = mountDraft(A);
+    type(A, "the original input");
+    await until(
+      () => readStagedSandbox(surfaceOf(A))?.wakeOperationId === QUEUE_A,
+      "the observed queue",
+    );
+    act(() => {
+      latest?.intercept(null);
+    });
+    firstAwake.resolve(listing(healthyA));
+    await until(() => rejected, "the final list read");
+    await settleRuns();
+
+    act(() => {
+      client.setQueriesData<SandboxListResponse | null>(
+        { queryKey: sandboxQueryKeys.listAll() },
+        () => ({ sandboxes: [healthyA] }),
+      );
+    });
+    expect(sent).toEqual([]);
+    expect(readStagedSandbox(surfaceOf(A))).toMatchObject({
+      failure: { kind: "failed", code: "wake" },
+    });
+    await advance(10_000);
+    await settleRuns();
+    expect(sent).toEqual([]);
+
+    // The person's own Retry is what sends, once, with the original input.
+    mocks.startSandboxWake.mockResolvedValueOnce({
+      kind: "awake",
+      wakeOperationId: QUEUE_A,
+    });
+    fireEvent.click(screen.getByTestId("sandbox-setup-retry"));
+    await until(() => sent.length >= 1, "the explicit Retry's send");
+    await settleRuns();
+    await advance(10_000);
+    await settleRuns();
+
+    expect(sent).toEqual(["the original input"]);
   });
 });
 

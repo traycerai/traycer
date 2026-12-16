@@ -106,7 +106,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     ...actual,
     useSandboxList: () =>
       mocks.useRealList
-        ? actual.useSandboxList()
+        ? actual.useSandboxList(true)
         : {
             data: mocks.list,
             isError: mocks.listError,
@@ -847,7 +847,6 @@ describe("<SandboxTileStateFrame />", () => {
     };
     const binding = mocks.binding;
     if (binding === null) throw new Error("sandbox binding is missing");
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
 
     const first = renderFrame(false);

@@ -1254,6 +1254,37 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     await expectMarkedRetryHeld(row);
   });
 
+  it("Retry list error: after the list recovers the held marked claim keeps its message and its Retry, recovery alone sends nothing, and one Retry ends with exactly one issue", async () => {
+    const base = mocks.sandboxes[0];
+    const { row } = await acceptMarkedRetryWithoutDriver(
+      listedQueueRow(base, operationA, Date.now(), 1_000),
+    );
+    sandboxListState.failed = true;
+    await failScopedList();
+    sandboxListState.failed = false;
+    const recovered = {
+      ...base,
+      state: "awake" as const,
+      wakeOperationId: operationA,
+      lastTransitionAt: 2_000,
+    };
+    await mountMarkedOwnerOn(recovered);
+    // The original message stays (the held check reads its content), and the
+    // explicit Retry is offered.
+    await expectMarkedRetryHeld(row);
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    expect(createChatCalls()).toEqual([]);
+
+    // One explicit Retry ends with exactly one issue.
+    mocks.issueRows = [recovered];
+    await untilBoundaryPassed(row);
+    fireEvent.click(retry);
+    await waitForCreateChats(1);
+    await Promise.all(markedRuns());
+    expect(createChatCalls()).toHaveLength(1);
+    expect(mocks.stopSandbox).not.toHaveBeenCalled();
+  });
+
   it("Retry transfer keeps the intervening desktop winner and rejects a restored predecessor", async () => {
     const { row, requestId } = await acceptMarkedRetryWithoutDriver(
       listedQueueRow(mocks.sandboxes[0], operationA, Date.now(), 1000),

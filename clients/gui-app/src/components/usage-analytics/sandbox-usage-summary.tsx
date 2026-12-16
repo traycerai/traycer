@@ -52,7 +52,7 @@ export function SandboxUsageSummary(
 
 // Account Usage and tasks without navigation both resolve names from the list.
 function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const confirmedEmptyList =
     list.isSuccess &&
     !list.isFetching &&

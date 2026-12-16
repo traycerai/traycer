@@ -283,7 +283,7 @@ export interface AuthBridgeSurface {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
-    waitForCapacity: boolean | void,
+    waitForCapacity: boolean,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   cancelSandboxWake(
     bearerToken: string,
@@ -625,7 +625,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(waitForCapacity === true ? [true] : []),
+        waitForCapacity,
       ) as Promise<SandboxLifecycleVerbFetchResult>,
 
     cancelSandboxWake: (bearerToken, sandboxId, operationId) =>

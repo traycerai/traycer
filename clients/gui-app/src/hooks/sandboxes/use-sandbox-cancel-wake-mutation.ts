@@ -81,7 +81,7 @@ export function useSandboxCancelWake(
             viewer.contextMetadata?.userId === userId
           );
         };
-        if (!current() || !auth.supportsCapacityWait()) return;
+        if (!current()) return;
         const queryKey = sandboxQueryKeys.list(auth, userId);
         const refresh = () =>
           client.fetchQuery({

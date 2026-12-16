@@ -696,7 +696,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           if (!desktopUndeliveredSends()) throw error;
           return null;
         }
-        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
+        if (!stagedCreateKeySaved(surfaceKey, clientRequestId, null))
+          return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
         return clientRequestId;
@@ -917,7 +918,7 @@ export function holdStagedSandboxMove(
 export function stagedCreateKeySaved(
   surfaceKey: string,
   clientRequestId: string,
-  proof: void | {
+  proof: null | {
     readonly wakeProofPending: boolean;
     readonly wakeOperationId: string | null;
   },
@@ -937,7 +938,7 @@ export function stagedCreateKeySaved(
       stored !== null &&
       "clientRequestId" in stored &&
       stored.clientRequestId === clientRequestId &&
-      (proof === undefined ||
+      (proof === null ||
         ("wakeProofPending" in stored &&
           stored.wakeProofPending === proof.wakeProofPending &&
           "wakeOperationId" in stored &&

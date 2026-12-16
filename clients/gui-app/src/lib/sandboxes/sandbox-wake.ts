@@ -59,9 +59,9 @@ const WAKE_POLL_INTERVAL_MS = 2_000;
  */
 export const WAKE_TIMEOUT_MS = 120_000;
 
-type WakeIdentityListener = (
+export type WakeIdentityListener = (
   operationId: string | null,
-  legacy: true | void,
+  legacy: boolean,
 ) => boolean;
 
 /**
@@ -247,20 +247,18 @@ async function wakeSandboxHost(
   progress.initial = initial;
   progress.row = initial;
   origin.onInitial?.(initial);
-  const supportsCapacityWait =
-    origin.automatic !== true &&
-    initial.capacityWaitSupported === true &&
-    auth.supportsCapacityWait();
-  const list = supportsCapacityWait
-    ? sandboxListQueryOptions(auth, origin.userId, true)
-    : null;
+  const initiator = origin.automatic ? "automatic" : "user";
+  const list =
+    initiator === "user" && initial.capacityWaitSupported === true
+      ? sandboxListQueryOptions(auth, origin.userId, true)
+      : null;
   const controller = new AbortController();
   const unsubscribe = useAuthStore.subscribe(() => {
     if (!origin.current()) controller.abort();
   });
   return ensureSandboxAwake({
-    supportsCapacityWait,
-    onWakeIdentity: origin.onWakeIdentity,
+    initiator,
+    onWakeIdentity: (id) => origin.onWakeIdentity?.(id, false) !== false,
     onCapacityWait: (sandboxId, operationId) => {
       if (list === null || !origin.current()) return;
       // The initial offer check reads directly. A joined queue needs to
@@ -391,7 +389,7 @@ function wakeIdentityListeners(hostId: string, starter: WakeOrigin) {
   function record(operationId: string | null): boolean {
     identity = operationId;
     for (const listener of listeners) {
-      if (!listener(operationId)) listeners.delete(listener);
+      if (!listener(operationId, false)) listeners.delete(listener);
     }
     return listeners.size > 0;
   }
@@ -458,7 +456,7 @@ function wakeIdentityListeners(hostId: string, starter: WakeOrigin) {
           target.wakeOperationId !== id
         )
           return false;
-        return origin.onWakeIdentity?.(id) !== false;
+        return origin.onWakeIdentity?.(id, false) !== false;
       };
       if (identity !== undefined && !accept(identity)) return null;
       listeners.add(accept);
@@ -915,13 +913,12 @@ export function wakeSandboxOnPickWithOutcome(
   });
 }
 
-/** Wait before accepting a durable terminal job. Old transports keep the tile wake. */
+/** Wait before accepting a durable terminal job. */
 export function wakeSandboxForTerminal(
   sandbox: SandboxSummary,
-): Promise<SandboxWakeOutcome | null> | undefined {
+): Promise<SandboxWakeOutcome | null> {
   const binding = getHostBindingSnapshot();
   if (binding === null) return Promise.resolve(null);
-  if (!binding.auth.supportsCapacityWait()) return undefined;
   return startSandboxWakeWithNotice({
     client: queryClient,
     binding: {

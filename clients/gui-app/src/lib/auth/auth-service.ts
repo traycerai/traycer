@@ -5018,25 +5018,12 @@ export class AuthService
     return this.runnerHost.keepSandbox(bearer, sandboxId);
   }
 
-  supportsCapacityWait(): boolean {
-    return (
-      typeof this.runnerHost.cancelSandboxWake === "function" &&
-      this.runnerHost.supportsCapacityWait?.() === true
-    );
-  }
-
   async cancelSandboxWake(
     sandboxId: string,
     operationId: string,
   ): Promise<SandboxCancelWakeFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null || this.disposed) return { kind: "unauthorized" };
-    if (
-      !this.supportsCapacityWait() ||
-      this.runnerHost.cancelSandboxWake === undefined
-    ) {
-      return { kind: "network-error", detail: "wake cancellation unavailable" };
-    }
     const chosen = this.chosenSignIn();
     const result = await this.runnerHost.cancelSandboxWake(
       bearer,
@@ -5064,13 +5051,14 @@ export class AuthService
       typeof request === "object" && request !== null
         ? request
         : { gesture: request, waitForCapacity: undefined };
-    const args = [bearer, sandboxId, verb, gesture, timeoutMs] as const;
-    const result =
-      waitForCapacity === true &&
-      (verb === "start" || verb === "resume") &&
-      this.supportsCapacityWait()
-        ? await this.runnerHost.runSandboxVerb(...args, true)
-        : await this.runnerHost.runSandboxVerb(...args);
+    const result = await this.runnerHost.runSandboxVerb(
+      bearer,
+      sandboxId,
+      verb,
+      gesture,
+      timeoutMs,
+      waitForCapacity === true && (verb === "start" || verb === "resume"),
+    );
     return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 

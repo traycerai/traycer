@@ -2018,7 +2018,7 @@ describe("<LandingTerminalPanel />", () => {
     act(() => {
       useLandingPanelStore
         .getState()
-        .requestTerminal(COMPOSER_SURFACE, "host-a");
+        .requestTerminal(COMPOSER_SURFACE, "host-a", undefined);
     });
 
     await waitFor(() => {
@@ -2069,7 +2069,7 @@ describe("<LandingTerminalPanel />", () => {
     act(() => {
       useLandingPanelStore
         .getState()
-        .requestTerminal(COMPOSER_SURFACE, "host-a");
+        .requestTerminal(COMPOSER_SURFACE, "host-a", undefined);
     });
     await act(async () => {
       for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
@@ -2099,7 +2099,7 @@ describe("<LandingTerminalPanel />", () => {
     act(() => {
       useLandingPanelStore
         .getState()
-        .requestTerminal(COMPOSER_SURFACE, "host-b");
+        .requestTerminal(COMPOSER_SURFACE, "host-b", undefined);
     });
 
     await waitFor(() => {
@@ -2224,7 +2224,9 @@ describe("<LandingTerminalPanel />", () => {
   });
 
   it("drops a requested terminal for another host once the composer is pinned elsewhere", () => {
-    useLandingPanelStore.getState().requestTerminal(COMPOSER_SURFACE, "host-b");
+    useLandingPanelStore
+      .getState()
+      .requestTerminal(COMPOSER_SURFACE, "host-b", undefined);
     expect(useLandingPanelStore.getState().terminalRequest).not.toBeNull();
 
     act(() => {
@@ -2533,7 +2535,9 @@ describe("<LandingTerminalPanel />", () => {
     mocks.primaryWorkspacePath = null;
     mocks.probeData = emptyList(null);
     mocks.freshProbeData = mocks.probeData;
-    useLandingPanelStore.getState().requestTerminal(COMPOSER_SURFACE, "host-a");
+    useLandingPanelStore
+      .getState()
+      .requestTerminal(COMPOSER_SURFACE, "host-a", undefined);
     render(panelUi());
 
     await waitFor(() => {
@@ -2550,7 +2554,9 @@ describe("<LandingTerminalPanel />", () => {
     mocks.queryClient.fetchQuery.mockImplementation(() =>
       Promise.reject(new Error("host unreachable")),
     );
-    useLandingPanelStore.getState().requestTerminal(COMPOSER_SURFACE, "host-a");
+    useLandingPanelStore
+      .getState()
+      .requestTerminal(COMPOSER_SURFACE, "host-a", undefined);
     render(panelUi());
 
     await waitFor(() => {

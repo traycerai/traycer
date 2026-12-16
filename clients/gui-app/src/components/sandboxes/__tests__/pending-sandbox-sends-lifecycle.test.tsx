@@ -4059,6 +4059,47 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     await expectRetryHeld(requestId, input);
   });
 
+  it("Retry list error: after the list recovers the held claim keeps its message and its Retry, recovery alone sends nothing, and one Retry ends with exactly one issue", async () => {
+    const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const base = rowIn("awake");
+    const requestId = await acceptRetryWithoutDriver(
+      listedQueueRow(base, operationA, FRESH, 1_000),
+    );
+    sandboxListState.failed = true;
+    await failScopedList();
+    sandboxListState.failed = false;
+    const recovered: SandboxSummary = {
+      ...base,
+      wakeOperationId: operationA,
+      lastTransitionAt: 2_000,
+    };
+    mountOwnerOn(recovered);
+    await expectRetryHeld(requestId, input);
+
+    // The original message text stays, and the explicit Retry is offered.
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    // The recovery alone sent nothing, however long it is given.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+
+    // One explicit Retry ends with exactly one issue.
+    mocks.issueRows = [recovered];
+    fireEvent.click(retry);
+    await waitForCreateChats(1);
+    expect(createChatCalls()[0]).toMatchObject({ input, issueGuarded: true });
+    expect(mocks.wake).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(createChatCalls()).toHaveLength(1);
+  });
+
   it.each([1000, 5001])(
     "Retry invalidation at transition %i right after the observation boundary presses no wake and writes nothing",
     async (lastTransitionAt) => {

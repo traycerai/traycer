@@ -972,7 +972,7 @@ function OpenRootList(props: PaletteRootListProps) {
 
 function renderOpenPalette(
   category: "Terminals" | "Browser",
-  queryClient: QueryClient | void,
+  queryClient: QueryClient | null,
 ) {
   useCommandPaletteStore.setState({
     open: true,
@@ -1045,7 +1045,6 @@ function setupQueuedTerminalPalette(summary: SandboxSummary | null) {
     defaultOptions: { queries: { staleTime: Infinity, retry: false } },
   });
   const binding = createFakeSandboxBinding();
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   sandboxBindingMock.current = binding;
   useAuthStore.setState({
     status: "signed-in",
@@ -1110,7 +1109,7 @@ describe("rendered Open palette on a cold pool", () => {
   it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
-    renderOpenPalette("Terminals");
+    renderOpenPalette("Terminals", null);
 
     pressDisabledPaletteOption("Create new terminal", "Create new terminal");
     expect(
@@ -1122,7 +1121,7 @@ describe("rendered Open palette on a cold pool", () => {
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {
     terminalBindingsMock.active.isError = true;
     const authority = mountDefaultComputer();
-    renderOpenPalette("Terminals");
+    renderOpenPalette("Terminals", null);
     fireEvent.click(
       screen.getByRole("option", { name: "Create new terminal" }),
     );
@@ -1157,7 +1156,7 @@ describe("rendered Open palette on a cold pool", () => {
       browserLifecycleMock.current = lifecycle;
       browserInventoryReadyMock.current = lifecycle === "live";
       setColdPool();
-      renderOpenPalette("Browser");
+      renderOpenPalette("Browser", null);
 
       pressDisabledPaletteOption(label, query);
       expect(spies.openBrowserTab).not.toHaveBeenCalled();
@@ -1506,6 +1505,48 @@ describe("queued wake actions in the terminal palette", () => {
       });
 
       expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    });
+
+    it("a list read that fails after the folders were released retires them: no launch from the stale folder, feedback, and a fresh explicit Wake releases one launch", async () => {
+      const { binding, queryClient } = await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: answers(awakeRow("operation-A")),
+      });
+      const folder = await screen.findByRole("option", FOLDER_OPTION);
+      const key = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+
+      // The refused refresh retains the old rows without being a success.
+      await act(async () => {
+        await queryClient
+          .fetchQuery({
+            queryKey: key,
+            queryFn: () => Promise.reject(new Error("offline")),
+            staleTime: 0,
+            retry: false,
+          })
+          .catch(() => undefined);
+      });
+      fireEvent.click(folder);
+
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      // toastFromAuthError(error, "Couldn't check this sandbox.")
+      expect(spies.toastError).toHaveBeenCalledTimes(1);
+      expect(spies.toastError.mock.calls[0]?.[0]).toBe(
+        "Couldn't check this sandbox.",
+      );
+      await settledBlocked();
+      expect(screen.queryByRole("option", FOLDER_OPTION)).toBeNull();
+
+      // Only a new, explicit Wake choice releases folders again.
+      vi.mocked(wakeSandboxOnPickWithOutcome).mockResolvedValueOnce({
+        kind: "awake",
+        wakeOperationId: "operation-A",
+      });
+      fireEvent.click(screen.getByText("Wake Queued terminal host"));
+      fireEvent.click(await screen.findByRole("option", FOLDER_OPTION));
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
     });
 
     it("shows no folders when the account changes while the fresh read is in flight", async () => {
@@ -3221,7 +3262,6 @@ describe("Terminals opener sub-page", () => {
     async (onPool) => {
       // A signed-in press with a fake binding, so the wake's fresh read can be answered.
       const binding = createFakeSandboxBinding();
-      binding.auth.supportsCapacityWait.mockReturnValue(true);
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
@@ -3956,7 +3996,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -3982,7 +4022,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -4001,7 +4041,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const user = userEvent.setup();
-    const view = renderOpenPalette("Browser");
+    const view = renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
@@ -4086,7 +4126,7 @@ describe("Browser opener sub-page", () => {
       }),
     ];
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Linux");
@@ -4122,7 +4162,7 @@ describe("Browser opener sub-page", () => {
   it("requires deliberate navigation to use Follow task host in the palette", async () => {
     browserPinSelectionMock.current = "browser-host";
     const user = userEvent.setup();
-    renderOpenPalette("Browser");
+    renderOpenPalette("Browser", null);
     await user.click(screen.getByRole("option", { name: /Change host/ }));
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Follow task host");

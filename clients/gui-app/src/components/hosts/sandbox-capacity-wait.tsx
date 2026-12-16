@@ -24,8 +24,7 @@ export function SandboxCapacityWait(props: {
   );
   if (capacityWait === null) return null;
   const { operationId } = capacityWait;
-  const canCancel =
-    userId !== null && binding?.auth.supportsCapacityWait?.() === true;
+  const canCancel = userId !== null && binding !== null;
   return (
     <span className="inline-flex flex-wrap items-center gap-2 text-ui-xs">
       {props.actionOnly ? null : (

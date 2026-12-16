@@ -48,7 +48,6 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 export interface FakeSandboxAuth extends StagedSandboxAuth {
   readonly chosenSignIn: () => ChosenSignIn;
   readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
-  readonly supportsCapacityWait: Mock<() => boolean>;
   readonly cancelSandboxWake: Mock<
     (
       sandboxId: string,
@@ -104,7 +103,6 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       signInCurrent: (chosen) =>
         chosen.accountGeneration === signIn.accountGeneration &&
         chosen.userId === userId(),
-      supportsCapacityWait: vi.fn(() => false),
       cancelSandboxWake: vi.fn<
         (
           sandboxId: string,

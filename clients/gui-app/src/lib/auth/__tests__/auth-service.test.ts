@@ -2949,7 +2949,7 @@ describe("AuthService", () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it("forwards the opt-in only for a runner that can wait for capacity", async () => {
+  it("forwards an explicit capacity decision only for a wake", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "wake-token", refreshToken: "wake-refresh" },
@@ -2962,7 +2962,7 @@ describe("AuthService", () => {
       settled: false,
     });
     const args = ["sbx_1", "start", "send", 5_000] as const;
-    vi.spyOn(host, "supportsCapacityWait").mockReturnValueOnce(false);
+    await service.runSandboxVerb(...args);
     await service.runSandboxVerb(
       "sbx_1",
       "start",
@@ -2971,13 +2971,14 @@ describe("AuthService", () => {
     );
     await service.runSandboxVerb(
       "sbx_1",
-      "start",
-      { gesture: "send", waitForCapacity: true },
+      "stop",
+      { gesture: null, waitForCapacity: true },
       5_000,
     );
     expect(run.mock.calls).toEqual([
-      ["wake-token", ...args],
+      ["wake-token", ...args, false],
       ["wake-token", ...args, true],
+      ["wake-token", "sbx_1", "stop", null, 5_000, false],
     ]);
   });
 

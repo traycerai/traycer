@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
  */
 export function SandboxBalanceBanner(): ReactNode {
   useSandboxCostsObserver();
-  const count = useSandboxList().data?.sandboxes.length ?? 0;
+  const count = useSandboxList(true).data?.sandboxes.length ?? 0;
   return count === 0 ? null : <LiveSandboxBalanceBanner />;
 }
 

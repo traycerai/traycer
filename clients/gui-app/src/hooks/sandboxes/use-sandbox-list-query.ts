@@ -91,9 +91,9 @@ export function useSandboxReadsEnabled(): boolean {
  * "none are burst".
  */
 export function useSandboxList(
-  active: boolean | void,
+  active: boolean,
 ): UseQueryResult<SandboxListResponse | null> {
-  return useQuery(useSignedInSandboxList(active !== false));
+  return useQuery(useSignedInSandboxList(active));
 }
 
 /** The list query of the window's signed-in person. */

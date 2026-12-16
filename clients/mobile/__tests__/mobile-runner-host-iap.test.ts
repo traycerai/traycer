@@ -283,7 +283,7 @@ const SERVER_CALLS: ReadonlyArray<{
   { name: "keepSandbox", call: (h) => h.keepSandbox(BEARER, ID) },
   {
     name: "runSandboxVerb",
-    call: (h) => h.runSandboxVerb(BEARER, ID, "stop", null, 5000),
+    call: (h) => h.runSandboxVerb(BEARER, ID, "stop", null, 5000, false),
   },
   {
     name: "updateSandboxVersionPolicy",

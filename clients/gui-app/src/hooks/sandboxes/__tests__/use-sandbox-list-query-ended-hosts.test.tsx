@@ -80,7 +80,7 @@ describe("the sandbox list query", () => {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
 
-    renderHook(() => useSandboxList(), { wrapper });
+    renderHook(() => useSandboxList(true), { wrapper });
 
     await waitFor(() => {
       expect(endedSandboxHost("host-gone")).toEqual({
@@ -110,7 +110,7 @@ describe("the sandbox list query", () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
-    const { result } = renderHook(() => useSandboxList(), { wrapper });
+    const { result } = renderHook(() => useSandboxList(true), { wrapper });
     await waitFor(() => {
       expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1);
     });

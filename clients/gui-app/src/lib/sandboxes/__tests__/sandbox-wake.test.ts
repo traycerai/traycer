@@ -252,11 +252,10 @@ afterEach(() => {
 
 describe("wakeSandboxOnPick", () => {
   it.each([true, false])(
-    "checks transport support (%s) before opting in on a supported row",
+    "uses only the fresh row to decide capacity opt-in (%s)",
     async (supported) => {
       const binding = createFakeSandboxBinding();
       mocks.binding = binding;
-      binding.auth.supportsCapacityWait.mockReturnValue(supported);
       // A supported press is proved by its own reply and by the Awake after it.
       if (supported)
         binding.auth.runSandboxVerb.mockResolvedValue({
@@ -267,7 +266,10 @@ describe("wakeSandboxOnPick", () => {
         });
       binding.auth.listSandboxes
         .mockImplementationOnce(
-          listOf({ state: "suspended", capacityWaitSupported: true }),
+          listOf({
+            state: "suspended",
+            capacityWaitSupported: supported ? true : undefined,
+          }),
         )
         .mockImplementation(
           listOf({
@@ -1258,7 +1260,6 @@ describe("startSandboxWake reporting the wake's identity", () => {
   function supportedBinding(onWakeIdentity: (id: string | null) => boolean) {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const runtime = getHostBindingSnapshot();
     if (runtime === null) throw new Error("Missing test host binding");
     return { binding, wired: { ...runtime, onWakeIdentity } };
@@ -1457,7 +1458,6 @@ describe("a human wake joining an automatic finite flight", () => {
     const events: (string | null)[] = [];
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const runtime = getHostBindingSnapshot();
     if (runtime === null) throw new Error("Missing test host binding");
     const firstRead = deferred<SandboxListFetchResult>();
@@ -1640,7 +1640,6 @@ describe("an automatic caller joining a person's renewable flight, and the cutof
   function capable(rows: () => Partial<SandboxSummary>) {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const runtime = getHostBindingSnapshot();
     if (runtime === null) throw new Error("Missing test host binding");
     binding.auth.listSandboxes

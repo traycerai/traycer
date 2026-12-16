@@ -277,7 +277,7 @@ describe("useChatAgentSandboxes", () => {
     );
     // A reader of the whole list: once it shows a tick's answer, that tick
     // has reached every reader.
-    const whole = renderHook(() => useSandboxList().data, { wrapper });
+    const whole = renderHook(() => useSandboxList(true).data, { wrapper });
     const tick = async (own: string, other: string): Promise<void> => {
       serve(own, other);
       await act(() => queryClient.refetchQueries());

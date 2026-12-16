@@ -1519,7 +1519,7 @@ function usePendingSandboxRowFacts(
 ): PendingSandboxRowFacts {
   const [mountedAt] = useState(() => Date.now());
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const refetchQuery = sandboxList.refetch;
   const refetch = useCallback(
     () => refetchQuery({ cancelRefetch: false }),
@@ -2664,7 +2664,7 @@ function MarkedPendingDispatchDriver(props: {
   }, [client]);
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const refetchSandboxList = sandboxList.refetch;
   const refetchRows = useCallback(
     () => refetchSandboxList({ cancelRefetch: false }),
@@ -5512,7 +5512,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const { openTile } = useEpicTileNavigation();
   const epicId = send.epicId;
   const run = useCallback(
@@ -6034,7 +6034,7 @@ export function SandboxReadyLineForChat(props: {
   );
   const sandboxId = delivered?.delivery?.sandboxId ?? null;
   const row =
-    useSandboxList().data?.sandboxes.find(
+    useSandboxList(true).data?.sandboxes.find(
       (candidate) => candidate.id === sandboxId,
     ) ?? null;
   if (delivered === null || delivered.delivery === null) return null;
@@ -6074,8 +6074,7 @@ function finishRetryWake(
   if (
     wake !== "superseded" &&
     wake.wakeOperationId === undefined &&
-    !prior.bareOnly &&
-    prior.auth.supportsCapacityWait()
+    !prior.bareOnly
   )
     return forgetDispatchWake(id, retryId);
   publishDispatchWake(id, { ...prior, wake });

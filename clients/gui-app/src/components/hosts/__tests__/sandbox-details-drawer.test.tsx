@@ -101,7 +101,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
             isFetching: false,
             refetch: list.refetch,
           }
-        : actual.useSandboxList(),
+        : actual.useSandboxList(true),
   };
 });
 
@@ -236,7 +236,6 @@ function openCreatedWait(preloaded: SandboxListResponse) {
     kind: "ok",
     cost: sandboxCostFixture(summary.id, {}),
   });
-  auth.supportsCapacityWait.mockReturnValue(true);
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-a", username: "ada" },

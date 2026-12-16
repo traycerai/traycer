@@ -54,7 +54,6 @@ function restingEntry(): RemoteHostDirectoryEntry {
 function setup(wake: Promise<SandboxWakeOutcome | null>) {
   const binding = createFakeSandboxBinding();
   mocks.binding = binding;
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   // Scoped to the accepted sandbox: A's own Awake once the wake lands.
   binding.auth.listSandboxes.mockResolvedValue({
     kind: "ok",

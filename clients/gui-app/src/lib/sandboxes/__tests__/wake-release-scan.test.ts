@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { globSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type ts from "typescript";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   bypass,
@@ -13,6 +13,7 @@ import {
   onlyThrough,
   parse,
   scanSource,
+  walk,
   type Requirement,
   type Site,
 } from "./wake-release-scan-engine";
@@ -55,6 +56,85 @@ const PENDING_STAGE_STORAGE =
 const CHAT_MUTATIONS = "gui-app/src/hooks/epic/use-epic-chat-mutations.ts";
 const CLI_SANDBOX = "traycer-cli/src/internal/task-sandbox.ts";
 const CLI_PLACEMENT = "traycer-cli/src/internal/task-placement.ts";
+
+const CONTROL = "shared/host-client/sandbox-control.ts";
+const BRIDGES = [
+  "shared/platform/runner-host.ts",
+  "desktop/src/renderer-shell/desktop-runner-host.ts",
+  "desktop/src/electron-preload/auth-bridge.ts",
+];
+
+function wakeContract(source: ts.SourceFile) {
+  const hiddenArguments: string[] = [];
+  const transportFlags: string[] = [];
+  const cancellation: boolean[] = [];
+  const optIns: string[] = [];
+  walk(source, (node) => {
+    if (
+      ts.isParameter(node) &&
+      node.type &&
+      ts.isUnionTypeNode(node.type) &&
+      node.type.types.some((type) => type.kind === ts.SyntaxKind.VoidKeyword)
+    )
+      hiddenArguments.push(node.name.getText(source));
+    if (
+      ts.isIdentifier(node) &&
+      node.text === ["supports", "CapacityWait"].join("")
+    )
+      transportFlags.push(node.text);
+    if (
+      ts.isMethodSignature(node) &&
+      node.name.getText(source) === "cancelSandboxWake"
+    )
+      cancellation.push(!node.questionToken);
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.name.getText(source) === "waitForCapacity" &&
+      node.initializer
+    )
+      optIns.push(node.initializer.getText(source).replace(/\s+/g, " "));
+  });
+  return { hiddenArguments, transportFlags, cancellation, optIns };
+}
+
+describe("capacity waiting on the packaged clients", () => {
+  it.each([
+    ...BRIDGES,
+    CONTROL,
+    STAGED_SEND,
+    STAGED_RUN,
+    LANDING_STORE,
+    CLI_SANDBOX,
+    "gui-app/src/lib/auth/auth-service.ts",
+    "gui-app/src/lib/sandboxes/sandbox-wake.ts",
+    "gui-app/src/hooks/sandboxes/use-sandbox-list-query.ts",
+    "gui-app/src/stores/composer/staged-sandbox-store.ts",
+    "gui-app/src/lib/commands/sources/open/__tests__/open-subpages.test.tsx",
+    "shared/host-client/mock/mock-runner-host.ts",
+    "mobile/src/mobile-runner-host.ts",
+  ])("requires explicit arguments and no transport flag in %s", (file) => {
+    const contract = wakeContract(parse(read(file), file));
+    expect(contract.hiddenArguments).toEqual([]);
+    expect(contract.transportFlags).toEqual([]);
+    if (BRIDGES.includes(file)) expect(contract.cancellation).toEqual([true]);
+  });
+
+  it("distinguishes a callback return from an omitted argument", () => {
+    const fixture = parse(
+      "type F = (hidden: boolean | " +
+        "void, prepare: () => void | boolean) => void",
+      "fixture.ts",
+    );
+    expect(wakeContract(fixture).hiddenArguments).toEqual(["hidden"]);
+  });
+
+  it("requires the person and the advertised row, excluding creation", () => {
+    const { optIns } = wakeContract(parse(read(CONTROL), CONTROL));
+    expect(optIns).toEqual([
+      'deps.initiator === "user" && initial.capacityWaitSupported === true && initial.state !== "creating"',
+    ]);
+  });
+});
 
 /** The deferred landing terminal passes the stage's release as the third argument. */
 const RELEASE_ARGUMENT = { index: 2, pattern: /^release$/ } as const;

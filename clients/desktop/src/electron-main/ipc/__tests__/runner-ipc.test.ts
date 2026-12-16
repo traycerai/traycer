@@ -1841,7 +1841,7 @@ describe("RunnerIpcBridge", () => {
     );
 
     await expect(
-      handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000),
+      handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000, false),
     ).resolves.toEqual({ kind: "ok", settled: true, state: "awake" });
     expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
       config.serverBaseUrl,
@@ -1851,6 +1851,7 @@ describe("RunnerIpcBridge", () => {
       "resume",
       null,
       119_000,
+      false,
     );
 
     for (const bad of ["119000", null, undefined, {}]) {
@@ -1858,7 +1859,7 @@ describe("RunnerIpcBridge", () => {
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    for (const bad of ["true", null, 1, {}]) {
+    for (const bad of ["true", null, undefined, 1, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
@@ -2024,7 +2025,7 @@ describe("RunnerIpcBridge", () => {
       [
         RunnerHostInvoke.runSandboxVerb,
         runSandboxVerbViaHttpMock,
-        ["sbx_1", "resume", null, 60_000],
+        ["sbx_1", "resume", null, 60_000, false],
       ],
       [
         RunnerHostInvoke.getSandboxAutomation,

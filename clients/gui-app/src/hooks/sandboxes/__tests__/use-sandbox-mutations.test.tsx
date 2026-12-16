@@ -97,7 +97,6 @@ describe("useSandboxVerb", () => {
   it("opts a direct resume into capacity waiting only for a supported row", async () => {
     const binding = createFakeSandboxBinding();
     state.binding = binding;
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const summary = sandboxSummaryFixture({
       state: "suspended",
       capacityWaitSupported: true,
@@ -120,7 +119,6 @@ describe("useSandboxVerb", () => {
   it("leaves a Start that returns to rest before the first poll to the list", async () => {
     const binding = state.binding;
     if (binding === null) throw new Error("Expected a signed-in binding");
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.runSandboxVerb.mockResolvedValueOnce({
       kind: "ok",
       settled: true,
@@ -153,7 +151,6 @@ describe("useSandboxVerb", () => {
     async ({ replied, carried }) => {
       const binding = state.binding;
       if (binding === null) throw new Error("Expected a signed-in binding");
-      binding.auth.supportsCapacityWait.mockReturnValue(true);
       binding.auth.runSandboxVerb.mockResolvedValueOnce({
         kind: "ok",
         settled: true,
@@ -188,7 +185,6 @@ describe("useSandboxVerb", () => {
     async ({ state: replyState }) => {
       const binding = state.binding;
       if (binding === null) throw new Error("Expected a signed-in binding");
-      binding.auth.supportsCapacityWait.mockReturnValue(true);
       binding.auth.runSandboxVerb.mockResolvedValueOnce({
         kind: "ok",
         settled: true,
@@ -229,7 +225,6 @@ describe("useSandboxVerb", () => {
     async ({ reply, surfaces }) => {
       const binding = state.binding;
       if (binding === null) throw new Error("Expected a signed-in binding");
-      binding.auth.supportsCapacityWait.mockReturnValue(true);
       const answer = Promise.withResolvers<typeof reply>();
       const requested = Promise.withResolvers<void>();
       binding.auth.runSandboxVerb.mockImplementationOnce(() => {

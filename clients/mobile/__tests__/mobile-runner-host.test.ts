@@ -887,7 +887,14 @@ describe("MobileRunnerHost", () => {
     });
     for (const verb of ["start", "stop", "resume"] as const) {
       await expect(
-        host.runSandboxVerb("fake-bearer", "sbx_test", verb, null, 5_000),
+        host.runSandboxVerb(
+          "fake-bearer",
+          "sbx_test",
+          verb,
+          null,
+          5_000,
+          false,
+        ),
       ).resolves.toMatchObject({
         kind: "refused",
         status: 409,
@@ -963,7 +970,6 @@ describe("MobileRunnerHost", () => {
       );
     vi.stubGlobal("fetch", sandboxFetch);
 
-    expect(host.supportsCapacityWait()).toBe(true);
     await expect(
       host.runSandboxVerb(
         "fake-bearer",

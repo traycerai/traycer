@@ -52,7 +52,6 @@ describe("sandbox row operations", () => {
     });
     const binding = mocks.binding;
     if (binding === null) throw new Error("Expected the signed-in binding");
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     const row = await screen.findByRole("region", { name: "build-box" });
     await userEvent.click(within(row).getByRole("button", { name: "Start" }));
     await waitFor(() =>
@@ -165,7 +164,6 @@ describe("sandbox row operations", () => {
     });
     const binding = mocks.binding;
     if (binding === null) throw new Error("Expected the signed-in binding");
-    binding.auth.supportsCapacityWait.mockReturnValue(true);
     binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
     const row = await screen.findByRole("region", { name: "build-box" });
     expect(await within(row).findByText("Waiting for capacity")).toBeTruthy();

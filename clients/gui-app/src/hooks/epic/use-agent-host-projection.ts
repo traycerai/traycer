@@ -12,7 +12,7 @@ export function useAgentHostProjection(
   epicId: string,
   hostId: string | null,
 ): AgentHostProjection | null {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const taskHosts = useTaskHostsView(epicId);
   if (hostId === null) return null;
   const ended =

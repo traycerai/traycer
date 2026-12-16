@@ -49,7 +49,7 @@ export function useOpenSandboxOnLanding(): (
       if (intent.terminal) {
         useLandingPanelStore
           .getState()
-          .requestTerminal(surfaceKey, summary.hostId);
+          .requestTerminal(surfaceKey, summary.hostId, undefined);
       }
     } else {
       // A stage of this sandbox still on its way (a send waking it) is kept,

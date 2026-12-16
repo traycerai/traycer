@@ -160,7 +160,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   const binding = createFakeSandboxBinding();
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   binding.auth.listSandboxes
     .mockImplementationOnce(listOf({ state: "stopped" }))
     .mockImplementation(listOf({ state: "awake" }));

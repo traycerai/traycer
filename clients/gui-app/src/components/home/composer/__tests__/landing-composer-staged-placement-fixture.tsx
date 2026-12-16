@@ -1216,8 +1216,9 @@ export const stagedSend = async (
       let refusedChecks = 0;
       const keySpy = vi
         .spyOn(stageStore, "stagedCreateKeySaved")
-        .mockImplementation((surfaceKey, clientRequestId) => {
-          if (refusedChecks > 0) return keySaved(surfaceKey, clientRequestId);
+        .mockImplementation((surfaceKey, clientRequestId, proof) => {
+          if (refusedChecks > 0)
+            return keySaved(surfaceKey, clientRequestId, proof);
           refusedChecks += 1;
           return false;
         });

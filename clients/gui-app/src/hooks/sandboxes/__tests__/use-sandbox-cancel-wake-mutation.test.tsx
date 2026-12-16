@@ -102,7 +102,6 @@ async function pressCancel(input: {
 }) {
   const binding = createFakeSandboxBinding();
   mocks.binding = binding;
-  binding.auth.supportsCapacityWait.mockReturnValue(true);
   binding.auth.cancelSandboxWake.mockResolvedValue(input.answer);
   binding.auth.listSandboxes.mockImplementation(() =>
     Promise.resolve(input.read()),

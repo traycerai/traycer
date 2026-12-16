@@ -1067,7 +1067,7 @@ export async function runSandboxVerbViaHttp(
   verb: SandboxLifecycleVerb,
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
-  waitForCapacity: boolean | void,
+  waitForCapacity: boolean,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   return runSandboxVerbViaHttpWithSignal(
     serverBaseUrl,
@@ -1091,7 +1091,7 @@ export async function runSandboxVerbViaHttpWithSignal(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
   signal: AbortSignal | null,
-  waitForCapacity: boolean | void,
+  waitForCapacity: boolean,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const wake = verb === "start" || verb === "resume";
@@ -1410,7 +1410,8 @@ type WakeReply = SandboxVerbFetchResult &
 export interface EnsureSandboxAwakeDeps {
   /** The facts the caller dialed from (its host list row joined to the sandbox id). */
   readonly initial: SandboxDialFacts;
-  readonly supportsCapacityWait?: boolean;
+  /** Only a person's action can enter or renew a cancellable wait. */
+  readonly initiator: "user" | "automatic" | "agent";
   /** Save a pending press before dispatch, or the exact operation once known. */
   readonly onWakeIdentity?: (operationId: string | null) => boolean;
   readonly onCapacityWait?: (sandboxId: string, operationId: string) => void;
@@ -1544,7 +1545,7 @@ export async function ensureSandboxAwake(
 
   const verb = wakeVerbFor(initial.state);
   const waitForCapacity =
-    deps.supportsCapacityWait === true &&
+    deps.initiator === "user" &&
     initial.capacityWaitSupported === true &&
     initial.state !== "creating";
   // A resting row can still carry the id and outcome of its previous wake.
@@ -1600,16 +1601,18 @@ export async function ensureSandboxAwake(
       }
       return null;
     }
-    // A lost answer or a concurrent wake can still be resolved by the list.
+    // An unmarked budgeted pick cannot attribute a bare Awake after a
+    // conflict. A capable server can identify the concurrent operation.
     if (
       (result.kind === "network-error" &&
         (waitForCapacity || deps.limit.kind === "until-stopped")) ||
       (result.kind === "refused" &&
         result.status === 409 &&
-        result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
-    ) {
+        result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT &&
+        (initial.capacityWaitSupported === true ||
+          deps.limit.kind === "until-stopped"))
+    )
       return null;
-    }
     return outcomeOfWakeFailure(result);
   }
 

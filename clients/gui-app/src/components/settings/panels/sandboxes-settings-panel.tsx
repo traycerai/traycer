@@ -446,7 +446,7 @@ interface SandboxListSectionProps {
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration } = props;
   useRefreshSandboxCosts();
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const costs = useSandboxCosts();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [destroyAllTargets, setDestroyAllTargets] = useState<

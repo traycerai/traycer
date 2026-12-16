@@ -314,7 +314,7 @@ export function useHostOptions(): HostOptions {
   // `null` until the control plane answers, and kept at the last good answer
   // through a failed refetch: a picker must never learn "not burst" from a
   // list that did not come back.
-  const sandboxListQuery = useSandboxList();
+  const sandboxListQuery = useSandboxList(true);
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
 
   const hosts = useMemo(

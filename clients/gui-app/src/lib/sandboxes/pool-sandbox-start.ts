@@ -228,8 +228,7 @@ export async function finishPoolSandboxStart(
                 outcome.wakeOperationId !== sandbox.wakeOperationId) ||
               (observation === "check" &&
                 (outcome.wakeOperationId === undefined ||
-                  outcome.wakeOperationId === sandbox.wakeOperationId) &&
-                getHostBindingSnapshot()?.auth.supportsCapacityWait() === true)
+                  outcome.wakeOperationId === sandbox.wakeOperationId))
             ) {
               failure.resolve(() => undefined);
               return;

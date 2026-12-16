@@ -59,7 +59,10 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
-import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import {
+  startSandboxWake,
+  type WakeIdentityListener,
+} from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
   stagedWakeRefusalMessage,
@@ -222,14 +225,14 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
             wake: (
               hostId: string,
               gesture: SandboxVerbGesture,
-              onWakeIdentity: ((id: string | null) => boolean) | void,
+              onWakeIdentity: WakeIdentityListener,
             ) =>
               startSandboxWake(
                 queryClient,
                 {
                   auth: binding.auth,
                   directory: binding.directory,
-                  onWakeIdentity: onWakeIdentity ?? undefined,
+                  onWakeIdentity,
                 },
                 hostId,
                 gesture,
@@ -664,7 +667,7 @@ export function useSetupLineFacts(
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
   const readinessLine = useSandboxGetStagedReadinessLine(stage);
-  const sandboxList = useSandboxList();
+  const sandboxList = useSandboxList(true);
   const sandboxes = sandboxList.data?.sandboxes;
   // Whether the stage's sandbox is awake: `null` until the list has its row.
   const stageSandboxId =
@@ -1381,9 +1384,9 @@ function handoffLaunch(
 function finishDraftPreparation(
   surfaceKey: string,
   stage: StagedSandbox,
-  prepared: boolean | void,
+  prepared: boolean,
 ): void {
-  if (prepared === false || readStagedSandbox(surfaceKey) !== stage) return;
+  if (!prepared || readStagedSandbox(surfaceKey) !== stage) return;
   useStagedSandboxStore.getState().clear(surfaceKey);
 }
 
@@ -1679,7 +1682,7 @@ export function useStagedSandboxHandoff(input: {
       finishDraftPreparation(
         surfaceKey,
         current,
-        prepareHandoff(preparedHostId),
+        prepareHandoff(preparedHostId) !== false,
       );
       return;
     }
@@ -1792,7 +1795,7 @@ export function useNewHostActions(
   const retrySupported = useSandboxRetryApplyingSupported(hostKey);
   const guestRepairSupported = useSandboxGuestSetupRepairSupported(hostKey);
   const guestRepair = useSandboxRepairGuestSetupOnHost(hostKey);
-  const row = useSandboxList().data?.sandboxes.find(
+  const row = useSandboxList(true).data?.sandboxes.find(
     (sandbox) => sandbox.hostId === createdHostId,
   );
   const terminalTarget = useFolderlessTerminalTarget(

@@ -103,7 +103,7 @@ function useAcceptedSandbox(
 }
 
 function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const created = useAcceptedSandbox(props.sandboxId, list.data);
   const listed = list.data?.sandboxes.find((row) => row.id === props.sandboxId);
   const acceptedWait =

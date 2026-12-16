@@ -365,7 +365,7 @@ export function SandboxHeaderNotices(props: {
 function SandboxDetailsMissing(props: {
   readonly state: HostSandboxState | null;
 }): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   const listed = list.data !== undefined && list.data !== null;
   if (!listed && !list.isError) {
     return (
@@ -1071,7 +1071,7 @@ function SandboxRepairAction(props: {
     "host.sandbox.repairGuestConfiguration",
   );
   const repair = useSandboxRepairGuestConfiguration();
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   if (!supported || props.guestConfigured !== false) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">

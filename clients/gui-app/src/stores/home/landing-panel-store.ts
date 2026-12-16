@@ -484,7 +484,7 @@ export interface LandingPanelStoreState {
   readonly requestTerminal: (
     surfaceKey: string,
     hostId: string,
-    release: (() => boolean) | void,
+    release: (() => boolean) | undefined,
   ) => void;
   /**
    * A surface's pin moved: a request asked through it for another host is

@@ -560,7 +560,9 @@ describe("<SandboxRowActions />", () => {
     "asks the landing panel for a terminal on an awake sandbox from $item: $request",
     async ({ item, request }) => {
       // An earlier press's ask that was never served; this one replaces it.
-      useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
+      useLandingPanelStore
+        .getState()
+        .requestTerminal(SURFACE, "host-earlier", undefined);
       renderRow(
         <SandboxRowActions
           summary={sandboxSummaryFixture({
@@ -592,7 +594,9 @@ describe("<SandboxRowActions />", () => {
   );
 
   it("wakes a suspended sandbox from Open terminal at once, marked to open its terminal and send nothing", async () => {
-    useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
+    useLandingPanelStore
+      .getState()
+      .requestTerminal(SURFACE, "host-earlier", undefined);
     renderRow(
       <SandboxRowActions
         summary={sandboxSummaryFixture({

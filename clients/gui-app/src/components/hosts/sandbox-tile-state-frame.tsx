@@ -283,7 +283,7 @@ function SandboxTileOverlayLayer(props: {
  * while the list is still being read.
  */
 function SandboxTileRowMissing(): ReactNode {
-  const list = useSandboxList();
+  const list = useSandboxList(true);
   if (list.data !== undefined || !list.isError) return null;
   return (
     <>

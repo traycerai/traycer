@@ -476,12 +476,7 @@ function useTerminalWaitAction(host: HostScopeOption): CommandItem | null {
     );
   };
   const readDisabled = (): boolean => {
-    if (
-      !sameViewer() ||
-      !auth.supportsCapacityWait() ||
-      client.isMutating({ mutationKey }) > 0
-    )
-      return true;
+    if (!sameViewer() || client.isMutating({ mutationKey }) > 0) return true;
     const current = listed();
     return (
       current?.hostId !== host.hostId ||
@@ -515,7 +510,7 @@ function useTerminalWaitAction(host: HostScopeOption): CommandItem | null {
     }),
     description: WAITING_FOR_CAPACITY,
     browserHostGestureKey: JSON.stringify(mutationKey),
-    disabled: pending || !auth.supportsCapacityWait(),
+    disabled: pending,
     readDisabled,
     keepOpen: true,
   };
@@ -574,6 +569,7 @@ function useTerminalWake() {
   const binding = useHostBinding();
   const [pressed, setPressed] = useState<HostScopeOption | null>(null);
   const [accepted, setAccepted] = useState<TerminalWake | null>(null);
+  const [rechecking, setRechecking] = useState(false);
   const [waking, startWake] = useTransition();
   // Two dispatches can arrive before the transition renders its disabled item.
   const pending = useRef(false);
@@ -607,6 +603,13 @@ function useTerminalWake() {
     pending.current = true;
     setAccepted(null);
     setPressed(host);
+    const lostList = (error: unknown) => {
+      if (!current() || !attachment.current()) return;
+      setAccepted(null);
+      setPressed(null);
+      setRechecking(true);
+      toastFromAuthError(error, "Couldn't check this sandbox.");
+    };
     startWake(async () => {
       let released = false;
       try {
@@ -629,8 +632,7 @@ function useTerminalWake() {
         const answer = await client
           .fetchQuery({ ...list, staleTime: 0, retry: false })
           .catch((error: unknown) => {
-            if (action.current())
-              toastFromAuthError(error, "Couldn't check this sandbox.");
+            lostList(error);
             return null;
           });
         if (
@@ -656,6 +658,8 @@ function useTerminalWake() {
                 !releaseSandboxAction(action, readRow()))
             ) {
               unwatch();
+              if (event.type === "updated" && event.action.type === "error")
+                lostList(event.action.error);
               attachment.stop();
             }
           });
@@ -674,6 +678,7 @@ function useTerminalWake() {
   };
   return {
     pressed,
+    rechecking,
     accepted,
     waking,
     submitted: () => pending.current,
@@ -685,7 +690,6 @@ function currentTerminalOffer(
   opened: HostScopeOption,
   hosts: readonly HostScopeOption[],
 ): HostScopeOption {
-  if (!hasTerminalWait(opened)) return opened;
   const original = opened.sandbox?.summary;
   const host = pickableHostOptions(hosts, null).find(
     (item) => item.hostId === opened.hostId,
@@ -709,6 +713,7 @@ function currentTerminalOffer(
  * folders to the Awake offer shown, then re-read the scoped list at mint. */
 function useReopenedTerminalOffer(
   host: HostScopeOption | null,
+  requireIdentity: boolean,
 ): TerminalWake | null {
   const client = useQueryClient();
   const binding = useHostBinding();
@@ -717,7 +722,7 @@ function useReopenedTerminalOffer(
     binding === null ||
     row?.state !== "awake" ||
     row.hostId !== host?.hostId ||
-    row.wakeOperationId === undefined
+    (requireIdentity && row.wakeOperationId === undefined)
   )
     return null;
   const { auth } = binding;
@@ -743,6 +748,30 @@ function useReopenedTerminalOffer(
   return releaseSandboxAction(action, readRow()) ? { action, readRow } : null;
 }
 
+function useTerminalOffer(
+  opened: HostScopeOption,
+  hosts: readonly HostScopeOption[],
+) {
+  const wake = useTerminalWake();
+  const { pressed, accepted, rechecking, waking } = wake;
+  const refreshOffer = rechecking || hasTerminalWait(opened);
+  const host =
+    pressed ?? (refreshOffer ? currentTerminalOffer(opened, hosts) : opened);
+  const terms = hostChoiceWakeTermsKey(host);
+  const needsWake =
+    waking ||
+    (terms !== null &&
+      !releaseSandboxAction(accepted?.action, accepted?.readRow()));
+  const reopened = !pressed && refreshOffer && terms === null;
+  const offer = useReopenedTerminalOffer(
+    reopened ? host : null,
+    hasTerminalWait(opened) ||
+      opened.sandbox?.summary?.capacityWaitSupported === true,
+  );
+  const waitOnly = hasTerminalWait(host) || (reopened && offer === null);
+  return { host, terms, needsWake, waitOnly, offer, wake };
+}
+
 // Root search mounts every host page to index its rows. Only choosing the
 // disclosed wake action may start a sandbox and expose its workspace list.
 function useHostWorkspaceSubpageItems(
@@ -752,17 +781,12 @@ function useHostWorkspaceSubpageItems(
   // A retained subpage outlives its parent. The directory or lease can
   // become ready after the last list update removed the Cancel action.
   const { hosts, readHosts } = useHostOptions();
-  const { pressed, accepted, waking, submitted, submit } = useTerminalWake();
-  const host = pressed ?? currentTerminalOffer(opened, hosts);
-  const terms = hostChoiceWakeTermsKey(host);
-  const needsWake =
-    waking ||
-    (terms !== null &&
-      !releaseSandboxAction(accepted?.action, accepted?.readRow()));
+  const { host, terms, needsWake, waitOnly, offer, wake } = useTerminalOffer(
+    opened,
+    hosts,
+  );
+  const { accepted, waking, submitted, submit } = wake;
   const cancel = useTerminalWaitAction(host);
-  const reopened = !pressed && reopenedQueue(opened, terms === null);
-  const offer = useReopenedTerminalOffer(reopened ? host : null);
-  const waitOnly = hasTerminalWait(host) || (reopened && offer === null);
   const folders = useHostTerminalWorkspaceItems(
     ctx,
     host.hostId,
@@ -1053,8 +1077,4 @@ export function useTerminalsOpenerItems(
     sessionsData,
     taskHome,
   ]);
-}
-
-function reopenedQueue(opened: HostScopeOption, noTerms: boolean) {
-  return noTerms && hasTerminalWait(opened);
 }

@@ -1057,7 +1057,7 @@ export class MockRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
-    waitForCapacity: boolean | void,
+    waitForCapacity: boolean,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1069,10 +1069,6 @@ export class MockRunnerHost implements IRunnerHost {
       timeoutMs,
       waitForCapacity,
     );
-  }
-
-  supportsCapacityWait(): boolean {
-    return true;
   }
 
   cancelSandboxWake(

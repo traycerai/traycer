@@ -231,6 +231,7 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    cancelSandboxWake: async () => ({ kind: "ok" as const }),
     runSandboxVerb: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -1235,7 +1236,7 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
     });
 
     await expect(
-      host.runSandboxVerb("bearer-1", "sbx_1", "start", "send", 87_000),
+      host.runSandboxVerb("bearer-1", "sbx_1", "start", "send", 87_000, false),
     ).resolves.toEqual({ kind: "ok", settled: false, state: "starting" });
 
     expect(runSandboxVerb).toHaveBeenCalledTimes(1);
@@ -1245,34 +1246,19 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
       "start",
       "send",
       87_000,
+      false,
     );
   });
 });
 
-describe("DesktopRunnerHost capacity wait compatibility", () => {
-  it("keeps the old run bridge call shape when a legacy host cannot cancel", async () => {
+describe("DesktopRunnerHost capacity wait", () => {
+  it("forwards the opt-in and cancellation", async () => {
     const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
       async () => ({ kind: "ok", settled: false, state: "starting" }),
     );
-    const host = new DesktopRunnerHost({
-      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-
-    expect(host.supportsCapacityWait()).toBe(false);
-    const args = ["bearer-1", "sbx_1", "start", "send", 87_000] as const;
-    await host.runSandboxVerb(...args, true);
-
-    expect(runSandboxVerb.mock.calls).toEqual([args]);
-  });
-
-  it("forwards the opt-in and cancellation on a capable bridge", async () => {
-    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
-      async () => ({ kind: "ok", settled: false, state: "starting" }),
+    const cancelSandboxWake = vi.fn<DesktopPreloadBridge["cancelSandboxWake"]>(
+      async () => ({ kind: "ok" }),
     );
-    const cancelSandboxWake = vi.fn<
-      NonNullable<DesktopPreloadBridge["cancelSandboxWake"]>
-    >(async () => ({ kind: "ok" }));
     const host = new DesktopRunnerHost({
       bridge: {
         ...buildFakeBridge(null).bridge,
@@ -1282,7 +1268,6 @@ describe("DesktopRunnerHost capacity wait compatibility", () => {
       signInUrl: "https://auth.example.invalid/sign-in",
     });
 
-    expect(host.supportsCapacityWait()).toBe(true);
     const args = ["bearer-1", "sbx_1", "start", "send", 87_000, true] as const;
     await host.runSandboxVerb(...args);
     expect(runSandboxVerb.mock.calls).toEqual([args]);
