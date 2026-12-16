@@ -1162,6 +1162,20 @@ export function sandboxCapacityWait(
     : null;
 }
 
+/** A queue must name its own active wake. Once bound, only that wake may
+ * authorize a connection. Older servers that never supplied an ID can still
+ * report Awake. */
+export function sandboxWakeMatches(
+  row: SandboxDialFacts,
+  operationId: string | null | undefined,
+): boolean {
+  if (row.capacityWait !== undefined && sandboxCapacityWait(row) === null)
+    return false;
+  if (typeof operationId !== "string") return true;
+  if (row.wakeOperationId === undefined) return row.state !== "awake";
+  return row.wakeOperationId === operationId;
+}
+
 /**
  * One observer of one wake. On an active row only an opted-in reservation
  * advertises support. A claim after a visible queue starts one launch budget.
@@ -1390,6 +1404,7 @@ export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
 ): Promise<SandboxWakeOutcome> {
   const { initial } = deps;
+  if (!sandboxWakeMatches(initial, undefined)) return WAKE_REPLACED;
   const settled = settledOutcome(initial);
   if (settled !== null) return settled;
   if (deps.limit.signal?.aborted) return WAKE_STOPPED;
@@ -1488,14 +1503,18 @@ export async function ensureSandboxAwake(
           (verb !== null && nextId === initial.wakeOperationId))
       )
         continue;
-      latestTransition = facts.lastTransitionAt;
-      if (
-        nextId !== undefined &&
-        operationId !== undefined &&
-        nextId !== operationId
-      )
+      if (!sandboxWakeMatches(facts, operationId)) {
+        // An inconsistent poll cannot advance or extend a known operation.
+        if (
+          operationId !== undefined &&
+          nextId === operationId &&
+          (facts.state === "starting" || facts.state === "resuming")
+        )
+          continue;
         return atRest ? WAKE_ENDED_AT_REST : WAKE_REPLACED;
+      }
 
+      latestTransition = facts.lastTransitionAt;
       const outcome = settledOutcome(facts);
       if (outcome !== null) return outcome;
       if (atRest) return wakeAtRest(facts);

@@ -2232,7 +2232,10 @@ describe("runStagedSandbox on a resting sandbox", () => {
             lists: [
               listOf(waitingRow),
               listOf(waitingRow),
-              listOf(RESTING_ROW("awake")),
+              listOf({
+                ...RESTING_ROW("awake"),
+                wakeOperationId: WAIT_OPERATION_ID,
+              }),
             ],
             entries: [{ ...DIALABLE, hostId: "host-resting" }],
           },
@@ -2281,6 +2284,34 @@ describe("runStagedSandbox on a resting sandbox", () => {
         failure: { kind: "failed", code: "wake" },
       });
     });
+
+    it.each([
+      { name: "missing", wakeOperationId: undefined },
+      { name: "malformed", wakeOperationId: "not-an-operation-id" },
+    ])(
+      "does not hand off a bound wake whose awake row has a $name operation id",
+      async ({ wakeOperationId }) => {
+        stageWoken("booting");
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          wakeOperationId: WAIT_OPERATION_ID,
+        });
+        const { wake, deps } = harness(
+          {
+            lists: [listOf({ ...RESTING_ROW("awake"), wakeOperationId })],
+            entries: [{ ...DIALABLE, hostId: "host-resting" }],
+          },
+          true,
+        );
+
+        await runWith(true, deps);
+
+        expect(wake).not.toHaveBeenCalled();
+        expect(stageOf()).toMatchObject({
+          phase: "creating",
+          failure: { kind: "failed", code: "wake" },
+        });
+      },
+    );
 
     it.each([
       { name: "without operation enrichment", operation: null },
@@ -3071,7 +3102,13 @@ describe("retained create attempt", () => {
             lists: [
               listOf(queued),
               listOf(queued),
-              listOf(row({ state: "awake", guestConfigured: true })),
+              listOf(
+                row({
+                  state: "awake",
+                  guestConfigured: true,
+                  wakeOperationId: WAIT_OPERATION_ID,
+                }),
+              ),
             ],
           },
           true,

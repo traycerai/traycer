@@ -1888,6 +1888,11 @@ describe("ensureSandboxAwake", () => {
       since: suspended.lastTransitionAt,
     },
   };
+  // The server's resulting Awake names the wake that produced it.
+  const awakeBound: SandboxDialFacts = {
+    ...awake,
+    wakeOperationId: WAKE_OPERATION_ID,
+  };
 
   it("answers awake at once for an awake row without calling the wake verb", async () => {
     const wake = vi.fn(async () => ok);
@@ -2387,7 +2392,7 @@ describe("ensureSandboxAwake", () => {
       const wake = vi.fn(async () => ok);
       const onCapacityWait = vi.fn();
       const outcome = await ensureSandboxAwake({
-        ...deps({ initial: queued, wake, reads: [queued, awake] }),
+        ...deps({ initial: queued, wake, reads: [queued, awakeBound] }),
         supportsCapacityWait: true,
         onCapacityWait,
       });
@@ -2397,13 +2402,63 @@ describe("ensureSandboxAwake", () => {
       expect(onCapacityWait.mock.calls).toEqual([["sbx_1", WAKE_OPERATION_ID]]);
     });
 
+    it.each([
+      { name: "without", initial: { ...queued, wakeOperationId: undefined } },
+      {
+        name: "with a different",
+        initial: { ...queued, wakeOperationId: replacement },
+      },
+    ])(
+      "rejects an active queue $name wake operation id before polling, with no verb",
+      async ({ initial }) => {
+        const wake = vi.fn(async () => ok);
+        const readFacts = vi.fn(async () => awakeBound);
+
+        const outcome = await ensureSandboxAwake({
+          ...deps({ initial, wake, reads: [awakeBound] }),
+          readFacts,
+          supportsCapacityWait: true,
+        });
+
+        expect(outcome.kind).toBe("failed");
+        expect(wake).not.toHaveBeenCalled();
+        expect(readFacts).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { name: "missing", answer: awake },
+      { name: "changed", answer: { ...awake, wakeOperationId: replacement } },
+    ])(
+      "rejects an Awake whose operation id is $name once the wake is bound",
+      async ({ answer }) => {
+        const outcome = await ensureSandboxAwake({
+          ...deps({
+            initial: queued,
+            wake: async () => ok,
+            reads: [
+              queued,
+              { ...answer, lastTransitionAt: queued.lastTransitionAt + 1 },
+            ],
+          }),
+          supportsCapacityWait: true,
+        });
+
+        expect(outcome.kind).toBe("failed");
+      },
+    );
+
     it("observes a queue past the launch budget while the POST is pending", async () => {
       const reply = Promise.withResolvers<SandboxVerbFetchResult>();
       const wake = vi.fn(() => reply.promise);
       const base = deps({
         initial: supported,
         wake,
-        reads: [...Array.from({ length: 8 }, () => queued), launching, awake],
+        reads: [
+          ...Array.from({ length: 8 }, () => queued),
+          launching,
+          awakeBound,
+        ],
       });
       const onCapacityWait = vi.fn();
       const outcome = await ensureSandboxAwake({
@@ -2454,7 +2509,7 @@ describe("ensureSandboxAwake", () => {
           },
           { ...queued, id: "sbx_other" },
           queued,
-          awake,
+          awakeBound,
         ],
       });
       const outcome = await ensureSandboxAwake({
@@ -2485,7 +2540,7 @@ describe("ensureSandboxAwake", () => {
             currentAwakeBurnMcPerHour: null,
             message: null,
           }),
-          reads: [queued, awake],
+          reads: [queued, awakeBound],
         }),
         supportsCapacityWait: true,
         onCapacityWait,
@@ -2548,7 +2603,7 @@ describe("ensureSandboxAwake", () => {
             reads: [
               ...repeat(polls, { ...launching, state }),
               ...repeat(polls, { ...queued, state }),
-              awake,
+              awakeBound,
             ],
           });
           const onCapacityWait = vi.fn();
@@ -2596,7 +2651,7 @@ describe("ensureSandboxAwake", () => {
             claimed,
             ...repeat(BUDGET_MS / POLL_MS - 2, claimed),
             ...repeat(6, parked),
-            { ...awake, lastTransitionAt: parked.lastTransitionAt + 1 },
+            { ...awakeBound, lastTransitionAt: parked.lastTransitionAt + 1 },
           ],
         });
 
@@ -2653,7 +2708,11 @@ describe("ensureSandboxAwake", () => {
           reads: [
             newer,
             newer,
-            { ...awake, lastTransitionAt: newer.lastTransitionAt + 1 },
+            {
+              ...awake,
+              wakeOperationId: replacement,
+              lastTransitionAt: newer.lastTransitionAt + 1,
+            },
           ],
         });
 
@@ -2734,7 +2793,11 @@ describe("ensureSandboxAwake", () => {
                 wakeOperationId: replacement,
                 lastTransitionAt: old.lastTransitionAt + 1,
               },
-              { ...awake, lastTransitionAt: old.lastTransitionAt + 2 },
+              {
+                ...awake,
+                wakeOperationId: replacement,
+                lastTransitionAt: old.lastTransitionAt + 2,
+              },
               null,
             ],
           }),

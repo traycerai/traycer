@@ -14,6 +14,7 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
+  sandboxWakeMatches,
   sandboxWakeRenewal,
   sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
@@ -1091,11 +1092,7 @@ function recordWakeObservation(
 ): boolean {
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) return false;
-  if (
-    row?.wakeOperationId !== undefined &&
-    typeof stage.wakeOperationId === "string" &&
-    stage.wakeOperationId !== row.wakeOperationId
-  ) {
+  if (row !== null && !sandboxWakeMatches(row, stage.wakeOperationId)) {
     fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
     return false;
   }

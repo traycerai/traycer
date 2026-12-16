@@ -150,6 +150,14 @@ export function useSandboxVerb(
   return useAccountFencedMutation(mutation);
 }
 
+function wakeAlreadyInProgress(row: SandboxSummary): boolean {
+  return (
+    row.capacityWait !== undefined ||
+    row.state === "starting" ||
+    row.state === "resuming"
+  );
+}
+
 function atRest(state: HostSandboxState | null): boolean {
   return state === "stopped" || state === "suspended" || state === "released";
 }
@@ -168,8 +176,7 @@ async function directWake(
       .getQueryData<SandboxListResponse | null>(queryKey)
       ?.sandboxes.find((item) => item.id === id);
   const initial = listed() ?? (typeof target === "string" ? undefined : target);
-  if (initial?.state === "starting" || initial?.state === "resuming")
-    return null;
+  if (initial !== undefined && wakeAlreadyInProgress(initial)) return null;
   if (initial?.capacityWaitSupported !== true || !auth.supportsCapacityWait())
     return auth.runSandboxVerb(id, verb, null, SANDBOX_VERB_FETCH_TIMEOUT_MS);
   const request = requestSandboxWake({

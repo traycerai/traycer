@@ -186,7 +186,7 @@ export interface SandboxSummary {
    * starting or resuming, only the opted-in operation carries this flag.
    */
   readonly capacityWaitSupported?: true;
-  /** The active Start or Resume, retained on the row it lands. */
+  /** The active Start or Resume, retained on its resulting Awake or resting row. */
   readonly wakeOperationId?: string;
   /** Present only while this operation is queued and can still be cancelled. */
   readonly capacityWait?: {

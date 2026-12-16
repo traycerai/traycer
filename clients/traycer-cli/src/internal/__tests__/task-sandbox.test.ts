@@ -1017,7 +1017,14 @@ describe("readyTaskSandbox", () => {
             settled: false,
             state: "starting",
           });
-          answerRows([queued, { ...queued, state: "awake" }]);
+          const finite = summary({
+            hostId: supported.hostId,
+            wakeOperationId: OPERATION_ID,
+          });
+          answerRows([
+            { ...finite, state: "starting" },
+            { ...finite, state: "awake" },
+          ]);
 
           await readyTaskSandbox(
             taskCloud(TASK_CLOUD_EMAIL),
@@ -1028,6 +1035,34 @@ describe("readyTaskSandbox", () => {
 
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(verbMock.mock.calls[0]).not.toContain(true);
+        });
+
+        it("does not take an Awake that lost the operation id it bound", async () => {
+          verbMock.mockResolvedValue({
+            kind: "ok",
+            settled: false,
+            state: "starting",
+          });
+          answerRows([
+            queued,
+            {
+              ...supported,
+              state: "awake",
+              lastTransitionAt: queued.lastTransitionAt + 1,
+            },
+          ]);
+
+          const error = await rejection(() =>
+            readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            ),
+          );
+
+          expect(error.message).toContain("couldn't wake the sandbox");
+          expect(waitMock).not.toHaveBeenCalled();
         });
 
         it("omits the opt-in against a server without capacity waiting", async () => {
