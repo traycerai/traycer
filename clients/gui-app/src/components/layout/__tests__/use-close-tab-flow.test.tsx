@@ -5,6 +5,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -692,16 +693,23 @@ describe("useCloseTabFlow", () => {
     mockUnsynced.epicIds.add("epic-a");
 
     render(<CloseTabHarness tab={epicHeaderTab("epic-a", a, "Alpha")} />);
+    const unsyncedDialog = (): HTMLElement =>
+      screen.getByRole("dialog", {
+        name: "You have unsynced changes for this task.",
+      });
     fireEvent.click(screen.getByTestId("close-tab"));
-    expect(screen.getByTestId("epic-tab-unsynced-dialog")).toBeDefined();
     expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
 
-    fireEvent.click(screen.getByTestId("epic-tab-unsynced-wait"));
+    fireEvent.click(
+      within(unsyncedDialog()).getByRole("button", { name: "Keep open" }),
+    );
     expect(useTabsStore.getState().stripOrder).toEqual([refA, refB, refC]);
     expect(mockUnsynced.deviceCopyDiscards).toEqual([]);
 
     fireEvent.click(screen.getByTestId("close-tab"));
-    fireEvent.click(screen.getByTestId("epic-tab-unsynced-discard"));
+    fireEvent.click(
+      within(unsyncedDialog()).getByRole("button", { name: "Close anyway" }),
+    );
 
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([b, c]);
     expect(mockUnsynced.deviceCopyDiscards).toEqual([["epic-a", a]]);

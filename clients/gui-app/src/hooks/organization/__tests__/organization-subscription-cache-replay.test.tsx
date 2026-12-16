@@ -210,15 +210,28 @@ describe("organization subscription remount", () => {
       drawn.length = 0;
       const refreshesBefore = refreshesFor(["task-a"]);
       if (!hostAnswers) state.hostView.current = null;
+      const refetchSettled = new Promise<void>((resolve) => {
+        const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            (event.action.type === "success" ||
+              event.action.type === "error") &&
+            event.query.queryHash.includes("organization.refresh")
+          ) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
       act(() => useEpicCanvasStore.getState().closeTab(tabB));
-      await waitFor(() =>
-        expect(refreshesFor(["task-a"])).toBeGreaterThan(refreshesBefore),
-      );
-      // Let the refetch settle either way before reading what was drawn.
       await act(async () => {
+        await refetchSettled;
+        // The settled result reaches the observers on TanStack's zero-delay
+        // notify tick, queued as it settled and so ahead of this one.
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
+      expect(refreshesFor(["task-a"])).toBe(refreshesBefore + 1);
       expect(screen.getByTestId("task-a-labels").textContent).toBe("none");
       expect(drawn).not.toContain("Tracy");
     },
