@@ -9,6 +9,15 @@
  * macOS title row appears only when the strip owns the title bar.
  */
 import { useEffect } from "react";
+import {
+  customTaskLabel,
+  labelledOrganization,
+  labelsView,
+  organizationContextOf,
+  ownTaskLabel,
+  systemTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -573,6 +582,8 @@ function NewTaskTarget(): null {
   return null;
 }
 
+let organization = labelledOrganization();
+
 function buildRouter(
   initialPath: string,
   strip: StripOptions,
@@ -585,25 +596,27 @@ function buildRouter(
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
-        <NewTaskTarget />
-        <TooltipProvider>
-          <WindowsBridgeContext.Provider
-            value={{ bridge: null, hasHydrated: strip.hydrated }}
-          >
-            <SheetJoinScope>
-              <MobileStripFormContext.Provider value={phoneForm}>
-                <MobileExpandedStripFitsContext.Provider value={expandedFits}>
-                  <TaskListInDrawerContext.Provider value={drawer.value}>
-                    <SideTabStrip
-                      edge={strip.edge}
-                      ownsTitleBar={strip.ownsTitleBar}
-                    />
-                  </TaskListInDrawerContext.Provider>
-                </MobileExpandedStripFitsContext.Provider>
-              </MobileStripFormContext.Provider>
-            </SheetJoinScope>
-          </WindowsBridgeContext.Provider>
-        </TooltipProvider>
+        <OrganizationContext value={organization.context}>
+          <NewTaskTarget />
+          <TooltipProvider>
+            <WindowsBridgeContext.Provider
+              value={{ bridge: null, hasHydrated: strip.hydrated }}
+            >
+              <SheetJoinScope>
+                <MobileStripFormContext.Provider value={phoneForm}>
+                  <MobileExpandedStripFitsContext.Provider value={expandedFits}>
+                    <TaskListInDrawerContext.Provider value={drawer.value}>
+                      <SideTabStrip
+                        edge={strip.edge}
+                        ownsTitleBar={strip.ownsTitleBar}
+                      />
+                    </TaskListInDrawerContext.Provider>
+                  </MobileExpandedStripFitsContext.Provider>
+                </MobileStripFormContext.Provider>
+              </SheetJoinScope>
+            </WindowsBridgeContext.Provider>
+          </TooltipProvider>
+        </OrganizationContext>
       </QueryClientProvider>
     ),
   });
@@ -787,7 +800,7 @@ function openGroupWithTabAndSplit(): void {
   const three = seed("Three");
   const four = seed("Four");
   const refs = [one, two, three, four];
-  const member = { color: null, icon: null, groupId: "g" };
+  const member = { groupId: "g" };
   useTabsStore.setState({
     version: 2,
     items: [
@@ -919,30 +932,65 @@ function installRevealGeometry(
 }
 
 /**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
+ * A tab's colours as the account holds them: one label of each colour on the
+ * tab's task, named in the order given so the strip lists them that way.
  */
+function seedTabColors(ref: TabRef, colors: ReadonlyArray<string>): void {
+  organization.setTaskLabels(
+    ref.id,
+    colors.map((color, index) => ownTaskLabel(`Label ${String(index)}`, color)),
+  );
+}
+
 function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
+  seedTabColors(ref, [color]);
+}
+
+const BAR_COLORS = ["#111111", "#222222", "#333333", "#444444", "#555555"];
+
+/**
+ * What a row's bar draws for 0, 1, 2, 3 and 5 labels: one piece per colour up
+ * to three, and past three the first two pieces and the three dots.
+ */
+const BAR_CASES = [
+  { labels: 0, pieces: [], dots: 0 },
+  { labels: 1, pieces: BAR_COLORS.slice(0, 1), dots: 0 },
+  { labels: 2, pieces: BAR_COLORS.slice(0, 2), dots: 0 },
+  { labels: 3, pieces: BAR_COLORS.slice(0, 3), dots: 0 },
+  { labels: 5, pieces: BAR_COLORS.slice(0, 2), dots: 3 },
+];
+
+/** A desktop task-list row's own box: its colour bar sits beside the tab it frames. */
+function taskListRowOf(epicId: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(
+    `[data-task-list-row="${epicId}"]`,
+  );
+  if (row === null) throw new Error(`no task-list row for ${epicId}`);
+  return row;
+}
+
+/** What an expanded row's accent bar draws: its pieces' colours and its dots. */
+interface RowBar {
+  readonly accent: string | undefined;
+  readonly pieces: ReadonlyArray<string>;
+  readonly dots: number;
+}
+
+function barOf(row: HTMLElement): RowBar {
+  const bar = within(row).getByTestId("side-tab-accent");
+  return {
+    accent: bar.dataset.accent,
+    pieces: Array.from(
+      bar.querySelectorAll<HTMLElement>("[data-accent-piece]"),
+      (piece) => piece.style.getPropertyValue("--side-tab-accent"),
+    ),
+    dots: bar.querySelector("[data-accent-more]")?.children.length ?? 0,
+  };
 }
 
 describe("<SideTabStrip />", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -983,6 +1031,159 @@ describe("<SideTabStrip />", () => {
     expect(spacer.nextElementSibling).toBe(
       screen.getByTestId("side-strip-foot"),
     );
+  });
+
+  describe("a task-list row's colour bar", () => {
+    it.each(BAR_CASES)(
+      "draws a task with $labels labels as $pieces.length pieces, in label order, and dots only past three",
+      async ({ labels, pieces, dots }) => {
+        const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+        seedTabColors(alpha, BAR_COLORS.slice(0, labels));
+        await renderStrip("/elsewhere", LEFT_STRIP);
+
+        expect(barOf(taskListRowOf("e-alpha"))).toEqual({
+          accent: String(labels > 0),
+          pieces,
+          dots,
+        });
+      },
+    );
+
+    it("lists the person's own labels by name ignoring case before other people's, and skips a system label and a label with no colour", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization.setTaskLabels(alpha.id, [
+        customTaskLabel({
+          ownerId: "user-bbb",
+          name: "Aardvark",
+          color: "#333333",
+        }),
+        systemTaskLabel("imported"),
+        ownTaskLabel("Zebra", "#222222"),
+        ownTaskLabel("Plain", null),
+        ownTaskLabel("apple", "#111111"),
+      ]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(barOf(taskListRowOf("e-alpha"))).toEqual({
+        accent: "true",
+        pieces: ["#111111", "#222222", "#333333"],
+        dots: 0,
+      });
+    });
+
+    it("lists other people's labels by owner id, then by name", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization.setTaskLabels(alpha.id, [
+        customTaskLabel({
+          ownerId: "user-bbb",
+          name: "Aardvark",
+          color: "#333333",
+        }),
+        customTaskLabel({
+          ownerId: "user-aaa",
+          name: "Zulu",
+          color: "#222222",
+        }),
+        ownTaskLabel("Zebra", "#111111"),
+      ]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(barOf(taskListRowOf("e-alpha")).pieces).toEqual([
+        "#111111",
+        "#222222",
+        "#333333",
+      ]);
+    });
+
+    it("redraws a mounted row as a label is added, recoloured and removed", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const bar = (): RowBar => barOf(taskListRowOf("e-alpha"));
+      const setLabels = (colors: ReadonlyArray<readonly [string, string]>) => {
+        act(() => {
+          organization.setTaskLabels(
+            alpha.id,
+            colors.map(([name, color]) => ownTaskLabel(name, color)),
+          );
+        });
+      };
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+
+      setLabels([["Ant", "#111111"]]);
+      expect(bar()).toEqual({ accent: "true", pieces: ["#111111"], dots: 0 });
+
+      setLabels([
+        ["Ant", "#111111"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#111111", "#222222"]);
+
+      setLabels([
+        ["Ant", "#333333"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#333333", "#222222"]);
+
+      setLabels([["Bee", "#222222"]]);
+      expect(bar().pieces).toEqual(["#222222"]);
+
+      setLabels([]);
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+    });
+
+    it("draws nothing of a personal appearance an older host still sends: no bar colour and no icon", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization = {
+        ...organization,
+        context: organizationContextOf({
+          ...labelsView({}),
+          appearances: [
+            { taskId: alpha.id, version: "1", color: "#12ab34", icon: "🚀" },
+          ],
+        }),
+      };
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const row = taskListRowOf("e-alpha");
+      expect(barOf(row)).toEqual({ accent: "false", pieces: [], dots: 0 });
+      expect(row.textContent).not.toContain("🚀");
+    });
+  });
+
+  describe("the collapsed rail's tile", () => {
+    it("draws the ring in the first colour alone", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      seedTabColors(alpha, BAR_COLORS.slice(0, 3));
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const ring = within(screen.getByTestId("tab-epic-e-alpha")).getByTestId(
+        "side-tab-accent",
+      );
+      expect(ring.style.getPropertyValue("--side-tab-accent")).toBe("#111111");
+      expect(ring.querySelector("[data-accent-piece]")).toBeNull();
+    });
+
+    it("shows the title's initials, whatever icon a personal appearance an older host still sends names", async () => {
+      const [fixLogin] = openEpicTabs(["Fix login", "Beta"]);
+      organization = {
+        ...organization,
+        context: organizationContextOf({
+          ...labelsView({}),
+          appearances: [
+            { taskId: fixLogin.id, version: "1", color: "#12ab34", icon: "🚀" },
+          ],
+        }),
+      };
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const tile = screen.getByTestId("tab-epic-e-fix-login");
+      expect(tile.textContent).toBe("FL");
+      expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
+        "false",
+      );
+    });
   });
 
   describe("in the phone shell's expanded strip", () => {

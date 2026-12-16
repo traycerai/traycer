@@ -44,7 +44,7 @@ const tab: Extract<HeaderTab, { kind: "sample-workspace" }> = {
   // the 3:1 a non-text indicator owes, exactly as `--ring` did for the
   // selection ring (L-78). Both halves are measured in
   // `layout-editor/__tests__/layout-editor-contrast.test.ts`.
-  appearance: { color: "var(--warning-foreground)", icon: null },
+  appearance: { colors: ["var(--warning-foreground)"] },
 };
 export const sampleWorkspaceTabModule: TabKindModule<"sample-workspace", null> =
   {

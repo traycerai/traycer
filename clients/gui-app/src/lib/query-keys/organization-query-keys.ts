@@ -12,12 +12,7 @@ export const organizationKeys = {
     ] as const,
   command: () => ["organization", "command"] as const,
   workflow: (
-    control:
-      | "create-group"
-      | "save-label"
-      | "toggle-label"
-      | "delete-label"
-      | "save-icon",
+    control: "create-group" | "save-label" | "toggle-label" | "delete-label",
   ) => ["organization", "workflow", control] as const,
   /**
    * One label ticked on or off one task: the Labels panel reads whether it

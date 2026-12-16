@@ -1,11 +1,19 @@
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
-import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
-import type { OrganizationTaskSlices } from "@/hooks/organization/organization-context";
+import type {
+  DrawnTaskOrganization,
+  OrganizationTaskSlices,
+} from "@/hooks/organization/organization-context";
+
+export interface OrganizationViewSource {
+  readonly readView: () => OrganizationView | undefined;
+  readonly subscribeView: (listener: () => void) => () => void;
+  readonly publish: (view: OrganizationView | undefined) => void;
+}
 
 /** A small external-store source for component tests that supply an organization view. */
 export function organizationViewSource(
   initialView: OrganizationView | undefined,
-) {
+): OrganizationViewSource {
   let currentView = initialView;
   const listeners = new Set<() => void>();
 
@@ -28,8 +36,8 @@ export function organizationViewHookOverrides(
   selectTaskOrganization: (
     view: OrganizationView | undefined,
     taskId: string,
-    fallback: TaskOrganization | undefined,
-  ) => TaskOrganization | undefined,
+    fallback: DrawnTaskOrganization | undefined,
+  ) => DrawnTaskOrganization | undefined,
 ) {
   return {
     useOrganizationView: <T>(
@@ -38,17 +46,13 @@ export function organizationViewHookOverrides(
     ): T => select(readView()),
     useTaskOrganization: (
       taskId: string,
-      fallback: TaskOrganization | undefined,
+      fallback: DrawnTaskOrganization | undefined,
     ) => selectTaskOrganization(readView(), taskId, fallback),
     useOrganizationTaskSlices: (): OrganizationTaskSlices | undefined => {
       const view = readView();
       return view === undefined
         ? undefined
-        : {
-            groups: view.groups,
-            appearances: view.appearances,
-            taskLabels: view.taskLabels,
-          };
+        : { groups: view.groups, taskLabels: view.taskLabels };
     },
   };
 }

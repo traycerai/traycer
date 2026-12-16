@@ -258,10 +258,6 @@ function viewWithGroup(
       ],
       memberships,
     },
-    appearances: [
-      { taskId: "task-1", version: "0", color: null, icon: null },
-      { taskId: "task-2", version: "0", color: null, icon: null },
-    ],
   };
 }
 
@@ -316,7 +312,7 @@ function TaskOrganizationRenderProbe(props: { readonly taskId: string }) {
   const organization = useTaskOrganization(props.taskId, undefined);
   return (
     <output data-testid={`task-organization-${props.taskId}`}>
-      {`${organization?.group?.groupId ?? "none"}:${organization?.appearance.color ?? "none"}`}
+      {`${organization?.group?.groupId ?? "none"}:${organization?.labels.map((label) => label.name).join(",") || "none"}`}
     </output>
   );
 }
@@ -743,11 +739,11 @@ describe("OrganizationProvider lifecycle projection", () => {
     );
   });
 
-  it("invalidates history when a confirmed view removes an appearance without a history marker", () => {
+  it("leaves history alone when only a personal appearance changes: History draws none", () => {
     state.view = {
       ...emptyView(),
       appearances: [
-        { taskId: "task-1", version: "1", color: "#8ab4f8", icon: null },
+        { taskId: "task-1", version: "1", color: "#8ab4f8", icon: "UX" },
       ],
     };
     const queryClient = new QueryClient();
@@ -765,7 +761,7 @@ describe("OrganizationProvider lifecycle projection", () => {
       );
     });
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
+    expect(invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: hostQueryKeys.methodScope("host-1", "organization.history"),
     });
   });
@@ -868,11 +864,14 @@ describe("OrganizationProvider lifecycle projection", () => {
     });
   });
 
-  it("updates an open tab's task organization and customization when its appearance changes", async () => {
+  it("projects only an open tab's group, and sends nothing, whatever personal appearance the host reports", async () => {
     const taskTabId = openTask("task-1");
-    state.view = viewWithGroup([
-      { taskId: "task-1", groupId: "group-1", position: 0 },
-    ]);
+    state.view = {
+      ...viewWithGroup([{ taskId: "task-1", groupId: "group-1", position: 0 }]),
+      appearances: [
+        { taskId: "task-1", version: "1", color: "#123456", icon: "UX" },
+      ],
+    };
     const queryClient = new QueryClient();
     const rendered = renderProvider(
       queryClient,
@@ -880,6 +879,12 @@ describe("OrganizationProvider lifecycle projection", () => {
     );
 
     await waitFor(() => expect(tabGroupId(taskTabId)).toBe("group-1"));
+    const projected =
+      useTabsStore.getState().customizations?.[`epic:${taskTabId}`];
+    expect(projected).toEqual({
+      groupId: "group-1",
+      organizationOwnerId: "user-1",
+    });
     expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
       "group-1:none",
     );
@@ -887,8 +892,7 @@ describe("OrganizationProvider lifecycle projection", () => {
     state.view = {
       ...state.view,
       appearances: [
-        { taskId: "task-1", version: "1", color: "#123456", icon: "UX" },
-        ...state.view.appearances.filter((entry) => entry.taskId !== "task-1"),
+        { taskId: "task-1", version: "2", color: "#654321", icon: "AB" },
       ],
     };
     act(() => {
@@ -901,14 +905,10 @@ describe("OrganizationProvider lifecycle projection", () => {
       );
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
-        "group-1:#123456",
-      );
-      expect(
-        useTabsStore.getState().customizations?.[`epic:${taskTabId}`]?.color,
-      ).toBe("#123456");
-    });
+    expect(useTabsStore.getState().customizations?.[`epic:${taskTabId}`]).toBe(
+      projected,
+    );
+    expect(state.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("does not re-render one task's organization probe when another task's labels change", async () => {
@@ -1010,12 +1010,7 @@ describe("OrganizationProvider lifecycle projection", () => {
 
     state.identity.userId = "user-2";
     state.identity.authUserId = "user-2";
-    state.view = {
-      ...emptyView(),
-      appearances: [
-        { taskId: "task-1", version: "0", color: null, icon: null },
-      ],
-    };
+    state.view = emptyView();
     act(() => {
       rendered.rerender(
         <QueryClientProvider client={queryClient}>
@@ -1066,8 +1061,6 @@ describe("OrganizationProvider lifecycle projection", () => {
       },
       customizations: {
         [`epic:${taskTabId}`]: {
-          color: null,
-          icon: null,
           groupId: "old-group",
           organizationOwnerId: "user-1",
         },
@@ -1086,8 +1079,6 @@ describe("OrganizationProvider lifecycle projection", () => {
     const taskTabId = openTask("task-unknown-identity");
     const key = `epic:${taskTabId}`;
     const persisted = {
-      color: "#123456",
-      icon: "UX",
       groupId: "saved-group",
       pendingGroupId: "pending-group",
       organizationOwnerId: "user-1",
@@ -1129,8 +1120,6 @@ describe("OrganizationProvider lifecycle projection", () => {
     useTabsStore.setState({
       customizations: {
         [key]: {
-          color: "#123456",
-          icon: "UX",
           groupId: "saved-group",
           pendingGroupId: "pending-group",
           organizationOwnerId: "user-1",
@@ -1153,11 +1142,7 @@ describe("OrganizationProvider lifecycle projection", () => {
 
     await waitFor(() => {
       const customization = useTabsStore.getState().customizations?.[key];
-      expect(customization).toMatchObject({
-        color: null,
-        icon: null,
-        groupId: null,
-      });
+      expect(customization).toMatchObject({ groupId: null });
       expect(customization?.pendingGroupId).toBeUndefined();
       expect(customization?.organizationOwnerId).toBeUndefined();
     });
@@ -1170,8 +1155,6 @@ describe("OrganizationProvider draft group intent", () => {
     useTabsStore.setState({
       customizations: {
         [`epic:${tabId}`]: {
-          color: null,
-          icon: null,
           groupId: null,
           pendingGroupId: groupId,
         },

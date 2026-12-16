@@ -84,7 +84,6 @@ const ORGANIZATION: OrganizationContextValue = {
   }),
   register: () => () => undefined,
   command: () => Promise.resolve(undefined),
-  editAppearance: () => Promise.resolve(undefined),
   refresh: () => Promise.resolve(undefined),
   openDialog: () => undefined,
 };
@@ -106,7 +105,7 @@ function seedGroup(collapsed: boolean): TabGroup {
     systemTabs: { history: null, settings: null },
     groups: { [GROUP_ID]: group },
     customizations: {
-      [tabRefKey(member)]: { color: null, icon: null, groupId: GROUP_ID },
+      [tabRefKey(member)]: { groupId: GROUP_ID },
     },
   });
   return group;
@@ -257,7 +256,7 @@ describe("SideTabGroupHeader", () => {
       systemTabs: { history: null, settings: null },
       groups: { [GROUP_ID]: group },
       customizations: {
-        [tabRefKey(member)]: { color: null, icon: null, groupId: GROUP_ID },
+        [tabRefKey(member)]: { groupId: GROUP_ID },
       },
     });
     renderHeader({

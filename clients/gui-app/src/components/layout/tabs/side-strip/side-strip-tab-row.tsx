@@ -4,7 +4,7 @@ import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { useRegisteredEpicTitleGenerating } from "@/lib/epic-selectors";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import {
   StripTabContextMenu,
   StripTabTitleInput,
@@ -90,7 +90,6 @@ export function SideStripTabRow(props: {
   const leading = (
     <TabLeadingIcon
       icon={tab.icon}
-      identity={null}
       titleGenerationPending={titleGenerating}
       activityStatus={activityStatus}
       indicatorState={item.indicatorState}
@@ -127,18 +126,14 @@ export function SideStripTabRow(props: {
           shape={props.shape}
           active={isActive}
           session={sideTabSessionOf(tab, isActive)}
-          tint={item.appearance?.color ?? null}
+          colors={item.appearance?.colors ?? NO_TAB_COLORS}
           inBlock={props.inBlock}
-          titleIcon={sideTabTitleIconOf({
-            appearance: item.appearance,
-            icon: tab.icon,
-          })}
+          titleIcon={sideTabTitleIconOf(tab.icon)}
           tile={
             // The session tab is a mode with its own icon, never a monogram.
             tab.kind === "sample-workspace"
               ? { kind: "icon", icon: leading }
               : sideTabTileOf({
-                  appearance: item.appearance,
                   title: item.displayTab.name,
                   titleGenerating,
                   fallback: leading,

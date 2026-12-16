@@ -44,8 +44,10 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { SideTabAccent } from "@/components/layout/tabs/side-strip/side-tab-row";
 import {
   OrganizationContext,
+  useTaskLabelColors,
   type OrganizationCommandAction,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
@@ -405,7 +407,6 @@ function organizationValue(): OrganizationContextValue {
     register: state.register,
     openDialog: (dialog) => state.openDialog(dialog),
     command: (action) => state.command(action),
-    editAppearance: () => Promise.resolve(undefined),
     refresh: () => Promise.resolve(undefined),
   };
 }
@@ -424,6 +425,13 @@ function DialogShell(props: {
       {props.children}
       <OrganizationDialogHost dialog={dialog} onClose={() => setDialog(null)} />
     </>
+  );
+}
+
+/** The task's sidebar bar, drawn from the same organization view the panel reads. */
+function TaskRowBar() {
+  return (
+    <SideTabAccent variant="expanded" colors={useTaskLabelColors(TASK_ID)} />
   );
 }
 
@@ -692,7 +700,7 @@ describe("the Labels panel in a task's menu", () => {
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chor");
 
-      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+      screen.getByRole("menuitem", { name: "Add to group" }).focus();
 
       expect(editorForm("New label")).toBe(form);
       expect(document.activeElement).toBe(nameField(form));
@@ -731,7 +739,7 @@ describe("the Labels panel in a task's menu", () => {
     it("closes the panel, not the whole menu, on an Escape pressed while no label is being edited", () => {
       openPanel(EDITOR);
 
-      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+      screen.getByRole("menuitem", { name: "Add to group" }).focus();
       fireEvent.keyDown(document.activeElement ?? document.body, {
         key: "Escape",
       });
@@ -880,27 +888,42 @@ describe("the Labels panel in a task's menu", () => {
       expect(listedNames()).toEqual(["Backend", "Chores", "Docs"]);
     });
 
-    it("lists labels from others by owner, then by name", () => {
-      const alexsZeta = otherPersonsLabel("user-3", "zeta", "Zeta");
-      seedLabels(
-        [BUG],
-        [ROADMAP, alexsZeta, otherPersonsLabel("user-2", "alpha", "Alpha")],
-      );
+    it("lists labels from others by owner id, then by name, whatever their display names, and the sidebar bar draws them in that order", () => {
+      // Priya Shah's account id sorts before Alex Kim's, and her name after.
+      const priyasAlpha = {
+        ...otherPersonsLabel("user-2", "alpha", "Alpha"),
+        color: RED,
+      };
+      const priyasRoadmap = { ...ROADMAP, color: GREEN };
+      const alexsZeta = {
+        ...otherPersonsLabel("user-3", "zeta", "Zeta"),
+        color: YELLOW,
+      };
+      seedLabels([BUG], [priyasRoadmap, alexsZeta, priyasAlpha]);
       state.collaboratorRows.push(
         { userId: "user-2", displayName: "Priya Shah" },
         { userId: "user-3", displayName: "Alex Kim" },
       );
       openPanel(EDITOR);
+      render(<TaskRowBar />, null);
 
       expect(
         within(screen.getByRole("group", { name: "Labels from others" }))
           .getAllByRole("menuitem")
           .map((row) => row.getAttribute("aria-label")),
       ).toEqual([
-        "Copy Zeta from Alex Kim to my labels",
         "Copy Alpha from Priya Shah to my labels",
         "Copy Roadmap from Priya Shah to my labels",
+        "Copy Zeta from Alex Kim to my labels",
       ]);
+      expect(
+        Array.from(
+          screen
+            .getByTestId("side-tab-accent")
+            .querySelectorAll<HTMLElement>("[data-accent-piece]"),
+          (piece) => piece.style.getPropertyValue("--side-tab-accent"),
+        ),
+      ).toEqual([RED, GREEN, YELLOW]);
     });
 
     it("tells two people's labels of one name apart by their owner", () => {

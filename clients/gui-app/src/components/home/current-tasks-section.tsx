@@ -347,7 +347,7 @@ function CurrentTaskRow(props: {
   // The organization view only carries tasks some surface registered. Open
   // tabs and History register theirs, but a pinned or running task that is
   // not open is registered by nobody else, and its menu would then read no
-  // group membership or appearance. Same exclusions as History's registration.
+  // group membership or labels. Same exclusions as History's registration.
   const hasTaskOrganization =
     item.taskType === "epic" &&
     item.isLocalHome !== true &&

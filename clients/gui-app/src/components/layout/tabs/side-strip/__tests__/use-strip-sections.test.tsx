@@ -279,8 +279,6 @@ describe("useStripSections", () => {
           groups,
           customizations: {
             [tabRefKey(refOf(doneInGroup))]: {
-              color: null,
-              icon: null,
               groupId: "group-1",
             },
           },

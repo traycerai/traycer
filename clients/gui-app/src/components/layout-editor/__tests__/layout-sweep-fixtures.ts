@@ -289,7 +289,7 @@ function loneItem(ref: TabRef): StripItem {
 
 /**
  * Six task tabs written through the product's own stores as a restored window
- * holds them: one split pair, three in one named group, three with a colour.
+ * holds them: one split pair and three in one named group.
  * The sample window also holds the layout session's own tab and has it active;
  * the epic window has `Epsilon cleanup` active.
  */
@@ -319,17 +319,13 @@ export function seedTabs(sessionTab: boolean): void {
   if (sessionTab) items.push(loneItem(SAMPLE_WORKSPACE_REF));
   const customizations: TabCustomizations = {
     [tabRefKey(alpha)]: {
-      color: "#81c995",
-      icon: null,
       groupId: SEED_GROUP_ID,
     },
-    [tabRefKey(beta)]: { color: null, icon: null, groupId: SEED_GROUP_ID },
+    [tabRefKey(beta)]: { groupId: SEED_GROUP_ID },
     [tabRefKey(gamma)]: {
-      color: "#c58af9",
-      icon: null,
       groupId: SEED_GROUP_ID,
     },
-    [tabRefKey(delta)]: { color: "#fcad70", icon: null, groupId: null },
+    [tabRefKey(delta)]: { groupId: null },
   };
   useTabsStore.setState({
     version: 2,
