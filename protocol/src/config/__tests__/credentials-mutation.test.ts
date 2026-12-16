@@ -340,7 +340,11 @@ describe("credentials mutation store", () => {
 
     it("suppresses a quarantined pair from every read — including a fresh store instance — and the drain completes the delete", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
-      await seedSignedIn(store);
+      // Seed the durable file directly: this scenario tests quarantine reads
+      // and the startup drain, not sign-in's lock lifecycle. Avoid releasing a
+      // lock immediately before the fresh store's drain; Windows scanners can
+      // briefly keep a just-released lock name unavailable.
+      await writeCredentialsFile(credentialsPath, CREDS, 0);
       const qPath = quarantinePath(credentialsPath);
       writeFileSync(
         qPath,
