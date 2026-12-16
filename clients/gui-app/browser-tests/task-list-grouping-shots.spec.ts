@@ -309,11 +309,26 @@ test("a team's task's card names its environment and draws its labels", async ({
   const card = await hoverCardOf(page, 2);
 
   await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveText("acme");
+  // Seeded as Backend, Urgent, Q1: the card lists the person's own by name.
   await expect(card.getByTestId(LABEL_CHIPS).locator("> *")).toHaveText([
     "Backend",
-    "Urgent",
     "Q1",
+    "Urgent",
   ]);
+  // The row's colour bar draws the same labels, in the same order.
+  const chipColors = await card
+    .getByTestId(LABEL_CHIPS)
+    .locator("> * > :first-child")
+    .evaluateAll((dots) =>
+      dots.map((dot) => getComputedStyle(dot).backgroundColor),
+    );
+  const barColors = await page
+    .locator('[data-task-list-row="fixture-tab-2"] [data-accent-piece]')
+    .evaluateAll((pieces) =>
+      pieces.map((piece) => getComputedStyle(piece).backgroundColor),
+    );
+  expect(chipColors).toHaveLength(3);
+  expect(barColors).toEqual(chipColors);
   await shoot(page, testInfo, "hover-card-environment-and-labels", card);
 });
 
@@ -345,9 +360,10 @@ test("with one environment the card draws the labels and no environment", async 
   const card = await hoverCardOf(page, 1);
 
   await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveCount(0);
+  // Seeded as Roadmap, Q1: listed by name.
   await expect(card.getByTestId(LABEL_CHIPS).locator("> *")).toHaveText([
-    "Roadmap",
     "Q1",
+    "Roadmap",
   ]);
   await shoot(page, testInfo, "hover-card-one-environment", card);
 });

@@ -132,6 +132,21 @@ function label(name: string, kind: "custom" | "system"): TaskLabel {
   };
 }
 
+/** A custom label of `ownerId`'s, which may have no colour. */
+function ownedLabel(input: {
+  readonly name: string;
+  readonly ownerId: string;
+  readonly color: string | null;
+}): TaskLabel {
+  return {
+    ...label(input.name, "custom"),
+    ownerId: input.ownerId,
+    labelId: `${input.ownerId}-${input.name.toLowerCase()}`,
+    assignmentId: `${input.ownerId}-${input.name.toLowerCase()}-assignment`,
+    color: input.color,
+  };
+}
+
 /** The person's organization view, holding `labels` on `taskId`. */
 function organizationWith(
   taskId: string,
@@ -254,6 +269,24 @@ describe("the card's environment line and labels", () => {
 
     expect(screen.queryByTestId(LABELS)).toBeNull();
     expect(screen.getByTestId(ENVIRONMENT).textContent).toBe("acme");
+  });
+
+  it("lists the viewer's own labels by name, ignoring case, then other people's, and gives a label with no colour its chip", async () => {
+    await renderCard({
+      environmentName: null,
+      labels: [
+        ownedLabel({ name: "Urgent", ownerId: VIEWER, color: "#f28b82" }),
+        ownedLabel({ name: "Aardvark", ownerId: "user-9", color: "#81c995" }),
+        ownedLabel({ name: "backend", ownerId: VIEWER, color: null }),
+        ownedLabel({ name: "Q1", ownerId: VIEWER, color: "#8ab4f8" }),
+      ],
+    });
+
+    expect(
+      Array.from(screen.getByTestId(LABELS).children).map(
+        (chip) => chip.textContent,
+      ),
+    ).toEqual(["backend", "Q1", "Urgent", "Aardvark"]);
   });
 
   it("leaves a system label out beside custom ones", async () => {
