@@ -49,6 +49,9 @@ const CHANGED = "This changed while you were looking.";
 const REFUSED = /^Couldn't read .+'s skills\.$/;
 const reviewConfirmation = vi.hoisted(() => ({
   answer: null as SkillListAnswer | null,
+  onConfirmation: null as
+    | ((answer: Promise<SkillListAnswer | undefined>) => void)
+    | null,
 }));
 
 vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
@@ -63,9 +66,12 @@ vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
       const confirm = actual.useConfirmedSkillList(environmentId);
       return (reviewId: number, stillAsked: () => boolean) => {
         const answer = reviewConfirmation.answer;
-        return answer === null
-          ? confirm(reviewId, stillAsked)
-          : Promise.resolve(stillAsked() ? answer : undefined);
+        const confirmation =
+          answer === null
+            ? confirm(reviewId, stillAsked)
+            : Promise.resolve(stillAsked() ? answer : undefined);
+        reviewConfirmation.onConfirmation?.(confirmation);
+        return confirmation;
       };
     },
   };
@@ -284,6 +290,7 @@ async function openDeleted(user: UserEvent): Promise<void> {
 
 afterEach(() => {
   reviewConfirmation.answer = null;
+  reviewConfirmation.onConfirmation = null;
   holdLists = false;
   refusing = false;
   for (const call of pendingLists.splice(0)) call.release();
@@ -388,17 +395,18 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
     shell.failing.set("list", { kind: "no_response" });
+    const release = shell.hold("list");
     observeListRequests(mounted.harness, shell);
-    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
     const requestArrived = waitForListRequest();
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      reviewId,
-    );
+    const confirmation = Promise.withResolvers<SkillListAnswer | undefined>();
+    reviewConfirmation.onConfirmation = confirmation.resolve;
 
     act(() => armNotes());
     await requestArrived;
-    await confirmationRead;
+    await act(async () => {
+      release();
+      await confirmation.promise;
+    });
 
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();

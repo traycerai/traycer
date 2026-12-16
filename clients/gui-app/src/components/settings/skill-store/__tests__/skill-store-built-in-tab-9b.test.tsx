@@ -924,7 +924,7 @@ describe("the Built-in tab", () => {
   });
 
   it.each(["list", "deleted"] as const)(
-    "clears cached Deleted rows and counts when the %s read refuses admission",
+    "clears Deleted on %s access refusal and recovers it through Retry",
     async (route) => {
       const shell = shellWith();
       shell.deleted = [ordinaryRemovedSkill()];
@@ -947,7 +947,8 @@ describe("the Built-in tab", () => {
         ).toBe("success");
       });
       await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-      expect(await screen.findByText("ordinary-removed")).toBeTruthy();
+      const panel = within(screen.getByRole("tabpanel", { name: /^Deleted/ }));
+      expect(await panel.findByText("ordinary-removed")).toBeTruthy();
       pageTab("Deleted", 1);
 
       shell.failing.set(route, {
@@ -972,16 +973,16 @@ describe("the Built-in tab", () => {
       });
 
       expect(
-        await screen.findByText("Couldn't read Acme's skills."),
+        await panel.findByText("Couldn't read Acme's skills."),
       ).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.queryByText("ordinary-removed")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+      const retry = panel.getByRole("button", { name: "Retry" });
+      expect(panel.queryByText("ordinary-removed")).toBeNull();
+      expect(panel.queryByRole("button", { name: "Restore" })).toBeNull();
       pageTab("Skills", 0);
       pageTab("Deleted", 0);
 
       shell.failing.delete(route);
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await user.click(retry);
       const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
       const deletedKey = skillStoreQueryKeys.deleted(
         SIGNED_IN_USER,
@@ -1001,8 +1002,12 @@ describe("the Built-in tab", () => {
           data: [expect.objectContaining({ skillId: "ordinary-removed" })],
         });
       });
-      expect(await screen.findByText("ordinary-removed")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+      expect(await panel.findByText("ordinary-removed")).toBeTruthy();
+      expect(
+        panel.getByRole("button", { name: "Restore" }).hasAttribute("disabled"),
+      ).toBe(false);
+      expect(panel.queryByText("Couldn't read Acme's skills.")).toBeNull();
+      expect(panel.queryByRole("button", { name: "Retry" })).toBeNull();
       pageTab("Deleted", 1);
     },
   );
@@ -2668,16 +2673,28 @@ describe("the Built-in tab", () => {
       );
 
       const listReadsBeforeRemove = shell.callsTo("list").length;
-      await user.click(
-        within(confirmation).getByRole("button", { name: "Remove" }),
-      );
+      const releaseList = shell.hold("list");
+      try {
+        await user.click(
+          within(confirmation).getByRole("button", { name: "Remove" }),
+        );
+        await waitFor(() =>
+          expect(shell.callsTo("list")).toHaveLength(listReadsBeforeRemove + 1),
+        );
+        expect(
+          screen.queryByText("This changed while you were looking."),
+        ).toBeNull();
+        expect(
+          screen.getByRole("dialog", { name: "Remove traycer-new?" }),
+        ).toBe(confirmation);
+      } finally {
+        releaseList();
+      }
+
       expect(
         await screen.findByText("This changed while you were looking."),
       ).toBeTruthy();
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      expect(shell.callsTo("list").length).toBeGreaterThan(
-        listReadsBeforeRemove,
-      );
       expect(shell.writes()).toEqual([]);
       expect(
         screen.queryByRole("dialog", { name: "Remove traycer-new?" }),
