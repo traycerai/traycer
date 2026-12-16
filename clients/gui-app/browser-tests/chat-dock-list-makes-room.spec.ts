@@ -51,7 +51,7 @@ async function clickChip(page: Page): Promise<void> {
 
 async function assertLastMessageAboveList(
   page: Page,
-  messageId: string | null = null,
+  messageId: string | null,
 ): Promise<void> {
   await expect(page.locator(LIST)).toBeVisible();
   await expect
@@ -61,39 +61,45 @@ async function assertLastMessageAboveList(
           const scroller = document.querySelector<HTMLElement>(
             '[data-testid="chat-messages-scroll"]',
           );
-          const rows =
-            scroller?.querySelectorAll<HTMLElement>(
+          const findLastRow = (): HTMLElement | null => {
+            if (messageId !== null) {
+              return (
+                scroller?.querySelector<HTMLElement>(
+                  `[data-message-id="${messageId}"][data-row-key]`,
+                ) ?? null
+              );
+            }
+            let lastRow: HTMLElement | null = null;
+            for (const candidate of scroller?.querySelectorAll<HTMLElement>(
               "[data-row-key][data-message-id]",
-            ) ?? [];
-          let row: HTMLElement | null = null;
-          if (messageId !== null) {
-            row =
-              scroller?.querySelector<HTMLElement>(
-                `[data-message-id="${messageId}"][data-row-key]`,
-              ) ?? null;
-          } else {
-            for (const candidate of rows) {
+            ) ?? []) {
               if (
-                row === null ||
+                lastRow === null ||
                 candidate.getBoundingClientRect().bottom >
-                  row.getBoundingClientRect().bottom
+                  lastRow.getBoundingClientRect().bottom
               ) {
-                row = candidate;
+                lastRow = candidate;
               }
             }
-          }
+            return lastRow;
+          };
+          const readListTop = (list: HTMLElement | null): number => {
+            if (list === null) return Number.POSITIVE_INFINITY;
+            const switcher = document.querySelector<HTMLElement>(
+              '[data-testid="chat-dock-switcher"]',
+            );
+            if (switcher === null || switcher.getClientRects().length === 0) {
+              return list.getBoundingClientRect().top;
+            }
+            return Math.min(
+              list.getBoundingClientRect().top,
+              switcher.getBoundingClientRect().top,
+            );
+          };
+          const row = findLastRow();
           const list = document.querySelector<HTMLElement>(listSelector);
-          const switcher = document.querySelector<HTMLElement>(
-            '[data-testid="chat-dock-switcher"]',
-          );
           const reading = window.__followDriver?.probe();
-          const listTop =
-            switcher !== null && switcher.getClientRects().length > 0
-              ? Math.min(
-                  list?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
-                  switcher.getBoundingClientRect().top,
-                )
-              : (list?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY);
+          const listTop = readListTop(list);
           return (
             row !== null &&
             list !== null &&
@@ -133,7 +139,7 @@ for (const mode of [
   }) => {
     await openFixture(page, { ...mode, width: 1000, height: 700 });
     await openDockAndSettle(page);
-    await assertLastMessageAboveList(page);
+    await assertLastMessageAboveList(page, null);
 
     const messageId = await page.evaluate(() => {
       const driver = window.__followDriver;
@@ -180,7 +186,7 @@ test("Phone: opening Background keeps the latest message visible above the list"
 }) => {
   await openFixture(page, { courier: false, width: 390, height: 844 });
   await openDockAndSettle(page);
-  await assertLastMessageAboveList(page);
+  await assertLastMessageAboveList(page, null);
 });
 
 for (const mode of [
@@ -268,7 +274,7 @@ for (const mode of [
       if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
     }, SCROLLER);
     await nextFrames(page, 4);
-    await assertLastMessageAboveList(page);
+    await assertLastMessageAboveList(page, null);
     await page.evaluate(
       ([selector, height]) => {
         const scroller = document.querySelector<HTMLElement>(selector);
