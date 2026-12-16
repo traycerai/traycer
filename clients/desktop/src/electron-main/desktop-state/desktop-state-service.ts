@@ -21,6 +21,7 @@ import {
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
+  type LandingDraftDeleteTarget,
   parseMirroredDraftRow,
 } from "@traycer-clients/shared/landing-send-operations";
 import { credentialAccountHash as accountHash } from "@traycer/protocol/config/credentials-wal";
@@ -310,7 +311,7 @@ interface WriteStreak {
 }
 
 interface DetachedComposer {
-  readonly deleteOnHost: boolean;
+  readonly deleteTarget: LandingDraftDeleteTarget | null;
   readonly receipts: readonly string[];
   readonly draftId: string | null;
   readonly key: string;
@@ -616,7 +617,10 @@ export class DesktopStateService {
   private readonly uncommittedDetaches = new Map<string, DetachedComposer>();
   // A sibling may have collected a write before a carry. It can outlive
   // the receipt, which disappears as soon as the host answers the delete.
-  private readonly detachedComposerIds = new Map<string, boolean>();
+  private readonly detachedComposerIds = new Map<
+    string,
+    LandingDraftDeleteTarget | null
+  >();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
@@ -4100,7 +4104,7 @@ export class DesktopStateService {
       // an editor on the same chat submit unseen typing to its successor.
       this.uncommittedDetaches.set(requestId, detached);
       if (detached.draftId !== null) {
-        this.detachedComposerIds.set(detached.draftId, detached.deleteOnHost);
+        this.detachedComposerIds.set(detached.draftId, detached.deleteTarget);
         const address: DraftTakeAddress = {
           kind: "chat-composer",
           key: detached.key,
@@ -4500,14 +4504,15 @@ export class DesktopStateService {
     return false;
   }
 
-  composerDraftWasDetached(
+  composerDraftWasDetached(draftId: string): boolean {
+    return this.detachedComposerIds.has(draftId);
+  }
+
+  committedComposerDeleteTarget(
     draftId: string,
-    phase: "applied" | "durable",
-  ): boolean {
-    return phase === "applied"
-      ? this.detachedComposerIds.has(draftId)
-      : this.detachedComposerIds.get(draftId) === true &&
-          !this.receiptIsPendingCommit(draftId);
+  ): LandingDraftDeleteTarget | null {
+    if (this.receiptIsPendingCommit(draftId)) return null;
+    return this.detachedComposerIds.get(draftId) ?? null;
   }
 
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
@@ -4950,7 +4955,7 @@ export class DesktopStateService {
       return {
         version,
         fields,
-        detached: { draftId: null, key, receipts: [], deleteOnHost: false },
+        detached: { draftId: null, key, receipts: [], deleteTarget: null },
       };
     const receipts: string[] = [];
     const retract =
@@ -5007,7 +5012,8 @@ export class DesktopStateService {
         draftId: current.draftId,
         key,
         receipts,
-        deleteOnHost: hostId !== null && !retract,
+        deleteTarget:
+          hostId !== null && !retract ? { hostId, accountId } : null,
       },
     };
   }
@@ -5071,7 +5077,7 @@ export class DesktopStateService {
             : this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (kind === "chat-composer" && written.composerMetadataOnly === true) {
           // A quote or annotation does not change the typing stamp.
-          // Never let a caret, title or upload ACK put an older body back.
+          // Never let a caret, title, host echo or upload ACK put an older body back.
           const { composerMetadataOnly: _hint, ...metadata } = written;
           if (
             current === null ||

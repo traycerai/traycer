@@ -194,10 +194,10 @@ type StoreStatus =
 
 /** What the store needs from `DesktopStateService`. */
 export interface LandingSendsLedger {
-  composerDraftWasDetached?(
+  composerDraftWasDetached?(draftId: string): boolean;
+  committedComposerDeleteTarget?(
     draftId: string,
-    phase: "applied" | "durable",
-  ): boolean;
+  ): LandingDraftDeleteTarget | null;
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
@@ -909,8 +909,7 @@ export class LandingSendStore {
   /** The admission authority for persisted, mirrored and imported IDs. */
   retiredState(draftId: string): LandingDraftRetiredState {
     if (
-      this.options.ledger.composerDraftWasDetached?.(draftId, "applied") ===
-        true ||
+      this.options.ledger.composerDraftWasDetached?.(draftId) === true ||
       this.takenDraftReceipts.has(draftId) ||
       this.openTakenDraftIds().has(draftId)
     )
@@ -1398,10 +1397,7 @@ export class LandingSendStore {
     fallbackTarget: LandingDraftDeleteTarget | null,
   ): boolean {
     if (
-      this.options.ledger.composerDraftWasDetached?.(
-        supersededId,
-        "applied",
-      ) === true ||
+      this.options.ledger.composerDraftWasDetached?.(supersededId) === true ||
       this.originatedChatTakes.has(supersededId) ||
       this.openTakenDraftIds().has(supersededId) ||
       this.readyState().retirements.entries.has(supersededId) ||
@@ -2435,13 +2431,15 @@ export class LandingSendStore {
   }
 
   // A sibling may already have dispatched a create when another window
-  // carries the draft. Only the account and host that main admitted for
-  // publication can report that late create and rearm the delete.
+  // carries the draft. Only a publication matching the committed delete
+  // target can rearm deletion for that late create.
   private detachedDraftFence(draftId: string) {
-    const target = this.publishingDrafts.get(draftId);
+    const publication = this.publishingDrafts.get(draftId);
+    const target = this.options.ledger.committedComposerDeleteTarget?.(draftId);
     if (
-      target === undefined ||
-      !this.options.ledger.composerDraftWasDetached?.(draftId, "durable")
+      target == null ||
+      publication?.accountId !== target.accountId ||
+      publication.hostId !== target.hostId
     )
       return undefined;
     return {

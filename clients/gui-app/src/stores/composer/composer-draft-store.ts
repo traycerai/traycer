@@ -1419,12 +1419,27 @@ function advanceReplacementEpochs(
   if (draftHome.kind !== "desktop") return;
   for (const [key, row] of Object.entries(decoded)) {
     const prior = current[key];
-    if (
-      row !== undefined &&
-      prior !== undefined &&
-      row.resetEpoch <= prior.resetEpoch
-    )
-      decoded[key] = { ...row, resetEpoch: prior.resetEpoch + 1 };
+    if (row === undefined || prior === undefined) continue;
+    // Uploads capture a window-local generation. A projection for another
+    // chat can replace this document while its previous upload is in flight.
+    let generation = row.generation;
+    if (row.draftId !== null && row.draftId === prior.draftId) {
+      const unchanged =
+        row.draftEditId === prior.draftEditId &&
+        row.revision === prior.revision &&
+        sameDraftHostContent(row.content, prior.content);
+      generation = Math.max(
+        generation,
+        unchanged ? prior.generation : prior.generation + 1,
+      );
+    }
+    decoded[key] = {
+      ...row,
+      resetEpoch: Math.max(row.resetEpoch, prior.resetEpoch + 1),
+      generation,
+      syncedGeneration:
+        row.syncedGeneration === row.generation ? generation : 0,
+    };
   }
 }
 
@@ -1861,17 +1876,24 @@ function draftsWithHostDocument(
       document.portable.content,
     )
   ) {
+    const updated: DraftState = {
+      ...current,
+      draftId: document.draftId,
+      hostRevision: document.revision,
+      ownerHostId: document.ownerHostId,
+      origin: document.origin,
+      publication: document.publication,
+      lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
+    };
     return {
       key,
-      drafts: withRowAt(drafts, key, {
-        ...current,
-        draftId: document.draftId,
-        hostRevision: document.revision,
-        ownerHostId: document.ownerHostId,
-        origin: document.origin,
-        publication: document.publication,
-        lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
-      }),
+      drafts: withRowAt(
+        drafts,
+        key,
+        current.draftId === document.draftId
+          ? metadataUpdate(updated)
+          : updated,
+      ),
     };
   }
   return {

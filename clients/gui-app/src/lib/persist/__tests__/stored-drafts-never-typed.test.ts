@@ -1921,7 +1921,7 @@ it("saves a new annotation after a host delete without another keystroke", async
   ).toMatchObject([{ annotationId: "new-note" }]);
 });
 
-it.each(["caret", "ack"])(
+it.each(["caret", "ack", "echo"])(
   "keeps a sibling quote across stale %s metadata before cloning",
   async (kind) => {
     const { main, ledger, renderer } = await openChatWithMainAuth(harness);
@@ -1931,6 +1931,16 @@ it.each(["caret", "ack"])(
     await main.flush();
     const before = renderer.composer.readComposerDraftSnapshot(address);
     expect(before.draftEditId).toBeDefined();
+    if (kind === "echo") {
+      renderer.composer.composerDraftRememberSynced(
+        id,
+        1,
+        before.generation,
+        identity.hostId,
+      );
+      await main.flush();
+      expect(renderer.composer.composerDraftIsDirty(id)).toBe(false);
+    }
     const sibling = await harness.openRenderer(main, ledger, "w2");
     const quoted = typedDocument("new quote");
     sibling.composer.useComposerDraftStore
@@ -1944,7 +1954,20 @@ it.each(["caret", "ack"])(
       renderer.composer.useComposerDraftStore
         .getState()
         .setSelection(address, { from: 3, to: 3 }, identity.hostId);
-    else
+    else if (kind === "echo") {
+      const { composerDocument } =
+        await import("../../drafts/__tests__/draft-listing-test-support");
+      const echo = composerDocument(id, 2, address);
+      if (echo.kind !== "chat-composer") throw new Error("expected chat");
+      await renderer.mirror.applyIncomingDraftDocument({
+        ...echo,
+        ownerHostId: identity.hostId,
+        portable: { ...echo.portable, content: before.content },
+      });
+      expect(
+        renderer.composer.readComposerDraftSnapshot(address).hostRevision,
+      ).toBe(2);
+    } else
       renderer.composer.composerDraftRememberSynced(
         id,
         1,
@@ -2044,5 +2067,130 @@ it.each([true, false])(
           { annotationId: "new-note" },
         ]);
     }
+  },
+);
+
+it("keeps an unrelated quote dirty when a clone projects it over an in-flight upload", async () => {
+  const other = { ...address, chatId: "other" };
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(address.chatId)]: typedRow(address.chatId, "old"),
+        [key(other.chatId)]: typedRow(other.chatId, "move this"),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    nodeDesktopStateFs,
+  );
+  const writer = await harness.openRenderer(main, ledger, "w1");
+  const host = await connectedHost(writer);
+  bindSource(writer);
+  const id = writer.composer.readComposerDraftSnapshot(address).draftId;
+  if (id === null) throw new Error("missing original");
+  const pending = host.parkUpsert();
+  const upload = host.session.flush([id]);
+  await pending.sent;
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const quoted = typedDocument("new quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  carryComposerDraft(other, { ...address, chatId: "clone" });
+  await main.flush();
+  expect(writer.composer.readComposerDraftSnapshot(other).draftId).toBeNull();
+  expect(writer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  pending.finish();
+  await upload;
+  await main.flush();
+  expect(host.upserts).toMatchObject([
+    { draftId: id, portable: { content: typedDocument("old") } },
+  ]);
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.composerDraftIsDirty(id)).toBe(true);
+  await host.session.flush(null);
+  expect(host.upserts.at(-1)).toMatchObject({
+    draftId: id,
+    portable: { content: quoted },
+  });
+});
+
+it.each(["account", "host"])(
+  "rejects a late listing from a different publishing %s than the pending carry",
+  async (change) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    const id = authorSource(renderer);
+    await main.flush();
+    expect(
+      renderer.port.admitDesktopDraftPublication(id, {
+        hostId: identity.hostId,
+        accountId: identity.userId,
+      }),
+    ).toBe(true);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const original = useAuthStore.getState();
+    const accountId = change === "account" ? "account-b" : identity.userId;
+    const hostId = change === "host" ? "host-b" : identity.hostId;
+    const second = {
+      contextMetadata: { userId: accountId, username: "second" },
+    };
+    main.setSignedIn(accountId, "b@example.test");
+    useAuthStore.setState(second);
+    renderer.mirror.bindComposerDraftHost(address, hostId);
+    harness.cleanup.push(() =>
+      renderer.mirror.unbindComposerDraftHost(address, hostId),
+    );
+    await renderer.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(renderer.composer.pendingSubmittedDraftDelete(id)).toMatchObject({
+      hostId,
+      accountId,
+      retract: false,
+    });
+    main.setSignedIn(identity.userId, "a@example.test");
+    useAuthStore.setState(original);
+    const { composerDocument } =
+      await import("../../drafts/__tests__/draft-listing-test-support");
+    const row = {
+      ...composerDocument(id, 2, address),
+      ownerHostId: identity.hostId,
+    };
+    const earlier = mountSharedEchoHost(
+      renderer,
+      identity.hostId,
+      new Map([[id, row]]),
+    );
+    harness.cleanup.push(() =>
+      renderer.mirror.releaseDraftMirrorSession(identity.hostId),
+    );
+    await earlier.subscribed;
+    await earlier.session.refresh();
+    await main.flush();
+    expect(earlier.deletes).toEqual([]);
+    expect(
+      ledger.view().deliveries.filter((entry) => entry.draftId === id),
+    ).toEqual([]);
+    renderer.mirror.releaseDraftMirrorSession(identity.hostId);
+    main.setSignedIn(accountId, "b@example.test");
+    useAuthStore.setState(second);
+    const owner = mountEchoHost(renderer, hostId);
+    harness.cleanup.push(() =>
+      renderer.mirror.releaseDraftMirrorSession(hostId),
+    );
+    await owner.subscribed;
+    await owner.session.refresh();
+    await main.flush();
+    expect(owner.deletes).toEqual([id]);
+    const reader = await harness.openRenderer(main, ledger, "w2");
+    expect(reader.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+      false,
+    );
   },
 );
