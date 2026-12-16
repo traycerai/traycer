@@ -107,7 +107,6 @@ import {
   runLocalAttemptExecutorSegment,
   type DesktopStagedApply,
   type RunStagedHostApply,
-  type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
   type ExecutorClaimOutcome,
@@ -119,7 +118,6 @@ import {
   updateLockBusyMessage,
   withCliAttemptMutation,
   withCliUpdateContender,
-  withCliUpdateExecutionSegment,
   type WithCliAttemptExecutorOptions,
   type WithCliUpdateContenderOptions,
 } from "./update-contender";
@@ -157,15 +155,6 @@ export async function deferDesktopActivation(
     installGeneration,
   );
   return outcome?.kind === "committed" ? "cancelled" : "moved";
-}
-
-export function runHostInstallWithAttempt<T>(
-  options: WithCliUpdateContenderOptions,
-  run: RunHostInstallInAttempt<T>,
-): Promise<T> {
-  return withCliUpdateExecutionSegment(options, (capability) =>
-    run(capability, options),
-  );
 }
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).

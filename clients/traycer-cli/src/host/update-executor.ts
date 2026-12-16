@@ -40,7 +40,6 @@ import {
   withCliAttemptExecutor,
   withCliExecutorRecoveryEvidence,
   type WithCliAttemptExecutorOptions,
-  type WithCliUpdateContenderOptions,
 } from "./update-contender";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import {
@@ -409,11 +408,6 @@ export function retireLocalActivationPark(
     ),
   );
 }
-
-export type RunHostInstallInAttempt<T> = (
-  capability: UpdateMutationCapability,
-  options: WithCliUpdateContenderOptions,
-) => Promise<T>;
 
 function unwrapExecutorContenderOutcome<T>(
   options: WithCliAttemptExecutorOptions,

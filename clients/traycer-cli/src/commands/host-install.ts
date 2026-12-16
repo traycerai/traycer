@@ -51,8 +51,8 @@ import {
 import {
   requireCliUpdateMutationCapability,
   withCliAttemptMutation,
+  withCliUpdateExecutionSegment,
 } from "../host/update-contender";
-import { runHostInstallWithAttempt } from "../host/update-run";
 import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { hostHomeDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
@@ -355,11 +355,11 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             Date.now(),
           ),
         };
-        const result = await runHostInstallWithAttempt(
+        const result = await withCliUpdateExecutionSegment(
           contenderOptions,
-          async (capability, admissionOptions) => {
+          async (capability) => {
             const verify = (): Promise<void> =>
-              requireCliUpdateMutationCapability(capability, admissionOptions);
+              requireCliUpdateMutationCapability(capability, contenderOptions);
             // The outer attempt capability intentionally spans staging. This
             // preserves the existing no-download-under-cli-lock rule while
             // refusing active/corrupt attempt state before the first byte.
@@ -375,7 +375,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             try {
               return await withCliAttemptMutation(
                 capability,
-                admissionOptions,
+                contenderOptions,
                 async () => {
                   if (windowsFreshInstall) {
                     await assertFreshWindowsInstallSlot(
@@ -406,7 +406,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                   // install writes nothing.
                   return commitHostInstallSourceWithAttempt(
                     capability,
-                    admissionOptions,
+                    contenderOptions,
                     args.lifecycleOrigin,
                     {
                       environment: ctx.runtime.environment,
