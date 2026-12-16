@@ -23,6 +23,10 @@ import {
   setCourierDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import {
+  noteNewTaskBot,
+  retireNewTaskBotsOf,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -40,6 +44,7 @@ const NEW = Date.now() + 3_600_000;
 
 afterEach(() => {
   cleanup();
+  retireNewTaskBotsOf(EPIC_ID);
   coolAllEpics();
 });
 
@@ -47,7 +52,7 @@ function Probe(props: { readonly chatId: string }): string {
   const detailed = useCourierDetailedView(props.chatId);
   const skin = useCourierChatSkin(props.chatId);
   const courier = useIsCourierChat(props.chatId);
-  if (useChatViewPending(props.chatId, skin)) return "pending";
+  if (useChatViewPending(props.chatId, courier)) return "pending";
   return `${courier ? "courier" : "classic"}|${detailed ? "detailed" : "not-detailed"}|${skin ? "conversation" : "full"}`;
 }
 
@@ -84,6 +89,23 @@ function chat(id: string, overrides: Partial<ChatProjection>): ChatProjection {
 }
 
 describe("the view a chat of the open task opens in", () => {
+  it("keeps the first message in Detailed view while the task lists its new bot", () => {
+    const id = "first-detailed";
+    warmEpic(EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Missing task");
+    handleHostIds.set(handle, HOST);
+    handle.store.setState({ chatRecordListReaders: 1 });
+    noteNewTaskBot(HOST, EPIC_ID, id);
+    setCourierDetailedView(id, true);
+    const { container } = render(
+      <EpicSessionContext value={handle}>
+        <Probe chatId={id} />
+      </EpicSessionContext>,
+    );
+    expect(container.textContent).toBe("courier|detailed|full");
+  });
+
   it("opens directly in Focused when the transcript beats the task's bot record", () => {
     const id = "late-bot";
     warmEpic(EPIC_ID, []);
