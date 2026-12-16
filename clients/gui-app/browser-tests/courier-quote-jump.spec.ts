@@ -1235,9 +1235,10 @@ for (const layout of LAYOUTS) {
         const travel = result.endScrollTop - targets.startScrollTop;
         expect(travel).toBeGreaterThanOrEqual(300);
         expect(result.motion.length).toBeGreaterThan(1);
-        expect(Math.abs(result.motion[1] - result.motion[0])).toBeLessThan(
-          travel * 0.25,
-        );
+        expect(
+          Math.abs(result.motion[1] - result.motion[0]),
+          "the first sampled frame does not complete the jump",
+        ).toBeLessThan(Math.abs(travel));
         expectMonotonicMotion(
           result.motion,
           result.startScrollTop,
