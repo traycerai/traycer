@@ -403,6 +403,80 @@ it("does not publish the hidden row when the first key gets a fresh ID", async (
   });
 });
 
+it("keeps the observed replica sendable while a preference write holds the lane", async () => {
+  const original = "draft-" + identity.chatId;
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(identity.chatId)]: caretOnlyRow(identity.chatId, {
+          content: typedDocument("replica"),
+          revision: 1,
+          origin: "replica",
+          ownerHostId: "other-host",
+          hostRevision: 2,
+          syncedGeneration: 1,
+        }),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+  );
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  await main.flush();
+  expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    original,
+  );
+  await main.service.setItem({
+    requestId: "unrelated-settings",
+    id: { key: "traycer-gui-app:settings", accountId: null },
+    edit: {
+      version: 1,
+      fields: [{ kind: "set", path: ["pointerCursors"], value: false }],
+    },
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const write = nodeDesktopStateFs.writeFile.bind(nodeDesktopStateFs);
+  const spy = vi
+    .spyOn(nodeDesktopStateFs, "writeFile")
+    .mockImplementationOnce(async (path, data) => {
+      entered.resolve();
+      await release.promise;
+      await write(path, data);
+    });
+  const saving = main.flush();
+  try {
+    await entered.promise;
+    editor.composer.setAuthoredComposerSnapshot(
+      address,
+      identity.hostId,
+      typedDocument("fork"),
+      { from: 1, to: 1 },
+    );
+    const fork = editor.composer.readComposerDraftSnapshot(address);
+    expect(fork.draftId).not.toBe(original);
+    expect(fork.supersedes).toBe(original);
+    dispatchCaptured(sibling);
+    expect(sibling.session.sent.some((action) => action.kind === "send")).toBe(
+      true,
+    );
+  } finally {
+    release.resolve();
+    spy.mockRestore();
+    await saving;
+  }
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    typedDocument("fork"),
+  );
+  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    original,
+  );
+});
+
 it("forks a replica over a used lease restored from disk without transferring the lease", async () => {
   const id = "draft-" + identity.chatId;
   const slot = key(identity.chatId);

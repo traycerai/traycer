@@ -4369,10 +4369,11 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    // A composer snapshot used to write its ID before authorship.
-    // Like admitMirroredDraftEdits, let it replace an ordinary row,
-    // including a replica this window hasn't seen. Never displace an
-    // admitted slot or a live empty successor reserved by a Send.
+    // The prior preference write could replace an ordinary live row
+    // before authorship only when the lane was free. While it is busy,
+    // the observed ID must still order a sibling Send. A hidden disk
+    // row can never inherit fresh rights, even with the lane occupied.
+    // Never displace an admitted slot or a live empty Send successor.
     const replace =
       input === "snapshot" &&
       address.kind === "chat-composer" &&
@@ -4380,7 +4381,7 @@ export class DesktopStateService {
       current !== null &&
       current.draftId !== edit.draftId &&
       !this.draftTakeSlots.has(draftTakeSlotKey(address)) &&
-      (current.row !== null ||
+      ((current.row !== null && this.isDrained()) ||
         this.landingStagingRetirements?.retiredState(current.draftId) !==
           "live");
     const slot = admitAuthoredDraftEdit(edit, replace ? null : current);
