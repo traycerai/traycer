@@ -32,7 +32,7 @@ import {
   preferenceStorage,
   withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
-import type { ArtifactIndexReadMarksPort } from "./artifact-index/artifact-index-session";
+import type { ArtifactIndexReadMarksPort } from "./artifact-index/artifact-index-read-sync";
 import {
   applyArtifactReadMarksChange,
   parseReadMarksByEpic,
@@ -158,10 +158,10 @@ export function artifactReadMarksPort(
         }
       }),
     applyStanding: (standing) => applyReadStanding(epicId, standing),
-    record: (history, artifactId, activity) => {
+    record: (artifactId, token) => {
       useArtifactReadMarksStore
         .getState()
-        .recordRead(epicId, history, artifactId, activity);
+        .recordRead(epicId, token.history, artifactId, token.activity);
     },
   };
 }

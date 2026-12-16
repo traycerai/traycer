@@ -15,6 +15,7 @@
  * events through these transitions.
  */
 import type {
+  EpicIndexActivity,
   EpicIndexContent,
   EpicIndexDeletedArtifact,
   EpicIndexLevelKey,
@@ -77,6 +78,16 @@ export type ArtifactPinAnswer =
   | { readonly state: "deleted"; readonly marker: EpicIndexDeletedArtifact }
   | { readonly state: "unknownId" };
 
+/**
+ * What a reader saw of an artifact's activity: the value, and the read-mark
+ * history it belongs to. A read is marked at exactly this, never at whatever
+ * the artifact's activity is by the time the mark is made.
+ */
+export interface ArtifactReadToken {
+  readonly history: string;
+  readonly activity: EpicIndexActivity;
+}
+
 export interface IndexPin {
   /** The grade held on the wire, `null` while the pin waits for budget. */
   readonly grade: EpicIndexPinGrade | null;
@@ -100,8 +111,21 @@ export interface ArtifactIndexState {
   readonly connection: StreamConnectionStatus;
   readonly authorityEpoch: string | null;
   readonly standing: EpicIndexReadStanding | null;
-  /** The latest `deletionsChanged` revision: the Deleted list's refetch cue. */
-  readonly deletionsRevision: string | null;
+  /**
+   * Whether the serving computer holds the task's index as confirmed, as the
+   * live subscription's latest `standing` says; `false` between
+   * subscriptions. While it is `false`, every `epic.index.*` question answers
+   * `unavailable` `loading`, to be asked again once it is `true`, and a pin
+   * not answered yet is waiting on the index, not on the lane.
+   */
+  readonly indexConfirmed: boolean;
+  /**
+   * Counts `deletionsChanged` frames: the Deleted list reads its pages again,
+   * and drops any page still in flight, each time it moves. A count, not the
+   * frame's token: a new subscription may lead with the same token, and the
+   * list must still be read again.
+   */
+  readonly deletionsCue: number;
   /** By canonical level key ({@link canonicalIndexLevelKey}). */
   readonly levels: Readonly<Record<string, IndexLevel>>;
   /** By artifact id. */
@@ -112,7 +136,8 @@ export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
   connection: "connecting",
   authorityEpoch: null,
   standing: null,
-  deletionsRevision: null,
+  indexConfirmed: false,
+  deletionsCue: 0,
   levels: {},
   pins: {},
 };
@@ -219,7 +244,13 @@ export function setIndexLevelCoverage(
 ): ArtifactIndexState {
   const level = indexLevelOf(state, canonicalKey);
   if (level === null || sameCoverage(level.coverage, coverage)) return state;
-  return withLevel(state, canonicalKey, { ...level, coverage });
+  // A level the lane stops covering is no longer kept current: its rows stay
+  // to draw as stale and to declare again.
+  return withLevel(state, canonicalKey, {
+    ...level,
+    coverage,
+    revision: coverage.state === "covered" ? level.revision : null,
+  });
 }
 
 /**
@@ -388,9 +419,9 @@ export function indexLevelRowAt(
 /**
  * A new authority epoch voids everything held from the lane: what the old
  * authority served is not readable under the new one, so levels keep only
- * their keys and coverage, pins only their grades, and the Deleted list's
- * cue starts over. The lane follows with fresh content for every covered
- * range, a fresh answer for every pin and a `deletionsChanged`.
+ * their keys and coverage, and pins only their grades. The lane follows with
+ * fresh content for every covered range, a fresh answer for every pin and a
+ * `deletionsChanged`.
  */
 export function voidIndexForEpoch(
   state: ArtifactIndexState,
@@ -399,7 +430,6 @@ export function voidIndexForEpoch(
   return {
     ...state,
     authorityEpoch,
-    deletionsRevision: null,
     levels: Object.fromEntries(
       Object.entries(state.levels).map(
         ([canonicalKey, level]): [string, IndexLevel] => [
@@ -426,13 +456,15 @@ export function voidIndexForEpoch(
 }
 
 /**
- * The subscription that answered ended: nothing it answered is confirmed.
- * Rows stay held, to draw and to declare again; every pin waits for the next
+ * The subscription that answered ended: nothing it answered is confirmed,
+ * and the index is not held as confirmed until the next one says so. Rows
+ * stay held, to draw and to declare again; every pin waits for the next
  * subscription's answer, with its last one as `previous`.
  */
 export function unconfirmIndex(state: ArtifactIndexState): ArtifactIndexState {
   return {
     ...state,
+    indexConfirmed: false,
     levels: Object.fromEntries(
       Object.entries(state.levels).map(
         ([canonicalKey, level]): [string, IndexLevel] => [

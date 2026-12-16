@@ -27,22 +27,18 @@
  * stay to draw and to declare again, and nothing is current until the next
  * one answers. A new authority epoch voids everything.
  *
- * Read marks live on the device ({@link ArtifactIndexReadMarksPort}), shared
- * by every window. The session tells its own subscription what the device
- * holds and the subscription does not, whichever window recorded it.
+ * Read marks live on the device, shared by every window; the session's
+ * subscription is kept in step with them by `./artifact-index-read-sync`.
  */
 import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_PINS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
-  type EpicIndexActivity,
   type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLocatedAnswer,
   type EpicIndexPinGrade,
-  type EpicIndexReadMarks,
-  type EpicIndexReadStanding,
   type EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -54,14 +50,6 @@ import {
   type EpicIndexRefusalReason,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
-import {
-  compareEpicIndexActivity,
-  epicIndexDeviceReadMarksFromWire,
-  epicIndexReadMarksForWire,
-  issueEpicIndexWatermark,
-  recordEpicIndexReadMark,
-  type EpicIndexDeviceReadMarks,
-} from "@traycer-clients/shared/epic-lanes/epic-index-read-marks";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import {
@@ -85,8 +73,14 @@ import {
   voidIndexForEpoch,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
+  type ArtifactReadToken,
   type IndexLevelCoverage,
 } from "./artifact-index-store";
+import {
+  createIndexReadSync,
+  type ArtifactIndexReadMarksPort,
+  type MarkAllReadOutcome,
+} from "./artifact-index-read-sync";
 
 /** Rows in one page of a level: the unit a window is covered in. */
 const INDEX_LEVEL_PAGE_SIZE = 100;
@@ -126,25 +120,6 @@ export interface IndexLevelHold {
   release(): void;
 }
 
-/** The device's read marks for this task, as the session reads and records them. */
-export interface ArtifactIndexReadMarksPort {
-  /** The device's marks for this task, or `null` when it holds none. */
-  readonly read: () => EpicIndexDeviceReadMarks | null;
-  /**
-   * Call `listener` on every change to them, made in this window or another.
-   * Returns the unsubscribe.
-   */
-  readonly subscribe: (listener: () => void) => () => void;
-  /** Take what a `standing` says about the device's marks. */
-  readonly applyStanding: (standing: EpicIndexReadStanding) => void;
-  /** Record a read of `artifactId` at `activity` under `history`. */
-  readonly record: (
-    history: string,
-    artifactId: string,
-    activity: EpicIndexActivity,
-  ) => void;
-}
-
 export type IndexLocateOutcome =
   | { readonly kind: "answer"; readonly answer: EpicIndexLocatedAnswer }
   | { readonly kind: "refused"; readonly reason: EpicIndexRefusalReason }
@@ -180,17 +155,18 @@ export interface ArtifactIndexSession {
     filter: EpicIndexFilter,
   ): Promise<IndexLocateOutcome>;
   /**
-   * This device read `artifactId`, at the activity its pin's live answer
-   * carries. Nothing is marked unless the id is pinned and answered under
-   * the read-mark history in force: an activity compares only within the
-   * history it was read in.
+   * This device showed `artifactId` at the activity in `token`, the one its
+   * pin answer gave (`ArtifactPinView.readToken`). Nothing is marked unless
+   * the token's history is the one in force: an activity compares only
+   * within the history it was read in.
    */
-  markRead(artifactId: string): void;
+  markRead(artifactId: string, token: ArtifactReadToken): void;
   /**
    * Everything is read. Sent now, or when the lane next declares coverage
-   * under the same history; the lane answers with a new watermark.
+   * under the same history; settles once the lane answers, or once it can
+   * no longer.
    */
-  markAllRead(): void;
+  markAllRead(): Promise<MarkAllReadOutcome>;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
   dispose(): void;
@@ -305,16 +281,6 @@ export function createArtifactIndexSession(
   let nextRequestId = 0;
   let flushScheduled = false;
   let disposed = false;
-  /** The marks the latest open request carried, as the lane reads them. */
-  let openedWith: EpicIndexDeviceReadMarks | null = null;
-  /**
-   * The marks the lane holds for this subscription, as far as this session
-   * has told it; `null` until a `standing` names a history.
-   */
-  let laneMarks: EpicIndexDeviceReadMarks | null = null;
-  /** A mark-all asked for under `history`, until the lane answers it. */
-  let pendingMarkAll: { readonly history: string; sent: boolean } | null = null;
-
   function update(
     transition: (state: ArtifactIndexState) => ArtifactIndexState,
   ): void {
@@ -323,17 +289,16 @@ export function createArtifactIndexSession(
     if (next !== current) store.setState(next, true);
   }
 
-  function openRequestMarks(): EpicIndexReadMarks | null {
-    const held = readMarks.read();
-    const wire = held === null ? null : epicIndexReadMarksForWire(held);
-    openedWith = wire === null ? null : epicIndexDeviceReadMarksFromWire(wire);
-    return wire;
-  }
+  const readSync = createIndexReadSync({
+    readMarks,
+    lane: () => adapter,
+    schedule,
+  });
 
   const adapter: EpicIndexLaneAdapter = createEpicIndexLaneAdapter({
     epicId,
     streamClientFactory: options.streamClientFactory,
-    readMarks: openRequestMarks,
+    readMarks: readSync.openRequestMarks,
     heldRevision: (key, range) => {
       const level = indexLevelOf(store.getState(), canonicalIndexLevelKey(key));
       return level === null ? null : heldRangeRevision(level, range);
@@ -440,25 +405,22 @@ export function createArtifactIndexSession(
     }
     if (unwatch.length > 0) adapter.unwatch(unwatch);
     if (watch.length === 0) return;
-    const accepted = adapter.watch(watch).kind === "accepted";
+    // Covered before the watch goes: a refusal can arrive while it is being
+    // sent, and must be the last word on the level.
+    for (const canonicalKey of watchedKeys) {
+      update((state) => setIndexLevelCoverage(state, canonicalKey, COVERED));
+    }
+    if (adapter.watch(watch).kind === "accepted") return;
+    // The plan keeps the budgets, so a refusal here is a defect in it; leave
+    // the levels uncovered rather than guess which to keep.
     for (const [index, canonicalKey] of watchedKeys.entries()) {
-      if (!accepted) {
-        // The plan keeps the budgets, so a refusal here is a defect in it;
-        // leave the levels uncovered rather than guess which to keep.
-        levelKeyById.delete(watch[index].levelId);
-        const held = holds.get(canonicalKey);
-        if (held !== undefined) {
-          held.levelId = null;
-          held.sentRanges = [];
-        }
+      levelKeyById.delete(watch[index].levelId);
+      const held = holds.get(canonicalKey);
+      if (held !== undefined) {
+        held.levelId = null;
+        held.sentRanges = [];
       }
-      update((state) =>
-        setIndexLevelCoverage(
-          state,
-          canonicalKey,
-          accepted ? COVERED : UNCOVERED,
-        ),
-      );
+      update((state) => setIndexLevelCoverage(state, canonicalKey, UNCOVERED));
     }
   }
 
@@ -640,99 +602,6 @@ export function createArtifactIndexSession(
     };
   }
 
-  // ─── Read marks ─────────────────────────────────────────────────────────
-
-  /** What a `standing` says the lane holds for this subscription. */
-  function trackLaneMarks(standing: EpicIndexReadStanding): void {
-    if (standing.state === "withheld") return;
-    if (
-      pendingMarkAll !== null &&
-      pendingMarkAll.history !== standing.history
-    ) {
-      pendingMarkAll = null;
-    }
-    if (standing.state === "applied") {
-      if (laneMarks !== null && laneMarks.history === standing.history) return;
-      laneMarks = openedWith?.history === standing.history ? openedWith : null;
-      return;
-    }
-    laneMarks = issueEpicIndexWatermark(
-      laneMarks ?? openedWith,
-      standing.history,
-      standing.watermark,
-    );
-    if (pendingMarkAll?.sent === true) pendingMarkAll = null;
-  }
-
-  /**
-   * Tell the lane what the device holds and it does not: a mark recorded
-   * since this subscription opened, by this window or another, and a
-   * mark-all still owed. A watermark travels only in an open request, so a
-   * device cut above the lane's replaces the subscription, once for each cut
-   * it did not open with.
-   */
-  function reconcileMarks(): void {
-    if (disposed || !adapter.isDeclared()) return;
-    const standing = adapter.readStanding();
-    if (standing === null || standing.state === "withheld") return;
-    sendOwedMarkAll(standing.history);
-    sendDeviceMarks(standing.history);
-  }
-
-  function sendOwedMarkAll(history: string): void {
-    const owed = pendingMarkAll;
-    if (owed === null || owed.sent || owed.history !== history) return;
-    // Sent before it goes: the lane may answer before the send returns, and
-    // the answer must find it sent.
-    owed.sent = true;
-    if (adapter.markAllRead() !== "sent") owed.sent = false;
-  }
-
-  function sendDeviceMarks(history: string): void {
-    const device = readMarks.read();
-    if (device?.history !== history || laneMarks?.history !== history) return;
-    if (compareEpicIndexActivity(device.watermark, laneMarks.watermark) > 0) {
-      if (
-        openedWith?.history !== history ||
-        compareEpicIndexActivity(device.watermark, openedWith.watermark) > 0
-      ) {
-        adapter.resubscribe();
-      }
-      return;
-    }
-    for (const [artifactId, activity] of Object.entries(device.marks)) {
-      const next = recordEpicIndexReadMark(
-        laneMarks,
-        history,
-        artifactId,
-        activity,
-      );
-      if (next === null) continue;
-      laneMarks = next;
-      // Not sent: the subscription is ending, and the next one opens with it.
-      if (adapter.markRead(artifactId, activity) !== "sent") return;
-    }
-  }
-
-  /** The lane refused a mark: it does not hold it, so it is owed again. */
-  function onMarkRefused(artifactId: string | null): void {
-    if (artifactId === null) {
-      pendingMarkAll = null;
-      return;
-    }
-    if (laneMarks === null || !Object.hasOwn(laneMarks.marks, artifactId)) {
-      return;
-    }
-    laneMarks = {
-      ...laneMarks,
-      marks: Object.fromEntries(
-        Object.entries(laneMarks.marks).filter(([id]) => id !== artifactId),
-      ),
-    };
-  }
-
-  const stopReadingMarks = readMarks.subscribe(reconcileMarks);
-
   // ─── Lane events ────────────────────────────────────────────────────────
 
   function coveredRanges(canonicalKey: string): readonly EpicIndexRange[] {
@@ -752,9 +621,9 @@ export function createArtifactIndexSession(
         ? voidIndexForEpoch(state, event.authorityEpoch)
         : { ...state, authorityEpoch: event.authorityEpoch }),
       standing: event.readMarks,
+      indexConfirmed: event.indexConfirmed,
     }));
-    trackLaneMarks(event.readMarks);
-    readMarks.applyStanding(event.readMarks);
+    readSync.onStanding(event.readMarks);
     const withheld = event.readMarks.state === "withheld";
     if ((before.standing?.state === "withheld") !== withheld) {
       // Read-filtered levels are covered only while read state is in force.
@@ -763,7 +632,6 @@ export function createArtifactIndexSession(
       }
       scheduleFlush();
     }
-    reconcileMarks();
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
@@ -774,8 +642,10 @@ export function createArtifactIndexSession(
 
   /** What the ended subscription answered or was told is not in force any more. */
   function onSubscriptionEnded(): void {
-    laneMarks = null;
-    if (pendingMarkAll !== null) pendingMarkAll.sent = false;
+    readSync.onSubscriptionEnded();
+    // The next subscription answers every level it declares afresh, so a
+    // re-read the ended one asked for is owed by nobody.
+    for (const level of holds.values()) level.dirty = false;
     update(unconfirmIndex);
   }
 
@@ -882,13 +752,13 @@ export function createArtifactIndexSession(
         return;
       case "declared":
         scheduleFlush();
-        reconcileMarks();
+        readSync.onDeclared();
         return;
       case "subscription-ended":
         onSubscriptionEnded();
         return;
       case "deletions-changed":
-        update((state) => ({ ...state, deletionsRevision: event.revision }));
+        update((state) => ({ ...state, deletionsCue: state.deletionsCue + 1 }));
         return;
       case "range":
       case "range-unchanged":
@@ -921,7 +791,7 @@ export function createArtifactIndexSession(
         });
         return;
       case "mark-refused":
-        onMarkRefused(event.artifactId);
+        readSync.onMarkRefused(event.artifactId, event.reason);
         return;
     }
   }
@@ -973,35 +843,16 @@ export function createArtifactIndexSession(
       });
     },
 
-    markRead(artifactId) {
-      if (disposed) return;
-      const state = store.getState();
-      const standing = state.standing;
-      if (standing === null || standing.state === "withheld") return;
-      const pin = indexPinOf(state, artifactId);
-      const answer = pin?.answer ?? null;
-      if (answer?.state !== "live") return;
-      if (pin?.answeredUnder !== standing.history) return;
-      const activity = answer.row.activity;
-      if (activity === null) return;
-      readMarks.record(standing.history, artifactId, activity);
-      reconcileMarks();
-    },
+    markRead: readSync.markRead,
 
-    markAllRead() {
-      if (disposed) return;
-      const standing = store.getState().standing;
-      if (standing === null || standing.state === "withheld") return;
-      pendingMarkAll = { history: standing.history, sent: false };
-      reconcileMarks();
-    },
+    markAllRead: readSync.markAllRead,
 
     flush,
 
     dispose() {
       if (disposed) return;
       disposed = true;
-      stopReadingMarks();
+      readSync.dispose();
       adapter.detach();
       for (const pending of locates.values()) {
         pending.resolve({ kind: "cancelled" });

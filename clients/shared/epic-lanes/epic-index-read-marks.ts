@@ -7,24 +7,12 @@
  * which applies the same eviction to the same updates so both hold the same
  * set. A second spelling of the eviction order is how the two sets drift.
  */
+import { compareEpicIndexActivity } from "@traycer/protocol/host/epic/index-order";
 import {
   EPIC_INDEX_MAX_READ_MARKS,
   type EpicIndexActivity,
   type EpicIndexReadMarks,
 } from "@traycer/protocol/host/epic/index-subscribe";
-
-/**
- * Two activities, or an activity and a watermark: shorter is lower, then by
- * code unit. Valid only within one read-mark history.
- */
-export function compareEpicIndexActivity(
-  a: EpicIndexActivity,
-  b: EpicIndexActivity,
-): number {
-  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
 
 /** The device's read state for one task, as it is held between connections. */
 export interface EpicIndexDeviceReadMarks {

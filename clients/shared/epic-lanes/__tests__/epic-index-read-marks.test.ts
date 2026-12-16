@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EPIC_INDEX_MAX_READ_MARKS } from "@traycer/protocol/host/epic/index-subscribe";
 import {
-  compareEpicIndexActivity,
   epicIndexDeviceReadMarksFromWire,
   epicIndexReadMarksForWire,
   evictEpicIndexReadMarks,
@@ -18,15 +17,6 @@ const HELD: EpicIndexDeviceReadMarks = {
 };
 
 describe("epic index read marks", () => {
-  describe("compare", () => {
-    it("orders by length first, then by code unit", () => {
-      expect(compareEpicIndexActivity("9", "10")).toBe(-1);
-      expect(compareEpicIndexActivity("100", "99")).toBe(1);
-      expect(compareEpicIndexActivity("123", "124")).toBe(-1);
-      expect(compareEpicIndexActivity("7", "7")).toBe(0);
-    });
-  });
-
   describe("unread", () => {
     it("reads unread only above the watermark and the artifact's own mark", () => {
       expect(isEpicIndexActivityUnread("101", "100", null)).toBe(true);

@@ -25,6 +25,11 @@
  * published at once in both modes.
  */
 import {
+  compareEpicIndexActivity,
+  compareEpicIndexArtifacts,
+  compareEpicIndexFolders,
+} from "@traycer/protocol/host/epic/index-order";
+import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
   EPIC_INDEX_MAX_PINS,
@@ -66,17 +71,12 @@ import type {
 } from "../../host-transport/i-stream-session";
 import { EPIC_INDEX_SUBSCRIBE_METHOD } from "../../host-transport/epic-index-stream-client";
 import {
-  compareEpicIndexActivity,
   epicIndexDeviceReadMarksFromWire,
   isEpicIndexActivityUnread,
   issueEpicIndexWatermark,
   recordEpicIndexReadMark,
   type EpicIndexDeviceReadMarks,
 } from "../epic-index-read-marks";
-import {
-  compareEpicIndexArtifacts,
-  compareEpicIndexFolders,
-} from "../epic-index-order";
 
 type ServerFrame = EpicIndexSubscribeServerFrameV10;
 type ClientFrame = EpicIndexSubscribeClientFrameV10;
@@ -581,6 +581,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   authorityEpoch = "epoch-1";
   history = "history-1";
   private withheld: Withheld | null = null;
+  /** Whether the index is held as confirmed, as every `standing` says. */
+  private indexConfirmed = true;
   private readonly entries = new Map<string, FakeIndexEntry>();
   private readonly deleted = new Map<string, EpicIndexDeletedArtifact>();
   private deletionsRevision = 1;
@@ -588,6 +590,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private indexVersion = 0;
   /** A published cut above every activity held, set by {@link publishCut}. */
   private publishedCut: EpicIndexActivity | null = null;
+  /** The highest activity the lane has served, deleted rows included. */
+  private highestServed: EpicIndexActivity = "0";
 
   constructor(options: FakeEpicIndexLaneOptions) {
     this.autoConnect = options.autoConnect;
@@ -634,6 +638,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     for (const entry of entries) {
       this.entries.set(entry.artifact.id, entry);
       if (this.deleted.delete(entry.artifact.id)) this.deletionsRevision += 1;
+      if (
+        entry.activity !== null &&
+        compareEpicIndexActivity(entry.activity, this.highestServed) > 0
+      ) {
+        this.highestServed = entry.activity;
+      }
     }
     this.indexVersion += 1;
     this.publish(false);
@@ -736,6 +746,19 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     }
   }
 
+  /**
+   * Hold the index as confirmed or not. Every open connection gets a
+   * `standing` saying so; coverage is untouched.
+   */
+  setIndexConfirmed(confirmed: boolean): void {
+    if (this.indexConfirmed === confirmed) return;
+    this.indexConfirmed = confirmed;
+    for (const session of this.sessions) {
+      const connection = session.connection;
+      if (connection !== null) this.sendStanding(session, connection);
+    }
+  }
+
   /** A change to the deleted set with no live row moving: a purge, a restore of a marker. */
   touchDeletions(): void {
     this.deletionsRevision += 1;
@@ -759,17 +782,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   /**
    * The watermark the lane may issue now. With no cut published, the fake
    * publishes as it goes: the highest activity held. With one published, that
-   * cut while it is at or above every activity held, and otherwise `null`:
-   * nothing may be issued until a later cut covers them.
+   * cut while it is at or above every activity the lane has served, a row
+   * deleted since included, and otherwise `null`: nothing may be issued
+   * until a later cut covers them.
    */
   cut(): EpicIndexActivity | null {
-    let highest: EpicIndexActivity = "0";
-    for (const entry of this.entries.values()) {
-      if (entry.activity === null) continue;
-      if (compareEpicIndexActivity(entry.activity, highest) > 0) {
-        highest = entry.activity;
-      }
-    }
+    const highest = this.highestServed;
     if (this.publishedCut === null) return highest;
     return compareEpicIndexActivity(this.publishedCut, highest) >= 0
       ? this.publishedCut
@@ -1027,6 +1045,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       hasBinaryPayload: false,
       authorityEpoch: this.authorityEpoch,
       readMarks: connection.standing,
+      indexConfirmed: this.indexConfirmed,
     });
   }
 
@@ -1047,31 +1066,35 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       pin.answered = serialized;
       answers.push({ artifactId, grade: pin.grade, answer });
     }
+    const frameOf = (batched: PinEntry[]) => ({
+      kind: "pins" as const,
+      hasBinaryPayload: false as const,
+      authorityEpoch: this.authorityEpoch,
+      generation: connection.latestGeneration,
+      answers: batched,
+    });
+    // The target is the whole serialised frame, in UTF-8 bytes on the wire:
+    // the envelope, each answer and the commas between them.
+    const envelopeBytes = UTF8.encode(JSON.stringify(frameOf([]))).byteLength;
     let batch: PinEntry[] = [];
-    let bytes = 0;
+    let bytes = envelopeBytes;
     const sendBatch = (): void => {
       if (batch.length === 0) return;
-      session.deliver({
-        kind: "pins",
-        hasBinaryPayload: false,
-        authorityEpoch: this.authorityEpoch,
-        generation: connection.latestGeneration,
-        answers: batch,
-      });
+      session.deliver(frameOf(batch));
       batch = [];
-      bytes = 0;
+      bytes = envelopeBytes;
     };
     for (const answer of answers) {
-      // The target is in bytes on the wire: UTF-8, not UTF-16 code units.
       const size = UTF8.encode(JSON.stringify(answer)).byteLength;
       if (
         batch.length >= EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME ||
-        (batch.length > 0 && bytes + size > EPIC_INDEX_PIN_FRAME_TARGET_BYTES)
+        (batch.length > 0 &&
+          bytes + 1 + size > EPIC_INDEX_PIN_FRAME_TARGET_BYTES)
       ) {
         sendBatch();
       }
+      bytes += batch.length > 0 ? 1 + size : size;
       batch.push(answer);
-      bytes += size;
     }
     sendBatch();
   }

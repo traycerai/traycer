@@ -5,6 +5,7 @@ import {
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
+  EPIC_INDEX_PIN_FRAME_TARGET_BYTES,
   type EpicIndexBudget,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -16,12 +17,15 @@ import {
   ROOT_LEVEL,
   UNREAD_ROOT_LEVEL,
   entryOf,
+  indexStreamClientFactory,
+  markerOf,
   rootEntries,
   wireAdapter,
   type WiredIndexLane,
 } from "../__testing__/epic-index-fixtures";
-import type {
-  EpicIndexLaneEvent,
+import {
+  createEpicIndexLaneAdapter,
+  type EpicIndexLaneEvent,
   EpicIndexRange,
 } from "../epic-index-lane-adapter";
 
@@ -241,6 +245,69 @@ describe("epic index lane adapter", () => {
             (kind) => kind === "declared" || kind === "subscription-ended",
           ),
       ).toEqual(["declared", "subscription-ended", "declared"]);
+    });
+
+    it("does not let a subscription replaced from inside its own first standing declare before the replacement's standing", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+      const events: EpicIndexLaneEvent[] = [];
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      let replaced = false;
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind === "standing" && !replaced) {
+            replaced = true;
+            adapter.resubscribe();
+          }
+        },
+      });
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      adapter.pin([{ artifactId: "a00000", grade: "row" }]);
+      lane.upsert(rootEntries(3));
+      const retired = lane.sessions[0];
+
+      retired.connect();
+
+      expect(lane.sessions).toHaveLength(2);
+      const replacement = lane.sessions[1];
+      expect(retired.sentFrames).toEqual([]);
+      expect(replacement.sentFrames).toEqual([]);
+      expect(
+        events.some(
+          (event) =>
+            event.kind === "status" && event.status.connection === "connecting",
+        ),
+      ).toBe(true);
+
+      replacement.connect();
+
+      expect(replacement.sentOfKind("watch")).toHaveLength(1);
+      expect(replacement.sentOfKind("pin")).toHaveLength(1);
+      expect(events.filter((event) => event.kind === "range")).toHaveLength(1);
+      expect(
+        events.filter((event) => event.kind === "pin-answer"),
+      ).toHaveLength(1);
+    });
+
+    it("changes no coverage when a standing is sent again within a subscription", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      h.adapter.pin([{ artifactId: "a00000", grade: "row" }]);
+
+      h.lane.setIndexConfirmed(false);
+      h.lane.setIndexConfirmed(true);
+
+      expect(
+        h.eventsOfKind("standing").map((event) => event.indexConfirmed),
+      ).toEqual([true, false, true]);
+      expect(h.eventsOfKind("declared")).toHaveLength(1);
+      expect(session(h).sentOfKind("watch")).toHaveLength(1);
+      expect(session(h).sentOfKind("pin")).toHaveLength(1);
     });
 
     it("does not end the subscription over a held outage", () => {
@@ -729,6 +796,80 @@ describe("epic index lane adapter", () => {
       h.adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
       expect(h.eventsOfKind("range-unchanged")).toEqual([]);
       expect(ranges(h.events)).toHaveLength(2);
+    });
+
+    it("issues no cut below an activity the lane served, even once that row is deleted", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("m1", { activity: "9" })]);
+      h.lane.publishCut("5");
+      expect(h.adapter.markAllRead()).toBe("sent");
+
+      h.lane.remove([markerOf("m1")]);
+      h.lane.publishCut("6");
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "0",
+      });
+      h.lane.publishCut("9");
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-1",
+        watermark: "9",
+      });
+    });
+
+    it("splits two pin answers whose sizes sum to exactly the target into two frames", () => {
+      const sizeOf = (answer: object): number =>
+        new TextEncoder().encode(JSON.stringify(answer)).byteLength;
+      const probe = harness({ autoConnect: true, mode: "sync" });
+      probe.lane.upsert([entryOf("big1", { title: "" })]);
+      probe.adapter.pin([{ artifactId: "big1", grade: "row" }]);
+      const base = sizeOf(
+        probe.lane.session.deliveredOfKind("pins")[0].answers[0],
+      );
+      const titleOfBytes = (bytes: number): string =>
+        "\u754c".repeat(Math.floor(bytes / 3)) + "x".repeat(bytes % 3);
+      const room = EPIC_INDEX_PIN_FRAME_TARGET_BYTES - 2 * base;
+      const first = Math.floor(room / 2);
+
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([
+        entryOf("big1", { title: titleOfBytes(first) }),
+        entryOf("big2", { title: titleOfBytes(room - first) }),
+      ]);
+      h.adapter.pin([
+        { artifactId: "big1", grade: "row" },
+        { artifactId: "big2", grade: "row" },
+      ]);
+
+      expect(
+        session(h)
+          .deliveredOfKind("pins")
+          .map((frame) => frame.answers.length),
+      ).toEqual([1, 1]);
+    });
+
+    it("keeps every pin frame holding several answers within the target, whole frame in UTF-8 bytes", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      const ids300 = ids("p", 300);
+      h.lane.upsert(
+        ids300.map((id) => entryOf(id, { title: "x".repeat(2_000) })),
+      );
+
+      h.adapter.pin(
+        ids300.map((artifactId) => ({ artifactId, grade: "row" as const })),
+      );
+
+      const frames = session(h).deliveredOfKind("pins");
+      expect(frames.length).toBeGreaterThan(1);
+      for (const frame of frames) {
+        if (frame.answers.length === 1) continue;
+        expect(
+          new TextEncoder().encode(JSON.stringify(frame)).byteLength,
+        ).toBeLessThanOrEqual(EPIC_INDEX_PIN_FRAME_TARGET_BYTES);
+      }
     });
 
     it("splits pin answers across frames by their size in UTF-8 bytes", () => {

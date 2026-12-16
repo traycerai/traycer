@@ -11,7 +11,8 @@
  *
  * - `live` - the row, its ancestor chain and, at the `content` grade, its
  *   content references (`confirmed` or `unavailable`; never read
- *   `unavailable` as empty).
+ *   `unavailable` as empty). `readToken` is what to pass to `markRead` once
+ *   this answer is shown: the activity drawn, in the history it belongs to.
  * - `deleted` - the marker: the artifact is gone, by statement.
  * - `unknownId` - the serving computer, holding the whole index, knows no
  *   such artifact.
@@ -32,6 +33,7 @@ import { useArtifactIndexSession } from "./artifact-index-session-context";
 import {
   indexPinOf,
   type ArtifactPinAnswer,
+  type ArtifactReadToken,
   type IndexPin,
 } from "./artifact-index-store";
 
@@ -42,6 +44,8 @@ export type ArtifactPinView =
       readonly row: EpicIndexPinnedRow;
       /** Present exactly when the pin was asked for at the `content` grade. */
       readonly content: EpicIndexContent | null;
+      /** `null` when the row has no activity or no read state was in force. */
+      readonly readToken: ArtifactReadToken | null;
     }
   | { readonly state: "deleted"; readonly marker: EpicIndexDeletedArtifact }
   | { readonly state: "unknownId" };
@@ -66,10 +70,15 @@ export function artifactPinView(
     return { state: "pending", previous: answer ?? pin.previous };
   }
   if (answer.state === "live") {
+    const { activity } = answer.row;
     return {
       state: "live",
       row: answer.row,
       content: grade === "content" ? answer.content : null,
+      readToken:
+        pin.answeredUnder === null || activity === null
+          ? null
+          : { history: pin.answeredUnder, activity },
     };
   }
   return answer;

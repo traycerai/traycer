@@ -135,6 +135,8 @@ export type EpicIndexLaneEvent =
       readonly kind: "standing";
       readonly authorityEpoch: string;
       readonly readMarks: EpicIndexReadStanding;
+      /** Whether the serving computer holds the task's index as confirmed. */
+      readonly indexConfirmed: boolean;
     }
   /**
    * This subscription's coverage is declared: what is sent from here goes out
@@ -371,9 +373,30 @@ export function createEpicIndexLaneAdapter(
   let held = false;
   let standing: EpicIndexReadStanding | null = null;
   let authorityEpoch: string | null = null;
+  /**
+   * The attachment whose callback is running, `null` outside one. A consumer
+   * may replace the subscription from inside an event; what the replaced
+   * one's callback would do after that, emit or change coverage, it must not.
+   */
+  let handling: number | null = null;
+
+  function within(current: number, run: () => void): void {
+    const outer = handling;
+    handling = current;
+    try {
+      run();
+    } finally {
+      handling = outer;
+    }
+  }
+
+  /** Whether the running callback still belongs to the live subscription. */
+  function live(): boolean {
+    return handling === null || handling === attachment;
+  }
 
   function emit(event: EpicIndexLaneEvent): void {
-    host?.emit(event);
+    if (live()) host?.emit(event);
   }
 
   function sendable(): boolean {
@@ -402,10 +425,16 @@ export function createEpicIndexLaneAdapter(
   }
 
   function openClient(): void {
-    client = streamClientFactory(epicId, buildCallbacks(attachment), readMarks);
-    // A transport may open, and the lane lead with `standing`, while the
-    // client is still being built, before there was a client to send on.
-    maybeDeclare();
+    within(attachment, () => {
+      client = streamClientFactory(
+        epicId,
+        buildCallbacks(attachment),
+        readMarks,
+      );
+      // A transport may open, and the lane lead with `standing`, while the
+      // client is still being built, before there was a client to send on.
+      maybeDeclare();
+    });
   }
 
   function coverageCount(): CoverageCount {
@@ -585,7 +614,11 @@ export function createEpicIndexLaneAdapter(
       kind: "standing",
       authorityEpoch: frame.authorityEpoch,
       readMarks: frame.readMarks,
+      indexConfirmed: frame.indexConfirmed,
     });
+    if (!live()) return;
+    // A `standing` re-sent within this subscription changes no coverage: the
+    // server still holds what was declared, so nothing is declared again.
     standingThisCycle = true;
     maybeDeclare();
   }
@@ -607,6 +640,7 @@ export function createEpicIndexLaneAdapter(
         if (sent === undefined) return;
         if (sent.names === "levels") {
           for (const levelId of sent.levelIds) {
+            if (!live()) return;
             const level = levels.get(levelId);
             if (level === undefined || level.generation !== refusal.generation)
               continue;
@@ -616,6 +650,7 @@ export function createEpicIndexLaneAdapter(
           return;
         }
         for (const artifactId of sent.artifactIds) {
+          if (!live()) return;
           const pin = pins.get(artifactId);
           if (pin === undefined || pin.generation !== refusal.generation)
             continue;
@@ -698,6 +733,7 @@ export function createEpicIndexLaneAdapter(
       }
       case "levelsChanged":
         for (const changed of frame.levels) {
+          if (!live()) return;
           const level = acceptsLevel(changed.levelId, frame.generation);
           if (level === null) continue;
           emit({
@@ -711,6 +747,7 @@ export function createEpicIndexLaneAdapter(
         return;
       case "pins":
         for (const entry of frame.answers) {
+          if (!live()) return;
           const pin = pins.get(entry.artifactId);
           if (pin === undefined || frame.generation < pin.generation) continue;
           if (entry.grade !== pin.grade) continue;
@@ -740,26 +777,34 @@ export function createEpicIndexLaneAdapter(
     return {
       onFrame: (frame) => {
         if (current !== attachment) return;
-        handleFrame(frame);
+        within(current, () => handleFrame(frame));
       },
       onConnectionStatus: (status, reason, _retryCause, continuity) => {
         if (current !== attachment) return;
-        connection = status;
-        held = status === "reconnecting" && continuity === "held";
-        // Not held: the subscription is gone (or not yet made), and the next
-        // one starts with no coverage and is declared on its first `standing`.
-        if (status !== "open" && !held) endCycle();
-        emit({
-          kind: "status",
-          status: {
-            connection: status,
-            continuity,
-            closeReason: status === "closed" ? reason : null,
-          },
-        });
-        maybeDeclare();
+        within(current, () => onStatus(status, reason, continuity));
       },
     };
+  }
+
+  function onStatus(
+    status: StreamConnectionStatus,
+    reason: StreamCloseReason | null,
+    continuity: StreamContinuity,
+  ): void {
+    connection = status;
+    held = status === "reconnecting" && continuity === "held";
+    // Not held: the subscription is gone (or not yet made), and the next one
+    // starts with no coverage and is declared on its first `standing`.
+    if (status !== "open" && !held) endCycle();
+    emit({
+      kind: "status",
+      status: {
+        connection: status,
+        continuity,
+        closeReason: status === "closed" ? reason : null,
+      },
+    });
+    if (live()) maybeDeclare();
   }
 
   function checkLevels(
@@ -778,12 +823,16 @@ export function createEpicIndexLaneAdapter(
 
   function resubscribe(): void {
     if (host === null) return;
+    endCycle();
+    connection = "connecting";
+    held = false;
+    emit({
+      kind: "status",
+      status: { connection, continuity: null, closeReason: null },
+    });
     attachment += 1;
     const retired = client;
     client = null;
-    connection = "connecting";
-    held = false;
-    endCycle();
     retired?.close();
     openClient();
   }

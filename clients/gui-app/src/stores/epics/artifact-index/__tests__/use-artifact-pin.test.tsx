@@ -47,9 +47,19 @@ function PinProbe({
           {contentLabel(view.content)}
         </p>
       ) : null}
+      {view?.state === "live" ? (
+        <p role="log">
+          {view.readToken === null
+            ? "no token"
+            : `token ${view.readToken.history}:${view.readToken.activity}`}
+        </p>
+      ) : null}
     </div>
   );
 }
+
+/** Every session a test opened, disposed after it so none keeps listening to the shared marks store. */
+const openedSessions: ArtifactIndexSession[] = [];
 
 interface Opened {
   readonly lane: FakeEpicIndexLane;
@@ -60,8 +70,13 @@ interface Opened {
 
 function openLane(): Opened {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  return openOn(lane);
+}
+
+function openOn(lane: FakeEpicIndexLane): Opened {
   lane.upsert([
     entryOf("doc", { title: "Design doc" }),
+    entryOf("busy", { title: "Busy doc", activity: "9" }),
     entryOf("data", { title: "data.txt", kind: "file" }),
   ]);
   lane.remove([markerOf("gone")]);
@@ -73,6 +88,7 @@ function openLane(): Opened {
     schedule: (task) => tasks.push(task),
     now: () => performance.now(),
   });
+  openedSessions.push(session);
   return {
     lane,
     session,
@@ -112,7 +128,10 @@ describe("useArtifactPin", () => {
     useArtifactReadMarksStore.setState({ marksByEpic: {} });
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    for (const session of openedSessions.splice(0)) session.dispose();
+  });
 
   it("is pending until the lane answers, then live with the row", () => {
     const opened = openLane();
@@ -179,6 +198,35 @@ describe("useArtifactPin", () => {
     render(<PinProbe artifactId="doc" grade="row" />);
 
     expect(status()).toBe("none");
+  });
+
+  it("carries the read token of the activity drawn, in the history it was answered under", () => {
+    const opened = openLane();
+    renderPin(opened, "busy", "row");
+
+    opened.settle();
+
+    expect(screen.getByRole("log").textContent).toBe("token history-1:9");
+  });
+
+  it("carries no read token for an artifact with no activity", () => {
+    const opened = openLane();
+    renderPin(opened, "doc", "row");
+
+    opened.settle();
+
+    expect(screen.getByRole("log").textContent).toBe("no token");
+  });
+
+  it("carries no read token for an answer given while read state is withheld", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.setWithheld("cutNotPublished");
+    const opened = openOn(lane);
+    renderPin(opened, "busy", "row");
+
+    opened.settle();
+
+    expect(screen.getByRole("log").textContent).toBe("no token");
   });
 
   it("unpins when the component unmounts", () => {

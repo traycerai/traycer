@@ -1,11 +1,11 @@
 /**
- * What the app's main thread spends applying the two largest frames the index
- * lane sends: a full `range` (200 rows) and a full `pins` frame (128 answers
- * at the content grade, file kind, each with an object reference and a six
- * step ancestor chain). Each frame goes through the real stream client (its
+ * What the app's main thread spends applying the two largest loads the index
+ * lane sends: 200 rows, as the two full 100-row `range` frames the session's
+ * pages ask for, and a full `pins` frame (128 answers at the content grade,
+ * file kind, each with an object reference and a six step ancestor chain). Each frame goes through the real stream client (its
  * parse), the adapter's generation fence and the session's sparse store.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
@@ -26,7 +26,10 @@ import {
   artifactReadMarksPort,
   useArtifactReadMarksStore,
 } from "@/stores/epics/artifact-read-marks-store";
-import { createArtifactIndexSession } from "../artifact-index-session";
+import {
+  createArtifactIndexSession,
+  type ArtifactIndexSession,
+} from "../artifact-index-session";
 import { indexLevelOf, indexPinOf } from "../artifact-index-store";
 import { canonicalIndexLevelKey } from "../artifact-index-store";
 
@@ -69,6 +72,9 @@ function ancestorChain(): EpicIndexAncestor[] {
   ];
 }
 
+/** Sessions a test opened, disposed after it so none keeps listening to the shared marks store. */
+const openedSessions: ArtifactIndexSession[] = [];
+
 function setup(entries: readonly FakeIndexEntry[]) {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
   lane.upsert(entries);
@@ -84,6 +90,7 @@ function setup(entries: readonly FakeIndexEntry[]) {
       return clock;
     },
   });
+  openedSessions.push(session);
   const settle = (): void => {
     for (let task = tasks.shift(); task !== undefined; task = tasks.shift()) {
       task();
@@ -111,6 +118,10 @@ describe("artifact index apply", () => {
   beforeEach(() => {
     localStorage.clear();
     useArtifactReadMarksStore.setState({ marksByEpic: {} });
+  });
+
+  afterEach(() => {
+    for (const session of openedSessions.splice(0)) session.dispose();
   });
 
   it("applies 200 rows as two full range frames, one per 100-row page", () => {
@@ -163,11 +174,20 @@ describe("artifact index apply", () => {
     );
     // The first read covers a page past the total (planned before the total
     // was known), which holds no rows.
-    expect(
-      level?.ranges
-        .filter((range) => range.start < EPIC_INDEX_MAX_ROWS_PER_RANGE)
-        .map((range) => range.rows.length),
-    ).toEqual([100, 100]);
+    const pages = level?.ranges.filter(
+      (range) => range.start < EPIC_INDEX_MAX_ROWS_PER_RANGE,
+    );
+    expect(level?.revision).toBe(`rev-${WARMUP + ITERATIONS - 1}`);
+    expect(pages?.map((range) => range.revision)).toEqual([
+      `rev-${WARMUP + ITERATIONS - 1}`,
+      `rev-${WARMUP + ITERATIONS - 1}`,
+    ]);
+    expect(pages?.map((range) => range.rows.length)).toEqual([100, 100]);
+    const titles = pages?.map((range) => {
+      const last = range.rows[range.rows.length - 1];
+      return last.row === "artifact" ? last.artifact.title : null;
+    });
+    expect(titles).toEqual(["Artifact 99", "Artifact 199"]);
     console.warn(
       `range frames, 200 rows as two pages: median ${ms.toFixed(3)} ms over ${ITERATIONS}`,
     );

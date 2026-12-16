@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_PINS,
   type EpicIndexFilter,
   type EpicIndexLevelKey,
+  type EpicIndexReadStanding,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   FakeEpicIndexLane,
@@ -35,6 +36,7 @@ import {
   indexLevelOf,
   indexLevelRowAt,
   indexPinOf,
+  type ArtifactReadToken,
 } from "../artifact-index-store";
 import { artifactPinView } from "../use-artifact-pin";
 
@@ -46,6 +48,9 @@ interface Rig {
   /** Runs the coverage work the session scheduled, until none is left. */
   settle(): void;
 }
+
+/** Every session a test opened, disposed after it so none keeps listening to the shared marks store. */
+const openedSessions: ArtifactIndexSession[] = [];
 
 function rig(lane: FakeEpicIndexLane, entries: readonly FakeIndexEntry[]): Rig {
   return rigWith(lane, entries, indexStreamClientFactory(lane));
@@ -69,6 +74,7 @@ function rigWith(
       return clock;
     },
   });
+  openedSessions.push(session);
   return {
     lane,
     session,
@@ -116,7 +122,31 @@ function voidEpoch(r: Rig): void {
     hasBinaryPayload: false,
     authorityEpoch: "epoch-2",
     readMarks: { state: "applied", history: "history-1" },
+    indexConfirmed: true,
   });
+}
+
+/** A `standing` of the current epoch arrives, as the lane would send it. */
+function deliverStanding(r: Rig, readMarks: EpicIndexReadStanding): void {
+  r.lane.session.deliver({
+    kind: "standing",
+    hasBinaryPayload: false,
+    authorityEpoch: r.lane.authorityEpoch,
+    readMarks,
+    indexConfirmed: true,
+  });
+}
+
+/** The token a viewer drawing the pin's live answer would mark read with. */
+function readTokenOf(r: Rig, artifactId: string): ArtifactReadToken {
+  const view = artifactPinView(
+    indexPinOf(r.session.store.getState(), artifactId),
+    "row",
+  );
+  if (view.state !== "live" || view.readToken === null) {
+    throw new Error(`No read token for ${artifactId}.`);
+  }
+  return view.readToken;
 }
 
 /** Levels of an artifact position each, `q0`, `q1`, ... */
@@ -133,6 +163,10 @@ function artifactLevelKeys(count: number): EpicIndexLevelKey[] {
 beforeEach(() => {
   localStorage.clear();
   useArtifactReadMarksStore.setState({ marksByEpic: {} });
+});
+
+afterEach(() => {
+  for (const session of openedSessions.splice(0)) session.dispose();
 });
 
 describe("artifact index session: levels", () => {
@@ -370,12 +404,12 @@ describe("artifact index session: levels", () => {
       ).toBeNull();
     });
 
-    it("starts the Deleted list's cue over, so the same token as the old authority's is a change", () => {
+    it("moves the Deleted list's cue on every deletionsChanged, an epoch void included, and never resets it", () => {
       const r = openWithHeldContent();
-      expect(r.session.store.getState().deletionsRevision).toBe("d1");
+      const before = r.session.store.getState().deletionsCue;
 
       voidEpoch(r);
-      expect(r.session.store.getState().deletionsRevision).toBeNull();
+      expect(r.session.store.getState().deletionsCue).toBe(before);
       r.lane.session.deliver({
         kind: "deletionsChanged",
         hasBinaryPayload: false,
@@ -383,7 +417,7 @@ describe("artifact index session: levels", () => {
         revision: "d1",
       });
 
-      expect(r.session.store.getState().deletionsRevision).toBe("d1");
+      expect(r.session.store.getState().deletionsCue).toBe(before + 1);
     });
 
     it("keeps the pin of an artifact whose id is __proto__", () => {
@@ -623,6 +657,16 @@ describe("artifact index session: read marks", () => {
     return r;
   }
 
+  function refuseMark(r: Rig, artifactId: string): void {
+    r.lane.session.deliver({
+      kind: "refused",
+      hasBinaryPayload: false,
+      authorityEpoch: r.lane.authorityEpoch,
+      refusal: { target: "markRead", artifactId },
+      reason: { reason: "readStateUnavailable" },
+    });
+  }
+
   it("issues the first watermark into the device store when a task first opens", () => {
     openRig([entryOf("m1", { activity: "7" })]);
 
@@ -633,10 +677,10 @@ describe("artifact index session: read marks", () => {
     });
   });
 
-  it("records a mark at the activity of the pinned answer, and sends it", () => {
+  it("records a mark at the token's activity, and sends it", () => {
     const r = openWithUnread("m2", "9");
 
-    r.session.markRead("m2");
+    r.session.markRead("m2", readTokenOf(r, "m2"));
 
     expect(marksOf().marks).toEqual({ m2: "9" });
     expect(r.lane.session.sentOfKind("markRead")).toEqual([
@@ -648,27 +692,32 @@ describe("artifact index session: read marks", () => {
     ]);
   });
 
-  it("marks nothing for an id that is not pinned", () => {
-    const r = openRig([entryOf("m1", { activity: "5" })]);
-    r.lane.upsert([entryOf("m2", { activity: "9" })]);
-
-    r.session.markRead("m2");
-
-    expect(marksOf().marks).toEqual({});
-    expect(r.lane.session.sentOfKind("markRead")).toEqual([]);
-  });
-
-  it("marks nothing for an artifact with no activity", () => {
-    const r = openWithUnread("m2", null);
-
-    r.session.markRead("m2");
-
-    expect(marksOf().marks).toEqual({});
-    expect(r.lane.session.sentOfKind("markRead")).toEqual([]);
-  });
-
-  it("marks nothing for an answer given under another read-mark history, until it is answered again under the one in force", () => {
+  it("marks the activity the reader saw, not the one the pin has advanced to", () => {
     const r = openWithUnread("m2", "9");
+    const seen = readTokenOf(r, "m2");
+    r.lane.upsert([entryOf("m2", { activity: "12" })]);
+    expect(readTokenOf(r, "m2").activity).toBe("12");
+
+    r.session.markRead("m2", seen);
+
+    expect(marksOf().marks).toEqual({ m2: "9" });
+    expect(r.lane.session.sentOfKind("markRead")).toEqual([
+      expect.objectContaining({ artifactId: "m2", activity: "9" }),
+    ]);
+  });
+
+  it("marks nothing for a token of another history than the one in force", () => {
+    const r = openWithUnread("m2", "9");
+
+    r.session.markRead("m2", { history: "other-history", activity: "9" });
+
+    expect(marksOf().marks).toEqual({});
+    expect(r.lane.session.sentOfKind("markRead")).toEqual([]);
+  });
+
+  it("marks nothing at a token of an answer given under another history, until the artifact is answered again under the one in force", () => {
+    const r = openWithUnread("m2", "9");
+    const stale = readTokenOf(r, "m2");
     // The lane moves to another history: its connection holds that history's
     // marks and says so in a `standing`.
     r.lane.session.connection?.setMarks({
@@ -676,15 +725,14 @@ describe("artifact index session: read marks", () => {
       watermark: "0",
       marks: {},
     });
-    r.lane.session.deliver({
-      kind: "standing",
-      hasBinaryPayload: false,
-      authorityEpoch: r.lane.authorityEpoch,
-      readMarks: { state: "issued", history: "history-2", watermark: "0" },
+    deliverStanding(r, {
+      state: "issued",
+      history: "history-2",
+      watermark: "0",
     });
     const sent = r.lane.session.sentOfKind("markRead").length;
 
-    r.session.markRead("m2");
+    r.session.markRead("m2", stale);
 
     expect(r.lane.session.sentOfKind("markRead")).toHaveLength(sent);
     expect(marksOf().history).toBe("history-2");
@@ -712,7 +760,7 @@ describe("artifact index session: read marks", () => {
         },
       ],
     });
-    r.session.markRead("m2");
+    r.session.markRead("m2", readTokenOf(r, "m2"));
 
     expect(marksOf().marks).toEqual({ m2: "9" });
     expect(r.lane.session.sentOfKind("markRead")).toHaveLength(sent + 1);
@@ -720,7 +768,7 @@ describe("artifact index session: read marks", () => {
 
   it("sends the device's marks again on a reconnect, and the lane applies them", () => {
     const r = openWithUnread("m2", "9");
-    r.session.markRead("m2");
+    r.session.markRead("m2", readTokenOf(r, "m2"));
 
     r.lane.session.drop();
     r.lane.session.connect();
@@ -733,13 +781,69 @@ describe("artifact index session: read marks", () => {
     expect(r.lane.session.connection?.marks?.marks).toEqual({ m2: "9" });
   });
 
-  it("raises the watermark and drops the marks when everything is marked read", () => {
+  it("owes a mark the lane refused, and the lane ends up holding it", () => {
+    const r = openWithUnread("doc", "9");
+    r.lane.mode = "queued";
+    r.session.markRead("doc", readTokenOf(r, "doc"));
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(1);
+    // The lane refused the mark: it never takes the frame.
+    r.lane.session.queued.splice(0);
+
+    refuseMark(r, "doc");
+    r.settle();
+    r.lane.flush();
+
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(2);
+    expect(r.lane.session.connection?.marks?.marks).toEqual({ doc: "9" });
+  });
+
+  it("sends a mark again when read state was withheld in between, because no marks were in force", () => {
+    const r = openWithUnread("doc", "9");
+    // A new subscription, so the open request carried the device's marks.
+    r.lane.session.drop();
+    r.lane.session.connect();
+    r.settle();
+    r.session.markRead("doc", readTokenOf(r, "doc"));
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(1);
+    // The lane holds only what the open request carried.
+    r.lane.session.connection?.setMarks({
+      history: "history-1",
+      watermark: "5",
+      marks: {},
+    });
+
+    deliverStanding(r, { state: "withheld", reason: "historyNotEstablished" });
+    deliverStanding(r, { state: "applied", history: "history-1" });
+
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(2);
+    expect(r.lane.session.connection?.marks?.marks).toEqual({ doc: "9" });
+  });
+
+  it("sends a refused mark again at most three times per standing, and again once the next standing arrives", () => {
+    const r = openWithUnread("doc", "9");
+    r.lane.mode = "queued";
+    r.session.markRead("doc", readTokenOf(r, "doc"));
+    deliverStanding(r, { state: "applied", history: "history-1" });
+
+    for (let refusal = 0; refusal < 5; refusal += 1) {
+      refuseMark(r, "doc");
+      r.settle();
+    }
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(4);
+
+    deliverStanding(r, { state: "applied", history: "history-1" });
+
+    expect(r.lane.session.sentOfKind("markRead")).toHaveLength(5);
+  });
+
+  it("raises the watermark and drops the marks when everything is marked read", async () => {
     const r = openWithUnread("m2", "9");
-    r.session.markRead("m2");
+    r.session.markRead("m2", readTokenOf(r, "m2"));
     r.lane.upsert([entryOf("m3", { activity: "12" })]);
 
-    r.session.markAllRead();
+    const outcome = await r.session.markAllRead();
 
+    expect(outcome).toEqual({ kind: "issued" });
     expect(marksOf()).toEqual({
       history: "history-1",
       watermark: "12",
@@ -747,40 +851,56 @@ describe("artifact index session: read marks", () => {
     });
   });
 
-  it("leaves the device's marks untouched while read state is withheld", () => {
+  it("leaves the device's marks untouched while read state is withheld", async () => {
     const r = openWithUnread("m2", "9");
-    r.session.markRead("m2");
+    const token = readTokenOf(r, "m2");
+    r.session.markRead("m2", token);
     const before = marksOf();
     const sent = r.lane.session.sentOfKind("markRead").length;
 
     r.lane.setWithheld("historyNotEstablished");
-    r.session.markRead("m2");
-    r.session.markAllRead();
+    r.session.markRead("m2", token);
+    const outcome = await r.session.markAllRead();
 
+    expect(outcome).toEqual({ kind: "withheld" });
     expect(marksOf()).toBe(before);
     expect(r.lane.session.sentOfKind("markRead")).toHaveLength(sent);
     expect(r.lane.session.sentOfKind("markAllRead")).toEqual([]);
   });
 
-  it("sends a mark-all asked for between subscriptions on the next one", () => {
+  it("sends a mark-all asked for between subscriptions on the next one, and answers it issued", async () => {
     const r = openRig([entryOf("m1", { activity: "5" })]);
     r.lane.upsert([entryOf("m2", { activity: "9" })]);
     r.lane.session.drop();
 
-    r.session.markAllRead();
+    const outcome = r.session.markAllRead();
     expect(r.lane.session.sentOfKind("markAllRead")).toEqual([]);
     r.lane.session.connect();
 
     expect(r.lane.session.sentOfKind("markAllRead")).toEqual([
       expect.objectContaining({ history: "history-1" }),
     ]);
+    await expect(outcome).resolves.toEqual({ kind: "issued" });
     expect(marksOf().watermark).toBe("9");
   });
 
-  it("drops a mark-all the lane refused, and does not send it on the next subscription", () => {
+  it("joins a mark-all asked for again in the same history to the pending one", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.session.drop();
+
+    const first = r.session.markAllRead();
+    const second = r.session.markAllRead();
+    r.lane.session.connect();
+
+    expect(second).toBe(first);
+    await first;
+    expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
+  });
+
+  it("resolves a mark-all the lane refused as refused with its reason, and does not send it again", async () => {
     const r = openRig([entryOf("m1", { activity: "5" })]);
     r.lane.mode = "queued";
-    r.session.markAllRead();
+    const outcome = r.session.markAllRead();
     r.lane.session.deliver({
       kind: "refused",
       hasBinaryPayload: false,
@@ -789,11 +909,35 @@ describe("artifact index session: read marks", () => {
       reason: { reason: "historyMismatch" },
     });
 
+    await expect(outcome).resolves.toEqual({
+      kind: "refused",
+      reason: { reason: "historyMismatch" },
+    });
     r.lane.mode = "sync";
     r.lane.session.drop();
     r.lane.session.connect();
 
     expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
+  });
+
+  it("reports a mark-all whose reply was lost as unconfirmed, and never sends it again, so later edits stay unread", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.upsert([entryOf("m2", { activity: "9" })]);
+    r.lane.mode = "queued";
+    const outcome = r.session.markAllRead();
+    // The lane takes the frame and issues cut 9; its reply is lost with the connection.
+    r.lane.session.hold();
+    const [frame] = r.lane.session.queued.splice(0);
+    r.lane.answer(r.lane.session, frame);
+    r.lane.session.drop();
+    r.lane.mode = "sync";
+    r.lane.upsert([entryOf("m3", { activity: "12" })]);
+
+    r.lane.session.connect();
+
+    await expect(outcome).resolves.toEqual({ kind: "unconfirmed" });
+    expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
+    expect(marksOf().watermark).toBe("5");
   });
 
   describe("two windows over one device store", () => {
@@ -810,7 +954,7 @@ describe("artifact index session: read marks", () => {
       a.session.acquirePin("m2", "row");
       a.settle();
 
-      a.session.markRead("m2");
+      a.session.markRead("m2", readTokenOf(a, "m2"));
 
       expect(lane.sessions[1].sentOfKind("markRead")).toEqual([
         expect.objectContaining({
@@ -844,18 +988,51 @@ describe("artifact index session: read marks", () => {
       ]);
     });
 
-    it("opens a new subscription carrying the watermark the other window raised", () => {
+    it("opens a new subscription carrying the watermark the other window raised, once the scheduler runs", async () => {
       const { lane, a } = twoWindows();
-      rig(lane, []);
+      const b = rig(lane, []);
       lane.upsert([entryOf("m2", { activity: "12" })]);
 
-      a.session.markAllRead();
+      await a.session.markAllRead();
+      expect(lane.sessions).toHaveLength(2);
+      b.settle();
 
       expect(lane.sessions).toHaveLength(3);
       expect(lane.sessions[2].deliveredOfKind("standing")[0].readMarks).toEqual(
         { state: "applied", history: "history-1" },
       );
       expect(lane.sessions[2].connection?.marks?.watermark).toBe("12");
+    });
+
+    it("replaces a subscription for a cut another window saved only after its own standing callback returned, and declares coverage on the replacement", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.setWithheld("cutNotPublished");
+      const r = rig(lane, [entryOf("m1", { activity: "5" })]);
+      r.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 5 });
+      r.session.acquirePin("m1", "row");
+      r.settle();
+      // Another window saves cut 9 while this one is withheld.
+      useArtifactReadMarksStore
+        .getState()
+        .issueWatermark(EPIC_ID, "history-1", "9");
+
+      lane.setWithheld(null);
+
+      expect(lane.sessions).toHaveLength(1);
+      r.settle();
+      expect(lane.sessions).toHaveLength(2);
+      const fresh = lane.session;
+      expect(
+        fresh
+          .sentOfKind("watch")
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["L1"]]);
+      expect(fresh.sentOfKind("pin")).toHaveLength(1);
+      expect(levelOfKey(r, ROOT_LEVEL)?.coverage).toEqual({ state: "covered" });
+      expect(levelOfKey(r, ROOT_LEVEL)?.ranges.length).toBeGreaterThan(0);
+      expect(
+        artifactPinView(indexPinOf(r.session.store.getState(), "m1"), "row"),
+      ).toMatchObject({ state: "live" });
     });
   });
 });
@@ -882,7 +1059,7 @@ describe("artifact index session: coverage", () => {
       expect(levelOfKey(r, ROOT_LEVEL)?.coverage).toEqual({ state: "covered" });
     });
 
-    it("ignores an answer to a handle the level no longer has", () => {
+    it("does not apply an answer to a handle that was unwatched", () => {
       const r = openRig(rootEntries(5));
       const first = r.session.holdLevel(ROOT_LEVEL);
       first.setWindow(PAGE);
@@ -993,6 +1170,32 @@ describe("artifact index session: coverage", () => {
     });
   });
 
+  describe("a budget refusal that arrives inside the watch send", () => {
+    it("leaves the level uncovered, the retry spent included", () => {
+      const r = openRig(rootEntries(3));
+      const served = r.lane.session.connection;
+      if (served === null) throw new Error("The lane is not open.");
+      // The server counts more levels than the client does.
+      for (let index = 0; index < EPIC_INDEX_MAX_LEVELS; index += 1) {
+        served.levels.set(`ghost${index}`, {
+          key: ROOT_LEVEL,
+          ranges: [{ start: 0, count: 1 }],
+          watchGeneration: 1,
+          revision: "ghost",
+        });
+      }
+
+      r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+      r.settle();
+
+      expect(r.lane.session.deliveredOfKind("refused")).toHaveLength(2);
+      expect(r.lane.session.sentOfKind("watch")).toHaveLength(2);
+      expect(levelOfKey(r, ROOT_LEVEL)?.coverage).toEqual({
+        state: "uncovered",
+      });
+    });
+  });
+
   describe("after a subscription that did not continue", () => {
     it("reads a pin answered unknownId as pending, with that answer as previous, and the held rows as not current", () => {
       const r = openRig(rootEntries(3));
@@ -1087,6 +1290,7 @@ describe("artifact index session: coverage", () => {
       for (let index = 0; index < EPIC_INDEX_MAX_PINS; index += 1) {
         r.session.acquirePin(`r${String(index).padStart(4, "0")}`, "row");
       }
+      r.settle();
       r.session.acquirePin("c", "content");
       r.settle();
       expect(lane.session.sentOfKind("pin")).toEqual([]);
@@ -1135,7 +1339,10 @@ describe("artifact index session: coverage", () => {
       const count = 230;
       const keys = artifactLevelKeys(count);
       const r = openRig(
-        keys.map((_, index) => entryOf(`c${index}`, { parentId: `q${index}` })),
+        keys.flatMap((_, index) => [
+          entryOf(`q${index}`, {}),
+          entryOf(`c${index}`, { parentId: `q${index}` }),
+        ]),
       );
       for (const key of keys) {
         r.session.holdLevel(key).setWindow(PAGE);
@@ -1184,5 +1391,109 @@ describe("artifact index session: coverage", () => {
       expect(levelOfKey(r, first)?.coverage).toEqual({ state: "covered" });
       expect(levelOfKey(r, second)?.coverage).toEqual({ state: "covered" });
     });
+  });
+});
+
+describe("artifact index session: the lane's standing and the Deleted cue", () => {
+  const PAGE = { start: 0, end: 5 };
+
+  it("moves the Deleted list's cue when a replacement subscription leads with the token the old one ended on", () => {
+    const r = openRig(rootEntries(1));
+    const before = r.session.store.getState().deletionsCue;
+
+    r.lane.session.drop();
+    r.lane.session.connect();
+
+    expect(
+      r.lane.session
+        .deliveredOfKind("deletionsChanged")
+        .map((frame) => frame.revision),
+    ).toEqual(["d1", "d1"]);
+    expect(r.session.store.getState().deletionsCue).toBe(before + 1);
+  });
+
+  it("follows a standing sent again within a subscription and holds what it held", () => {
+    const r = openRig(rootEntries(3));
+    r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+    r.session.acquirePin("a00001", "row");
+    r.settle();
+    const level = levelOfKey(r, ROOT_LEVEL);
+    const pin = indexPinOf(r.session.store.getState(), "a00001");
+    const watches = r.lane.session.sentOfKind("watch").length;
+    const pins = r.lane.session.sentOfKind("pin").length;
+
+    r.lane.setIndexConfirmed(false);
+    expect(r.session.store.getState().indexConfirmed).toBe(false);
+    r.lane.setIndexConfirmed(true);
+    r.settle();
+
+    const state = r.session.store.getState();
+    expect(state.indexConfirmed).toBe(true);
+    expect(state.standing).toEqual(r.lane.session.connection?.standing);
+    expect(r.lane.session.sentOfKind("watch")).toHaveLength(watches);
+    expect(r.lane.session.sentOfKind("pin")).toHaveLength(pins);
+    expect(levelOfKey(r, ROOT_LEVEL)).toBe(level);
+    expect(indexPinOf(state, "a00001")).toBe(pin);
+  });
+
+  describe("indexConfirmed", () => {
+    it("is false before the first standing and true after it", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+      const r = rig(lane, []);
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+
+      lane.session.connect();
+
+      expect(r.session.store.getState().indexConfirmed).toBe(true);
+    });
+
+    it("follows the lane when it holds the index as confirmed or not", () => {
+      const r = openRig([]);
+
+      r.lane.setIndexConfirmed(false);
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      r.lane.setIndexConfirmed(true);
+
+      expect(r.session.store.getState().indexConfirmed).toBe(true);
+    });
+
+    it("is false after a subscription ends and true after the next one's standing", () => {
+      const r = openRig([]);
+
+      r.lane.session.drop();
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      r.lane.session.connect();
+
+      expect(r.session.store.getState().indexConfirmed).toBe(true);
+    });
+
+    it("is unchanged over a held outage", () => {
+      const r = openRig([]);
+
+      r.lane.session.hold();
+      expect(r.session.store.getState().indexConfirmed).toBe(true);
+      r.lane.session.resume();
+
+      expect(r.session.store.getState().indexConfirmed).toBe(true);
+    });
+  });
+
+  it("reads the rows of a released level as not current", () => {
+    const r = openRig(rootEntries(3));
+    const hold = r.session.holdLevel(ROOT_LEVEL);
+    hold.setWindow(PAGE);
+    r.settle();
+    const confirmed = levelOfKey(r, ROOT_LEVEL);
+    expect(
+      confirmed === null ? null : indexLevelRowAt(confirmed, 0)?.current,
+    ).toBe(true);
+
+    hold.release();
+    r.settle();
+
+    const released = levelOfKey(r, ROOT_LEVEL);
+    expect(
+      released === null ? null : indexLevelRowAt(released, 0)?.current,
+    ).toBe(false);
   });
 });
