@@ -1188,7 +1188,7 @@ export function sandboxCancellationOutcome(
       return "awake";
     case "starting":
     case "resuming":
-      return "claimed";
+      return row.capacityWaitSupported === true ? "claimed" : "unknown";
     case "released":
     case "stopped":
     case "suspended":

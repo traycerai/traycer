@@ -3221,12 +3221,12 @@ function useDispatchWake(
   const { id, retryHandledId } = send;
   const auth = useHostBinding()?.auth;
   const retryId = send.retryRequest?.id;
-  // Retry can join a listed wake without posting a verb. A malformed row
+  // Retry can join a listed wake without posting a verb. A missing or malformed row
   // leaves the acknowledged Retry without proof, so the claim stays uncertain.
   const listedWake = useMemo<ListedWake | "direct" | null>(() => {
-    if (row !== null && !sandboxWakeMatches(row, row.wakeOperationId))
+    if (row === null || !sandboxWakeMatches(row, row.wakeOperationId))
       return null;
-    if (row?.wakeOperationId === undefined) return "direct";
+    if (row.wakeOperationId === undefined) return "direct";
     return { kind: "listed", wakeOperationId: row.wakeOperationId };
   }, [row]);
   const setWake = useCallback(

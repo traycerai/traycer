@@ -395,17 +395,12 @@ describe("<SandboxDetailsDrawerHost />", () => {
   });
 
   describe("a Cancel whose verification read answers before any POST", () => {
-    const heard = () =>
-      mocks.success.mock.calls.length +
-      mocks.info.mock.calls.length +
-      mocks.warning.mock.calls.length +
-      mocks.error.mock.calls.length;
-
     it.each([
       {
         name: "A already cancelled",
         read: () => cancelledAtRest(),
-        success: true,
+        message: /capacity wait cancelled/i,
+        successes: 1,
       },
       {
         name: "A claimed capacity and is launching",
@@ -415,7 +410,18 @@ describe("<SandboxDetailsDrawerHost />", () => {
             wakeOperationId: FIRST_WAIT,
             capacityWaitSupported: true,
           }),
-        success: false,
+        message: /The sandbox is starting\. It was too late to cancel\./,
+        successes: 0,
+      },
+      {
+        name: "a partial active A with neither capacityWaitSupported nor capacityWait",
+        read: () =>
+          sandboxSummaryFixture({
+            state: "starting",
+            wakeOperationId: FIRST_WAIT,
+          }),
+        message: /Couldn.t confirm/,
+        successes: 0,
       },
       {
         name: "A claimed capacity and is awake",
@@ -425,7 +431,8 @@ describe("<SandboxDetailsDrawerHost />", () => {
             wakeOperationId: FIRST_WAIT,
             capacityWaitSupported: true,
           }),
-        success: false,
+        message: /already awake/i,
+        successes: 0,
       },
       {
         name: "a replacement Awake B",
@@ -435,16 +442,18 @@ describe("<SandboxDetailsDrawerHost />", () => {
             wakeOperationId: NEXT_WAIT,
             capacityWaitSupported: true,
           }),
-        success: false,
+        message: /another wake replaced this wait/i,
+        successes: 0,
       },
       {
         name: "an unknown rest with no cancellation",
         read: () => sandboxSummaryFixture({ state: "suspended" }),
-        success: false,
+        message: /Couldn.t confirm/,
+        successes: 0,
       },
     ])(
-      "says what happened when the list over an absent row shows $name, and sends no POST",
-      async ({ read, success }) => {
+      "shows its own single message when the list over an absent row shows $name, with no POST or verb",
+      async ({ read, message, successes }) => {
         const { binding, client, cancel } = openCreatedWait({ sandboxes: [] });
         binding.auth.listSandboxes.mockResolvedValueOnce({
           kind: "ok",
@@ -454,9 +463,17 @@ describe("<SandboxDetailsDrawerHost />", () => {
         fireEvent.click(cancel);
         await waitFor(() => expect(client.isMutating()).toBe(0));
 
+        const shown = [
+          ...mocks.success.mock.calls,
+          ...mocks.info.mock.calls,
+          ...mocks.warning.mock.calls,
+          ...mocks.error.mock.calls,
+        ].map((call) => String(call[0]));
+        expect(shown).toHaveLength(1);
+        expect(shown[0]).toMatch(message);
+        expect(mocks.success).toHaveBeenCalledTimes(successes);
         expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
-        expect(heard()).toBeGreaterThanOrEqual(1);
-        expect(mocks.success).toHaveBeenCalledTimes(success ? 1 : 0);
+        expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
       },
     );
 
@@ -481,6 +498,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
         summary.id,
         FIRST_WAIT,
       );
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
     });
   });
 

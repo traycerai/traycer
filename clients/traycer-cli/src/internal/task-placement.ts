@@ -1,3 +1,7 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
 import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
@@ -425,7 +429,21 @@ export async function openTaskPlacement(
       ...placement,
       request: async (method, params, dispatch) => {
         await verifyTaskWake(confirmSandboxWake, dispatch.signal ?? null);
-        return placement.request(method, params, dispatch);
+        return placement.request(method, params, {
+          ...dispatch,
+          // The handshake can outlive this wake. Check under the actual
+          // attempt's authority. Only requestAtEndpoint knows whether an
+          // earlier attempt already wrote a request.
+          beforeLocalRequest: async (signal) => {
+            const read = composeRequestAbort(signal, HOST_CONNECT_WAIT_MS);
+            try {
+              await untilAborted(confirmSandboxWake(read.signal), read.signal);
+              read.signal.throwIfAborted();
+            } finally {
+              read.clear();
+            }
+          },
+        });
       },
     };
   }

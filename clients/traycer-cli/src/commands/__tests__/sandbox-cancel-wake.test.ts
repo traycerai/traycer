@@ -231,11 +231,27 @@ describe("traycer sandbox cancel-wake", () => {
 
     it("says A has started launching when the reread shows it claimed", async () => {
       const message = await messageFor([
-        row({ state: "starting", wakeOperationId: OPERATION_ID }),
+        row({
+          state: "starting",
+          wakeOperationId: OPERATION_ID,
+          capacityWaitSupported: true,
+        }),
       ]);
 
       expect(message).toContain("already started");
       expect(message).not.toContain("still waiting");
+    });
+
+    it("does not call a partial active A, with neither capacityWaitSupported nor capacityWait, already started", async () => {
+      const error = await rejection(() =>
+        conflict([row({ state: "starting", wakeOperationId: OPERATION_ID })])(
+          makeCtx(),
+        ),
+      );
+
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(error.message).not.toContain("already started");
+      expect(error.message).not.toContain("still waiting");
     });
 
     it("says a different wake is waiting when the reread shows a replacement", async () => {

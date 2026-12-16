@@ -23,6 +23,7 @@ import {
   TEAM_TARGET,
   answerHost,
   answerSandboxRows,
+  sandboxListState,
   answerScopedSandboxRows,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
@@ -3748,6 +3749,70 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(mocks.stopSandbox).not.toHaveBeenCalled();
     });
+
+    it.each([
+      { after: "awake B", wake: { wakeOperationId: OPERATION_B } },
+      { after: "an unnamed awake row", wake: {} },
+    ])(
+      "keeps the message uncertain and sends nothing for a Retry before the sandbox list is known, then queued A cancelled while unmounted and $after",
+      async ({ wake }) => {
+        await seedUncertainMessageClaim();
+        sandboxListState.pending = true;
+        mocks.issueRows = null;
+        mocks.sandboxes = [];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        session.openAsOwner();
+        const view = mountInChat();
+        fireEvent.click(
+          await screen.findByTestId("pending-sandbox-dispatch-retry"),
+        );
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]
+              ?.retryHandledId,
+          ).toBeDefined();
+        });
+
+        sandboxListState.pending = false;
+        answerSandboxRows(
+          [
+            {
+              ...rowIn("awake"),
+              state: "resuming",
+              wakeOperationId: OPERATION_A,
+              capacityWaitSupported: true,
+              capacityWait: { operationId: OPERATION_A, since: FRESH },
+            },
+          ],
+          FRESH + 1,
+        );
+        view.unmount();
+        // A is cancelled while no window watches: the next row read is Awake.
+        const following: SandboxSummary = { ...rowIn("awake"), ...wake };
+        mocks.issueRows = [following];
+        answerSandboxRows([following], FRESH + 2);
+        mountInChat();
+
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({ status: "uncertain" });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          request: MESSAGE_REQUEST,
+          delivery: null,
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      },
+    );
 
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
       seedAwakeMessage();

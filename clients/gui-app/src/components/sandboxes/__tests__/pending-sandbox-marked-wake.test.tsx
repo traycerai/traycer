@@ -25,7 +25,7 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { userSignedIn } from "./pending-sandbox-send-fixture";
+import { sandboxListState, userSignedIn } from "./pending-sandbox-send-fixture";
 import {
   act,
   fireEvent,
@@ -583,4 +583,57 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     expect(createChatCalls()[0]?.input.chatId).toBe(row.chatId);
     expect(mocks.wake).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { after: "awake B", wake: { wakeOperationId: operationB } },
+    { after: "an unnamed awake row", wake: {} },
+  ])(
+    "keeps the marked claim uncertain and writes nothing for a Retry before the sandbox list is known, then queued A cancelled while unmounted and $after",
+    async ({ wake }) => {
+      const row = await seedMarkedClaim("uncertain", false);
+      const awake = mocks.sandboxes[0];
+      sandboxListState.pending = true;
+      mocks.issueRows = null;
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+      await untilBoundaryPassed(row);
+      fireEvent.click(retry);
+      await waitFor(() => expect(syncCount("retry-driver")).toBe(1));
+
+      sandboxListState.pending = false;
+      mocks.sandboxes = [
+        {
+          ...awake,
+          state: "resuming",
+          wakeOperationId: operationA,
+          capacityWaitSupported: true,
+          capacityWait: { operationId: operationA, since: Date.now() },
+        },
+      ];
+      act(() => {
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      view.unmount();
+      // A is cancelled while no window watches: the next row read is Awake.
+      const following = { ...awake, state: "awake" as const, ...wake };
+      mocks.sandboxes = [following];
+      mocks.issueRows = [following];
+      mount();
+
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      });
+      await Promise.all(markedRuns());
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+      expect(syncCount("retry-driver")).toBe(1);
+    },
+  );
 });
