@@ -939,6 +939,7 @@ function boot(): boolean {
   function onCommentKey(e: KeyboardEvent): void {
     if (
       e.key === "Enter" &&
+      !e.isComposing &&
       !e.shiftKey &&
       !e.altKey &&
       !e.ctrlKey &&

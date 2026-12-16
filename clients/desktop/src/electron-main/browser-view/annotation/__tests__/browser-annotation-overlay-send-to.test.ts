@@ -350,12 +350,16 @@ describe("the Send to button in the annotate layer", () => {
       return comment;
     }
 
-    it("sends to the default when Enter is pressed", () => {
+    it("sends to the default when Enter is pressed, but not the Enter that confirms composed text", () => {
       const overlay = bootOverlayWithMark();
       overlay.setTargets(TARGETS, "thread-alpha");
+      const comment = focusedComment(overlay);
 
-      pressKey(overlay, focusedComment(overlay), { key: "Enter" });
+      pressKey(overlay, comment, { key: "Enter", isComposing: true });
+      expect(overlay.attachRequests()).toEqual([]);
 
+      // The mark is still there and nothing is pending, so the next Enter sends.
+      pressKey(overlay, comment, { key: "Enter" });
       expect(overlay.attachRequests()).toEqual(["thread-alpha"]);
     });
 
