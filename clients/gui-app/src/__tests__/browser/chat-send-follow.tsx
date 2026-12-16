@@ -1,4 +1,5 @@
 import {
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -33,6 +34,7 @@ import type {
   ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
+  BackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
@@ -79,6 +81,7 @@ import {
 import { useChatDockChrome } from "@/components/epic-canvas/renderers/use-chat-dock-chrome";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import {
+  SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_RESTORE,
   sampleNoop,
@@ -102,6 +105,7 @@ import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runner-host";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -592,6 +596,50 @@ function scrollNode(): HTMLElement | null {
   );
 }
 
+/** Main's overlay-list inset omits the marked open list; the makes-room
+ * implementation removes that marker, so its measured dock height includes it. */
+function useOverlayListInsetExclusion(element: HTMLDivElement | null): number {
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (element === null) {
+      setHeight(0);
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => read());
+    const mutations = new MutationObserver(() => observeLists());
+    const read = (): void => {
+      const total = [
+        ...element.querySelectorAll<HTMLElement>(
+          "[data-chat-dock-overlay-list]",
+        ),
+      ]
+        .filter(
+          (list) =>
+            list.parentElement?.closest("[data-chat-dock-overlay-list]") ===
+            null,
+        )
+        .reduce((sum, list) => sum + list.getBoundingClientRect().height, 0);
+      setHeight((current) => (current === total ? current : total));
+    };
+    const observeLists = (): void => {
+      observer.disconnect();
+      for (const list of element.querySelectorAll<HTMLElement>(
+        "[data-chat-dock-overlay-list]",
+      )) {
+        observer.observe(list);
+      }
+      read();
+    };
+    mutations.observe(element, { childList: true, subtree: true });
+    observeLists();
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
+  }, [element]);
+  return height;
+}
+
 function promptBounds(node: HTMLElement): {
   top: number | null;
   bottom: number | null;
@@ -1021,6 +1069,17 @@ useSettingsStore.setState({ uiFontSize: 16 });
  * (a bot's chat with the Detailed view off).
  */
 const COURIER = new URLSearchParams(window.location.search).has("courier");
+const DOCK_LIST = new URLSearchParams(window.location.search).has("dock-list");
+const DOCK_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> =
+  SAMPLE_BACKGROUND_ITEMS.flatMap((item) => [
+    item,
+    {
+      ...item,
+      taskId: `${item.taskId}-extra`,
+      blockId: `${item.blockId}-extra`,
+    },
+  ]);
+if (DOCK_LIST) useLayoutStore.getState().applyPreset("compact");
 
 /**
  * `?bot=<name>`: the task holds this chat as a bot with that name, so the
@@ -1270,6 +1329,8 @@ export function Fixture(): ReactElement {
     element: dockElement,
     height: dockHeight,
   } = useMeasuredElementHeight(false);
+  const overlayListHeight = useOverlayListInsetExclusion(dockElement);
+  const composerOverlayHeight = Math.max(0, dockHeight - overlayListHeight);
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
     epicId: EPIC_ID,
@@ -1278,8 +1339,8 @@ export function Fixture(): ReactElement {
     selfAgent: null,
     activeAgents: [],
     activeAgentsVisible: false,
-    backgroundVisible: false,
-    backgroundItems: [],
+    backgroundVisible: DOCK_LIST,
+    backgroundItems: DOCK_LIST ? DOCK_BACKGROUND_ITEMS : [],
     runningManagedCommands: [],
     heldManagedCommands: [],
     backgroundFailureToken: null,
@@ -1381,7 +1442,9 @@ export function Fixture(): ReactElement {
                   pending: false,
                   onImplement: () => false,
                 }}
-                composerOverlayHeight={dockElement === null ? 0 : dockHeight}
+                composerOverlayHeight={
+                  dockElement === null ? 0 : composerOverlayHeight
+                }
                 subagentDrillIn={drillIn}
               />
             </WaitingSendContext>
@@ -1426,8 +1489,10 @@ export function Fixture(): ReactElement {
                     folded={chrome.folded}
                     dockOrder={chrome.dockOrder}
                     hotspots={chrome.hotspots}
-                    backgroundItems={[]}
-                    runningManagedCommandCount={0}
+                    backgroundItems={DOCK_LIST ? DOCK_BACKGROUND_ITEMS : []}
+                    runningManagedCommandCount={
+                      DOCK_LIST ? DOCK_BACKGROUND_ITEMS.length : 0
+                    }
                     heldManagedCommandCount={0}
                     portForwardCount={0}
                     sandboxes={[]}
