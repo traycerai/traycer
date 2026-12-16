@@ -481,6 +481,7 @@ import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-hand
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { useChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import { useEpicCreateSeedHoldDriver } from "@/hooks/chats/use-epic-create-seed-hold-driver";
 import { useSetupTerminalListRefreshDriver } from "@/hooks/chats/use-setup-terminal-list-refresh-driver";
 import { useSetupTerminalTabRegisterDriver } from "@/hooks/chats/use-setup-terminal-tab-register-driver";
@@ -4597,6 +4598,36 @@ function useChatTileSessionViewModel(
   );
   const getQueuedSteerRestartConfirmationSupported =
     handle.store.getState().queuedSteerRestartConfirmationSupported;
+  // Whether this tile's composer takes a person's input now: the chat's write
+  // refusal as rendered and as it stands, and no sandbox footer replacing the
+  // composer.
+  const sandboxFooterBlocksComposer = use(
+    ChatSandboxFooterBlocksComposerContext,
+  );
+  const composerTakesRestore = useCallback(
+    () => !sandboxFooterBlocksComposer && !inputClosed && !inputClosedNow(),
+    [inputClosed, inputClosedNow, sandboxFooterBlocksComposer],
+  );
+  // The one slot every restorer below writes: the one this tile's composer
+  // writes, a restored editor's included.
+  const restoreDraftTarget = useChatRestoreDraftTarget({
+    tile: {
+      epicId: currentEpicId,
+      chatId: node.id,
+      viewTabId,
+      tileInstanceId: node.instanceId,
+    },
+    tabHostId: viewModelHostId,
+    servingHostId: handle.servingHostId,
+    composerWritable: composerTakesRestore,
+  });
+  useLayoutEffect(
+    () =>
+      handle.store
+        .getState()
+        .bindComposerRestoreTarget(restoreDraftTarget.resolve),
+    [handle.store, restoreDraftTarget],
+  );
   // Declared HERE rather than beside its other readers further down: the
   // initial-chat handoff driver below consumes it too, and a `const` used above
   // its declaration is a TDZ error rather than a hoist. Nothing about the
@@ -4605,6 +4636,7 @@ function useChatTileSessionViewModel(
   const waitingForFollowUps = useInitialChatHandoffDriver({
     handle,
     nodeId: node.id,
+    draftTarget: restoreDraftTarget,
     scope: handoffScope,
     profileUserId: profile?.userId ?? null,
     getDraftBlobBridgeSupported,
@@ -4612,7 +4644,7 @@ function useChatTileSessionViewModel(
   });
   useChatSetupFailureRestoreDriver({
     handle,
-    nodeId: node.id,
+    draftTarget: restoreDraftTarget,
   });
   // The opening the host withdrew before it started (`chat.subscribe@1.15`'s
   // delivery view) comes back from the view alone, ahead of any draft - every
@@ -4620,7 +4652,7 @@ function useChatTileSessionViewModel(
   useChatMessageDeliveryRestoreDriver({
     waitingForFollowUps,
     handle,
-    nodeId: node.id,
+    draftTarget: restoreDraftTarget,
     profileUserId: profile?.userId ?? null,
   });
   // Ends the create-time binding-seed hold once THIS chat's worktree

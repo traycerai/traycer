@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
+import {
+  useDraftRestoreRetryRevision,
+  type ChatRestoreDraftTarget,
+} from "@/hooks/chats/use-chat-restore-draft-target";
 import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  setupFailedRestorationAwaitsCustody,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import {
+  readComposerDraftSnapshot,
+  restoreComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { mergedIntoDraft } from "./use-chat-message-delivery-restore-driver";
 
 /**
  * Drives the "restore-to-composer" half of setup-failure handling for chats.
@@ -12,20 +24,23 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
  * chat-session handle. When a new failure/cancellation event arrives that
  * names a `messageId`, the driver:
  *
- *  1. Pulls the locally-cached pending content out of `pendingUserMessages`
- *     via the chat-session store's `takeSetupFailedRestoration` action.
- *     That action removes the matching pending entry so the queued message
- *     no longer appears as in-flight; later queued messages stay in the
- *     queue (the host decides queue state, not the renderer).
- *  2. Pushes the recovered structured content back into the composer draft
- *     for `nodeId` via `replaceDraft`, which bumps the editor reset epoch
- *     so the Tiptap editor re-seeds with the restored prompt.
- *  3. For a path-less failure (the generic `SETUP_AWAIT_FAILED` catch-all,
+ *  1. Reads the locally-cached pending content without consuming it
+ *     (`peekSetupFailedRestoration`).
+ *  2. Puts it back into the composer draft at the tile's restore target,
+ *     ahead of anything typed there while the send was held, through
+ *     `restoreComposerDraft`: on the desktop main admits it only over the
+ *     slot as it was read, and claims the event with the saved row.
+ *  3. Only once it landed, here or by another window's claim, takes the
+ *     content out of `pendingUserMessages` via `takeSetupFailedRestoration`,
+ *     so the queued message no longer appears as in-flight; later queued
+ *     messages stay in the queue (the host decides queue state, not the
+ *     renderer). A refused restore consumes nothing and is asked again.
+ *  4. For a path-less failure (the generic `SETUP_AWAIT_FAILED` catch-all,
  *     which the in-transcript setup card cannot anchor without a
  *     `workspacePath`), toasts the failure so it isn't silent - the parity
- *     the old failure banner provided. This fires strictly after a successful
- *     restoration (step 1 returned content), so a historical failure replayed
- *     on a cold snapshot open never re-announces itself.
+ *     the old failure banner provided. This fires strictly after a
+ *     restoration that landed here, so a historical failure replayed on a
+ *     cold snapshot open never re-announces itself.
  *
  * The hook reads `selectRestorableSetupInterruption` rather than the latest
  * setup status event. The orchestrator's binding-change observer can append a
@@ -44,16 +59,25 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
  * client can watch arrive once but a VALUE re-delivered on every snapshot -
  * `eventId` is then the only thing distinguishing "a new failure" from "the
  * same failure, restated".
+ *
+ * An event is marked handled only once the restore is decided. Three waits
+ * leave it unmarked, to be asked again: the target composer cannot take a
+ * restore yet, main refused the restore (asked again when main's projection
+ * moves, {@link useDraftRestoreRetryRevision}), or the send still waits on
+ * the desktop to settle the draft it took
+ * ({@link setupFailedRestorationAwaitsCustody}). In the last case the
+ * rejection that settles the take hands the draft back through main, and the
+ * re-asked read then finds nothing left to restore.
  */
 interface ChatSetupFailureRestoreDriverOptions {
   readonly handle: ChatSessionStoreHandle;
-  readonly nodeId: string;
+  readonly draftTarget: ChatRestoreDraftTarget;
 }
 
 export function useChatSetupFailureRestoreDriver(
   options: ChatSetupFailureRestoreDriverOptions,
 ): void {
-  const { handle, nodeId } = options;
+  const { handle, draftTarget } = options;
   const events = useStore(handle.store, (state) => state.events);
   // Both inputs are subscribed separately and combined in a memo rather than
   // selected in one `useStore` call, because the selector BUILDS its result on
@@ -83,7 +107,16 @@ export function useChatSetupFailureRestoreDriver(
       }),
     [events, transcriptDerived, transcriptWindow],
   );
+  // Subscribed only so the effect asks again once the take settles; the
+  // effect reads the store itself before deciding.
+  const awaitsCustody = useStore(
+    handle.store,
+    (state) =>
+      interruption !== null &&
+      setupFailedRestorationAwaitsCustody(state, interruption.messageId),
+  );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const retryRevision = useDraftRestoreRetryRevision();
   // Dedupe set is keyed alongside the chat-session handle so opening a
   // fresh chat on the same nodeId doesn't inherit the previous chat's
   // already-handled eventIds. Storing the bound handle in `useState` and
@@ -103,17 +136,33 @@ export function useChatSetupFailureRestoreDriver(
     if (interruption === null) return;
     const eventId = interruption.eventId;
     if (dedupe.ids.has(eventId)) return;
+    const store = handle.store.getState();
+    if (setupFailedRestorationAwaitsCustody(store, interruption.messageId))
+      return;
+    const address = draftTarget.resolve();
+    if (address === null) return;
+    const content = store.peekSetupFailedRestoration(interruption.messageId);
+    if (content === null) {
+      dedupe.ids.add(eventId);
+      return;
+    }
+    const restored = restoreComposerDraft(
+      address,
+      () => {
+        const draft = readComposerDraftSnapshot(address).content;
+        replaceDraft(address, mergedIntoDraft(content, draft), null);
+      },
+      store.draftRestoreClaim("setup-interruption", eventId),
+    );
+    if (restored === "refused") return;
     dedupe.ids.add(eventId);
-    const restored = handle.store
-      .getState()
-      .takeSetupFailedRestoration(interruption.messageId);
-    if (restored === null) return;
-    replaceDraft({ epicId: handle.epicId, chatId: nodeId }, restored, null);
+    store.takeSetupFailedRestoration(interruption.messageId);
+    if (restored !== "restored") return;
     // A path-less setup failure (the generic `SETUP_AWAIT_FAILED` catch-all,
     // which carries no `workspacePath`) produces NO setup card - the deriver
     // can't anchor a card without a workspace - so this toast is the only
     // failure feedback, restoring the parity the old failure banner provided.
-    // It fires only after an actual restoration (`restored !== null`), so a
+    // It fires only after a restoration that landed here, so a
     // historical path-less failure replayed on a cold snapshot open or a driver
     // remount - where the one-shot restore slot is already consumed - does not
     // re-announce a stale failure. Path-ful failures render an inline failure
@@ -134,5 +183,13 @@ export function useChatSetupFailureRestoreDriver(
         },
       );
     }
-  }, [dedupe, interruption, handle.epicId, handle.store, nodeId, replaceDraft]);
+  }, [
+    awaitsCustody,
+    dedupe,
+    draftTarget,
+    interruption,
+    handle.store,
+    replaceDraft,
+    retryRevision,
+  ]);
 }
