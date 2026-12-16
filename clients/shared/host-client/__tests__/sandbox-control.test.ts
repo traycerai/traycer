@@ -2988,6 +2988,69 @@ describe("ensureSandboxAwake", () => {
           expect(wake).toHaveBeenCalledTimes(1);
         });
 
+        /** Rows no observer of sbx_1 reads, to pass time without a signal. */
+        const quiet: SandboxDialFacts = { ...queued, id: "sbx_other" };
+        // Poll p is read at 2p seconds; the queue is first seen on poll 1.
+        const nearExpiry = pollsIn(ALLOWANCE_MS) - 2;
+
+        const partial: SandboxDialFacts = {
+          ...claimed,
+          capacityWaitSupported: undefined,
+        };
+        const afterClaim = {
+          ...awakeBound,
+          lastTransitionAt: claimed.lastTransitionAt + 1,
+        };
+
+        it("neither consumes nor grants a launch from an active A that lost its support and queue just before expiry", async () => {
+          const wake = vi.fn(async () => ok);
+          // A claim granted by the partial row would run on to the Awake.
+          const { outcome } = await run(
+            [
+              queued,
+              ...repeat(nearExpiry - 1, quiet),
+              ...repeat(pollsIn(ALLOWANCE_MS) / 2, partial),
+              afterClaim,
+            ],
+            wake,
+            () => ({}),
+          );
+
+          expect(outcome).toEqual(timedOut);
+          expect(wake).toHaveBeenCalledTimes(1);
+        });
+
+        it("grants one launch allowance through Awake A for an explicit matching supported claim just before expiry", async () => {
+          const held = heldPost(WAKE_OPERATION_ID);
+          const base = held.answerOnAwake(
+            deps({
+              initial,
+              wake: held.wake,
+              reads: [
+                queued,
+                ...repeat(nearExpiry - 1, quiet),
+                partial,
+                ...repeat(pollsIn(ALLOWANCE_MS / 2), claimed),
+                afterClaim,
+              ],
+            }),
+          );
+
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base, ALLOWANCE_MS),
+            supportsCapacityWait: true,
+          });
+
+          expect(outcome).toEqual({
+            kind: "awake",
+            wakeOperationId: WAKE_OPERATION_ID,
+          });
+          // Past the first queue's own deadline, on the claim's allowance.
+          expect(base.clock.t).toBeGreaterThan(ALLOWANCE_MS);
+          expect(held.wake).toHaveBeenCalledTimes(1);
+        });
+
         it("fails when the first observation is already a claimed launch and no queue follows", async () => {
           const wake = vi.fn(async () => ok);
           const { outcome } = await run(

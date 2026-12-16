@@ -1,4 +1,5 @@
 import {
+  sandboxCancellationOutcome,
   sandboxCapacityWait,
   type SandboxCancelWakeFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -6,7 +7,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import { toast } from "sonner";
 import {
-  SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxListResponse,
@@ -31,38 +31,25 @@ function reportCancellation(
   row: SandboxSummary | undefined,
   operationId: string,
 ): void {
-  if (row?.wakeOperationId === undefined) {
-    toast.warning("Couldn't confirm whether the wait was cancelled.");
-    return;
-  }
-  if (row.wakeOperationId !== operationId) {
-    toast.warning("Another wake replaced this wait.");
-    return;
-  }
-  if (row.capacityWait !== undefined)
-    throw new Error("The sandbox is still waiting for capacity.");
-  switch (row.state) {
+  switch (sandboxCancellationOutcome(row, operationId)) {
+    case "cancelled":
+      toast.success("Capacity wait cancelled.");
+      return;
+    case "queued":
+      throw new Error("The sandbox is still waiting for capacity.");
     case "awake":
       toast.warning("The sandbox is already awake. It was too late to cancel.");
       return;
-    case "starting":
-    case "resuming":
+    case "claimed":
       toast.warning("The sandbox is starting. It was too late to cancel.");
       return;
-    case "released":
-    case "stopped":
-    case "suspended":
-      if (
-        row.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED ||
-        (row.failureCode === null &&
-          row.operation?.state === row.state &&
-          row.operation.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED)
-      ) {
-        toast.success("Capacity wait cancelled.");
-        return;
-      }
+    case "replaced":
+      toast.warning("Another wake replaced this wait.");
+      return;
+    case "unknown":
+      toast.warning("Couldn't confirm whether the wait was cancelled.");
+      return;
   }
-  toast.warning("Couldn't confirm whether the wait was cancelled.");
 }
 
 /** A cancel belongs to the displayed operation, even if a new wake replaces it. */
@@ -127,18 +114,22 @@ export function useSandboxCancelWake(
         const verifyWait = async (): Promise<boolean> => {
           await client.cancelQueries({ queryKey, exact: true });
           if (!current()) return false;
-          if (listedWait() === undefined) await refresh();
+          const answer =
+            listedWait() === undefined ? await refresh() : cached();
           if (!current()) return false;
           const latest = listedWait();
-          if (latest === undefined)
-            throw new Error("The wait is no longer listed.");
-          if (latest !== operationId) {
-            // The replacement mounts a new button, so an error on the
-            // original button would disappear with it.
+          if (latest === operationId) return true;
+          if (latest !== undefined) {
             toast.warning("A different wait is active. Nothing was cancelled.");
-            return false;
+          } else {
+            // The wake can finish during verification, removing the button
+            // before it can show an inline result. No write is needed.
+            reportCancellation(
+              answer === cached() ? listedRow(answer) : undefined,
+              operationId,
+            );
           }
-          return true;
+          return false;
         };
         const replaced = (): boolean => {
           const id = listedRow(cached())?.wakeOperationId;

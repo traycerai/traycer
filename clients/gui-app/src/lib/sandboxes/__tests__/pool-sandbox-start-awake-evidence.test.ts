@@ -7,7 +7,10 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxLifecycleVerbFetchResult,
+  SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryListener } from "@/lib/host/host-directory-service";
 import type {
   SandboxCreateAccepted,
@@ -15,6 +18,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -323,4 +327,102 @@ describe("finishPoolSandboxStart on a create that returned Awake A, after its co
 
     expect(start.onReady).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("finishPoolSandboxStart on a repeated Create that returns a supported resting sandbox", () => {
+  /**
+   * The create answered a resting, wake-supported sandbox while the window
+   * still holds a ready lease and a dialable awake directory row from before:
+   * the host alone says nothing about this sandbox. The first list read is
+   * held, and the wake is the real one.
+   */
+  function startOnResting(
+    verb: SandboxLifecycleVerbFetchResult,
+    afterWake: () => SandboxListFetchResult,
+  ) {
+    const resting = row({ state: "stopped", wakeOperationId: undefined });
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const firstRead = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes
+      .mockReturnValueOnce(firstRead.promise)
+      .mockImplementation(() => Promise.resolve(afterWake()));
+    binding.auth.runSandboxVerb.mockResolvedValue(verb);
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: HOST_ID, kind: "sandbox", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST_ID],
+    });
+    const entry = sandboxHostEntry(HOST_ID, null);
+    binding.directory.findById.mockImplementation(() => entry);
+    const onReady = vi.fn<() => void>();
+    void finishPoolSandboxStart({
+      accepted: { sandboxId: resting.id, hostId: HOST_ID, sandbox: resting },
+      directory: {
+        findById: () => entry,
+        onChange: () => ({ dispose: () => undefined }),
+      },
+      current: () => true,
+      openTransport: vi.fn(),
+      onReady,
+    });
+    return {
+      binding,
+      onReady,
+      release: () =>
+        firstRead.resolve({
+          kind: "ok",
+          response: { sandboxes: [resting] },
+        }),
+    };
+  }
+
+  it.each([
+    {
+      name: "A's own Awake",
+      verb: {
+        kind: "ok" as const,
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      },
+      after: listOf(row({ lastTransitionAt: BASE + 2 })),
+      opens: 1,
+    },
+    {
+      name: "an unrelated Awake B",
+      verb: {
+        kind: "ok" as const,
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      },
+      after: listOf(
+        row({ wakeOperationId: OPERATION_B, lastTransitionAt: BASE + 2 }),
+      ),
+      opens: 0,
+    },
+    {
+      name: "a refused wake that leaves it resting",
+      verb: refusal(502, "provider_failed"),
+      after: listOf(row({ state: "stopped", wakeOperationId: undefined })),
+      opens: 0,
+    },
+  ])(
+    "does not open on the stale lease and awake directory row alone, then ends with $name",
+    async ({ verb, after, opens }) => {
+      const start = startOnResting(verb, after);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const openedWhileHeld = start.onReady.mock.calls.length;
+
+      start.release();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(openedWhileHeld).toBe(0);
+      expect(start.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(start.onReady).toHaveBeenCalledTimes(opens);
+    },
+  );
 });

@@ -840,14 +840,17 @@ async function environmentIdFor(
     : undefined;
 }
 
-/** An idempotent Create can return a sandbox already in someone else's wake.
+/** An idempotent Create can return a wake in progress or its Awake result.
  * Bind the accepted operation before invalidating any lists. */
 function retainAcceptedWake(
   run: StagedRun,
   accepted: Extract<SandboxCreateFetchResult, { kind: "ok" }>["accepted"],
 ): boolean {
   const { sandbox } = accepted;
-  if (sandbox.state !== "starting" && sandbox.state !== "resuming") return true;
+  const active = sandbox.state === "starting" || sandbox.state === "resuming";
+  const awakened =
+    sandbox.state === "awake" && sandbox.wakeOperationId !== undefined;
+  if (!active && !awakened) return true;
   if (
     sandbox.id !== accepted.sandboxId ||
     sandbox.hostId !== accepted.hostId ||
@@ -1097,11 +1100,24 @@ function keepCancelledCreate(
   });
 }
 
-function settlementCurrent(input: SandboxSettlement): boolean {
-  return (
-    stillCurrent(input.surfaceKey, input.clientRequestId) &&
-    sandboxSessionCurrent(input.session, input.deps.auth)
-  );
+interface PendingSettlement extends SandboxSettlement {
+  readonly expired: () => boolean;
+}
+
+/** A late read can time out its own stage only while the same account owns it. */
+function settlementEnded(input: PendingSettlement): boolean {
+  const { surfaceKey, clientRequestId, session, deps } = input;
+  if (
+    !stillCurrent(surfaceKey, clientRequestId) ||
+    !sandboxSessionCurrent(session, deps.auth)
+  )
+    return true;
+  if (!input.expired()) return false;
+  fail(surfaceKey, {
+    kind: "timed-out",
+    step: readStagedSandbox(surfaceKey)?.step ?? "booting",
+  });
+  return true;
 }
 
 function stagedWakeClock(
@@ -1155,21 +1171,15 @@ async function settle(
 ): Promise<void> {
   const { surfaceKey, started, deps } = input;
   const clock = stagedWakeClock(input, budgetFrom, budgetMs);
-  while (!clock.expired()) {
-    if (!settlementCurrent(input)) return;
+  const pending = { ...input, expired: clock.expired };
+  while (!settlementEnded(pending)) {
     const row = await readRow(deps, started, surfaceKey);
-    if (!settlementCurrent(input)) return;
-    if (clock.expired()) break;
-    const result = await settleRow(input, row);
+    if (settlementEnded(pending)) return;
+    const result = await settleRow(pending, row);
     if (result === "finished") return;
     clock.observe(row, result === "awakened");
     await deps.sleep(POLL_INTERVAL_MS);
   }
-  if (!settlementCurrent(input)) return;
-  fail(surfaceKey, {
-    kind: "timed-out",
-    step: readStagedSandbox(surfaceKey)?.step ?? "booting",
-  });
 }
 
 /** A retained sandbox can be in a wake even when its original pick was New. */
@@ -1216,7 +1226,7 @@ function stageCanWake(surfaceKey: string): boolean {
 
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */
 async function settleRow(
-  input: SandboxSettlement,
+  input: PendingSettlement,
   row: SandboxSummary | null | undefined,
 ): Promise<"waiting" | "finished" | "awakened"> {
   const { surfaceKey, started, deps } = input;
@@ -1260,11 +1270,11 @@ async function settleRow(
 
 /** A connected host must prove configuration delivery before its message is handed off. */
 async function settleSettings(
-  input: SandboxSettlement,
+  input: PendingSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, started, deps } = input;
   const settings = await deps.readSettings(started.hostId);
-  if (!settlementCurrent(input)) return "finished";
+  if (settlementEnded(input)) return "finished";
   if (settings === null) return "waiting";
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
     fail(surfaceKey, {
@@ -1286,7 +1296,7 @@ async function settleSettings(
 }
 
 async function finishConfiguredStage(
-  input: SandboxSettlement,
+  input: PendingSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, deps, started } = input;
   const operationId = readStagedSandbox(surfaceKey)?.wakeOperationId;
@@ -1299,7 +1309,7 @@ async function finishConfiguredStage(
       surfaceKey,
       sandboxListReadBoundary(),
     );
-    if (!settlementCurrent(input)) return "finished";
+    if (settlementEnded(input)) return "finished";
     if (row === undefined) return "waiting";
     if (
       row === null ||

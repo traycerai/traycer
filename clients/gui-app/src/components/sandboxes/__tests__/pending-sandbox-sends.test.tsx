@@ -3671,6 +3671,84 @@ describe("a message for an existing chat whose sandbox rests", () => {
       },
     );
 
+    const unvalidatedQueues: Array<{ row: string; queued: SandboxSummary }> = [
+      {
+        row: "no outer wake ID",
+        queued: {
+          ...rowIn("awake"),
+          state: "resuming",
+          capacityWaitSupported: true,
+          capacityWait: { operationId: OPERATION_A, since: FRESH },
+        },
+      },
+      {
+        row: "a queue ID that differs from its outer wake ID",
+        queued: {
+          ...rowIn("awake"),
+          state: "resuming",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_B,
+          capacityWait: { operationId: OPERATION_A, since: FRESH },
+        },
+      },
+    ];
+
+    /** Retry on the uncertain message claim while `active` is the listed row, until the Retry is acknowledged. */
+    async function retryMessageOn(active: SandboxSummary): Promise<void> {
+      await seedUncertainMessageClaim();
+      answerSandboxRows([active], FRESH);
+      mocks.issueRows = [active];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      session.openAsOwner();
+      mountInChat();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).toBeDefined();
+      });
+    }
+
+    it.each(unvalidatedQueues)(
+      "keeps the message uncertain and sends nothing for a listed Retry wake validation of a queue with $row",
+      async ({ queued }) => {
+        await retryMessageOn(queued);
+
+        const following: SandboxSummary = {
+          ...rowIn("awake"),
+          wakeOperationId: OPERATION_B,
+        };
+        answerScopedSandboxRows([following]);
+        answerSandboxRows([following], FRESH + 1);
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({ status: "uncertain" });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({ request: MESSAGE_REQUEST, delivery: null });
+      },
+    );
+
+    it("sends the message once without any verb for a listed Retry wake validation of a genuine legacy active row that turns bare Awake", async () => {
+      await retryMessageOn({ ...rowIn("awake"), state: "resuming" });
+      expect(sendFrames()).toEqual([]);
+
+      const awake = rowIn("awake");
+      answerScopedSandboxRows([awake]);
+      answerSandboxRows([awake], FRESH + 1);
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
+    });
+
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
       seedAwakeMessage();
       mocks.requestContextUserId = "user-other";

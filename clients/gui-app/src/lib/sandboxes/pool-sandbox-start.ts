@@ -4,6 +4,7 @@ import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import {
+  poolWakeObservation,
   toastWakeFailed,
   WAKE_TIMEOUT_MS,
   wakeSandboxOnPickWithNotice,
@@ -103,7 +104,7 @@ export async function finishPoolSandboxStart(
 ): Promise<void> {
   const { accepted, directory, current } = input;
   const { hostId, sandbox } = accepted;
-  const joining = sandbox.state === "starting" || sandbox.state === "resuming";
+  const observation = poolWakeObservation(sandbox);
   if (!current() || !acceptedHostMatches(accepted)) return;
   const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
   let expiresAt = Date.now() + budgetMs;
@@ -129,8 +130,8 @@ export async function finishPoolSandboxStart(
     const listed = watch<"dialable">(
       () => {
         const entry = directory.findById(hostId);
-        if (entry === null && !joining) return null;
-        if (!wakeRequested && (joining || !ready(hostId))) {
+        if (entry === null && observation === null) return null;
+        if (!wakeRequested && (observation !== null || !ready(hostId))) {
           const wake = wakeSandboxOnPickWithNotice(
             entry,
             sandbox,
@@ -140,13 +141,13 @@ export async function finishPoolSandboxStart(
             current,
           );
           wakeRequested = wake !== null;
-          if (joining && wake === null) {
+          if (observation !== null && wake === null) {
             failure.resolve(toastWakeFailed);
             return null;
           }
           if (
             wake !== null &&
-            (joining || sandbox.capacityWaitSupported === true)
+            (observation !== null || sandbox.capacityWaitSupported === true)
           ) {
             // The wake owns the queue and launch budgets. Only start timing
             // the connection once it confirms the sandbox is awake.
@@ -157,9 +158,14 @@ export async function finishPoolSandboxStart(
               if (
                 !current() ||
                 outcome?.kind !== "awake" ||
-                (joining &&
+                (observation === "join" &&
                   sandbox.wakeOperationId !== undefined &&
-                  outcome.wakeOperationId !== sandbox.wakeOperationId)
+                  outcome.wakeOperationId !== sandbox.wakeOperationId) ||
+                (observation === "check" &&
+                  (outcome.wakeOperationId === undefined ||
+                    outcome.wakeOperationId === sandbox.wakeOperationId) &&
+                  getHostBindingSnapshot()?.auth.supportsCapacityWait() ===
+                    true)
               ) {
                 failure.resolve(() => undefined);
                 return;

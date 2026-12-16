@@ -791,6 +791,23 @@ export function wakeSandboxForTerminal(
   });
 }
 
+/** A retained sandbox can outlive the directory row and lease of its last run. */
+export function poolWakeObservation(
+  sandbox: SandboxSummary,
+): "join" | "check" | null {
+  switch (sandbox.state) {
+    case "starting":
+    case "resuming":
+      return "join";
+    case "released":
+    case "stopped":
+    case "suspended":
+      return sandbox.capacityWaitSupported === true ? "check" : null;
+    default:
+      return null;
+  }
+}
+
 /** The pool start owns the notice while its readiness deadline is running. */
 export function wakeSandboxOnPickWithNotice(
   entry: HostDirectoryEntry | null,
@@ -799,15 +816,15 @@ export function wakeSandboxOnPickWithNotice(
   onOriginSignIn: () => boolean,
 ): Promise<SandboxWakeOutcome | null> | null {
   if (!onOriginSignIn()) return null;
-  const joining = sandbox.state === "starting" || sandbox.state === "resuming";
+  const observation = poolWakeObservation(sandbox);
   if (entry === null) {
-    if (!joining) return null;
+    if (observation === null) return null;
   } else {
     if (!isRemoteHostDirectoryEntry(entry) || sandbox.hostId !== entry.hostId)
       return null;
     const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
     if (
-      (!joining && !isSandboxAsleep(state)) ||
+      (observation === null && !isSandboxAsleep(state)) ||
       isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
     )
       return null;
@@ -816,7 +833,7 @@ export function wakeSandboxOnPickWithNotice(
   return startSandboxWakeWithNotice({
     client: queryClient,
     binding:
-      joining && binding !== null
+      observation === "join" && binding !== null
         ? { auth: binding.auth, directory: binding.directory, offered: sandbox }
         : binding,
     hostId: sandbox.hostId,

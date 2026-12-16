@@ -3221,22 +3221,25 @@ function useDispatchWake(
   const { id, retryHandledId } = send;
   const auth = useHostBinding()?.auth;
   const retryId = send.retryRequest?.id;
-  // Retry can join a listed wake without posting a verb. Hold that identity
-  // across polls and remounts just as for a wake this window requested.
-  const listedId = row?.wakeOperationId;
+  // Retry can join a listed wake without posting a verb. A malformed row
+  // leaves the acknowledged Retry without proof, so the claim stays uncertain.
+  const listedWake = useMemo<ListedWake | "direct" | null>(() => {
+    if (row !== null && !sandboxWakeMatches(row, row.wakeOperationId))
+      return null;
+    if (row?.wakeOperationId === undefined) return "direct";
+    return { kind: "listed", wakeOperationId: row.wakeOperationId };
+  }, [row]);
   const setWake = useCallback(
     (wake: DispatchWake) => {
       if (retryId === undefined) return;
       recordDispatchWake(
         id,
         retryId,
-        wake === "direct" && listedId !== undefined
-          ? { kind: "listed", wakeOperationId: listedId }
-          : wake,
+        wake === "direct" ? listedWake : wake,
         auth,
       );
     },
-    [auth, id, listedId, retryId],
+    [auth, id, listedWake, retryId],
   );
   const proof = useStore(dispatchWakes, (state) => state.get(id));
   useEffect(

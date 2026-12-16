@@ -1174,6 +1174,35 @@ export function sandboxCapacityWait(
     : null;
 }
 
+/** Report only what the refreshed list proves about the selected wait. */
+export function sandboxCancellationOutcome(
+  row: SandboxDialFacts | undefined,
+  operationId: string,
+): "cancelled" | "queued" | "claimed" | "awake" | "replaced" | "unknown" {
+  if (row?.wakeOperationId === undefined || !sandboxWakeMatches(row, undefined))
+    return "unknown";
+  if (row.wakeOperationId !== operationId) return "replaced";
+  if (row.capacityWait !== undefined) return "queued";
+  switch (row.state) {
+    case "awake":
+      return "awake";
+    case "starting":
+    case "resuming":
+      return "claimed";
+    case "released":
+    case "stopped":
+    case "suspended":
+      if (
+        row.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED ||
+        (row.failureCode === null &&
+          row.operation?.state === row.state &&
+          row.operation.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED)
+      )
+        return "cancelled";
+  }
+  return "unknown";
+}
+
 /** A queue must name its own active wake. Once bound, only that wake may
  * authorize a connection. Older servers that never supplied an ID can still
  * report Awake. */
@@ -1237,9 +1266,9 @@ export function sandboxWakeRenewal(): (
     latest = row.lastTransitionAt;
     const supported = row.capacityWaitSupported === true;
     if (row.capacityWait === undefined) {
-      if (queuedAt === undefined || claimed) return false;
+      if (!supported || queuedAt === undefined || claimed) return false;
       claimed = true;
-      return supported;
+      return true;
     }
     const queue = sandboxCapacityWait(row);
     if (!supported || queue === null) return false;

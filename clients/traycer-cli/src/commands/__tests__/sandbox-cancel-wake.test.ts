@@ -6,6 +6,7 @@
  * agent session before the sign-in is read. Cloud calls are faked.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
@@ -25,6 +26,7 @@ import {
   taskCloud,
   taskCloudWithState,
 } from "../../internal/__tests__/task-cloud-test-support";
+import type { CommandFn } from "../../runner/runner";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { makeCtx } from "./command-test-helpers";
 import {
@@ -176,32 +178,90 @@ describe("traycer sandbox cancel-wake", () => {
     expect(verbMock).not.toHaveBeenCalled();
   });
 
-  it("says a different wake is waiting when the 409 reread shows a replacement in the queue, and does not retry", async () => {
-    cancelMock.mockResolvedValue(
-      refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
-    );
-    listMock.mockResolvedValue({
-      kind: "ok",
-      response: {
-        sandboxes: [
-          row({
-            state: "starting",
-            wakeOperationId: OTHER_OPERATION_ID,
-            capacityWait: { operationId: OTHER_OPERATION_ID, since: 2 },
-          }),
-        ],
-      },
+  describe("a 409 on the cancel, by what the reread finds", () => {
+    const queueA = {
+      state: "starting" as const,
+      wakeOperationId: OPERATION_ID,
+      capacityWait: { operationId: OPERATION_ID, since: 1 },
+    };
+    const conflict = (rows: SandboxSummary[] | null): CommandFn => {
+      cancelMock.mockResolvedValue(
+        refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      );
+      listMock.mockResolvedValue(
+        rows === null
+          ? { kind: "network-error", detail: "offline" }
+          : { kind: "ok", response: { sandboxes: rows } },
+      );
+      return cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID);
+    };
+    const messageFor = async (rows: SandboxSummary[] | null) =>
+      (await rejection(() => conflict(rows)(makeCtx()))).message;
+
+    afterEach(() => {
+      // One cancel and one read each, and no wake verb, in every case below.
+      expect(cancelMock).toHaveBeenCalledTimes(1);
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(verbMock).not.toHaveBeenCalled();
     });
 
-    const error = await rejection(() =>
-      cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
-    );
+    it("confirms success when the reread shows A cancelled at rest", async () => {
+      const result = await conflict([
+        row({
+          state: "stopped",
+          failureCode: "capacity-wait-cancelled",
+          wakeOperationId: OPERATION_ID,
+        }),
+      ])(makeCtx());
 
-    expect(error.message).toContain(
-      "A different wake is waiting for capacity.",
-    );
-    expect(cancelMock).toHaveBeenCalledTimes(1);
-    expect(verbMock).not.toHaveBeenCalled();
+      expect(result.exitCode).toBe(0);
+      expect(result.data).toEqual({
+        sandboxId: SANDBOX_ID,
+        operationId: OPERATION_ID,
+        outcome: "cancelled",
+      });
+    });
+
+    it("says A is still waiting when the reread shows the same queue", async () => {
+      const message = await messageFor([row(queueA)]);
+
+      expect(message).toContain("still waiting for capacity");
+      expect(message).not.toContain("different wake");
+    });
+
+    it("says A has started launching when the reread shows it claimed", async () => {
+      const message = await messageFor([
+        row({ state: "starting", wakeOperationId: OPERATION_ID }),
+      ]);
+
+      expect(message).toContain("already started");
+      expect(message).not.toContain("still waiting");
+    });
+
+    it("says a different wake is waiting when the reread shows a replacement", async () => {
+      const message = await messageFor([
+        row({
+          state: "starting",
+          wakeOperationId: OTHER_OPERATION_ID,
+          capacityWait: { operationId: OTHER_OPERATION_ID, since: 2 },
+        }),
+      ]);
+
+      expect(message).toContain("A different wake is waiting for capacity.");
+    });
+
+    it("says the sandbox is not listed when the reread does not find it", async () => {
+      const message = await messageFor([]);
+
+      expect(message).toContain("isn't listed");
+    });
+
+    it("says the list could not be read, and to try again, when the reread fails", async () => {
+      const message = await messageFor(null);
+
+      expect(message).toContain("couldn't read");
+      expect(message).toContain("try again");
+    });
   });
 
   it("names an inaccessible sandbox on a 404 without a reread", async () => {

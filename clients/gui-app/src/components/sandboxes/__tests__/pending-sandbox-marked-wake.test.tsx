@@ -18,6 +18,7 @@ import {
   syncCount,
   syncKinds,
   untilBoundaryPassed,
+  type MarkedRow,
   waitForCreateChats,
   writesTo,
   MESSAGE_CONTENT,
@@ -496,4 +497,90 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
       expect(writesTo(row.pendingKey)).toEqual([]);
     },
   );
+
+  const unvalidatedQueues = [
+    { row: "no outer wake ID", outer: undefined },
+    {
+      row: "a queue ID that differs from its outer wake ID",
+      outer: operationB,
+    },
+  ] as const;
+
+  function queuedRow(outer: string | undefined) {
+    const awake = mocks.sandboxes[0];
+    return {
+      ...awake,
+      state: "resuming" as const,
+      capacityWaitSupported: true as const,
+      capacityWait: { operationId: operationA, since: Date.now() },
+      ...(outer === undefined ? {} : { wakeOperationId: outer }),
+    };
+  }
+
+  async function retryMarkedOn(
+    queued: (typeof mocks.sandboxes)[number],
+  ): Promise<MarkedRow> {
+    const row = await seedMarkedClaim("uncertain", false);
+    mocks.sandboxes = [queued];
+    mocks.issueRows = [queued];
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    await waitFor(() => {
+      expect(servedPending(row)).toMatchObject({
+        dispatch: { status: "uncertain" },
+      });
+    });
+    await untilBoundaryPassed(row);
+    fireEvent.click(retry);
+    await waitFor(() => expect(syncCount("retry-driver")).toBe(1));
+    return row;
+  }
+
+  it.each(unvalidatedQueues)(
+    "keeps the marked claim uncertain and writes nothing for a listed Retry wake validation of a queue with $row",
+    async ({ outer }) => {
+      const awake = mocks.sandboxes[0];
+      const row = await retryMarkedOn(queuedRow(outer));
+      const next = {
+        ...awake,
+        state: "awake" as const,
+        wakeOperationId: operationB,
+      };
+      mocks.sandboxes = [next];
+      mocks.issueRows = [next];
+      act(() => {
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      });
+      await Promise.all(markedRuns());
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(syncCount("retry-driver")).toBe(1);
+    },
+  );
+
+  it("sends once without any verb for a listed Retry wake validation of a genuine legacy active row that turns bare Awake", async () => {
+    const awake = mocks.sandboxes[0];
+    const active = { ...awake, state: "resuming" as const };
+    const row = await retryMarkedOn(active);
+    expect(createChatCalls()).toEqual([]);
+    mocks.sandboxes = [awake];
+    mocks.issueRows = [awake];
+    act(() => {
+      answerHost(SANDBOX_HOST, CODEX_READY);
+    });
+    await waitForCreateChats(1);
+    await Promise.all(markedRuns());
+    expect(createChatCalls()).toHaveLength(1);
+    expect(createChatCalls()[0]?.input.chatId).toBe(row.chatId);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
 });

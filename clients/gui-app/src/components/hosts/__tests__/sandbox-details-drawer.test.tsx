@@ -62,6 +62,8 @@ const mocks = vi.hoisted(() => {
     auth: { getSandboxCost },
     warning: vi.fn(),
     success: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
   };
 });
 const live = vi.hoisted<{ binding: FakeSandboxBinding | null }>(() => ({
@@ -71,7 +73,13 @@ vi.mock("sonner", async (importOriginal) => {
   const actual = await importOriginal<typeof import("sonner")>();
   return {
     ...actual,
-    toast: { ...actual.toast, warning: mocks.warning, success: mocks.success },
+    toast: {
+      ...actual.toast,
+      warning: mocks.warning,
+      success: mocks.success,
+      info: mocks.info,
+      error: mocks.error,
+    },
   };
 });
 const costs = vi.hoisted((): { current: UserSandboxCost | null } => ({
@@ -141,6 +149,8 @@ afterEach(() => {
   live.binding = null;
   mocks.warning.mockClear();
   mocks.success.mockClear();
+  mocks.info.mockClear();
+  mocks.error.mockClear();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -382,6 +392,96 @@ describe("<SandboxDetailsDrawerHost />", () => {
       client.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0]
         .wakeOperationId,
     ).toBe(NEXT_WAIT);
+  });
+
+  describe("a Cancel whose verification read answers before any POST", () => {
+    const heard = () =>
+      mocks.success.mock.calls.length +
+      mocks.info.mock.calls.length +
+      mocks.warning.mock.calls.length +
+      mocks.error.mock.calls.length;
+
+    it.each([
+      {
+        name: "A already cancelled",
+        read: () => cancelledAtRest(),
+        success: true,
+      },
+      {
+        name: "A claimed capacity and is launching",
+        read: () =>
+          sandboxSummaryFixture({
+            state: "starting",
+            wakeOperationId: FIRST_WAIT,
+            capacityWaitSupported: true,
+          }),
+        success: false,
+      },
+      {
+        name: "A claimed capacity and is awake",
+        read: () =>
+          sandboxSummaryFixture({
+            state: "awake",
+            wakeOperationId: FIRST_WAIT,
+            capacityWaitSupported: true,
+          }),
+        success: false,
+      },
+      {
+        name: "a replacement Awake B",
+        read: () =>
+          sandboxSummaryFixture({
+            state: "awake",
+            wakeOperationId: NEXT_WAIT,
+            capacityWaitSupported: true,
+          }),
+        success: false,
+      },
+      {
+        name: "an unknown rest with no cancellation",
+        read: () => sandboxSummaryFixture({ state: "suspended" }),
+        success: false,
+      },
+    ])(
+      "says what happened when the list over an absent row shows $name, and sends no POST",
+      async ({ read, success }) => {
+        const { binding, client, cancel } = openCreatedWait({ sandboxes: [] });
+        binding.auth.listSandboxes.mockResolvedValueOnce({
+          kind: "ok",
+          response: { sandboxes: [read()] },
+        });
+
+        fireEvent.click(cancel);
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+
+        expect(binding.auth.cancelSandboxWake).not.toHaveBeenCalled();
+        expect(heard()).toBeGreaterThanOrEqual(1);
+        expect(mocks.success).toHaveBeenCalledTimes(success ? 1 : 0);
+      },
+    );
+
+    it("sends exactly one POST when the verification read still shows A queued", async () => {
+      const { binding, client, cancel, summary } = openCreatedWait({
+        sandboxes: [],
+      });
+      binding.auth.listSandboxes
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { sandboxes: [summary] },
+        })
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { sandboxes: [cancelledAtRest()] },
+        });
+
+      fireEvent.click(cancel);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+        summary.id,
+        FIRST_WAIT,
+      );
+    });
   });
 
   it("shows an inline failure if the just-created wait cannot be verified", async () => {

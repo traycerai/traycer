@@ -6,6 +6,7 @@ import {
   SANDBOX_ID_PATTERN,
   cancelSandboxWakeViaHttp,
   sandboxCapacityWait,
+  sandboxCancellationOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { config } from "../config";
 import { resolveHostAuth } from "../internal/host-auth";
@@ -114,13 +115,12 @@ export function cancelSandboxWakeCommand(
     });
     if (result.kind === "unauthorized") throw signInChanged();
     await checkedTaskBearer(cloud);
-    if (result.kind === "ok") {
-      return {
-        data: { sandboxId, operationId, outcome: "cancelled" },
-        human: `Cancelled the capacity wait for ${sandboxId}.`,
-        exitCode: 0,
-      };
-    }
+    const cancelled = () => ({
+      data: { sandboxId, operationId, outcome: "cancelled" },
+      human: `Cancelled the capacity wait for ${sandboxId}.`,
+      exitCode: 0,
+    });
+    if (result.kind === "ok") return cancelled();
     if (result.kind === "refused") {
       if (result.status === 404)
         throw failure(
@@ -133,17 +133,33 @@ export function cancelSandboxWakeCommand(
       ) {
         const rows = await readTaskSandboxes(cloud, null);
         const current = rows?.find((row) => row.id === sandboxId);
-        const detail =
-          current === undefined
-            ? "Check `traycer sandbox waits`."
-            : current.wakeOperationId !== operationId &&
-                sandboxCapacityWait(current) !== null
+        if (rows === undefined)
+          throw failure(
+            CLI_ERROR_CODES.AUTH_NETWORK,
+            "couldn't read the sandbox list. Please try again with `traycer sandbox waits`.",
+          );
+        if (current === undefined)
+          throw failure(
+            CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+            "the sandbox isn't listed. Couldn't confirm cancellation.",
+          );
+        const outcome = sandboxCancellationOutcome(current, operationId);
+        if (outcome === "cancelled") return cancelled();
+        if (outcome === "unknown")
+          throw failure(
+            CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+            "couldn't confirm whether the wait was cancelled. Check `traycer sandbox waits`.",
+          );
+        const messages = {
+          queued: "The sandbox is still waiting for capacity.",
+          claimed: "The wake has already started. It was too late to cancel.",
+          awake: "The sandbox is already awake. It was too late to cancel.",
+          replaced:
+            sandboxCapacityWait(current) !== null
               ? "A different wake is waiting for capacity."
-              : `The sandbox is ${current.state}.`;
-        throw failure(
-          CLI_ERROR_CODES.HOST_BUSY,
-          `That wake is no longer waiting. ${detail}`,
-        );
+              : `Another wake replaced that wait. The sandbox is ${current.state}.`,
+        };
+        throw failure(CLI_ERROR_CODES.HOST_BUSY, messages[outcome]);
       }
     }
     throw failure(

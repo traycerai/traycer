@@ -3210,9 +3210,16 @@ describe("a retained sandbox's wake identity", () => {
       clock.now += STAGED_CREATE_BUDGET_MS + 60_000;
       return Promise.resolve(awakeA);
     });
+    // Configuration is slow too, and still has its own allowance.
+    const readSettings = vi.fn(() => {
+      clock.now += 60_000;
+      return Promise.resolve<"unsupported">("unsupported");
+    });
 
-    await resumeRetained({ ...deps, wake });
+    await resumeRetained({ ...deps, wake, readSettings });
 
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(readSettings).toHaveBeenCalledTimes(1);
     expect(stageOf()).toMatchObject({
       phase: "handoff",
       wakeOperationId: OPERATION_A,
@@ -3588,6 +3595,87 @@ describe("a retained sandbox's wake identity", () => {
     });
   });
 
+  describe("a bound retained wake that sees Awake A just before it expires", () => {
+    const LATE_MS = 1_000;
+
+    /**
+     * Awake A is read `STAGED_CREATE_BUDGET_MS - LATE_MS` into the wait; then
+     * the settings read and the final read each take the fake time given. The
+     * clock only moves where a case moves it, so nothing here sleeps.
+     */
+    function timed(takes: { settings: number; final: number }) {
+      retainCreating();
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        wakeOperationId: OPERATION_A,
+      });
+      const { deps, auth, clock, wake } = supportedHarness([]);
+      let reads = 0;
+      vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+        reads += 1;
+        clock.now +=
+          reads === 1 ? STAGED_CREATE_BUDGET_MS - LATE_MS : takes.final;
+        return Promise.resolve(listOf(awakeWith(OPERATION_A)));
+      });
+      const readSettings = vi.fn(() => {
+        clock.now += takes.settings;
+        return Promise.resolve<"unsupported">("unsupported");
+      });
+      return {
+        auth,
+        wake,
+        run: () => resumeRetained({ ...deps, readSettings }),
+      };
+    }
+
+    it.each([
+      {
+        name: "the settings read completes exactly at expiry",
+        takes: { settings: LATE_MS, final: 0 },
+      },
+      {
+        name: "the settings read completes after expiry",
+        takes: { settings: 2 * LATE_MS, final: 0 },
+      },
+      {
+        name: "the final Awake A read completes exactly at expiry",
+        takes: { settings: 0, final: LATE_MS },
+      },
+      {
+        name: "the final Awake A read completes after expiry",
+        takes: { settings: 0, final: 2 * LATE_MS },
+      },
+    ])(
+      "times out locally with no handoff and no second verb when $name",
+      async ({ takes }) => {
+        const flight = timed(takes);
+
+        await flight.run();
+
+        expect(stageOf()).toMatchObject({
+          phase: "creating",
+          failure: { kind: "timed-out" },
+          sendTaken: true,
+          handedOffSandboxId: null,
+        });
+        expect(flight.auth.verbs).toEqual([]);
+        expect(flight.wake).not.toHaveBeenCalled();
+      },
+    );
+
+    it("hands off when the settings read and the final read both finish before expiry", async () => {
+      const flight = timed({ settings: 0, final: 0 });
+
+      await flight.run();
+
+      expect(stageOf()).toMatchObject({
+        phase: "handoff",
+        wakeOperationId: OPERATION_A,
+      });
+      expect(flight.auth.verbs).toEqual([]);
+      expect(flight.wake).not.toHaveBeenCalled();
+    });
+  });
+
   describe("renewing a retained wake's settle budget", () => {
     const START = 1_000_000;
     const ADVERTISED_MS = 2_738_948;
@@ -3880,6 +3968,75 @@ describe("a Create answer that already carries queue A", () => {
     });
     expect(stageOf().phase).not.toBe("handoff");
     expect(wake).not.toHaveBeenCalled();
+  });
+
+  describe("an idempotent Create returning Awake A", () => {
+    const awakeA = row({
+      state: "awake",
+      guestConfigured: true,
+      wakeOperationId: OPERATION_A,
+    });
+
+    it("persists A before settings are read and hands off on A's Awake", async () => {
+      const { deps } = createWith([listOf(awakeA), listOf(awakeA)], awakeA);
+      const persistedAtSettings: (string | null)[] = [];
+      const readSettings = vi.fn(() => {
+        persistedAtSettings.push(stageOf().wakeOperationId ?? null);
+        return Promise.resolve<"unsupported">("unsupported");
+      });
+
+      await run(true, { ...deps, readSettings });
+
+      expect(persistedAtSettings).toEqual([OPERATION_A]);
+      expect(stageOf()).toMatchObject({
+        phase: "handoff",
+        wakeOperationId: OPERATION_A,
+      });
+    });
+
+    it.each([
+      { name: "B's Awake", first: awakeB },
+      {
+        name: "an Awake with no wake id",
+        first: row({ state: "awake", guestConfigured: true }),
+      },
+    ])(
+      "never hands off when the first list read is $name",
+      async ({ first }) => {
+        const { deps } = createWith([listOf(first), listOf(awakeA)], awakeA);
+
+        await run(true, deps);
+
+        expect(stageOf().phase).not.toBe("handoff");
+        expect(stageOf().failure).toMatchObject({
+          kind: "failed",
+          code: "wake",
+        });
+      },
+    );
+
+    it("never hands off when a replacement B appears while settings are read", async () => {
+      const { deps, auth } = createWith([listOf(awakeA)], awakeA);
+      let listed = awakeA;
+      vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+        Promise.resolve(listOf(listed)),
+      );
+      const settings = Promise.withResolvers<"unsupported">();
+      const reached = Promise.withResolvers<void>();
+      const readSettings = vi.fn(() => {
+        reached.resolve();
+        return settings.promise;
+      });
+
+      const running = run(true, { ...deps, readSettings });
+      await reached.promise;
+      listed = { ...awakeB, lastTransitionAt: awakeA.lastTransitionAt + 1 };
+      settings.resolve("unsupported");
+      await running;
+
+      expect(stageOf().phase).not.toBe("handoff");
+      expect(stageOf().failure).toMatchObject({ kind: "failed", code: "wake" });
+    });
   });
 
   it.each([
