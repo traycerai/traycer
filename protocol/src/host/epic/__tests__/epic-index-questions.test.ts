@@ -47,12 +47,17 @@ describe("the artifact index questions", () => {
     }
   });
 
-  it("answer unavailable on every method", () => {
+  it("answer unavailable on every method, saying whether the lane is not open or still loading", () => {
     for (const method of METHODS) {
-      expect(
-        contractOf(method).responseSchema.safeParse({ kind: "unavailable" })
-          .success,
-      ).toBe(true);
+      const { responseSchema } = contractOf(method);
+      for (const reason of ["notOpen", "loading"]) {
+        expect(
+          responseSchema.safeParse({ kind: "unavailable", reason }).success,
+        ).toBe(true);
+      }
+      expect(responseSchema.safeParse({ kind: "unavailable" }).success).toBe(
+        false,
+      );
     }
   });
 });

@@ -115,8 +115,9 @@
  * cover, or a source the server is still loading never establishes that an
  * artifact is deleted. Only an authoritative marker does: a pin's `deleted`
  * answer. The server answers `unknownId` only from a whole index it holds as
- * confirmed; until it can, it holds the answer, and "not answered yet" is a
- * state the client waits in.
+ * confirmed; until it can, it holds the answer and its `standing` says
+ * `indexConfirmed: false`, and "not answered yet" is a state the client waits
+ * in.
  *
  * ## Delivery order
  *
@@ -271,8 +272,9 @@
  *
  * Server frames:
  *
- * - `standing`         - the authority epoch and the read-mark standing. First,
- *                        and again on any change of either.
+ * - `standing`         - the authority epoch, the read-mark standing and whether
+ *                        the index is held as confirmed. First, and again on
+ *                        any change of any of them.
  * - `deletionsChanged` - the task's set of deleted artifacts changed: sent once
  *                        after the first `standing`, then on every change to
  *                        it, a restore, a purge and a change to a marker
@@ -1028,10 +1030,34 @@ const epicIndexServerFrameFields = {
 
 export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
+    /**
+     * Sent first on every subscription, and again within it whenever what it
+     * states changes. Two obligations on the client:
+     *
+     * - A `standing` re-sent within one subscription is not a new
+     *   subscription: the server still holds the coverage it held, so the
+     *   client takes what the frame states and does not replay that
+     *   coverage. Replaying all of it follows the first `standing` of a
+     *   subscription only. Coverage the server has stopped holding is
+     *   another matter: read-filtered levels refused on a change into
+     *   `withheld` are watched again on the change out of it (Read marks).
+     * - The client tells its readers `indexConfirmed`, so a reader waits on
+     *   it rather than reading an unanswered pin as slow, and asks a question
+     *   answered `unavailable` `loading` again once the latest `standing` it
+     *   holds says `true`, which may already be so when the answer arrives.
+     */
     z.object({
       kind: z.literal("standing"),
       ...epicIndexServerFrameFields,
       readMarks: epicIndexReadStandingSchema,
+      /**
+       * Whether the serving computer holds the task's whole index as
+       * confirmed: until it does, no pin is answered `unknownId` and every
+       * `epic.index.*` question from this lane's caller answers `unavailable`
+       * `loading`. Re-sent on any change, in either direction: a restore or a
+       * change of authority drops it.
+       */
+      indexConfirmed: z.boolean(),
     }),
     z.object({
       kind: z.literal("deletionsChanged"),
