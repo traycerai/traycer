@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanup, render } from "@testing-library/react";
-import { sideTabTitleIconOf, tabAutoTint } from "../tab-identity";
+import { sideTabTileOf, tabAutoTint } from "../tab-identity";
 
 /** The hues left out: amber, red and the info blue that marks unread. */
 const FORBIDDEN_HUE_RANGES: ReadonlyArray<readonly [number, number]> = [
@@ -53,28 +52,24 @@ describe("tabAutoTint", () => {
   });
 });
 
-describe("sideTabTitleIconOf", () => {
-  function iconOf(icon: string) {
-    const { container } = render(
-      sideTabTitleIconOf({
-        appearance: { color: null, icon },
-        icon: null,
-      }),
-    );
-    const node = container.querySelector('[data-slot="tab-custom-icon"]');
-    cleanup();
-    return node;
-  }
+describe("sideTabTileOf", () => {
+  const fallback = <svg data-testid="status-glyph" />;
 
-  it("draws letters as a label apart from the title, and an emoji plain", () => {
-    const letters = iconOf("AB");
-    expect(letters?.textContent).toBe("AB");
-    expect(letters?.classList.contains("font-medium")).toBe(true);
-    expect(letters?.classList.contains("text-muted-foreground")).toBe(true);
+  it("shows the monogram of the title", () => {
+    expect(
+      sideTabTileOf({ title: "Fix login", titleGenerating: false, fallback }),
+    ).toEqual({ kind: "monogram", text: "FL" });
+  });
 
-    const emoji = iconOf("🚀");
-    expect(emoji?.textContent).toBe("🚀");
-    expect(emoji?.classList.contains("font-medium")).toBe(false);
-    expect(emoji?.classList.contains("text-muted-foreground")).toBe(false);
+  it("shows the generating tile while the title is still being written", () => {
+    expect(
+      sideTabTileOf({ title: "Fix login", titleGenerating: true, fallback }),
+    ).toEqual({ kind: "generating" });
+  });
+
+  it("falls back to the row's status glyph for a title with no letter or digit", () => {
+    expect(
+      sideTabTileOf({ title: "???", titleGenerating: false, fallback }),
+    ).toEqual({ kind: "icon", icon: fallback });
   });
 });

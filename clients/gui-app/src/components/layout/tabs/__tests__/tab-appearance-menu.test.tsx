@@ -273,6 +273,26 @@ function accountView(
   };
 }
 
+/** The account's view with the task in its group "Existing", which the group chip names. */
+function groupedView(): OrganizationView {
+  const memberships = [{ taskId: "epic-a", groupId: "existing", position: 0 }];
+  return {
+    ...accountView(memberships),
+    groups: {
+      version: "0",
+      groups: [
+        {
+          groupId: "existing",
+          name: "Existing",
+          color: "#81c995",
+          position: 0,
+        },
+      ],
+      memberships,
+    },
+  };
+}
+
 function organizationFixture(
   view: OrganizationView | undefined,
 ): OrganizationContextValue {
@@ -284,7 +304,6 @@ function organizationFixture(
     ...organizationViewSource(view),
     register: () => () => undefined,
     command: () => Promise.resolve(undefined),
-    editAppearance: () => Promise.resolve(undefined),
     refresh: () => Promise.resolve(undefined),
     openDialog: vi.fn(),
   };
@@ -346,8 +365,8 @@ function unresolvedTaskContextsResponse(
 function expectAccountMenu(): void {
   expect(screen.getByRole("menuitem", { name: "Labels" })).toBeTruthy();
   expect(
-    screen.getByRole("menuitem", { name: "Task appearance" }),
-  ).toBeTruthy();
+    screen.queryByRole("menuitem", { name: "Task appearance" }),
+  ).toBeNull();
   expect(screen.getByRole("menuitem", { name: "Add to group" })).toBeTruthy();
   expect(screen.queryByText("Tab appearance")).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /Retry/i })).toBeNull();
@@ -576,7 +595,7 @@ describe("tab appearance and grouping controls", () => {
       });
     });
 
-    it("takes Task appearance under the same edit gate as the Labels panel: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
+    it("takes Edit group… under the same edit gate as the Labels panel: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
       queryClient.setQueryData(
         stripBatchKey("user-1"),
         taskContextsResponse(
@@ -590,16 +609,16 @@ describe("tab appearance and grouping controls", () => {
       // The view is present, so the rows stay on screen with the account's
       // cached groups; only the right to change them is withdrawn.
       organizationState.organization = {
-        ...organizationFixture(accountView([])),
+        ...organizationFixture(groupedView()),
         supported: false,
       };
-      renderMenu(false);
+      renderMenu(true);
       expect(labelsCanEdit()).toBe(false);
-      expect(rowIsDisabled("Task appearance")).toBe(true);
+      expect(rowIsDisabled("Edit group…")).toBe(true);
 
-      publishOrganization(organizationFixture(accountView([])));
+      publishOrganization(organizationFixture(groupedView()));
       expect(labelsCanEdit()).toBe(true);
-      expect(rowIsDisabled("Task appearance")).toBe(false);
+      expect(rowIsDisabled("Edit group…")).toBe(false);
     });
 
     it("offers the same menu to a task whose lookup has not answered", () => {
@@ -988,31 +1007,15 @@ describe("tab appearance and grouping controls", () => {
     });
   });
 
-  it("locks an organized task's swatches to its group's colour, keeping its own cloud colour, and offers Edit group", async () => {
-    const view: OrganizationView = {
-      catalog: [],
-      groups: {
-        version: "0",
-        groups: [
-          {
-            groupId: "existing",
-            name: "Existing",
-            color: "#81c995",
-            position: 0,
-          },
-        ],
-        memberships: [{ taskId: "epic-a", groupId: "existing", position: 0 }],
-      },
+  it("offers Edit group… at the top level of a grouped task's menu, beside Move to group, and no Task appearance", async () => {
+    const organization = organizationFixture({
+      ...groupedView(),
+      // A personal appearance still arrives from older hosts and servers;
+      // nothing in the menu reads it.
       appearances: [
         { taskId: "epic-a", version: "0", color: "#fdd663", icon: "AB" },
       ],
-      taskLabels: {},
-      ready: true,
-      authenticationRequired: false,
-      pending: [],
-      failures: [],
-    };
-    const organization = organizationFixture(view);
+    });
     const command = vi.spyOn(organization, "command");
     organizationState.organization = organization;
     organizationState.loadTaskContext.mockResolvedValue(
@@ -1020,54 +1023,32 @@ describe("tab appearance and grouping controls", () => {
     );
     renderMenu(true);
 
-    fireEvent.click(await screen.findByText("Task appearance"));
-
-    const green = screen.getByRole("button", { name: "Green" });
-    expect(green.getAttribute("aria-pressed")).toBe("true");
+    const edit = await screen.findByRole("menuitem", { name: "Edit group…" });
     expect(
-      screen
-        .getAllByRole("button", {
-          name: /^(Default|Gray|Blue|Red|Yellow|Green|Pink|Purple|Cyan|Orange)$/,
-        })
-        .every((swatch) => swatch.matches(":disabled")),
-    ).toBe(true);
+      screen.queryByRole("menuitem", { name: "Task appearance" }),
+    ).toBeNull();
     expect(
-      screen.getByText("Follows the group Existing. Change it on the group."),
+      screen.getByRole("menuitem", { name: "Move to group" }),
     ).toBeTruthy();
-    expect(screen.getByLabelText("Icon").matches(":disabled")).toBe(false);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Edit group…" }));
+    expect(screen.queryByLabelText("Icon")).toBeNull();
+
+    fireEvent.click(edit);
+
     expect(requestedGroup()).toBe("existing");
     expect(command).not.toHaveBeenCalled();
   });
 
   it("offers no Edit group while the group has no header or chip to open its editor on", async () => {
-    organizationState.organization = organizationFixture({
-      ...accountView([{ taskId: "epic-a", groupId: "existing", position: 0 }]),
-      groups: {
-        version: "0",
-        groups: [
-          {
-            groupId: "existing",
-            name: "Existing",
-            color: "#81c995",
-            position: 0,
-          },
-        ],
-        memberships: [{ taskId: "epic-a", groupId: "existing", position: 0 }],
-      },
-    });
+    organizationState.organization = organizationFixture(groupedView());
     organizationState.loadTaskContext.mockResolvedValue(
       taskContextsResponse(personalTaskContextScenarios(["epic-a"])),
     );
     renderMenu(false);
 
-    fireEvent.click(await screen.findByText("Task appearance"));
-
     expect(
-      await screen.findByText(
-        "Follows the group Existing. Change it on the group.",
-      ),
+      await screen.findByRole("menuitem", { name: "Labels" }),
     ).toBeTruthy();
+
     expect(screen.queryByRole("menuitem", { name: "Edit group…" })).toBeNull();
   });
 
@@ -1082,7 +1063,7 @@ describe("tab appearance and grouping controls", () => {
       useTabsStore.setState({
         groups: { group },
         customizations: {
-          "epic:tab-a": { color: null, icon: null, groupId: "group" },
+          "epic:tab-a": { groupId: "group" },
         },
       });
     });

@@ -405,7 +405,6 @@ function organizationValue(): OrganizationContextValue {
     register: state.register,
     openDialog: (dialog) => state.openDialog(dialog),
     command: (action) => state.command(action),
-    editAppearance: () => Promise.resolve(undefined),
     refresh: () => Promise.resolve(undefined),
   };
 }
@@ -692,7 +691,7 @@ describe("the Labels panel in a task's menu", () => {
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chor");
 
-      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+      screen.getByRole("menuitem", { name: "Add to group" }).focus();
 
       expect(editorForm("New label")).toBe(form);
       expect(document.activeElement).toBe(nameField(form));
@@ -731,7 +730,7 @@ describe("the Labels panel in a task's menu", () => {
     it("closes the panel, not the whole menu, on an Escape pressed while no label is being edited", () => {
       openPanel(EDITOR);
 
-      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+      screen.getByRole("menuitem", { name: "Add to group" }).focus();
       fireEvent.keyDown(document.activeElement ?? document.body, {
         key: "Escape",
       });

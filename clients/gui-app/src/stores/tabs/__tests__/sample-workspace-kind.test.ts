@@ -259,8 +259,8 @@ describe("sample-workspace kind - persistence exclusion", () => {
     const layout: PersistedTabStripLayout = {
       ...layoutWithSample(),
       customizations: {
-        [SAMPLE_KEY]: { color: null, icon: null, groupId: "sample-only" },
-        [EPIC_KEY]: { color: "#8ab4f8", icon: null, groupId: null },
+        [SAMPLE_KEY]: { groupId: "sample-only" },
+        [EPIC_KEY]: { groupId: null },
       },
       groups: {
         "sample-only": { name: "Studio", color: "#c58af9", collapsed: false },
@@ -271,7 +271,7 @@ describe("sample-workspace kind - persistence exclusion", () => {
 
     expect(sampleItems(stripped)).toHaveLength(0);
     expect(stripped.customizations).toEqual({
-      [EPIC_KEY]: { color: "#8ab4f8", icon: null, groupId: null },
+      [EPIC_KEY]: { groupId: null },
     });
     expect(stripped.groups).toEqual({});
     expect(JSON.stringify(stripped)).not.toContain("sample-workspace");
@@ -281,8 +281,8 @@ describe("sample-workspace kind - persistence exclusion", () => {
     const layout: PersistedTabStripLayout = {
       ...layoutWithSample(),
       customizations: {
-        [SAMPLE_KEY]: { color: null, icon: null, groupId: "shared" },
-        [EPIC_KEY]: { color: null, icon: null, groupId: "shared" },
+        [SAMPLE_KEY]: { groupId: "shared" },
+        [EPIC_KEY]: { groupId: "shared" },
       },
       groups: {
         shared: { name: "Work", color: "#81c995", collapsed: false },
@@ -295,7 +295,7 @@ describe("sample-workspace kind - persistence exclusion", () => {
       shared: { name: "Work", color: "#81c995", collapsed: false },
     });
     expect(stripped.customizations).toEqual({
-      [EPIC_KEY]: { color: null, icon: null, groupId: "shared" },
+      [EPIC_KEY]: { groupId: "shared" },
     });
   });
 
@@ -305,7 +305,7 @@ describe("sample-workspace kind - persistence exclusion", () => {
       ...layoutWithSample(),
       stripOrder: [epicRef, SAMPLE_REF],
       customizations: {
-        [SAMPLE_KEY]: { color: "#ff8bcb", icon: null, groupId: "sample-only" },
+        [SAMPLE_KEY]: { groupId: "sample-only" },
       },
       groups: {
         "sample-only": { name: "Studio", color: "#c58af9", collapsed: false },

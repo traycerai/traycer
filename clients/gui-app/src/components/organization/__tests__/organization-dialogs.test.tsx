@@ -67,7 +67,6 @@ const state = vi.hoisted(() => {
     }),
     openDialog,
     command,
-    editAppearance: () => Promise.resolve(),
     refresh: () => Promise.resolve(),
   };
   const collaboratorRows: Array<{
