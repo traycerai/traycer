@@ -22,11 +22,13 @@ import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/tas
 import {
   openSeededArtifactStore,
   seededFile,
+  addSeededArtifacts,
   seededSpec,
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -42,6 +44,7 @@ const TAB_ID = "tab-artifact-tree-windowing";
 const ROW_PX = 30;
 
 const opened: OpenedStoreForTest[] = [];
+const initialUiFontSize = useSettingsStore.getState().uiFontSize;
 
 /** `count` root specs, newest first: `root-0` is the first row. */
 function rootSpecs(count: number): SeededArtifact[] {
@@ -93,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useSettingsStore.setState({ uiFontSize: initialUiFontSize });
   vi.restoreAllMocks();
   cleanup();
   for (const handle of opened.splice(0)) handle.dispose();
@@ -270,5 +274,43 @@ describe("the windowed artifact tree", () => {
     taskPanelLayout.scrollTo(0);
     expect(screen.getByTestId("epic-sidebar-rename-input-root-1")).toBe(input);
     expect(input).toHaveProperty("value", "Half-typed name");
+  });
+
+  it("keeps a row mounted while its Add child menu is open, however far a write pushes it", async () => {
+    taskPanelLayout.setViewport(ROW_PX * 3);
+    const handle = mountTree(rootSpecs(20));
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("epic-sidebar-add-root-1"));
+    expect(await screen.findByRole("menu")).not.toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-item-root-5")).not.toBeNull();
+
+    // Newer roots land above it, sending it far past the window.
+    act(() => {
+      addSeededArtifacts(
+        handle,
+        Array.from({ length: 100 }, (_unused, index) =>
+          seededSpec(`newer-${String(index)}`, 1_000 + index, null),
+        ),
+      );
+    });
+
+    expect(screen.queryByTestId("epic-sidebar-item-newer-99")).not.toBeNull();
+    // CONTROL: a row with nothing open leaves with the window.
+    expect(screen.queryByTestId("epic-sidebar-item-root-5")).toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-add-root-1")).not.toBeNull();
+    expect(screen.queryByRole("menu")).not.toBeNull();
+  });
+
+  it("sizes the rows it has not drawn by the UI font size", () => {
+    // Rows are 1.75rem, and 0.125rem more under a row of their own group.
+    const remsOfThreeRoots = 1.75 + 2 * (1.75 + 0.125);
+    for (const uiFontSize of [12, 20]) {
+      useSettingsStore.setState({ uiFontSize });
+      mountTree(rootSpecs(3));
+      expect(screen.getByTestId("epic-artifact-tree-list").style.height).toBe(
+        `${String(remsOfThreeRoots * uiFontSize)}px`,
+      );
+      cleanup();
+    }
   });
 });

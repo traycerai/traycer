@@ -5,11 +5,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import {
-  SidebarBulkSelectionProvider,
-  useSidebarBulkSelection,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import {
   openSeededArtifactStore,
   seededFile,
@@ -25,6 +21,8 @@ import {
 import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -38,21 +36,26 @@ import "@/index.css";
 
 /**
  * THE TASK'S ARTIFACT TREE, in real Chrome, with a task big enough to need its
- * windowing: the production `ArtifactTreePanelBody` over a real store, inside
- * the one `RootDndProvider` the app shell mounts. Nothing is faked above the
- * store but the host's answer to a write.
+ * windowing: the production sidebar column (`EpicSidebarColumn`, so the
+ * Artifacts panel has its root drop zone) over a real store, inside the one
+ * `RootDndProvider` the app shell mounts. Nothing is faked above the store but
+ * the host's answer to a write.
  *
  * The task holds 60 specs with tickets and notes nested under them (one with
  * a supporting `images/` file of its own), and a source checkout an agent left
  * under `scratch/` - a few thousand files in nested directories, which the
- * panel draws under collapsed folder rows. Two files are unread. `?files=N`
- * sets how many files the checkout holds (default 2400).
+ * panel draws under collapsed folder rows, and an `inbox/` folder of fresh
+ * captures at the top. Two files are unread. `?files=N` sets how many files
+ * the checkout holds (default 2400), `?specs=N` how many specs (default 60),
+ * and `?fontSize=N` the UI font size, as the Appearance setting does (10-20;
+ * the app's default when absent).
  *
  * Load it by hand at `/src/__tests__/browser/artifact-tree-windowing.html`
  * (with `bun run dev`, or the browser tests' dev server), then scroll, rename
- * (the row's `...` menu), drag a row onto another to reparent it, or press
- * "Select" and tick rows. The buttons above the tree open and close every
- * folder; a drag's reparent is answered by a host that accepts every write.
+ * (the row's `...` menu), drag a row onto another to reparent it, or choose
+ * "Select artifacts" in the Artifacts header's "..." menu to tick rows. The
+ * buttons above the tree open and close every folder; a drag's reparent is
+ * answered by a host that accepts every write.
  *
  * `window.__artifactTreeProbe` reads what the spec needs of the page.
  */
@@ -60,6 +63,14 @@ interface ArtifactTreeProbe {
   readonly ready: true;
   readonly sourceId: string;
   readonly targetId: string;
+  /** An artifact nested under another, near the top of the list. */
+  readonly nestedSourceId: string;
+  /** The folder row at the top of the list. */
+  readonly folderPath: string;
+  /** Whether a drag is in flight. */
+  readonly dragging: () => boolean;
+  /** The task's "Reveal in Sidebar" for an artifact. */
+  readonly reveal: (id: string) => void;
   readonly unreadIds: ReadonlyArray<string>;
   /** Opens every folder row, as a person pressing each one would. */
   readonly expandAllFolders: () => void;
@@ -68,8 +79,6 @@ interface ArtifactTreeProbe {
   readonly parentOf: (id: string) => string | null;
   /** The row a drag in flight would reparent onto, or `null`. */
   readonly reparentTarget: () => string | null;
-  readonly enterSelection: () => void;
-  readonly selectedCount: () => number;
 }
 
 declare global {
@@ -80,28 +89,44 @@ declare global {
 
 const EPIC_ID = "artifact-tree-epic";
 const HOST_ID = "artifact-tree-host";
-const SPEC_COUNT = 60;
+const DEFAULT_SPEC_COUNT = 60;
 const DEFAULT_FILE_COUNT = 2400;
 const PACKAGES = ["api", "app", "cli", "core", "docs", "infra", "sdk", "web"];
 const AREAS = ["src", "src/lib", "src/components", "test", "scripts", "config"];
 /** A drag from this row onto that one crosses most of the list. */
 const SOURCE_ID = "spec-3";
-const TARGET_ID = "spec-40";
+const TARGET_ID = "spec-25";
+const NESTED_SOURCE_ID = "spec-2-note-1";
+const INBOX_PATH = "inbox";
 const UNREAD_IDS = ["spec-7-note-1", "file-1500"];
 const NOW = Date.now();
 
 useSettingsStore.getState().setTheme("dark");
+// `ThemeProvider` writes the UI font size to `<html>`; this page mounts none.
+const requestedFontSize = new URLSearchParams(window.location.search).get(
+  "fontSize",
+);
+if (requestedFontSize !== null) {
+  useSettingsStore
+    .getState()
+    .setUiFontSize(Number.parseInt(requestedFontSize, 10));
+}
+document.documentElement.style.fontSize = `${String(useSettingsStore.getState().uiFontSize)}px`;
 
-function fileCount(): number {
-  const raw = new URLSearchParams(window.location.search).get("files");
+function countParam(name: string, fallback: number): number {
+  const raw = new URLSearchParams(window.location.search).get(name);
   const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_FILE_COUNT;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function seedArtifacts(files: number): SeededArtifact[] {
   const artifacts: SeededArtifact[] = [];
   // Specs are the newest records, so they lead the default order.
-  for (let spec = 0; spec < SPEC_COUNT; spec += 1) {
+  for (
+    let spec = 0;
+    spec < countParam("specs", DEFAULT_SPEC_COUNT);
+    spec += 1
+  ) {
     const id = `spec-${String(spec)}`;
     const updatedAt = NOW - spec * 1_000;
     artifacts.push(seededSpec(id, updatedAt, null));
@@ -125,6 +150,16 @@ function seedArtifacts(files: number): SeededArtifact[] {
   artifacts.push(
     seededFile("spec-0-diagram", "images/diagram.png", NOW, "spec-0"),
   );
+  for (const name of ["a", "b", "c"]) {
+    artifacts.push(
+      seededFile(
+        `inbox-${name}`,
+        `${INBOX_PATH}/${name}.txt`,
+        NOW + 5_000,
+        null,
+      ),
+    );
+  }
   artifacts.push(seededFile("notes-readme", "README.md", NOW - 100_000, null));
   for (let index = 0; index < files; index += 1) {
     const pkg = PACKAGES[index % PACKAGES.length];
@@ -141,7 +176,7 @@ function seedArtifacts(files: number): SeededArtifact[] {
   return artifacts;
 }
 
-const ARTIFACTS = seedArtifacts(fileCount());
+const ARTIFACTS = seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
 
 /** The folder keys the panel keeps in the sidebar's expansion store. */
 function folderKeys(): ReadonlyArray<string> {
@@ -179,6 +214,7 @@ handleHostIds.set(SESSION, HOST_ID);
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, "artifacts");
 
 // Everything but the unread files is read, as a person who has been through
 // the task leaves it.
@@ -198,12 +234,17 @@ function expandFolders(open: boolean): void {
 }
 
 export function Toolbar(): ReactNode {
-  const selection = useSidebarBulkSelection();
   useEffect(() => {
     window.__artifactTreeProbe = {
       ready: true,
       sourceId: SOURCE_ID,
       targetId: TARGET_ID,
+      nestedSourceId: NESTED_SOURCE_ID,
+      folderPath: INBOX_PATH,
+      dragging: () => useEpicDndStore.getState().activeSource !== null,
+      reveal: (id) => {
+        requestSidebarNodeReveal(VIEW_TAB_ID, id);
+      },
       unreadIds: UNREAD_IDS,
       expandAllFolders: () => {
         expandFolders(true);
@@ -214,13 +255,11 @@ export function Toolbar(): ReactNode {
       parentOf: (id) =>
         SESSION.store.getState().tree.nodeById[id]?.parentId ?? null,
       reparentTarget: () => useEpicDndStore.getState().reparentTargetNodeId,
-      enterSelection: selection.enterSelectionMode,
-      selectedCount: () => selection.selectedCount,
     };
     return () => {
       window.__artifactTreeProbe = undefined;
     };
-  }, [selection.enterSelectionMode, selection.selectedCount]);
+  }, []);
   return (
     <div className="flex gap-1 border-b border-border p-1 text-ui-sm">
       <button
@@ -243,17 +282,6 @@ export function Toolbar(): ReactNode {
       >
         Close all folders
       </button>
-      <button
-        type="button"
-        data-testid="fixture-select"
-        className="rounded border border-border px-2"
-        onClick={selection.enterSelectionMode}
-      >
-        Select
-      </button>
-      <span data-testid="fixture-selected" className="px-2">
-        {selection.selectedCount} selected
-      </span>
     </div>
   );
 }
@@ -270,20 +298,17 @@ export function Page(): ReactNode {
           <EpicViewTabContext value={VIEW_TAB_ID}>
             <TabHostContext value={HOST_ID}>
               <RootDndProvider>
-                <SidebarBulkSelectionProvider panelId="artifacts">
-                  <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
-                    <aside
-                      data-testid="artifact-tree-column"
-                      className="flex h-full w-80 shrink-0 flex-col border-r border-border"
-                    >
-                      <Toolbar />
-                      <ArtifactTreePanelBody
-                        epicId={EPIC_ID}
-                        tabId={VIEW_TAB_ID}
-                      />
-                    </aside>
+                <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                  <Toolbar />
+                  <div className="flex min-h-0 flex-1">
+                    <EpicSidebarColumn
+                      epicId={EPIC_ID}
+                      tabId={VIEW_TAB_ID}
+                      side="left"
+                    />
+                    <main className="min-w-0 flex-1" />
                   </div>
-                </SidebarBulkSelectionProvider>
+                </div>
               </RootDndProvider>
             </TabHostContext>
           </EpicViewTabContext>

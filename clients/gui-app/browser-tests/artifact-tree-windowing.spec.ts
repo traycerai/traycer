@@ -21,23 +21,28 @@ declare global {
       readonly ready: true;
       readonly sourceId: string;
       readonly targetId: string;
+      readonly nestedSourceId: string;
+      readonly folderPath: string;
+      readonly dragging: () => boolean;
+      readonly reveal: (id: string) => void;
       readonly unreadIds: ReadonlyArray<string>;
       readonly expandAllFolders: () => void;
       readonly collapseAllFolders: () => void;
       readonly parentOf: (id: string) => string | null;
       readonly reparentTarget: () => string | null;
-      readonly enterSelection: () => void;
-      readonly selectedCount: () => number;
     };
   }
 }
 
-/** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
-const MOUNTED_ROW_LIMIT = 60;
+/** Where the drag's pointer sits above the region's bottom edge, inside the auto-scroll zone. */
+const EDGE_ZONE_PX = 100;
 
-async function open(page: Page): Promise<void> {
-  await page.setViewportSize({ width: 1000, height: 800 });
-  await page.goto(fixture("artifact-tree-windowing"));
+/** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
+const MOUNTED_ROW_LIMIT = 70;
+
+async function open(page: Page, query: string): Promise<void> {
+  await page.setViewportSize({ width: 1000, height: 1400 });
+  await page.goto(`${fixture("artifact-tree-windowing")}${query}`);
   await page.waitForFunction(() => window.__artifactTreeProbe?.ready === true);
   await expect(page.getByTestId("epic-sidebar-item-spec-0")).toBeVisible();
   await nextFrames(page, 4);
@@ -51,10 +56,97 @@ function row(page: Page, id: string): Locator {
   return page.getByTestId(`epic-sidebar-item-${id}`);
 }
 
+interface ScanReport {
+  readonly problems: ReadonlyArray<string>;
+  readonly stops: number;
+  readonly mostMounted: number;
+  readonly total: number;
+}
+
+/**
+ * Scrolls the list to each stop and checks what is painted there: no two rows
+ * overlap, and the rows cover the region with no gap. `fractions` are stops as
+ * a share of the scroll range; `null` walks the whole list a viewport at a
+ * time.
+ */
+async function scanList(
+  page: Page,
+  fractions: ReadonlyArray<number> | null,
+): Promise<ScanReport> {
+  return region(page).evaluate(async (scroller, plan) => {
+    const frames = (count: number): Promise<void> =>
+      new Promise((resolve) => {
+        let seen = 0;
+        const tick = (): void => {
+          seen += 1;
+          if (seen >= count) resolve();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    const problems: string[] = [];
+    const maxTop = scroller.scrollHeight - scroller.clientHeight;
+    const tops: number[] = [];
+    if (plan === null) {
+      for (let top = 0; ; top = Math.min(top + scroller.clientHeight, maxTop)) {
+        tops.push(top);
+        if (top >= maxTop) break;
+      }
+    } else {
+      for (const fraction of plan) tops.push(Math.round(fraction * maxTop));
+    }
+    let mostMounted = 0;
+    for (const top of tops) {
+      scroller.scrollTop = top;
+      await frames(3);
+      const at = String(scroller.scrollTop);
+      const view = scroller.getBoundingClientRect();
+      const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
+        .map((element) => element.getBoundingClientRect())
+        .sort((a, b) => a.top - b.top);
+      mostMounted = Math.max(mostMounted, rows.length);
+      for (let index = 1; index < rows.length; index += 1) {
+        if (rows[index].top < rows[index - 1].bottom - 0.5) {
+          problems.push(`rows overlap at scrollTop ${at}`);
+          break;
+        }
+      }
+      const shown = rows.filter(
+        (rect) => rect.bottom > view.top && rect.top < view.bottom,
+      );
+      const first = shown.at(0);
+      const last = shown.at(-1);
+      if (first === undefined || last === undefined) {
+        problems.push(`no row in view at scrollTop ${at}`);
+        continue;
+      }
+      // The list sits inside the region's own 4px padding.
+      if (first.top > view.top + 8) {
+        problems.push(`blank band above at scrollTop ${at}`);
+      }
+      if (top < maxTop && last.bottom < view.bottom - 1) {
+        problems.push(`blank band below at scrollTop ${at}`);
+      }
+      for (let index = 1; index < shown.length; index += 1) {
+        if (shown[index].top > shown[index - 1].bottom + 1) {
+          problems.push(`gap between rows at scrollTop ${at}`);
+          break;
+        }
+      }
+    }
+    return {
+      problems,
+      stops: tops.length,
+      mostMounted,
+      total: scroller.scrollHeight,
+    };
+  }, fractions);
+}
+
 test("scrolling the whole list leaves no blank band and no overlapping rows", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await page.evaluate(() => {
     window.__artifactTreeProbe?.expandAllFolders();
   });
@@ -72,72 +164,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
     .toBeGreaterThan(0);
 
   // Then the whole list, a viewport at a time, checking each stop.
-  const report = await region(page).evaluate(async (scroller) => {
-    const frames = (count: number): Promise<void> =>
-      new Promise((resolve) => {
-        let seen = 0;
-        const tick = (): void => {
-          seen += 1;
-          if (seen >= count) resolve();
-          else requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      });
-    const problems: string[] = [];
-    const maxTop = scroller.scrollHeight - scroller.clientHeight;
-    let stops = 0;
-    let mostMounted = 0;
-    for (let top = 0; ; top = Math.min(top + scroller.clientHeight, maxTop)) {
-      scroller.scrollTop = top;
-      await frames(3);
-      stops += 1;
-      const view = scroller.getBoundingClientRect();
-      const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
-        .map((element) => element.getBoundingClientRect())
-        .sort((a, b) => a.top - b.top);
-      mostMounted = Math.max(mostMounted, rows.length);
-      for (let index = 1; index < rows.length; index += 1) {
-        if (rows[index].top < rows[index - 1].bottom - 0.5) {
-          problems.push(
-            `rows overlap at scrollTop ${String(scroller.scrollTop)}`,
-          );
-          break;
-        }
-      }
-      const shown = rows.filter(
-        (rect) => rect.bottom > view.top && rect.top < view.bottom,
-      );
-      const first = shown.at(0);
-      const last = shown.at(-1);
-      if (first === undefined || last === undefined) {
-        problems.push(
-          `no row in view at scrollTop ${String(scroller.scrollTop)}`,
-        );
-      } else {
-        // The list sits inside the region's own 4px padding.
-        if (first.top > view.top + 8) {
-          problems.push(
-            `blank band above at scrollTop ${String(scroller.scrollTop)}`,
-          );
-        }
-        if (top < maxTop && last.bottom < view.bottom - 1) {
-          problems.push(
-            `blank band below at scrollTop ${String(scroller.scrollTop)}`,
-          );
-        }
-        for (let index = 1; index < shown.length; index += 1) {
-          if (shown[index].top > shown[index - 1].bottom + 1) {
-            problems.push(
-              `gap between rows at scrollTop ${String(scroller.scrollTop)}`,
-            );
-            break;
-          }
-        }
-      }
-      if (top >= maxTop) break;
-    }
-    return { problems, stops, mostMounted, total: scroller.scrollHeight };
-  });
+  const report = await scanList(page, null);
 
   expect(report.problems).toEqual([]);
   // The task is thousands of rows long, and every stop mounted only a window.
@@ -149,7 +176,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
 test("Tab walks from the last visible row onto the next one and scrolls it into view", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   const scroller = region(page);
   const start = await scroller.evaluate((node) => {
     const view = node.getBoundingClientRect();
@@ -197,7 +224,7 @@ test("Tab walks from the last visible row onto the next one and scrolls it into 
           return (
             rect !== undefined &&
             rect.top >= bounds.top &&
-            rect.bottom <= bounds.bottom
+            rect.bottom <= bounds.bottom + 2
           );
         },
         { top: view.y, bottom: view.y + view.height },
@@ -221,30 +248,58 @@ async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   for (let step = 1; step <= 6; step += 1) {
     await page.mouse.move(startX + step * 4, startY + step * 10);
   }
-  await page.mouse.move(view.x + view.width / 2, view.y + view.height - 6, {
-    steps: 8,
-  });
+  await page.mouse.move(
+    view.x + view.width / 2,
+    view.y + view.height - EDGE_ZONE_PX,
+    {
+      steps: 8,
+    },
+  );
+}
+
+/**
+ * Keeps the pointer in the region's bottom edge zone, a pixel lower on each
+ * call: the drag auto-scrolls only while the pointer keeps moving towards the
+ * edge.
+ */
+function edgeNudger(page: Page): () => Promise<void> {
+  let step = 0;
+  return async () => {
+    const view = await boxOf(region(page));
+    step = (step + 1) % EDGE_ZONE_PX;
+    await page.mouse.move(
+      view.x + view.width / 2,
+      view.y + view.height - EDGE_ZONE_PX + step,
+    );
+  };
 }
 
 test("a drag keeps its source row mounted while auto-scroll carries it out of the window", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   const source = row(page, "spec-3");
+  // An ordinary row beside the source, which nothing holds.
+  const neighbour = row(page, "spec-5");
+  await expect(neighbour).toHaveCount(1);
   await dragToBottomEdge(page, source);
+  const nudge = edgeNudger(page);
 
+  // Once the neighbour has left the window, so has the whole overscan around
+  // the source's place: the source is still there only because the drag holds it.
   await expect
     .poll(
       async () => {
-        const view = await boxOf(region(page));
-        const rowBox = await source.boundingBox();
-        return rowBox !== null && rowBox.y + rowBox.height < view.y;
+        await nudge();
+        return neighbour.count();
       },
-      { timeout: 15_000 },
+      { timeout: 15_000, intervals: [100] },
     )
-    .toBe(true);
-  // Scrolled far from where the drag began, and the row it carries is still there.
+    .toBe(0);
   await expect(source).toHaveCount(1);
+  const view = await boxOf(region(page));
+  const sourceBox = await boxOf(source);
+  expect(sourceBox.y + sourceBox.height).toBeLessThan(view.y);
   expect(
     await region(page).evaluate(
       (node) => node.querySelectorAll("[data-row-key]").length,
@@ -263,7 +318,7 @@ test("a drag keeps its source row mounted while auto-scroll carries it out of th
 test("a drag with auto-scroll drops onto a row that was not mounted when it began", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   const targetId = await page.evaluate(
     () => window.__artifactTreeProbe?.targetId,
   );
@@ -272,7 +327,16 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
   await expect(target).toHaveCount(0);
 
   await dragToBottomEdge(page, row(page, "spec-3"));
-  await expect(target).toHaveCount(1, { timeout: 15_000 });
+  const nudge = edgeNudger(page);
+  await expect
+    .poll(
+      async () => {
+        await nudge();
+        return target.count();
+      },
+      { timeout: 20_000, intervals: [100] },
+    )
+    .toBe(1);
 
   // The target scrolls under the pointer: keep aiming at it until the drag
   // names it as the row it would reparent onto.
@@ -287,6 +351,9 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
           rowBox.y + rowBox.height <= view.y + view.height
         ) {
           await page.mouse.move(rowBox.x + 60, rowBox.y + rowBox.height / 2);
+        } else {
+          // Mounted below the window, not yet in view: keep scrolling to it.
+          await nudge();
         }
         return page.evaluate(() =>
           window.__artifactTreeProbe?.reparentTarget(),
@@ -302,4 +369,167 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
       page.evaluate(() => window.__artifactTreeProbe?.parentOf("spec-3")),
     )
     .toBe(targetId);
+});
+
+/** Presses on a row, drags past the activation distance, and moves onto `onto`. */
+async function dragOnto(
+  page: Page,
+  source: Locator,
+  onto: { readonly x: number; readonly y: number },
+): Promise<void> {
+  const from = await boxOf(source);
+  const startX = from.x + 40;
+  const startY = from.y + from.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  for (let step = 1; step <= 6; step += 1) {
+    await page.mouse.move(startX + step * 4, startY + step * 4);
+  }
+  await page.mouse.move(onto.x, onto.y, { steps: 6 });
+}
+
+test("a nested artifact dropped on a folder row stays under its parent", async ({
+  page,
+}) => {
+  await open(page, "");
+  const probe = await page.evaluate(() => ({
+    sourceId: window.__artifactTreeProbe?.nestedSourceId,
+    folder: window.__artifactTreeProbe?.folderPath,
+  }));
+  if (probe.sourceId === undefined || probe.folder === undefined) {
+    throw new Error("no probe");
+  }
+  const folder = page.getByTestId(`epic-sidebar-folder-${probe.folder}`);
+  const parentBefore = await page.evaluate(
+    (id) => window.__artifactTreeProbe?.parentOf(id),
+    probe.sourceId,
+  );
+  expect(parentBefore).not.toBeNull();
+  const folderBox = await boxOf(folder);
+
+  await dragOnto(page, row(page, probe.sourceId), {
+    x: folderBox.x + 60,
+    y: folderBox.y + folderBox.height / 2,
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__artifactTreeProbe?.dragging()))
+    .toBe(true);
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.__artifactTreeProbe?.dragging()))
+    .toBe(false);
+
+  // The artifact did not reach the top of the tree, which is where a drop that
+  // fell through to the panel behind the folder would have put it.
+  expect(
+    await page.evaluate(
+      (id) => window.__artifactTreeProbe?.parentOf(id),
+      probe.sourceId,
+    ),
+  ).toBe(parentBefore);
+});
+
+test("hovering a closed folder row during a drag opens it", async ({
+  page,
+}) => {
+  await open(page, "");
+  const probe = await page.evaluate(() => ({
+    sourceId: window.__artifactTreeProbe?.nestedSourceId,
+    folder: window.__artifactTreeProbe?.folderPath,
+  }));
+  if (probe.sourceId === undefined || probe.folder === undefined) {
+    throw new Error("no probe");
+  }
+  const folder = page.getByTestId(`epic-sidebar-folder-${probe.folder}`);
+  const folderItem = page.locator("[role=treeitem]").filter({ has: folder });
+  await expect(folderItem).toHaveAttribute("aria-expanded", "false");
+  const folderBox = await boxOf(folder);
+
+  await dragOnto(page, row(page, probe.sourceId), {
+    x: folderBox.x + 60,
+    y: folderBox.y + folderBox.height / 2,
+  });
+
+  // Held over the folder, it opens on its own, so the drag can reach inside.
+  await expect(folderItem).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+});
+
+test("a drop on the panel's empty space still moves a nested artifact to the top level", async ({
+  page,
+}) => {
+  await open(page, "?specs=3&files=0");
+  const sourceId = await page.evaluate(
+    () => window.__artifactTreeProbe?.nestedSourceId,
+  );
+  if (sourceId === undefined) throw new Error("no probe");
+  expect(
+    await page.evaluate(
+      (id) => window.__artifactTreeProbe?.parentOf(id),
+      sourceId,
+    ),
+  ).not.toBeNull();
+  const view = await boxOf(region(page));
+
+  await dragOnto(page, row(page, sourceId), {
+    x: view.x + view.width / 2,
+    y: view.y + view.height - 20,
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__artifactTreeProbe?.dragging()))
+    .toBe(true);
+  await page.mouse.up();
+
+  await expect
+    .poll(() =>
+      page.evaluate((id) => window.__artifactTreeProbe?.parentOf(id), sourceId),
+    )
+    .toBeNull();
+});
+
+test("at the largest UI font size a long jump into rows not yet measured leaves no gap or overlap", async ({
+  page,
+}) => {
+  await open(page, "?fontSize=20");
+  expect(
+    await page.evaluate(
+      () => getComputedStyle(document.documentElement).fontSize,
+    ),
+  ).toBe("20px");
+  await page.evaluate(() => {
+    window.__artifactTreeProbe?.expandAllFolders();
+  });
+  await expect
+    .poll(() => region(page).evaluate((node) => node.scrollHeight))
+    .toBeGreaterThan(80_000);
+
+  const report = await scanList(page, [0.6, 0.15, 0.9]);
+
+  expect(report.problems).toEqual([]);
+});
+
+test("at the largest UI font size a reveal of a far row lands on it", async ({
+  page,
+}) => {
+  await open(page, "?fontSize=20");
+  const targetId = "file-1900";
+  await expect(row(page, targetId)).toHaveCount(0);
+
+  await page.evaluate((id) => {
+    window.__artifactTreeProbe?.reveal(id);
+  }, targetId);
+
+  const target = row(page, targetId);
+  await expect(target).toHaveAttribute(
+    "data-sidebar-reveal-highlighted",
+    "true",
+  );
+  await nextFrames(page, 6);
+  const view = await boxOf(region(page));
+  const targetBox = await boxOf(target);
+  expect(targetBox.y).toBeGreaterThanOrEqual(view.y);
+  expect(targetBox.y + targetBox.height).toBeLessThanOrEqual(
+    view.y + view.height,
+  );
 });

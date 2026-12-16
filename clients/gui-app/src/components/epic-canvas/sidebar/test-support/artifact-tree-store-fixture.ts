@@ -152,3 +152,37 @@ export function openSeededArtifactStore(
   captured.value.onSnapshot(snapshotMeta(epicId), seedUpdate(artifacts));
   return handle;
 }
+
+/**
+ * A write that only moves `updatedAt`, as the host stamps it on a body edit:
+ * the record is replaced whole, because a top-level set on the artifacts map is
+ * what reaches the projection.
+ */
+export function stampSeededArtifact(
+  handle: OpenedStoreForTest,
+  artifact: SeededArtifact,
+  updatedAt: number,
+): void {
+  const artifacts = handle.doc.getMap<unknown>("epic").get("artifacts");
+  if (!(artifacts instanceof Y.Map)) {
+    throw new Error("the seeded doc has no artifacts map");
+  }
+  handle.doc.transact(() => {
+    artifacts.set(artifact.id, artifactEntry({ ...artifact, updatedAt }));
+  });
+}
+
+/** Adds records to the open store, as other writers' creates arrive. */
+export function addSeededArtifacts(
+  handle: OpenedStoreForTest,
+  added: readonly SeededArtifact[],
+): void {
+  const artifacts = handle.doc.getMap<unknown>("epic").get("artifacts");
+  if (!(artifacts instanceof Y.Map)) {
+    throw new Error("the seeded doc has no artifacts map");
+  }
+  handle.doc.transact(() => {
+    for (const artifact of added)
+      artifacts.set(artifact.id, artifactEntry(artifact));
+  });
+}

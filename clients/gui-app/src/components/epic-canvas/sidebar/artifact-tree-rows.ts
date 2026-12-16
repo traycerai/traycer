@@ -17,7 +17,6 @@
  *   whatever its path.
  */
 import { useMemo } from "react";
-import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   DEFAULT_SORT_MODE,
@@ -74,45 +73,93 @@ function rootArtifactFolderPath(artifact: ArtifactProjection): string | null {
 
 const NO_FOLDER_PATHS: Readonly<Record<string, string>> = Object.freeze({});
 
-const rootFolderPathsBySlice = new WeakMap<
-  ArtifactsSlice,
-  Readonly<Record<string, string>>
->();
+/**
+ * The projector keeps an unchanged record's object across writes, so a
+ * record's path is parsed once, not on every write to the task.
+ */
+const folderPathByRecord = new WeakMap<ArtifactProjection, string | null>();
+
+function recordFolderPath(artifact: ArtifactProjection): string | null {
+  const cached = folderPathByRecord.get(artifact);
+  if (cached !== undefined) return cached;
+  const path = rootArtifactFolderPath(artifact);
+  folderPathByRecord.set(artifact, path);
+  return path;
+}
+
+interface FolderPathsAnswer {
+  readonly artifacts: ArtifactsSlice;
+  readonly paths: Readonly<Record<string, string>>;
+}
+
+/**
+ * The latest answer per artifact id list. The projector keeps the list while
+ * no artifact is added or removed.
+ */
+const folderPathsByIdList = new WeakMap<readonly string[], FolderPathsAnswer>();
+
+/**
+ * Whether `next` gives every root the folder `previous` did. Same id list, so
+ * only the records the write replaced are checked.
+ */
+function sameFolderPaths(
+  previous: FolderPathsAnswer,
+  next: ArtifactsSlice,
+): boolean {
+  for (const id of next.allIds) {
+    if (!Object.hasOwn(next.byId, id)) continue;
+    const record = next.byId[id];
+    if (
+      Object.hasOwn(previous.artifacts.byId, id) &&
+      previous.artifacts.byId[id] === record
+    ) {
+      continue;
+    }
+    const before = Object.hasOwn(previous.paths, id)
+      ? previous.paths[id]
+      : null;
+    if (recordFolderPath(record) !== before) return false;
+  }
+  return true;
+}
 
 /**
  * Root artifact id to the folder path it is grouped under, for every root
- * artifact that has one. Cached per artifacts slice, which keeps its identity
- * through every store change that is not an artifact change (a chat
- * streaming, a read marker), so those changes cost one lookup.
+ * artifact that has one. A write that moves no root into or out of a folder
+ * (a body edit, a status, a timestamp) hands back the previous map, so the
+ * panel's grouping does not move.
  */
 function rootArtifactFolderPaths(
   artifacts: ArtifactsSlice,
 ): Readonly<Record<string, string>> {
-  const cached = rootFolderPathsBySlice.get(artifacts);
-  if (cached !== undefined) return cached;
+  const previous = folderPathsByIdList.get(artifacts.allIds);
+  if (previous !== undefined) {
+    if (previous.artifacts === artifacts) return previous.paths;
+    if (sameFolderPaths(previous, artifacts)) {
+      folderPathsByIdList.set(artifacts.allIds, {
+        artifacts,
+        paths: previous.paths,
+      });
+      return previous.paths;
+    }
+  }
   let paths: Record<string, string> | null = null;
   for (const id of artifacts.allIds) {
     if (!Object.hasOwn(artifacts.byId, id)) continue;
-    const path = rootArtifactFolderPath(artifacts.byId[id]);
+    const path = recordFolderPath(artifacts.byId[id]);
     if (path === null) continue;
     paths ??= {};
     paths[id] = path;
   }
   const result = paths ?? NO_FOLDER_PATHS;
-  rootFolderPathsBySlice.set(artifacts, result);
+  folderPathsByIdList.set(artifacts.allIds, { artifacts, paths: result });
   return result;
 }
 
-/**
- * Root artifact id to the plain-folder path it is drawn under. Compared by
- * entry, so a store change that moves no artifact into or out of a folder
- * hands back the previous map.
- */
+/** Root artifact id to the plain-folder path it is drawn under. */
 export function useRootArtifactFolderPaths(): Readonly<Record<string, string>> {
-  return useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      rootArtifactFolderPaths(state.artifacts),
-    ),
+  return useEpicStore((state: OpenEpicState) =>
+    rootArtifactFolderPaths(state.artifacts),
   );
 }
 
@@ -174,7 +221,7 @@ interface FolderGroup {
   readonly memberIds: string[];
 }
 
-export interface ArtifactRootGrouping {
+interface ArtifactRootGrouping {
   /** Roots outside any folder, in the panel's root order. */
   readonly looseRootIds: readonly string[];
   readonly folders: readonly FolderGroup[];
@@ -257,7 +304,7 @@ interface TreeRowPlace extends TreeRowGap {
   readonly setSize: number;
 }
 
-export interface ArtifactNodeTreeRow extends TreeRowPlace {
+interface ArtifactNodeTreeRow extends TreeRowPlace {
   readonly kind: "artifact";
   readonly nodeId: string;
   readonly hasChildren: boolean;
@@ -266,7 +313,7 @@ export interface ArtifactNodeTreeRow extends TreeRowPlace {
   readonly pendingChildName: string | null;
 }
 
-export interface ArtifactFolderTreeRow extends TreeRowPlace {
+interface ArtifactFolderTreeRow extends TreeRowPlace {
   readonly kind: "folder";
   readonly path: string;
   readonly name: string;
@@ -275,7 +322,7 @@ export interface ArtifactFolderTreeRow extends TreeRowPlace {
   readonly memberIds: readonly string[];
 }
 
-export interface ArtifactPendingTreeRow extends TreeRowGap {
+interface ArtifactPendingTreeRow extends TreeRowGap {
   readonly kind: "pending";
   readonly key: string;
   readonly depth: number;
@@ -292,7 +339,7 @@ export interface ArtifactPendingRootRow {
   readonly name: string;
 }
 
-export interface ArtifactTreeRowsInput {
+interface ArtifactTreeRowsInput {
   /** Root creates still in flight, drawn first. */
   readonly pendingRoots: ReadonlyArray<ArtifactPendingRootRow>;
   readonly grouping: ArtifactRootGrouping;

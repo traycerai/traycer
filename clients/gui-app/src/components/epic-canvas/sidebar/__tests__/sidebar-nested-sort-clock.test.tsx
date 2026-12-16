@@ -1,7 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -13,11 +11,7 @@ import {
   CHATS_TREE_FILTER,
   collectVisibleSidebarTreeIds,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
-import {
-  SidebarSortClockContext,
-  SidebarSortContext,
-  useFilteredPanelChildIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
+import { filterPanelChildIds } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
 import {
   makeNodeComparator,
   SORT_DIRECTION,
@@ -27,7 +21,6 @@ import {
   type NodeSortClock,
 } from "@/lib/epic-sort";
 import { localChatLastActiveAtById } from "@/lib/chats/unified-chat-list";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   type EpicStreamClientFactory,
   type OpenEpicStoreHandle,
@@ -45,9 +38,9 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  * parent the same way a foreign root's clock moves it among its siblings.
  * This file pins that at both the pure-selector level
  * (`collectVisibleSidebarTreeIds`) and the hook level
- * (`useFilteredPanelChildIds` + `SidebarSortClockContext`), since the two are
- * meant to agree - the flat-list selector and the rendered panel walk the
- * same clock through the same comparator.
+ * (`filterPanelChildIds`, which the panel's flat row list draws its children
+ * through), since the two are meant to agree - the flat-list selector and the
+ * rendered panel walk the same clock through the same comparator.
  */
 
 const EPIC_ID = "epic-nested-sort-clock";
@@ -273,27 +266,6 @@ function walk(
   });
 }
 
-function Providers(props: {
-  readonly handle: OpenEpicStoreHandle;
-  readonly comparator: NodeComparator | null;
-  readonly clock: NodeSortClock | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <EpicSessionContext.Provider value={props.handle}>
-      <SidebarSortContext.Provider value={props.comparator}>
-        <SidebarSortClockContext.Provider value={props.clock}>
-          {props.children}
-        </SidebarSortClockContext.Provider>
-      </SidebarSortContext.Provider>
-    </EpicSessionContext.Provider>
-  );
-}
-
-afterEach(() => {
-  cleanup();
-});
-
 describe("nested sidebar rows reorder on a head-only delta", () => {
   it("collectVisibleSidebarTreeIds moves the child whose head advanced, in default and explicit-activity modes", () => {
     const handle = createSession();
@@ -406,61 +378,38 @@ describe("nested sidebar rows reorder on a head-only delta", () => {
     }
   });
 
-  it("useFilteredPanelChildIds sorts by the same clock through SidebarSortClockContext", () => {
+  it("filterPanelChildIds sorts a parent's children by the same clock", () => {
     const handle = createSession();
     try {
       applyHeadOnlyDeltaForOld(handle);
       const clock = clockFor(handle);
       expect(clock.get(OLD_ID)).toBe(HEAD_PUBLISHED_AT);
+      const { childrenByParent, nodeById } = handle.store.getState().tree;
+      const childIdsOf = (
+        comparator: NodeComparator | null,
+        withClock: NodeSortClock | null,
+      ): readonly string[] =>
+        filterPanelChildIds(childrenByParent[PARENT_ID], nodeById, {
+          treeFilter: CHATS_TREE_FILTER,
+          visibleIds: null,
+          comparator,
+          clock: withClock,
+        });
 
-      const withClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <Providers handle={handle} comparator={null} clock={clock}>
-              {props.children}
-            </Providers>
-          ),
-        },
-      );
       // The parent never appears in its own child list, and the two children
       // are exactly OLD and NEW, OLD first now that its head is the newer
       // publication.
-      expect(withClock.result.current).toEqual([OLD_ID, NEW_ID]);
-      expect(withClock.result.current).not.toContain(PARENT_ID);
-      expect(withClock.result.current).toHaveLength(2);
+      expect(childIdsOf(null, clock)).toEqual([OLD_ID, NEW_ID]);
 
       const ascending = makeNodeComparator({
         field: SORT_FIELD.Updated,
         direction: SORT_DIRECTION.Asc,
       });
-      const ascendingWithClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <Providers handle={handle} comparator={ascending} clock={clock}>
-              {props.children}
-            </Providers>
-          ),
-        },
-      );
-      expect(ascendingWithClock.result.current).toEqual([NEW_ID, OLD_ID]);
+      expect(childIdsOf(ascending, clock)).toEqual([NEW_ID, OLD_ID]);
 
-      // CONTROL: no `SidebarSortClockContext.Provider` in the tree at all, so
-      // the hook reads its default (`null`) clock - the child order stays the
+      // CONTROL: with the clock withheld the child order stays the
       // projector's own default, NEW then OLD, unmoved by the delta.
-      const withoutClockWrapper = (props: {
-        readonly children: ReactNode;
-      }): ReactNode => (
-        <EpicSessionContext.Provider value={handle}>
-          {props.children}
-        </EpicSessionContext.Provider>
-      );
-      const withoutClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        { wrapper: withoutClockWrapper },
-      );
-      expect(withoutClock.result.current).toEqual([NEW_ID, OLD_ID]);
+      expect(childIdsOf(null, null)).toEqual([NEW_ID, OLD_ID]);
     } finally {
       handle.dispose();
     }

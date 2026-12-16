@@ -3,7 +3,7 @@
  * panel over a real store seeded with records, so `parentId` and
  * `relativePath` reach the panel as the host writes them.
  */
-import { useEffect } from "react";
+import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,11 +20,13 @@ import {
   useSidebarBulkSelection,
   type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import { useRootArtifactFolderPaths } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import {
   openSeededArtifactStore,
   seededFile,
   seededSpec,
+  stampSeededArtifact,
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
@@ -112,6 +114,12 @@ afterEach(() => {
   cleanup();
   for (const handle of opened.splice(0)) handle.dispose();
 });
+
+interface FolderPathsProbe {
+  readonly handle: OpenedStoreForTest;
+  renders: number;
+  paths: Readonly<Record<string, string>> | null;
+}
 
 describe("folder rows in the artifact tree", () => {
   it("draws loose files under a folder row for each directory above them", () => {
@@ -292,5 +300,152 @@ describe("folder rows in the artifact tree", () => {
       "3 deep",
       "1 folder:other",
     ]);
+  });
+
+  describe("a folder the person closed", () => {
+    function seedReadFiles(): void {
+      useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
+        { id: "old-docs", updatedAt: 9 },
+        { id: "old-other", updatedAt: 9 },
+      ]);
+    }
+
+    const DOCS_FILES = [
+      seededFile("old-docs", "docs/old.txt", 9, null),
+      seededFile("new-docs", "docs/new.txt", 8, null),
+      seededFile("old-other", "other/old.txt", 7, null),
+    ];
+
+    it("opens again for a filter whose only match is inside it", () => {
+      seedReadFiles();
+      mountTree(DOCS_FILES, TAB_ID);
+      fireEvent.click(folderRow("docs"));
+      fireEvent.click(folderRow("docs"));
+      expect(outline()).toEqual(["1 folder:docs", "1 folder:other"]);
+
+      act(() => {
+        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      });
+
+      expect(outline()).toEqual(["1 folder:docs", "2 new-docs"]);
+    });
+
+    it("opens again for the artifact that becomes active inside it, and stays closed when closed again", () => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+      mountTree(
+        [
+          seededFile("deep", "scratch/deep.txt", 2, null),
+          seededFile("elsewhere", "other/x.txt", 1, null),
+        ],
+        tabId,
+      );
+      fireEvent.click(folderRow("scratch"));
+      fireEvent.click(folderRow("scratch"));
+      expect(outline()).toEqual(["1 folder:scratch", "1 folder:other"]);
+
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(tabId, {
+          id: "deep",
+          instanceId: "tile-deep",
+          type: "file",
+          name: "deep.txt",
+          hostId: "test-host",
+        });
+      });
+      expect(outline()).toEqual([
+        "1 folder:scratch",
+        "2 deep",
+        "1 folder:other",
+      ]);
+
+      // Nothing about the active artifact or the filter changed, so the close
+      // the person makes now is theirs to keep.
+      fireEvent.click(folderRow("scratch"));
+      expect(outline()).toEqual(["1 folder:scratch", "1 folder:other"]);
+    });
+  });
+
+  describe("a write that only moves updatedAt", () => {
+    const FILES = [
+      seededFile("file-a", "docs/a.txt", 9, null),
+      seededFile("file-b", "docs/b.txt", 8, null),
+      seededSpec("plan", 1, null),
+    ];
+
+    /** Reads the panel's folder paths, counting renders and keeping the answer. */
+    function mountFolderPathsProbe(): FolderPathsProbe {
+      const probe: FolderPathsProbe = {
+        handle: openSeededArtifactStore(EPIC_ID, FILES, null),
+        renders: 0,
+        paths: null,
+      };
+      opened.push(probe.handle);
+      function Probe() {
+        const paths = useRootArtifactFolderPaths();
+        useEffect(() => {
+          probe.paths = paths;
+        }, [paths]);
+        return null;
+      }
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext.Provider value={probe.handle}>
+            <Profiler
+              id="folder-paths"
+              onRender={() => {
+                probe.renders += 1;
+              }}
+            >
+              <Probe />
+            </Profiler>
+            <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      return probe;
+    }
+
+    function stampFileA(probe: FolderPathsProbe): void {
+      act(() => {
+        stampSeededArtifact(probe.handle, FILES[0], 100);
+      });
+      expect(
+        probe.handle.store.getState().tree.nodeById["file-a"].updatedAt,
+      ).toBe(100);
+    }
+
+    it("does not move the panel's folder paths", () => {
+      const probe = mountFolderPathsProbe();
+      const before = { renders: probe.renders, paths: probe.paths };
+      expect(before.paths).toEqual({ "file-a": "docs", "file-b": "docs" });
+
+      stampFileA(probe);
+
+      expect(probe.renders).toBe(before.renders);
+      expect(probe.paths).toBe(before.paths);
+
+      // CONTROL: a write that moves a file to another folder does change them.
+      act(() => {
+        stampSeededArtifact(
+          probe.handle,
+          { ...FILES[1], relativePath: "other/b.txt" },
+          8,
+        );
+      });
+      expect(probe.paths).toEqual({ "file-a": "docs", "file-b": "other" });
+    });
+
+    it("does not move them with a kind filter on either", () => {
+      act(() => {
+        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
+      });
+      const probe = mountFolderPathsProbe();
+      const before = { renders: probe.renders, paths: probe.paths };
+
+      stampFileA(probe);
+
+      expect(probe.renders).toBe(before.renders);
+      expect(probe.paths).toBe(before.paths);
+    });
   });
 });

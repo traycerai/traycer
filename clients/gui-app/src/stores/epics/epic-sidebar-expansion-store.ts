@@ -69,6 +69,16 @@ interface EpicSidebarExpansionStore {
     panelId: RootCreatePanelId,
     currentlyExpanded: ReadonlySet<string>,
   ) => void;
+  /**
+   * Drops the person's earlier collapse of these nodes, without expanding
+   * them: the implicit set (the active artifact's ancestors, a filter's
+   * matches) decides them again.
+   */
+  readonly forgetCollapsed: (
+    tabId: string,
+    panelId: RootCreatePanelId,
+    nodeIds: readonly string[],
+  ) => void;
   readonly copyTabState: (sourceTabId: string, targetTabId: string) => void;
 }
 
@@ -162,6 +172,17 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
             withMembersAdded(collapsed, currentlyExpanded),
           ),
         };
+      });
+    },
+
+    forgetCollapsed: (tabId, panelId, nodeIds) => {
+      set((state) => {
+        const key = scopeKey(tabId, panelId);
+        const collapsed = state.userCollapsedByScope[key] ?? EMPTY_SET;
+        if (!nodeIds.some((nodeId) => collapsed.has(nodeId))) return state;
+        const next = new Set(collapsed);
+        for (const nodeId of nodeIds) next.delete(nodeId);
+        return patchCollapsed(state, key, next.size === 0 ? EMPTY_SET : next);
       });
     },
 

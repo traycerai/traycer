@@ -1,20 +1,17 @@
 /**
  * Tree-wide filter plumbing shared by the chat and artifact sidebar panels.
  *
- * A filter is applied as a precomputed *visible-id set* rather than threaded as
- * a prop through the recursive node components. The panel body computes the set
- * once (matches plus their ancestors, so a deep match stays reachable) and
- * publishes it through {@link SidebarFilterVisibilityContext}. Both the
- * root-id and child-id hooks intersect against it, so every tree level filters
- * consistently with zero changes to the node render path.
+ * A filter is applied as a precomputed *visible-id set*. The panel body
+ * computes the set once (matches plus their ancestors, so a deep match stays
+ * reachable), draws its roots and every row's children through it
+ * (`applyVisibleFilter`, `filterPanelChildIds`), and publishes it through
+ * {@link SidebarFilterVisibilityContext} for the rows that read it.
  *
  * A `null` value means "no active filter" - render everything.
  */
 import { createContext, use, useCallback, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { useChildIds } from "@/lib/epic-selectors";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { localChatLastActiveAtById } from "@/lib/chats/unified-chat-list";
@@ -36,23 +33,11 @@ export function useSidebarVisibleIds(): ReadonlySet<string> | null {
 }
 
 /**
- * Active sort comparator for the panel, or `null` for the projector's
- * default order. The panel body computes it once from the panel's sort
- * mode and publishes it here so root and child levels reorder identically -
- * the sort analogue of {@link SidebarFilterVisibilityContext}.
- */
-export const SidebarSortContext = createContext<NodeComparator | null>(null);
-
-function useSidebarComparator(): NodeComparator | null {
-  return use(SidebarSortContext);
-}
-
-/**
  * The per-node content clock the panel's sort reads in place of a node's
  * `updatedAt` (see `NodeSortClock`), or `null` when the panel has none - the
  * artifact panel, whose nodes carry no replicated stamp. Published by the
- * panel body beside {@link SidebarSortContext} so a nested child list sorts by
- * the same clock the root list and the row's idle-time chip do.
+ * panel body so a nested child list sorts by the same clock the root list and
+ * the row's idle-time chip do.
  */
 export const SidebarSortClockContext = createContext<NodeSortClock | null>(
   null,
@@ -182,68 +167,6 @@ export function mergeForcedExpanded(
   const merged = new Set(ancestorIds);
   for (const id of visibleIds) merged.add(id);
   return merged;
-}
-
-/**
- * Child ids of `parentId` that survive both the panel's structural
- * `treeFilter` (chat vs artifact node kinds) and the active visibility filter.
- * Shared by both panel trees so the filtering rule lives in one place.
- *
- * ## Subscribed to the ANSWER, not to the tree
- *
- * This runs once per ROW in both panels, so what it subscribes to is what every
- * row subscribes to. It used to read `useEpicTreeIndex()` - the whole `tree`
- * slice - and derive from it in a `useMemo`. That re-rendered every row
- * whenever the slice's identity moved, and the slice moves on any record
- * change: `TreeNode` carries `updatedAt`, and the host stamps it on every body
- * write batch, so a burst of typing in one artifact re-rendered all forty rows
- * at ~4 Hz.
- *
- * `memo` on the row could never have stopped that. It guards against a
- * re-render propagated from a parent with equal props; a store subscription
- * inside the component is an independent trigger. The fix has to be here, at
- * what the row subscribes to.
- *
- * So the derivation moved INSIDE the selector and the result is compared
- * shallowly: a row re-renders only when its own answer changes. The identity
- * pass-through for a childless parent is kept and matters more than before -
- * it is what makes a leaf row, which is most of them, compare equal for free.
- *
- * The cost is that the filter and sort now run per notification rather than per
- * change, which the file next door names as the trade
- * (`epic-selectors.ts`: "`useShallow` bails the subscriber's re-render but not
- * the recompute"). That is the right side of it here: the work is a filter over
- * one row's children, and what it buys is not re-rendering a whole subtree.
- *
- * ## `useShallow` is load-bearing for CORRECTNESS, not only for cost
- *
- * Do not remove it to "simplify" this. A deriving selector mints a fresh array
- * every call and `useSyncExternalStore` compares snapshots with `Object.is`, so
- * without an equality wrapper every notification looks like a change: the
- * subscriber re-renders, derives another new array, and React stops it with
- * "Maximum update depth exceeded". Dropping it does not degrade this hook back
- * to the whole-slice behaviour it replaced - it breaks the panel outright. The
- * same holds for every `useShallow` selector added alongside this one in
- * `epic-sidebar-artifact-tree.tsx` and `epic-sidebar-chat-tree.tsx`.
- */
-export function useFilteredPanelChildIds(
-  parentId: string,
-  treeFilter: PanelTreeFilter,
-): readonly string[] {
-  const childIds = useChildIds(parentId);
-  const visibleIds = useSidebarVisibleIds();
-  const comparator = useSidebarComparator();
-  const clock = useSidebarSortClock();
-  return useEpicStore(
-    useShallow((state: OpenEpicState): readonly string[] =>
-      filterPanelChildIds(childIds, state.tree.nodeById, {
-        treeFilter,
-        visibleIds,
-        comparator,
-        clock,
-      }),
-    ),
-  );
 }
 
 /** What a panel draws its rows' children by. */

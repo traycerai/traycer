@@ -153,6 +153,12 @@ const testState = vi.hoisted<TestState>(() => ({
   permissionRole: "owner",
 }));
 
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
 // resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
 // to the ambient binding this suite supplies - the client every assertion here
@@ -160,12 +166,6 @@ const testState = vi.hoisted<TestState>(() => ({
 // it has its own suite: `use-surface-host-stream-binding.test.tsx`.
 // The hook returns the value to PROVIDE: the ambient binding while following
 // (this suite's), the pin's own once built, null while pending. Following here.
-vi.mock("@tanstack/react-virtual", async (importOriginal) =>
-  (
-    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
-  ).mockReactVirtual(importOriginal),
-);
-
 vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
   const { use } = await import("react");
   const { StreamRuntimeContext } =
