@@ -532,7 +532,9 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
   );
   if (!loss && !sameStreamedTab(current, retained)) setRetained(current);
   const retainedOnLoss = retainedStreamOnLoss(retained, props, loss);
-  if (retainedOnLoss !== null)
+  // A held frame bridges a loss that may recover; a host that serves no
+  // browsers will not, so its message wins over the frame.
+  if (retainedOnLoss !== null && props.unsupportedReason === null)
     return renderStreamedTab(props, retainedOnLoss, true);
   if (props.hostUnreachable) {
     return (
