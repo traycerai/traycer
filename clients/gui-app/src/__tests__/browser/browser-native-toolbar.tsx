@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -99,24 +100,28 @@ const CONTROLLER: TileController = {
   onClearSite: noop,
 };
 
+export function ToolbarFixture() {
+  const [held, setHeld] = useState(true);
+  return (
+    <div data-testid="tile" className="flex flex-col bg-canvas text-foreground">
+      <NativeBrowserToolbar
+        controller={CONTROLLER}
+        pictureInPicture={{ disabled: false, convert: noop }}
+        loading={false}
+        canRelease={held}
+        onRelease={() => setHeld(false)}
+      />
+    </div>
+  );
+}
+
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
 createRoot(root).render(
   <QueryClientProvider client={queryClient}>
     <RunnerHostContext.Provider value={runnerHost}>
       <TooltipProvider>
-        <div
-          data-testid="tile"
-          className="flex flex-col bg-canvas text-foreground"
-        >
-          <NativeBrowserToolbar
-            controller={CONTROLLER}
-            pictureInPicture={{ disabled: false, convert: noop }}
-            loading={false}
-            canRelease
-            onRelease={noop}
-          />
-        </div>
+        <ToolbarFixture />
       </TooltipProvider>
     </RunnerHostContext.Provider>
   </QueryClientProvider>,

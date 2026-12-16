@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-test("a held native tab keeps the address, browser controls and Release reachable down to the pane minimum", async ({
+test("native browser controls stay reachable down to 150px with and without Release", async ({
   page,
 }) => {
   page.on("pageerror", (error) => {
@@ -17,32 +17,66 @@ test("a held native tab keeps the address, browser controls and Release reachabl
   const wideHeight = (await boxOf(tile)).height;
   await expect(tile.getByText("Controlling")).toBeVisible();
 
-  // Cross both container breakpoints as well as checking mouse access below.
-  const smallest = await tile.evaluate((root) => {
+  // Check every width and exercise More for every distinct row layout.
+  const { smallest, widths } = await tile.evaluate((root) => {
     const input = root.querySelector("input");
     if (!input) throw new Error("Missing address field");
+    const layouts = new Map<string, number>();
+    const buttons = Array.from(root.querySelectorAll("button"));
     let minimum = Infinity;
-    for (let width = 240; width <= 640; width++) {
+    for (let width = 150; width <= 640; width++) {
       root.style.width = String(width) + "px";
       minimum = Math.min(minimum, input.getBoundingClientRect().width);
+      const layout = buttons
+        .map((button) => Number(button.offsetWidth > 0))
+        .join("");
+      if (!layouts.has(layout)) layouts.set(layout, width);
     }
-    return minimum;
+    return { smallest: minimum, widths: [...layouts.values()] };
   });
-  expect(smallest).toBeGreaterThanOrEqual(60);
-  for (const width of [400, 240]) {
+  expect.soft(smallest).toBeGreaterThanOrEqual(60);
+  const controls = [
+    "Back",
+    "Forward",
+    "Reload",
+    "Open in default browser",
+    "Responsive viewport",
+    "Annotate page",
+    "Convert to picture-in-picture",
+    "More browser controls",
+    "Release",
+  ];
+  const heldWidths = new Set([400, 340, 240, 640, ...widths, 156.6, 160]);
+  const cases = Array.from(heldWidths, (width) => ({ width, held: true }));
+  cases.push({ width: 160, held: false });
+  for (const { width, held } of cases) {
     await tile.evaluate((el, w) => {
       el.style.width = String(w) + "px";
     }, width);
     await nextFrames(page, 2);
+    if (!held) {
+      const releasePoint = await centreOf(release);
+      await page.mouse.click(releasePoint.x, releasePoint.y);
+      await expect(release).toHaveCount(0);
+    }
     const box = await boxOf(tile);
-    const end = await boxOf(release);
+    const context = held ? String(width) : "160 after Release";
     expect(box.height).toBe(wideHeight);
     expect
-      .soft((await boxOf(address)).width, String(width))
+      .soft((await boxOf(address)).width, context)
       .toBeGreaterThanOrEqual(60);
-    expect
-      .soft(box.x + width - end.x - end.width, String(width))
-      .toBeGreaterThanOrEqual(3);
+    if (held) {
+      const end = await boxOf(release);
+      if (width <= 160) {
+        await expect(release.locator("svg")).toBeVisible();
+        await expect(release).toHaveAccessibleName("Release");
+      } else if (width >= 240) {
+        await expect(release.locator("svg")).toBeHidden();
+      }
+      expect
+        .soft(box.x + width - end.x - end.width, context)
+        .toBeGreaterThanOrEqual(3);
+    }
     const point = await centreOf(address);
     await page.mouse.click(point.x, point.y);
     await nextFrames(page, 2);
@@ -64,24 +98,58 @@ test("a held native tab keeps the address, browser controls and Release reachabl
           : [button.getAttribute("aria-label") ?? button.textContent];
       });
     });
-    expect.soft(clipped, String(width)).toEqual([]);
-    if (width === 400) {
-      await expect(
-        tile.getByRole("button", { name: "Responsive viewport" }),
-      ).toBeVisible();
+    expect.soft(clipped, context).toEqual([]);
+    // Opening the modal menu hides the toolbar from accessibility queries.
+    const row = await tile
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map(
+          (button) =>
+            button.getAttribute("aria-label") ?? button.textContent.trim(),
+        ),
+      );
+    if (width === 340) {
+      expect(row).toEqual(
+        expect.arrayContaining(["Back", "Forward", "Reload"]),
+      );
+      expect(row).not.toContain("Responsive viewport");
     }
+    if (width === 400) expect(row).toContain("Responsive viewport");
     const menu = await centreOf(more);
     await page.mouse.click(menu.x, menu.y);
     const popup = page.getByRole("menu");
     await expect(popup).toBeVisible();
-    for (const name of ["Annotate page", "Convert to picture-in-picture"]) {
-      await expect(popup.getByRole("menuitem", { name })).toBeVisible();
+    const items = await popup
+      .getByRole("menuitem")
+      .evaluateAll((entries) =>
+        entries.map(
+          (entry) =>
+            entry.getAttribute("aria-label") ?? entry.textContent.trim(),
+        ),
+      );
+    for (const name of controls) {
+      const occurrences = [...row, ...items].filter((label) => label === name);
+      expect(occurrences, `${name} at ${context}`).toHaveLength(
+        !held && name === "Release" ? 0 : 1,
+      );
     }
-    if (width === 240) {
-      for (const name of ["Back", "Forward", "Reload", "Responsive viewport"]) {
-        await expect(popup.getByRole("menuitem", { name })).toBeVisible();
-      }
-    }
+    if (width === 160) expect(items).toContain("Open in default browser");
+    if (width === 240)
+      expect(items).toEqual(
+        expect.arrayContaining([
+          "Back",
+          "Forward",
+          "Reload",
+          "Responsive viewport",
+        ]),
+      );
+    if ([240, 340, 400].includes(width))
+      expect(items).toEqual(
+        expect.arrayContaining([
+          "Annotate page",
+          "Convert to picture-in-picture",
+        ]),
+      );
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();
   }

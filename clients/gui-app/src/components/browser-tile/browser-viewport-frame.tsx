@@ -7,11 +7,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { MousePointerBan } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
 import { Badge } from "@/components/ui/badge";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
 import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
@@ -452,16 +454,27 @@ export function BrowserReleaseButton(props: {
       <Badge variant="outline" className="@max-[36rem]/native-browser:hidden">
         Controlling
       </Badge>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-label={props.label}
-        disabled={props.disabled}
-        onClick={props.onRelease}
+      <TooltipWrapper
+        label={props.label ?? "Release"}
+        side="bottom"
+        sideOffset={undefined}
+        align="end"
       >
-        Release
-      </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-label={props.label}
+          disabled={props.disabled}
+          onClick={props.onRelease}
+        >
+          <MousePointerBan
+            aria-hidden
+            className="hidden @max-[12rem]/native-browser:block"
+          />
+          <span className="@max-[12rem]/native-browser:sr-only">Release</span>
+        </Button>
+      </TooltipWrapper>
     </div>
   );
 }

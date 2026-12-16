@@ -70,6 +70,7 @@ export function BrowserTileToolbar(props: {
   const controller = props.controller;
   const capabilities = controller.capabilities;
   const navigation = useRef<HTMLDivElement>(null);
+  const external = useRef<HTMLDivElement>(null);
   const showNav =
     capabilities.back || capabilities.forward || capabilities.reload;
   const showAddress = capabilities.navigate;
@@ -84,11 +85,11 @@ export function BrowserTileToolbar(props: {
   if (!showNav && !showAddress && !showTrailing) return null;
 
   return (
-    <div className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm">
+    <div className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1">
       {showNav ? (
         <div
           ref={navigation}
-          className="contents @max-[19rem]/native-tools:hidden"
+          className="contents @max-[16rem]/native-tools:hidden"
         >
           <BrowserTileToolbarNav
             controller={controller}
@@ -97,7 +98,10 @@ export function BrowserTileToolbar(props: {
         </div>
       ) : null}
       {showAddress ? (
-        <BrowserTileToolbarAddress controller={controller} />
+        <BrowserTileToolbarAddress
+          controller={controller}
+          external={external}
+        />
       ) : null}
       <div className="contents @max-[29rem]/native-tools:hidden">
         <BrowserTileComputerName name={controller.computerName} />
@@ -105,6 +109,7 @@ export function BrowserTileToolbar(props: {
       {showTrailing ? (
         <BrowserTileToolbarTrailing
           controller={controller}
+          external={external}
           navigation={navigation}
           loading={props.loading}
           pictureInPicture={props.pictureInPicture}
@@ -136,7 +141,10 @@ export function BrowserTileToolbarCompact(props: {
         loading={props.loading}
       />
       {props.controller.capabilities.navigate ? (
-        <BrowserTileToolbarAddress controller={props.controller} />
+        <BrowserTileToolbarAddress
+          controller={props.controller}
+          external={null}
+        />
       ) : (
         <div className="min-w-0 flex-1 truncate px-1 text-ui-sm text-muted-foreground">
           {url === "" ? "New tab" : url}
@@ -281,7 +289,11 @@ function BrowserTileReloadOrStop(props: {
   );
 }
 
-function BrowserTileToolbarAddress(props: {
+function BrowserTileToolbarAddress({
+  controller,
+  external,
+}: {
+  readonly external: RefObject<HTMLDivElement | null> | null;
   readonly controller: TileController;
 }) {
   const {
@@ -293,7 +305,7 @@ function BrowserTileToolbarAddress(props: {
     onAddressChange,
     onAddressFocusChange,
     onAddressRevert,
-  } = props.controller;
+  } = controller;
   const canOpenExternally =
     useRunnerHostOrNull() !== null && isWebOriginUrl(url);
   return (
@@ -317,7 +329,7 @@ function BrowserTileToolbarAddress(props: {
           }}
           onMouseDown={(event) => {
             if (
-              props.controller.selectAddressOnFocus &&
+              controller.selectAddressOnFocus &&
               event.button === 0 &&
               event.currentTarget.ownerDocument.activeElement !==
                 event.currentTarget
@@ -342,8 +354,12 @@ function BrowserTileToolbarAddress(props: {
           spellCheck={false}
         />
         {canOpenExternally ? (
-          <InputGroupAddon align="inline-end">
-            <BrowserOpenExternalButton url={url} />
+          <InputGroupAddon
+            ref={external}
+            align="inline-end"
+            className="@max-[12rem]/native-tools:hidden"
+          >
+            <BrowserOpenExternalButton url={url} inMenu={false} />
           </InputGroupAddon>
         ) : null}
       </InputGroup>
@@ -351,8 +367,21 @@ function BrowserTileToolbarAddress(props: {
   );
 }
 
-function BrowserOpenExternalButton(props: { readonly url: string }) {
+function BrowserOpenExternalButton(props: {
+  readonly url: string;
+  readonly inMenu: boolean;
+}) {
   const openLink = useOpenLink();
+  const open = (): void => {
+    void openLink(props.url, "app", null);
+  };
+  if (props.inMenu)
+    return (
+      <DropdownMenuItem onSelect={open}>
+        <ExternalLink aria-hidden />
+        Open in default browser
+      </DropdownMenuItem>
+    );
   return (
     <TooltipWrapper
       label="Open in default browser"
@@ -366,9 +395,7 @@ function BrowserOpenExternalButton(props: { readonly url: string }) {
         aria-label="Open in default browser"
         variant="muted"
         className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
-        onClick={() => {
-          void openLink(props.url, "app", null);
-        }}
+        onClick={open}
       >
         <ExternalLink aria-hidden />
       </InputGroupButton>
@@ -378,6 +405,7 @@ function BrowserOpenExternalButton(props: { readonly url: string }) {
 
 function BrowserTileToolbarTrailing(props: {
   readonly navigation: RefObject<HTMLDivElement | null>;
+  readonly external: RefObject<HTMLDivElement | null>;
   readonly loading: boolean;
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
@@ -389,10 +417,14 @@ function BrowserTileToolbarTrailing(props: {
   // it could ever open.
   const [clearSiteConfirmOpen, setClearSiteConfirmOpen] = useState(false);
   const clearSite = browserClearSiteAction(controller);
+  const responsive = useRef<HTMLDivElement>(null);
   const tools = useRef<HTMLDivElement>(null);
   return (
-    <div className="flex shrink-0 items-center gap-1 border-l border-border pl-2">
-      <div className="contents @max-[19rem]/native-tools:hidden">
+    <div className="flex shrink-0 items-center gap-1 border-l border-border pl-2 @max-[12rem]/native-tools:border-l-0 @max-[12rem]/native-tools:pl-0">
+      <div
+        ref={responsive}
+        className="contents @max-[19rem]/native-tools:hidden"
+      >
         <BrowserResponsiveToggle controller={controller} />
       </div>
       <div ref={tools} className="contents @max-[29rem]/native-tools:hidden">
@@ -408,7 +440,9 @@ function BrowserTileToolbarTrailing(props: {
       </div>
       {capabilities.zoom || capabilities.devtools || capabilities.siteInfo ? (
         <BrowserMoreMenu
+          external={props.external}
           navigation={props.navigation}
+          responsive={responsive}
           tools={tools}
           loading={props.loading}
           pictureInPicture={props.pictureInPicture}
@@ -498,8 +532,14 @@ function BrowserPrivateSessionShield() {
   );
 }
 
+function isFolded(group: HTMLDivElement | null): boolean {
+  return group !== null && getComputedStyle(group).display === "none";
+}
+
 function BrowserMoreMenu(props: {
   readonly navigation: RefObject<HTMLDivElement | null>;
+  readonly external: RefObject<HTMLDivElement | null>;
+  readonly responsive: RefObject<HTMLDivElement | null>;
   readonly tools: RefObject<HTMLDivElement | null>;
   readonly loading: boolean;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
@@ -512,16 +552,21 @@ function BrowserMoreMenu(props: {
   const clearSite = props.clearSite;
   // The menu portal is outside the tile's container queries. Read which
   // groups the row actually hid when opening it, without another resize observer.
-  const [folded, setFolded] = useState({ navigation: false, tools: false });
+  const [folded, setFolded] = useState({
+    navigation: false,
+    external: false,
+    responsive: false,
+    tools: false,
+  });
   return (
     <DropdownMenu
       onOpenChange={(open) => {
         if (!open) return;
-        const nav = props.navigation.current;
-        const tools = props.tools.current;
         setFolded({
-          navigation: nav !== null && getComputedStyle(nav).display === "none",
-          tools: tools !== null && getComputedStyle(tools).display === "none",
+          navigation: isFolded(props.navigation.current),
+          external: isFolded(props.external.current),
+          responsive: isFolded(props.responsive.current),
+          tools: isFolded(props.tools.current),
         });
       }}
     >
@@ -553,6 +598,19 @@ function BrowserMoreMenu(props: {
             controller={controller}
             loading={props.loading}
           />
+        ) : null}
+        {folded.external ? (
+          <BrowserOpenExternalButton url={controller.url} inMenu />
+        ) : null}
+        {folded.responsive && controller.viewport !== null ? (
+          <DropdownMenuItem
+            data-viewport-action
+            disabled={controller.viewport.disabled}
+            onSelect={controller.viewport.open}
+          >
+            <MonitorSmartphone />
+            Responsive viewport
+          </DropdownMenuItem>
         ) : null}
         {folded.tools ? (
           <BrowserToolItems
@@ -601,7 +659,7 @@ function BrowserNavigationItems({
   readonly controller: TileController;
   readonly loading: boolean;
 }) {
-  const { capabilities, disabled, viewport } = controller;
+  const { capabilities, disabled } = controller;
   const stop = loading && capabilities.stop;
   return (
     <>
@@ -630,16 +688,6 @@ function BrowserNavigationItems({
         >
           {stop ? <X /> : <RotateCw />}
           {stop ? "Stop" : "Reload"}
-        </DropdownMenuItem>
-      ) : null}
-      {viewport !== null ? (
-        <DropdownMenuItem
-          data-viewport-action
-          disabled={viewport.disabled}
-          onSelect={viewport.open}
-        >
-          <MonitorSmartphone />
-          Responsive viewport
         </DropdownMenuItem>
       ) : null}
     </>
