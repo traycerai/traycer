@@ -50,6 +50,12 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 const EPIC_ID = "epic-index-question";
 const FAR_PAST_ANY_RETRY_MS = 10 * 60_000;
+/**
+ * Microtask ticks after the fake hands the reply over: past the hook's own
+ * handling of it and before Query commits it, which is the window the cancel
+ * must land in (3 to 7 reach it today).
+ */
+const UNMOUNT_AFTER_TICKS = 5;
 
 let rig: IndexLaneRig;
 
@@ -620,5 +626,61 @@ describe("an epic.index question's gate", () => {
 
       expect(requestCount()).toBe(1);
     });
+  });
+
+  it("leaves the cached answer at its ordinary freshness when a reply is cancelled before Query commits it", async () => {
+    rig.questions.answer("searchTitles", hitsFor([]));
+    const first = mount(true);
+    await settle(0);
+    await settle(10_000);
+    rig.questions.answer("searchTitles", () => {
+      // The reply has left the host; the last reader goes a few ticks later,
+      // before Query has committed it.
+      let ticks: Promise<void> = Promise.resolve();
+      for (let tick = 0; tick < UNMOUNT_AFTER_TICKS; tick += 1) {
+        ticks = ticks.then(() => undefined);
+      }
+      void ticks.then(() => first.unmount());
+      return { kind: "unavailable", reason: "loading" };
+    });
+    await act(() => first.result.current.refetch());
+    await settle(0);
+
+    expect(requestCount()).toBe(2);
+
+    rig.questions.answer("searchTitles", hitsFor(["Later"]));
+    const second = mount(true);
+
+    expect(second.result.current.data).toEqual(hitsFor([]));
+
+    await settle(0);
+
+    expect(requestCount()).toBe(3);
+    expect(shownTitles(second.result.current.data)).toEqual(["Later"]);
+  });
+
+  it("sends the recovery ask once the host is ready again, for a `loading` reply that landed while it was not", async () => {
+    const held = rig.questions.holdNext("searchTitles");
+    const view = mount(true);
+    await settle(0);
+
+    expect(requestCount()).toBe(1);
+
+    act(() => rig.questions.setEndpoint(false));
+    await settle(0);
+    held.release({ kind: "unavailable", reason: "loading" });
+    await settle(0);
+
+    expect(requestCount()).toBe(1);
+
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "loading",
+    });
+    act(() => rig.questions.setEndpoint(true));
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(requestCount()).toBe(2);
+    expect(view.result.current.data?.kind).toBe("unavailable");
   });
 });

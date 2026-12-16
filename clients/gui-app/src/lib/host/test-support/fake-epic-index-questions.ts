@@ -16,11 +16,16 @@
  * - `answer` sets what every later request of that question gets, a value or
  *   a function of the request. A question with no answer set fails the test.
  * - `fail` makes later requests of a question fail with a host error.
+ * - `setEndpoint(false)` takes the host's RPC address away, so the host is not
+ *   ready and every reader of its client is disabled by the host-query
+ *   readiness gate; `setEndpoint(true)` gives it back.
  * - `holdNext` keeps the next request of a question unanswered until
  *   `release` gives it a reply, so a test can land a reply late.
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -83,6 +88,8 @@ export interface FakeEpicIndexQuestions {
   ) => void;
   /** Every later request of the question fails with a host error. */
   readonly fail: (name: EpicIndexQuestionName, message: string) => void;
+  /** Whether the host's directory row supplies an RPC address. */
+  readonly setEndpoint: (present: boolean) => void;
   /**
    * The next request of the question is held: it is received at once and
    * answered only when the returned `release` is called with its reply.
@@ -162,11 +169,14 @@ export function createFakeEpicIndexQuestions(
     };
   }
 
+  let hostEntry: HostDirectoryEntry = mockLocalHostEntry;
+  const rowListeners = new Set<() => void>();
+  let registryInstalled = false;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      hostId === mockLocalHostEntry.hostId ? hostEntry : null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `index-question-${String((requestCount += 1))}`,
@@ -195,7 +205,7 @@ export function createFakeEpicIndexQuestions(
   );
 
   return {
-    hostClient: spine.createRequester(mockLocalHostEntry),
+    hostClient: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
     answer: (name, answer) => {
       failures.delete(name);
       // A generic key cannot index the mapped record for a write; the entry
@@ -204,6 +214,27 @@ export function createFakeEpicIndexQuestions(
     },
     fail: (name, message) => {
       failures.set(name, message);
+    },
+    setEndpoint: (present) => {
+      hostEntry = {
+        ...mockLocalHostEntry,
+        websocketUrl: present ? mockLocalHostEntry.websocketUrl : null,
+      };
+      if (!registryInstalled) {
+        registryInstalled = true;
+        installHostConnectionRegistrySource({
+          directory: {
+            findById: (hostId) =>
+              hostId === mockLocalHostEntry.hostId ? hostEntry : null,
+            onDirectoryChanged: (listener) => {
+              rowListeners.add(listener);
+              return { dispose: () => rowListeners.delete(listener) };
+            },
+          },
+          leases: null,
+        });
+      }
+      for (const listener of rowListeners) listener();
     },
     holdNext: (name) => {
       let release: (
