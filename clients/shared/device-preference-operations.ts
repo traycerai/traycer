@@ -1,4 +1,8 @@
 import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
+import {
+  epicIndexActivitySchema,
+  epicIndexHistorySchema,
+} from "@traycer/protocol/host/epic/index-subscribe";
 import { z } from "zod";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -78,6 +82,21 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     artifacts: z
       .array(z.strictObject({ id: z.string(), updatedAt: finite }))
       .readonly(),
+  }),
+  // The device's read marks for a task read through the index lane: the
+  // watermark a serving computer issued, and one artifact read above it.
+  z.strictObject({
+    kind: z.literal("artifact-read-watermark"),
+    epicId: z.string(),
+    history: epicIndexHistorySchema,
+    watermark: epicIndexActivitySchema,
+  }),
+  z.strictObject({
+    kind: z.literal("artifact-read-mark"),
+    epicId: z.string(),
+    history: epicIndexHistorySchema,
+    artifactId: z.string().min(1),
+    activity: epicIndexActivitySchema,
   }),
   z.strictObject({
     kind: z.literal("artifact-filter"),
@@ -199,6 +218,9 @@ export function devicePreferenceOperationKey(
       return LIST_ROUTES[operation.list];
     case "artifact-read":
       return "traycer-gui-app:artifact-read-state";
+    case "artifact-read-watermark":
+    case "artifact-read-mark":
+      return "traycer-gui-app:artifact-read-marks";
     case "artifact-filter":
       return "traycer-gui-app:left-panel";
     case "environment-tick":
@@ -281,6 +303,7 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("seedAtByEpic"),
     operations("lastSeenByArtifact"),
   ],
+  "traycer-gui-app:artifact-read-marks": [operations("marksByEpic")],
   "traycer-gui-app:left-panel": [operations("artifactFilterByEpicId")],
   "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of

@@ -106,6 +106,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   {
+    key: "traycer-gui-app:artifact-read-marks",
+    scope: "device",
+    members: null,
+  },
+  {
     key: "traycer-gui-app:team-host-disclosure-seen",
     scope: "device",
     members: "seen",
