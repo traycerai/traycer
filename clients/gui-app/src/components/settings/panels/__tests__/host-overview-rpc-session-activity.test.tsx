@@ -112,6 +112,7 @@ function createChatHandle(
       // handle is a whole surface and a partial one would not type.
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

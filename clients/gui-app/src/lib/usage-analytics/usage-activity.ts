@@ -10,10 +10,6 @@ export interface UsageActivityCell {
   readonly day: string;
   /** The selected metric's total for the day - what sets `level`. */
   readonly value: number;
-  /**
-   * Both metrics, regardless of which one is selected: the tile's hover
-   * states the day's cost AND tokens, not just the one coloring it.
-   */
   readonly costUsd: number;
   readonly tokens: number;
   /**

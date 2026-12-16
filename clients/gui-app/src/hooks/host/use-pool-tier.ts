@@ -33,7 +33,7 @@ export function useAnsweringHostClient(
   surfaceClient: HostClient<HostRpcRegistry> | null,
   method: "epic.listTasks" | "organization.history",
 ): HostClient<HostRpcRegistry> | null {
-  const serving = useAppServingDecision();
+  const serving = useAppServingDecision(method);
   const plan = readProcessHostRpcTierPlan();
   const answeringHostId =
     plan.pool === null
@@ -153,7 +153,7 @@ export function useRoutedStreamClient(
   ),
 ): RoutedStreamClient {
   const binding = useHostBinding();
-  const appServing = useAppServingDecision();
+  const appServing = useAppServingDecision(null);
   const plan = readProcessHostRpcTierPlan();
   const target =
     surfaceHostId === null

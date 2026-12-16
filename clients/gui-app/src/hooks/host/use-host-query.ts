@@ -288,7 +288,7 @@ function useHostQueryEntry<
 } {
   const readiness = useReactiveHostReadiness(args.client);
   const effectiveHostId = useEffectiveHostId();
-  const serving = useAppServingDecision();
+  const serving = useAppServingDecision(args.method);
   const computerNeeded = useComputerNeededFor(readiness.hostId, args.method);
   return {
     ...hostQueryEntry<Registry, Method>({
@@ -1125,8 +1125,7 @@ function dispatchOnPress<
  * waits on any more is aborted (`HostRequestCoordinator.attachWaiter`), so a
  * later wait for the same params is a request of its own rather than a share
  * of that one's answer. `null` for a caller with nothing to cancel: its call
- * stays on `requestWithResponseTimeout`, the entry point the local
- * maintenance fallback client intercepts.
+ * stays on `requestWithResponseTimeout`.
  *
  * `idempotencyKey` and `requiredHostMethodVersion` are honoured here as they
  * are on {@link useHostMutation}: a dispatch that names either, or a signal,

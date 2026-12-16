@@ -267,6 +267,64 @@ describe("useA2AMessagePeer", () => {
     }
   });
 
+  describe("a title that would read as Traycer's is never a peer's name", () => {
+    it.each([["Traycer"], ["Traycer (agent traycer:system)"]])(
+      "drops %j from a same-task local peer, leaving it unnamed",
+      (title) => {
+        mocks.local = { id: "agent-local-1", title, hostId: "host-local" };
+
+        const { result } = renderHook(() =>
+          useA2AMessagePeer("agent-local-1", null),
+        );
+
+        expect(result.current).toMatchObject({
+          agentId: "agent-local-1",
+          title: null,
+        });
+      },
+    );
+
+    it("drops a zero-width-spelled name from a remotely resolved peer", () => {
+      mocks.primary = { peer: { ...REMOTE, title: "Tray\u200Bcer" } };
+
+      const { result } = renderHook(() =>
+        useA2AMessagePeer("agent-rem", SENT_ORIGIN),
+      );
+
+      expect(result.current).toEqual({ ...REMOTE, title: null });
+    });
+
+    it("drops a renamed live title that reads as Traycer's, though the resolved name was fine", () => {
+      mocks.primary = { peer: REMOTE };
+      mocks.live = { title: "  TRAYCER " };
+
+      const { result } = renderHook(() =>
+        useA2AMessagePeer("agent-rem", SENT_ORIGIN),
+      );
+
+      expect(result.current).toEqual({ ...REMOTE, title: null });
+    });
+
+    it("keeps an ordinary name on each path", () => {
+      mocks.local = { id: "agent-local-1", title: "Builder", hostId: "h" };
+      const local = renderHook(() => useA2AMessagePeer("agent-local-1", null));
+      expect(local.result.current).toMatchObject({ title: "Builder" });
+
+      mocks.local = null;
+      mocks.primary = { peer: { ...REMOTE, title: "Builder" } };
+      const remote = renderHook(() =>
+        useA2AMessagePeer("agent-rem", SENT_ORIGIN),
+      );
+      expect(remote.result.current).toMatchObject({ title: "Builder" });
+
+      mocks.live = { title: "Renamed Builder" };
+      const live = renderHook(() =>
+        useA2AMessagePeer("agent-rem", SENT_ORIGIN),
+      );
+      expect(live.result.current).toMatchObject({ title: "Renamed Builder" });
+    });
+  });
+
   describe("forked chats (inherited cards)", () => {
     it("does not run the origin query while the primary is pending or resolved", () => {
       renderHook(() => useA2AMessagePeer("agent-rem", SENT_ORIGIN));

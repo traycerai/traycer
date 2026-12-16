@@ -3,7 +3,11 @@
 // `configuration-hosts.ts`'s.
 import { z } from "zod";
 import {
+  environmentA2aScreeningPolicySchema,
   environmentConfigurationRevisionResponseSchema,
+  type EnvironmentA2aScreeningPolicy,
+  type EnvironmentA2aScreeningPolicyPutRequest,
+  type EnvironmentA2aScreeningPolicyPutResponse,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -54,6 +58,7 @@ import {
   parseSettings,
   readSettingsWithCapabilities,
   sendSettings,
+  SETTINGS_REFUSED_MESSAGE,
   settingsRefusal,
   writeSettingsForHost,
   type EnvironmentAnswer,
@@ -897,6 +902,77 @@ export async function putConfigurationPolicy(
       { body: request.body, policyVersion: request.policyVersion },
     ),
   );
+}
+
+function a2aScreeningPolicyPath(environmentId: string): string {
+  return `${environmentPath(environmentId)}/a2a-screening-policy`;
+}
+
+const a2aScreeningPolicyStaleSchema = z.object({
+  code: z.literal("a2a_screening_policy_stale"),
+  current: environmentA2aScreeningPolicySchema,
+});
+
+/**
+ * A team environment's screening policy, for a current Admin. A member who is
+ * not one is `forbidden`; an environment that no longer resolves is
+ * `not_readable`.
+ */
+export async function readA2aScreeningPolicy(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentA2aScreeningPolicy> {
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    a2aScreeningPolicyPath(environmentId),
+    null,
+  );
+  if (
+    answer.status === 404 &&
+    errorBodyCode(answer.body) === "environment_not_found"
+  ) {
+    throw new EnvironmentCloudError("not_readable", SETTINGS_REFUSED_MESSAGE);
+  }
+  return parseSettings(answer, environmentA2aScreeningPolicySchema);
+}
+
+/**
+ * One change against the revision the editor read. A 200 is `saved` with the
+ * policy as it stands, whether or not its revision moved. Only authn's coded
+ * refusals are answers; any other failure is the caller's error.
+ */
+export async function putA2aScreeningPolicy(
+  cloud: EnvironmentCloud,
+  request: EnvironmentA2aScreeningPolicyPutRequest,
+): Promise<EnvironmentA2aScreeningPolicyPutResponse> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    a2aScreeningPolicyPath(request.environmentId),
+    { revision: request.revision, change: request.change },
+  );
+  if (isSuccess(answer)) {
+    return {
+      outcome: "saved",
+      policy: parseSettings(answer, environmentA2aScreeningPolicySchema),
+    };
+  }
+  const code = errorBodyCode(answer.body);
+  if (answer.status === 409) {
+    const stale = a2aScreeningPolicyStaleSchema.safeParse(answer.body);
+    if (stale.success) return { outcome: "stale", current: stale.data.current };
+    if (code === "a2a_screening_policy_team_only")
+      return { outcome: "refused", reason: "team_only" };
+  }
+  if (answer.status === 403) return { outcome: "forbidden" };
+  if (answer.status === 400 && code === "a2a_screening_policy_invalid")
+    return { outcome: "refused", reason: "invalid" };
+  if (answer.status === 404 && code === "environment_not_found")
+    return { outcome: "refused", reason: "environment_not_found" };
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  throw settingsRefusal(answer);
 }
 
 function planStatus(

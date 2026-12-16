@@ -8,6 +8,7 @@ import {
   authoredDraftEditSchema,
   draftTakeAddressSchema,
   draftTakeSourceSchema,
+  type DraftTakeAddress,
 } from "./draft-take-operations";
 
 const idSchema = z.string().min(1).max(256);
@@ -119,6 +120,54 @@ export type ChatDraftSendScope = Pick<
   keyof typeof chatScopeFields
 >;
 
+/**
+ * The slot a programmatic restore observed before it merged into it: the row
+ * it read, by id and edit, or no row.
+ */
+const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("row"),
+    draftId: idSchema,
+    editId: idSchema.nullable(),
+  }),
+  z.strictObject({ kind: z.literal("empty") }),
+]);
+export type DraftRestoreExpectation = z.infer<
+  typeof draftRestoreExpectationSchema
+>;
+
+/**
+ * What a restore claims: one prompt of one chat, restored once on this
+ * device. A `message-delivery` restore owes the host an acknowledgement, and
+ * a `refused-send` or `handoff-follow-ups` restore owes its handoff the
+ * release of what it wrote; a `setup-interruption` restore owes nothing.
+ */
+export const chatDraftRestoreClaimSchema = z.strictObject({
+  ...chatScopeFields,
+  kind: z.enum([
+    "message-delivery",
+    "setup-interruption",
+    "refused-send",
+    "handoff-follow-ups",
+  ]),
+  id: idSchema,
+});
+export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
+
+export function sameChatDraftRestoreClaim(
+  left: ChatDraftRestoreClaim,
+  right: ChatDraftRestoreClaim,
+): boolean {
+  return (
+    left.accountId === right.accountId &&
+    left.hostId === right.hostId &&
+    left.epicId === right.epicId &&
+    left.chatId === right.chatId &&
+    left.kind === right.kind &&
+    left.id === right.id
+  );
+}
+
 /** Time allowed for an outstanding create or an edit from an earlier process. */
 export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 
@@ -153,6 +202,30 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("restore-draft"),
+    edit: authoredDraftEditSchema,
+    accountId: idSchema,
+    expected: draftRestoreExpectationSchema,
+    /** Claimed durably with the saved row, once across every window. */
+    claim: chatDraftRestoreClaimSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("acknowledge-draft-restore"),
+    claim: chatDraftRestoreClaimSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-chat-draft-return"),
+    scope: z.strictObject(chatScopeFields),
+    messageId: idSchema,
+    /** The send is a queue edit's, named by its action id. */
+    queueEdit: z.literal(true).optional(),
+    clientActionId: idSchema.optional(),
+    /** Where the window last heard the draft went back, kept past the send. */
+    returnedTo: z
+      .strictObject({ address: draftTakeAddressSchema, draftId: idSchema })
+      .optional(),
   }),
   z.strictObject({
     kind: z.literal("occupy-draft-slot"),
@@ -239,6 +312,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     /** Account that submitted a confirmed Start send. */
     confirmedAccountId: idSchema.optional(),
     confirmedSource: confirmedLandingDraftSourceSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("check-drafts"),
+    draftIds: z
+      .array(z.string())
+      .transform((ids) => ids.filter((id) => idSchema.safeParse(id).success)),
   }),
   z.strictObject({
     kind: z.literal("check-draft"),
@@ -331,11 +410,51 @@ export interface LandingDraftRetirementSnapshot {
   readonly pendingIds?: readonly string[];
 }
 
+/** Where main put a refused send's draft back: the slot and its id there. */
+export interface ChatDraftReturnDestination {
+  readonly address: DraftTakeAddress;
+  readonly draftId: string;
+}
+
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | {
+      readonly kind: "draft-restored";
+      readonly draftId: string;
+      readonly editId: string;
+    }
+  /** A later edit of the row the restore observed; `row` is that row now. */
+  | {
+      readonly kind: "draft-restore-conflict";
+      readonly draftId: string;
+      readonly editId: string | null;
+      readonly row: string;
+    }
+  /**
+   * A restore of the same claim was saved already; nothing was written.
+   * `acknowledged` is false while the host has not been told it landed.
+   */
+  | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];
+    }
+  /**
+   * Where a refused send's draft stands now: still `held`, or settled since.
+   * `gone` when main no longer tracks the send. `holdsReturn` says whether
+   * the slot it went back to still holds that draft.
+   */
+  | {
+      readonly kind: "chat-draft-return";
+      readonly returned:
+        | "slot"
+        | "displaced"
+        | "saved"
+        | "cleared"
+        | "held"
+        | "gone";
+      readonly returnedTo: ChatDraftReturnDestination | null;
+      readonly holdsReturn: boolean;
     }
   | { readonly kind: "chat-draft-send-tracked" }
   | {
@@ -348,6 +467,7 @@ export type LandingSendsResponse =
   | {
       readonly kind: "chat-draft-send-settled";
       readonly returned?: "slot" | "displaced" | "saved" | "cleared" | "held";
+      readonly returnedTo?: ChatDraftReturnDestination;
     }
   | {
       readonly kind: "queue-edit-proof-targets";
@@ -361,7 +481,10 @@ export type LandingSendsResponse =
   | {
       readonly kind: "retirement-view";
       readonly snapshot: LandingDraftRetirementSnapshot;
+      /** Absent when the dev renderer reloads against an older main. */
+      readonly deliveries?: LandingSendsView | null;
     }
+  | { readonly kind: "drafts-checked"; readonly allowedIds: readonly string[] }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
   | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {

@@ -508,6 +508,7 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   }),
 }));
 
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 import {
   pendingForkChatStagingKey,
@@ -1905,6 +1906,8 @@ describe("ChatForkDialog cross-host routing", () => {
   });
 
   describe("carrying the source composer's refused message", () => {
+    const source = { epicId: "epic-test", chatId: "source-chat" };
+    const clone = { epicId: "epic-test", chatId: "clone-chat" };
     const REFUSED = {
       type: "doc",
       content: [
@@ -1914,13 +1917,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
     beforeEach(() => {
       useComposerDraftStore.setState({ drafts: {} });
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(
-          { epicId: "epic-test", chatId: "source-chat" },
-          REFUSED,
-          null,
-        );
+      useComposerDraftStore.getState().replaceDraft(source, REFUSED, null);
     });
 
     afterEach(() => {
@@ -1933,38 +1930,24 @@ describe("ChatForkDialog cross-host routing", () => {
       });
     }
 
-    it("moves the draft to the clone's composer once the clone exists, never sent", async () => {
+    it("prefills the clone without sending or changing the original draft", async () => {
       renderDialog(
         forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
         ignoreOpenChange,
       );
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
-      await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      const original = readComposerDraftSnapshot(source);
+      expect(await submitFork()).toMatchObject({ initialMessage: null });
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       cloneCreated("clone-chat");
 
-      expect(
-        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
-          .content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "source-chat",
-          }).content,
-        ),
-      ).toBe(false);
+      expect(readComposerDraftSnapshot(clone).content).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source)).toEqual(original);
     });
 
-    it("retires a pooled read-only source draft only after the other-host fork succeeds", async () => {
+    it("keeps the pooled read-only source draft after the other-host fork succeeds", async () => {
       mountTestSelectionAuthority({
         hosts: [
           {
@@ -1988,28 +1971,14 @@ describe("ChatForkDialog cross-host routing", () => {
       );
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
-      await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      const original = readComposerDraftSnapshot(source);
+      expect(await submitFork()).toMatchObject({ initialMessage: null });
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       cloneCreated("clone-chat");
 
-      expect(
-        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
-          .content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "source-chat",
-          }).content,
-        ),
-      ).toBe(false);
+      expect(readComposerDraftSnapshot(clone).content).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source)).toEqual(original);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
         forkSource: { sourceChatId: "source-chat" },
@@ -2043,12 +2012,7 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
       await submitFork();
-      expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
 
       dialogMocks.createError = { code: "RPC_ERROR" };
       view.rerender(
@@ -2056,19 +2020,9 @@ describe("ChatForkDialog cross-host routing", () => {
       );
 
       expect(onOpenChange).not.toHaveBeenCalled();
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
@@ -2087,20 +2041,47 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
       expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
+    });
+
+    it("does not copy into a different account when the clone arrives late", async () => {
+      renderDialog(
+        forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
+        ignoreOpenChange,
+      );
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+      await submitFork();
+      try {
+        act(() => {
+          useAuthStore.getState().setSignedIn(
+            {
+              userId: "other",
+              userName: "Other",
+              email: "other@example.com",
+            },
+            { userId: "other", username: "Other" },
+            [],
+          );
+        });
+        cloneCreated("clone-chat");
+        expect(readComposerDraftSnapshot(clone).draftId).toBeNull();
+      } finally {
+        act(() => useAuthStore.getState().setSignedOut());
+      }
+    });
+
+    it("creates no destination draft when the composer is empty", async () => {
+      useComposerDraftStore.setState({ drafts: {} });
+      renderDialog(
+        forkTarget({ assistantMessageId: null, carriesComposerDraft: true }),
+        ignoreOpenChange,
+      );
+      await submitFork();
+      cloneCreated("clone-chat");
+      expect(useComposerDraftStore.getState().drafts).toEqual({});
     });
 
     it("moves nothing for an ordinary fork", async () => {
@@ -2109,19 +2090,9 @@ describe("ChatForkDialog cross-host routing", () => {
       await submitFork();
       cloneCreated("clone-chat");
 
+      expect(readComposerDraftSnapshot(source).content).toEqual(REFUSED);
       expect(
-        readComposerDraftSnapshot({
-          epicId: "epic-test",
-          chatId: "source-chat",
-        }).content,
-      ).toEqual(REFUSED);
-      expect(
-        contentIsSubmittable(
-          readComposerDraftSnapshot({
-            epicId: "epic-test",
-            chatId: "clone-chat",
-          }).content,
-        ),
+        contentIsSubmittable(readComposerDraftSnapshot(clone).content),
       ).toBe(false);
     });
   });

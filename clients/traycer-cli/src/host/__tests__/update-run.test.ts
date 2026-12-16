@@ -980,6 +980,7 @@ interface RunOverrides {
    */
   readonly intent?: string | null;
   readonly expectAttempt?: string | null;
+  readonly desktopActivation?: HostUpdateRunArgs["desktopActivation"];
   readonly registryClient?: RegistryClient | null;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly onProgress?: (info: ProgressInfo) => void;
@@ -1005,6 +1006,9 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     expectAttempt: overrides.expectAttempt ?? null,
     expectGeneration: overrides.expectGeneration ?? null,
     expectSequence: overrides.expectSequence ?? null,
+    ...(overrides.desktopActivation === undefined
+      ? {}
+      : { desktopActivation: overrides.desktopActivation }),
     ...(overrides.originBindingArgs === undefined
       ? {}
       : { originBindingArgs: overrides.originBindingArgs }),
@@ -1048,6 +1052,14 @@ async function requireRecord(): Promise<HostUpdateAttemptRecord> {
   const record = await readRecord();
   if (record === null) throw new Error("expected an attempt record on disk");
   return record;
+}
+
+const CORRUPT_ATTEMPT_BYTES = "{ this is not a v2 attempt record";
+
+async function seedRecordBytes(bytes: string): Promise<string> {
+  const path = updateAttemptRecordPath(currentHome.value);
+  await writeFile(path, bytes);
+  return path;
 }
 
 /**
@@ -2944,6 +2956,76 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
   });
 
+  describe("an unusable update-attempt.json", () => {
+    it("an unbound update retires corrupt bytes and claims a fresh attempt", async () => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      await seedRecordBytes(CORRUPT_ATTEMPT_BYTES);
+
+      const outcome = await runUpdate({ versionRequest: "2.0.0" });
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      const record = await requireRecord();
+      expect(record.phase).toBe("complete");
+      expect(record.targetVersion).toBe("2.0.0");
+    });
+
+    it("a desktop activation handoff (intent null) never repairs corrupt bytes", async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      const path = await seedRecordBytes(CORRUPT_ATTEMPT_BYTES);
+
+      await expect(
+        runUpdate({
+          versionRequest: "2.0.0",
+          desktopActivation: {
+            installGeneration: installGenerationNow(),
+            hostCurrent: async () => true,
+            onParked: () => {},
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        details: { recordKind: "corrupt" },
+      });
+
+      expect(await readFile(path, "utf8")).toBe(CORRUPT_ATTEMPT_BYTES);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "unbound, unsupported version",
+        {},
+        JSON.stringify({ schemaVersion: 99 }),
+        "unsupported-version",
+      ],
+      [
+        "bound continue, corrupt bytes",
+        { intent: "continue", expectAttempt: "attempt-1" },
+        CORRUPT_ATTEMPT_BYTES,
+        "corrupt",
+      ],
+    ] as const)(
+      "%s: refused with the bytes preserved",
+      async (_label, overrides, bytes, recordKind) => {
+        await seedInstalled("1.0.0");
+        world.runningVersion = "1.0.0";
+        const path = await seedRecordBytes(bytes);
+
+        await expect(
+          runUpdate({ versionRequest: "2.0.0", ...overrides }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+          details: { recordKind },
+        });
+
+        expect(await readFile(path, "utf8")).toBe(bytes);
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it("Q10: an explicit --version that disagrees with the attempt is a NAMED refusal", async () => {
     // Checked rather than trusted. Preferring either value silently would
     // resume work under a confirmation made for the other version.
@@ -4094,6 +4176,7 @@ describe("runHostUpdate - bound intents", () => {
       world.runningVersion = "1.0.0";
       if (state === "live") allowReleasedChannelOrigin();
       else publishReleasedChannelOrigin(RELEASED_ORIGIN_STAMP);
+      const corruptPath = await seedRecordBytes(CORRUPT_ATTEMPT_BYTES);
       const registry = fakeRegistry();
       const last = await readHostUpdateLastAttempt(currentHome.value);
       const detached = runUpdate({
@@ -4130,7 +4213,7 @@ describe("runHostUpdate - bound intents", () => {
           kind: "no-attempt",
           reason: "refused-origin-changed",
         });
-        expect(await readRecord()).toBeNull();
+        expect(await readFile(corruptPath, "utf8")).toBe(CORRUPT_ATTEMPT_BYTES);
         expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
           last,
         );

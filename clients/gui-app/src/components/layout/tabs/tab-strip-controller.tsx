@@ -9,7 +9,6 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   useActiveHeaderTab,
-  useHeaderStripDropGroupId,
   useHeaderStripDropIndex,
   useHeaderStripOffsets,
 } from "@/components/epic-canvas/dnd/dnd-store";
@@ -35,7 +34,6 @@ import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/
 import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { StripItem } from "@/stores/tabs/layout";
-import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
@@ -84,8 +82,6 @@ export type TaskPinDispatch = (
 export interface TabStripController {
   readonly headerItemIds: ReadonlyArray<string>;
   readonly layoutItems: ReadonlyArray<StripItem>;
-  readonly groups: TabGroups | undefined;
-  readonly customizations: TabCustomizations | undefined;
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly activeItemId: string | null;
   readonly homeTabDrawn: boolean;
@@ -93,8 +89,6 @@ export interface TabStripController {
   /** Home off, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
-  /** The group the drop under way lands in, which decides where its line sits. */
-  readonly dropGroupId: string | null;
   /** The strip item being dragged, which the drop's line is placed around. */
   readonly dragSourceItemId: string | null;
   readonly offsets: ReadonlyMap<string, number>;
@@ -112,7 +106,6 @@ export interface TabStripController {
   readonly onSetTaskPinned: TaskPinDispatch;
   readonly onNewTab: () => void;
   readonly onHomeTab: () => void;
-  readonly onCloseGroup: (groupId: string) => void;
   /** Returned for the presentation to render, never rendered by the hook. */
   readonly dialogs: ReactNode;
 }
@@ -122,8 +115,6 @@ export function useTabStripController(): TabStripController {
   const headerItemIds = useHeaderStripItemIds();
   const layoutItems = useTabsStore((state) => state.items);
   const allTabs = useHeaderTabs();
-  const groups = useTabsStore((state) => state.groups);
-  const customizations = useTabsStore((state) => state.customizations);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
   const activeItemId = useTabsStore((state) => state.activeItemId);
@@ -138,7 +129,6 @@ export function useTabStripController(): TabStripController {
   // Single insertion index covering header-tab reorder AND canvas tear-off
   // hovers - both flow through the root DndContext into the drag store.
   const dropIndicatorIndex = useHeaderStripDropIndex();
-  const dropGroupId = useHeaderStripDropGroupId();
   const dragSourceItemId = useActiveHeaderTab()?.stripItemId ?? null;
   // Explicit per-item displacement resolved by the drag model - the same
   // mechanism the tile strip uses. No provisional CSS `order`, no layout
@@ -202,8 +192,6 @@ export function useTabStripController(): TabStripController {
   return {
     headerItemIds,
     layoutItems,
-    groups,
-    customizations,
     tabs: allTabs,
     activeItemId,
     homeTabDrawn,
@@ -214,7 +202,6 @@ export function useTabStripController(): TabStripController {
     isEmptyLanding:
       !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
     dropIndicatorIndex,
-    dropGroupId,
     dragSourceItemId,
     offsets,
     indicators,
@@ -231,7 +218,6 @@ export function useTabStripController(): TabStripController {
     onTaskPinMenuOpen,
     onNewTab,
     onHomeTab,
-    onCloseGroup: closeTabFlow.closeGroup,
     dialogs: (
       <>
         {closeTabFlow.unsyncedDialog}

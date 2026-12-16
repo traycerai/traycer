@@ -278,7 +278,12 @@ const sessionsStreamKeySchema: z.ZodType<BrowserSessionsStreamKey> =
   z.strictObject({
     scope: sessionsStreamScopeSchema,
     hostId: nonEmptyStringSchema.max(128),
-    identityKey: nonEmptyStringSchema.max(512),
+    // remoteAwareOwnerIdentity includes 1,624 base64 characters for the
+    // 1,216-byte X-Wing key, 64 hex for the static key, the host ID twice
+    // (128 raw + up to 768 JSON-escaped), and 33 for tags, suite and framing.
+    // Budget 512 for the user ID and 4,096 for the relay URL, including dev
+    // overrides. That totals 7,225 characters, rounded up to 8,192.
+    identityKey: nonEmptyStringSchema.max(8192),
   });
 
 /**

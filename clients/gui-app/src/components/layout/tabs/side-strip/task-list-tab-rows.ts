@@ -12,7 +12,7 @@ import {
 } from "@/stores/layout/host-local-tasks-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
-import type { StripRow, StripRowGroupStart } from "../tab-strip-rows";
+import type { StripRow } from "../tab-strip-rows";
 import {
   groupInputFromTask,
   groupInputInEnvironment,
@@ -38,8 +38,6 @@ export interface TaskListTabRow extends TaskListGroupInput {
   /** Every tab the item draws, a pair's left half first. */
   readonly memberTabs: readonly HeaderTab[];
   readonly split: boolean;
-  /** The tab group the item is in, drawn as a block around its run. */
-  readonly group: StripRowGroupStart | null;
 }
 
 /** The task list's loaded pages, as the app's host lists them. */
@@ -512,7 +510,6 @@ export function taskListTabRows(input: {
       tab,
       memberTabs,
       split: item.kind === "split",
-      group: stripRow.group,
     });
   }
   return rows;

@@ -51,7 +51,7 @@ function sandboxOption(input: {
 }
 
 describe("hostChoiceConsequence", () => {
-  it("says view and staging do not wake, while a fork or wake pays on selection", () => {
+  it("says view and staging do not wake, while a transfer or wake pays on selection", () => {
     const option = sandboxOption({
       owner: { kind: "team", id: "team-a", name: "Acme" },
       summary: sandboxSummaryFixture({
@@ -70,7 +70,7 @@ describe("hostChoiceConsequence", () => {
     expect(hostChoiceConsequence(option, "stage")).toBe(
       "Selecting won’t wake it",
     );
-    expect(hostChoiceConsequence(option, "fork")).toBe(
+    expect(hostChoiceConsequence(option, "transfer")).toBe(
       "Wakes on selection · $0.12–$0.50 an hour while awake · uses Acme's credits",
     );
     expect(hostChoiceConsequence(option, "wake")).toBe(
@@ -91,7 +91,13 @@ describe("hostChoiceConsequence", () => {
       sandbox: null,
     });
 
-    for (const mode of ["view", "stage", "fork", "wake", "sweep"] as const) {
+    for (const mode of [
+      "view",
+      "stage",
+      "transfer",
+      "wake",
+      "sweep",
+    ] as const) {
       expect(hostChoiceConsequence(frozen, mode)).toBeNull();
       expect(hostChoiceConsequence(awake, mode)).toBeNull();
       expect(hostChoiceConsequence(unavailable, mode)).toBeNull();
@@ -122,7 +128,7 @@ describe("hostChoiceConsequence", () => {
     expect(hostChoiceConsequence(unknown, "wake")).toBe(
       "Wakes on selection · Billed by the hour while awake · Payer unknown",
     );
-    expect(hostChoiceConsequence(automation, "fork")).toBe(
+    expect(hostChoiceConsequence(automation, "transfer")).toBe(
       "Wakes on selection · No charge",
     );
   });

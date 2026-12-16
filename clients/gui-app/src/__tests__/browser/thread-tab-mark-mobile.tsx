@@ -350,6 +350,7 @@ if (NEW_BOT) {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         }),

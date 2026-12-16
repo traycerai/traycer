@@ -1,8 +1,16 @@
 import "./chat-tile-queue-edit-stubs";
+import { act } from "@testing-library/react";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { createChatCapture } from "./chat-tile-queue-edit-captures";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  createChatCapture,
+  createChatMutationTestState,
+  submitCapture,
+} from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -152,4 +160,73 @@ describe("/btw that is not a thread", () => {
       sourceChatId: CHAT_ARTIFACT.id,
     });
   });
+});
+
+it("keeps send callbacks across timestamp updates and forks /btw with the latest title and owner", async () => {
+  const createChat = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = createChat;
+  await mountSideChatTile("bot", 5, true);
+  const session = __getChatSessionRegistryForTests().peek(
+    EPIC_ID,
+    CHAT_ARTIFACT.id,
+    CHAT_ARTIFACT.hostId,
+  );
+  if (session === null) throw new Error("expected chat session");
+  const chat = session.store.getState().chat;
+  if (chat === null) throw new Error("expected loaded chat");
+  const { onSubmitMessage, onSideChat } = submitCapture;
+  expect(onSubmitMessage).not.toBeNull();
+  expect(onSideChat).not.toBeNull();
+
+  const updated = { ...chat, updatedAt: chat.updatedAt + 1 };
+  act(() => session.store.setState({ chat: updated }));
+  expect(submitCapture.onSubmitMessage).toBe(onSubmitMessage);
+  expect(submitCapture.onSideChat).toBe(onSideChat);
+
+  const renamed = { ...updated, title: "Renamed" };
+  act(() => session.store.setState({ chat: renamed }));
+  expect(submitCapture.onSubmitMessage).not.toBe(onSubmitMessage);
+  expect(submitCapture.onSideChat).not.toBe(onSideChat);
+
+  act(() =>
+    session.store.setState({ chat: { ...renamed, userId: "owner-2" } }),
+  );
+  mountComposer(doc(COMMAND)).submit();
+
+  expect(createChat).toHaveBeenCalledOnce();
+  expect(createChat.mock.calls[0][0]).toMatchObject({
+    title: "BTW - Renamed",
+    forkSource: { sourceOwnerUserId: "owner-2" },
+  });
+});
+
+it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
+  const firstMutation = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = firstMutation;
+
+  const rerender = await mountSideChatTile("bot", 6, true);
+  const initialCallback = submitCapture.onSideChat;
+  expect(initialCallback).not.toBeNull();
+
+  rerender();
+
+  expect(submitCapture.onSideChat).toBe(initialCallback);
+
+  const currentMutation = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = currentMutation;
+
+  rerender();
+  mountComposer(TYPED).submit();
+
+  expect(firstMutation).not.toHaveBeenCalled();
+  expect(currentMutation).toHaveBeenCalledOnce();
 });

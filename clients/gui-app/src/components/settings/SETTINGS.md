@@ -3596,9 +3596,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       classifier. It is written through `providers.setAutoJudge` and persisted
       as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
       only (a judge choice cannot change availability).
-      Under it, whatever is selected, one line says what the classifier costs:
-      "Faster and free, but your rules don't apply to it, and it replaces
-      Traycer's judge for this provider's conversations." Only this rendering
+      Under it, one line describes the selected reviewer: "Checks each command
+      against your rules." for Traycer's judge, and "Faster and free, but your
+      rules don't apply to it, and it replaces Traycer's judge for this
+      provider's conversations." for the classifier. Only this rendering
       has it, and only a `nativeAutoJudge` provider reaches this rendering.
       Nothing renders until the catalog and the setter's handshake have
       answered, so a read-only line never flashes at a provider about to get the
@@ -4469,7 +4470,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
+  environment, and so do Allowed and Activity (the host lists a team member
+  only their own chats' decisions, and Activity offers no "Allow from now
+  on…" there: a team has no account rules to draft into). Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -5108,8 +5111,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
   - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
-    on the picked host, newest first as the host returns them, from
-    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    on the picked host, once each on the chat that minted it, and (at
+    `permissionAllows.list@1.1`) every "Always allow" rule the viewer saved
+    there, newest first as the host returns them. Hooks:
     `hooks/auto-mode/use-permission-allows.ts`.
     - **Reads:** on every mount, on window focus, and every few seconds only
       while the response says `complete: false` (the host is still reading
@@ -5124,19 +5128,29 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       Remove.
     - **Action** names the kind (Command, Edit, or the tool's name) over the
       command, the edited paths ("a, b and c", as the card words them), or the
-      tool's input. An `always` row carries the "Always allowed" badge and
-      "Removing it here doesn't change your saved rules."
+      tool's input. Under it, where the host names a place for a command:
+      "In {folder}" (relative to the worktree root, "In the repo root" for
+      the root), "In {path}" outside every worktree, and for an agent that
+      names no folder "Anywhere in this repo" on a rule or "In this
+      conversation only" on a chat row. A rule row, and an `always` chat row from a host
+      that predates rules, carry the "Always allowed" badge; the `always`
+      chat row also says "Removing it here doesn't change your saved rules."
     - **Conversation** is the chat's title ("Untitled conversation" when it
       has none), a link that closes Settings and opens the chat through
       `openChatSearchResult`, with the task's name under it from
       `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
       `taskId` is a bot id) is plain text with no task line. When the allow
-      also covers other chats of its family: "Also covers the agent it
-      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
-      started this agent and its other agents."
-    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      also covers other chats of its family (`alsoCovers` > 0): "Also covers
+      the agents working with it, now and later." or, from an agent's chat, "Also
+      covers the conversation that started this agent and all its agents,
+      now and later." No count: the family takes in agents started after the
+      allow too. A rule row says "Every conversation in {repo}" (the
+      checkout's folder name), with no link.
+    - **Remove** (`permissionAllows.remove`, or `permissionAllows.removeRule`
+      on a rule row) has no confirm. A host without `removeRule` lists no
+      rules; a rule row there has no Remove. It is disabled
       with a spinner until the list has been re-read, then the line above the
-      table (`role="status"`) says "Removed. The agent asks you next time.",
+      table (`role="status"`) says "Removed. The agent may ask you next time.",
       or for an `always` row "Removed from this conversation. A rule you saved
       may still allow it." The line is for the last removal and goes when the
       tab is left. A failed remove keeps the row and toasts through
@@ -6622,11 +6636,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     and by the `worktree.deleteBatchByPath` stream for deletion: a single or
     bulk delete is ONE host-owned command that keeps running if this panel
     unmounts and writes one completion notification when every target settles.
-    Against a host too old to know that method, the panel falls back to the
-    released per-target `worktree.deleteByPath` stream, metered two at a time
-    client-side. Setup/teardown script editing is NOT here - the create-
-    worktree flow owns it, and scripts otherwise live in the committed
-    `.traycer/environment.json`.
+    Setup/teardown script editing is NOT here - the create-worktree flow owns
+    it, and scripts otherwise live in the committed `.traycer/environment.json`.
   - **Evidence tiers, not a safety verdict.** Each row leads with exactly one
     loud status pill (`WorktreeTierPill`, classification shared with the
     Task-delete dialog and the `traycer-housekeeping` skill via

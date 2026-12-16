@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import type { SplitSide } from "@/stores/tabs/layout";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabSplitCommandId } from "@/stores/tabs/tab-split-commands";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import type {
   HeaderStripItem,
   HeaderStripMember,
@@ -146,7 +146,6 @@ export function SideSplitItem(
           : props.memberOffset + Number(item.left.kind === "tab")
       }
       variant={props.variant}
-      inBlock={props.inBlock}
       dropIndicator={
         (side === "left" && props.dropIndicator === "before") ||
         (side === "right" && props.dropIndicator === "after")
@@ -336,7 +335,6 @@ interface SideSplitMemberProps {
   readonly stripIndex: number;
   readonly memberIndex: number;
   readonly variant: SideTabRowVariant;
-  readonly inBlock: boolean;
   readonly dropIndicator: DropIndicator;
   readonly handlers: SideStripHandlers;
 }
@@ -377,7 +375,6 @@ function SideSplitTabMember(
       input={input}
       variant={props.variant}
       shape={props.shape}
-      inBlock={props.inBlock}
       dropIndicator={props.dropIndicator}
       joined={null}
       group={props.group}
@@ -434,8 +431,7 @@ function SideFillableMember(
       shape={props.shape}
       active={props.focused}
       session={null}
-      tint={null}
-      inBlock={props.inBlock}
+      colors={NO_TAB_COLORS}
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}

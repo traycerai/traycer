@@ -49,6 +49,7 @@ import {
   listAgentsResponseSchemaV100,
   listAgentsResponseSchemaV101,
   listAgentsResponseSchemaV102,
+  listAgentsResponseSchemaV103,
   agentSummarySchemaV10,
   agentSummarySchemaV20,
   agentSummarySchemaV30,
@@ -62,6 +63,7 @@ import {
   sendAgentMessageRequestSchemaV11,
   sendAgentMessageRequestSchemaV12,
   sendAgentMessageResponseSchema,
+  sendAgentMessageResponseSchemaV10,
   stopAgentRequestSchema,
   stopAgentResponseSchema,
   forkAgentRequestSchema,
@@ -1530,7 +1532,9 @@ export const agentListV103 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 10, minor: 3 } as const,
   requestSchema: listAgentsRequestSchema,
-  responseSchema: listAgentsResponseSchema,
+  // Frozen when `@10.4` added the `screened` reach. See
+  // `agentSummarySchemaV103`.
+  responseSchema: listAgentsResponseSchemaV103,
 });
 
 export const agentListUpgradeV102ToV103 = defineUpgradePath<
@@ -1552,11 +1556,38 @@ export const agentListUpgradeV102ToV103 = defineUpgradePath<
   }),
 });
 
-export const agentListDowngradeV10ToV9 = defineDowngradePath<
+// @10.4 adds a third reach value, `screened`: another team's bot that a
+// message from this host reaches only through that team's review. Value
+// growth on a minor, so it is projection-gated: a host answers `screened` to a
+// @10.4 caller only, and `other_principal` to an older one.
+export const agentListV104 = defineRpcContract({
+  method: "agent.list",
+  schemaVersion: { major: 10, minor: 4 } as const,
+  requestSchema: listAgentsRequestSchema,
+  responseSchema: listAgentsResponseSchema,
+});
+
+/**
+ * REQUEST: unchanged, so the fill is the identity.
+ *
+ * RESPONSE: the identity. A `@10.3` host never says `screened`, and both
+ * values it does say mean the same at `@10.4`.
+ */
+export const agentListUpgradeV103ToV104 = defineUpgradePath<
   typeof agentListV103,
+  typeof agentListV104
+>({
+  from: agentListV103.schemaVersion,
+  to: agentListV104.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const agentListDowngradeV10ToV9 = defineDowngradePath<
+  typeof agentListV104,
   typeof agentListV92
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   // Lands on 9.2, major 9's latest installed minor, so `archived` survives; a
   // 9.1 or 9.0 caller's own contract parse then strips what its minor lacks.
   to: { major: 9, minor: 2 },
@@ -1575,10 +1606,10 @@ export const agentListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV8 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV80
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1593,10 +1624,10 @@ export const agentListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV7 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV70
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1611,10 +1642,10 @@ export const agentListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV6 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV60
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1629,10 +1660,10 @@ export const agentListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV5 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV50
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1647,10 +1678,10 @@ export const agentListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV4 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV40
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1665,10 +1696,10 @@ export const agentListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV3 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV30
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1683,10 +1714,10 @@ export const agentListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV2 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV20
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1701,10 +1732,10 @@ export const agentListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const agentListDowngradeV10ToV1 = defineDowngradePath<
-  typeof agentListV103,
+  typeof agentListV104,
   typeof agentListV10
 >({
-  from: { major: 10, minor: 3 },
+  from: { major: 10, minor: 4 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1722,7 +1753,7 @@ export const agentSendMessageV10 = defineRpcContract({
   method: "agent.sendMessage",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: sendAgentMessageRequestSchema,
-  responseSchema: sendAgentMessageResponseSchema,
+  responseSchema: sendAgentMessageResponseSchemaV10,
 });
 
 /**
@@ -1735,7 +1766,7 @@ export const agentSendMessageV11 = defineRpcContract({
   method: "agent.sendMessage",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: sendAgentMessageRequestSchemaV11,
-  responseSchema: sendAgentMessageResponseSchema,
+  responseSchema: sendAgentMessageResponseSchemaV10,
 });
 
 // A `1.0` caller never names a workspace: its upgrade leaves the choice to the
@@ -1760,7 +1791,7 @@ export const agentSendMessageV12 = defineRpcContract({
   method: "agent.sendMessage",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: sendAgentMessageRequestSchemaV12,
-  responseSchema: sendAgentMessageResponseSchema,
+  responseSchema: sendAgentMessageResponseSchemaV10,
 });
 
 // An older caller sends no images.
@@ -1772,6 +1803,29 @@ export const agentSendMessageUpgradeV11ToV12 = defineUpgradePath<
   to: agentSendMessageV12.schemaVersion,
   upgradeRequest: (request) => ({ ...request, attachments: [] }),
   upgradeResponse: (response) => response,
+});
+
+/**
+ * `agent.sendMessage@1.3`: the response says whether the message was held for
+ * a receiving team's review (`screening`), so a caller can tell a held
+ * message from a sent one. The request is `@1.2`'s.
+ */
+export const agentSendMessageV13 = defineRpcContract({
+  method: "agent.sendMessage",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: sendAgentMessageRequestSchemaV12,
+  responseSchema: sendAgentMessageResponseSchema,
+});
+
+// An older host held nothing for review: every send it accepted was sent.
+export const agentSendMessageUpgradeV12ToV13 = defineUpgradePath<
+  typeof agentSendMessageV12,
+  typeof agentSendMessageV13
+>({
+  from: agentSendMessageV12.schemaVersion,
+  to: agentSendMessageV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, screening: null }),
 });
 
 export const agentGetTranscriptV10 = defineRpcContract({

@@ -90,6 +90,10 @@ import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
 import { CHAT_DOCK_ROOM_STRIP_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
+import {
+  useOwnerPrItems,
+  type OwnerPrItem,
+} from "@/hooks/pr/use-owner-pr-references";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
@@ -213,6 +217,7 @@ import { chatNoun } from "@/lib/display-title";
 type ComposerSlotBottomSpacing = "normal" | "none";
 
 export interface ChatLowerInteractionSurfacesProps {
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly chatId: string;
@@ -516,6 +521,22 @@ export function ChatDockWorkspaceControls(props: {
   );
 }
 
+/** Keep host PR updates local to the composer, outside the transcript. */
+export const ChatTileLowerSurfaces = memo(function ChatTileLowerSurfaces(
+  props: ChatLowerInteractionSurfacesProps & { readonly courierChat: boolean },
+) {
+  const pullRequests = useOwnerPrItems({
+    hostId: props.hostId,
+    epicId: props.epicId,
+    ownerId: props.chatId,
+    ownerKind: "chat",
+    enabled: props.courierChat,
+  });
+  return (
+    <ChatLowerInteractionSurfaces {...props} pullRequests={pullRequests} />
+  );
+});
+
 /**
  * Memoized: a stream frame that changes none of these props (the transcript's
  * own frames) re-renders the tile body above, not the composer and queues.
@@ -764,6 +785,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       workers: courierWorkers.working.length,
     });
     const chrome = useChatDockChrome({
+      pullRequests: props.pullRequests,
       snapshotLoaded: props.runtime.snapshotLoaded,
       epicId: props.epicId,
       chatId: props.chatId,
@@ -943,6 +965,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <ComposerFocusLayoutContext value={focusLayout}>
                   <ChatDockRowLeadContext value={dockLine.lead}>
                     <ChatLowerDock
+                      pullRequests={props.pullRequests ?? []}
                       snapshotLoaded={props.runtime.snapshotLoaded}
                       epicId={props.epicId}
                       chatId={props.chatId}
@@ -2216,6 +2239,31 @@ function LiveChatComposer(props: {
         ?.quote ?? null,
     [model.queue.editingItem],
   );
+  // Status leaves subscribe to the chat directly. Keep their slot stable
+  // when the surrounding surface updates for an unrelated turn change.
+  const topSlot = useMemo(
+    () => (
+      <>
+        <div hidden={focusLayout} className="contents">
+          <TeamEpicPersonalLine
+            epicId={model.composer.currentEpicId}
+            tabHostId={tabHostId}
+            onContinue={model.composer.onContinueOnTeamHosts}
+          />
+        </div>
+        <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
+        <ChatComposerOpencodeLineHeld />
+        <ChatRetirementHoldBanner />
+      </>
+    ),
+    [
+      focusLayout,
+      model.composer.currentEpicId,
+      model.composer.onContinueOnTeamHosts,
+      sandboxSays,
+      tabHostId,
+    ],
+  );
   const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
@@ -2264,22 +2312,7 @@ function LiveChatComposer(props: {
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}
-      // This chat's own stream and delivery state, held beside the composer
-      // for as long as it is true rather than behind a tooltip.
-      topSlot={
-        <>
-          <div hidden={focusLayout} className="contents">
-            <TeamEpicPersonalLine
-              epicId={model.composer.currentEpicId}
-              tabHostId={tabHostId}
-              onContinue={model.composer.onContinueOnTeamHosts}
-            />
-          </div>
-          <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
-          <ChatComposerOpencodeLineHeld />
-          <ChatRetirementHoldBanner />
-        </>
-      }
+      topSlot={topSlot}
       restingSandbox={model.access.restingSandbox ?? null}
     />
   );

@@ -555,6 +555,7 @@ function openThread(spec: ThreadSpec, records: Message[]): Thread {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: (request) => host.loadRange(request),
         requestResnapshot: () => host.bootstrap(),
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

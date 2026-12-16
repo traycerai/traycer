@@ -16,7 +16,7 @@ import type { MergeSide } from "@/components/epic-canvas/dnd/strip-drag-model";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
 import { stripItemPinPropsEqual } from "../tab-strip-rows";
@@ -86,15 +86,12 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
 
 function sameTaskListTabRow(a: TaskListTabRow, b: TaskListTabRow): boolean {
   if (a === b) return true;
-  const { memberTabs: aMembers, group: aGroup, ...aRest } = a;
-  const { memberTabs: bMembers, group: bGroup, ...bRest } = b;
+  const { memberTabs: aMembers, ...aRest } = a;
+  const { memberTabs: bMembers, ...bRest } = b;
   return (
     shallow(aRest, bRest) &&
     aMembers.length === bMembers.length &&
-    aMembers.every((tab, index) => tab === bMembers[index]) &&
-    (aGroup === null || bGroup === null
-      ? aGroup === bGroup
-      : aGroup.groupId === bGroup.groupId && aGroup.group === bGroup.group)
+    aMembers.every((tab, index) => tab === bMembers[index])
   );
 }
 
@@ -240,7 +237,7 @@ function TaskListTabItemRow(
               )
             }
             close={close}
-            accentColor={item.appearance?.color ?? null}
+            colors={item.appearance?.colors ?? NO_TAB_COLORS}
             session={sideTabSessionOf(tab, props.isActive)}
             dropIndicator={props.dropIndicator}
             pairPreview={pairPreviewOf(pairPreview, title)}

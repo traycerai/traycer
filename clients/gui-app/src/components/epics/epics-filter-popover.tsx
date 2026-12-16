@@ -56,8 +56,6 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{
 function historyFilterActiveCount(search: HistorySearchState): number {
   return (
     (search.labelNames?.length ?? 0) +
-    (search.groupIds?.length ?? 0) +
-    (search.includeUngrouped ? 1 : 0) +
     search.ownershipScopes.length +
     search.repos.length +
     search.workspaces.length +

@@ -134,7 +134,7 @@ describe("RequestPermissionCard for a file edit", () => {
     fireEvent.click(press("Allow in this chat"));
     expect(
       screen.getByText(
-        "The agent can edit src/a.ts again in this chat without asking.",
+        "The agent can edit src/a.ts again in this chat without asking. Agents working with it may not be asked either.",
       ),
     ).toBeDefined();
     cleanup();
@@ -143,9 +143,27 @@ describe("RequestPermissionCard for a file edit", () => {
     fireEvent.click(press("Allow in this chat"));
     expect(
       screen.getByText(
-        "The agent can edit these files again in this chat without asking.",
+        "The agent can edit these files again in this chat without asking. Agents working with it may not be asked either.",
       ),
     ).toBeDefined();
+  });
+
+  it("promises a settled always-allowed edit only for the chat on a host that saves no rules", () => {
+    seat([]);
+    render(
+      card(
+        ["/repo/src/a.ts"],
+        stampOf("settled", null, settlement({ outcome: "allowedAlways" })),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can make this edit again in this chat without asking.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/in this repo/)).toBeNull();
   });
 
   it("draws a settled edit as a bubble with its verdict and path count, and opens to every path with the answer marked", () => {

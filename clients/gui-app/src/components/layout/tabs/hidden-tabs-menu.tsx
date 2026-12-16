@@ -16,9 +16,7 @@ import {
 } from "@/components/ui/popover";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { HeaderTab } from "@/stores/tabs/types";
-import { tabAppearance } from "@/stores/tabs/types";
 import { tabRefKey } from "@/stores/tabs/layout";
-import { useHeaderTabAppearance } from "@/hooks/appearance/use-header-tab-appearance";
 import { useHeaderTabTitle } from "./header-tab-presentation";
 
 interface HiddenTabsMenuProps {
@@ -117,11 +115,7 @@ function HiddenTabMenuItem(props: {
   readonly onActivate: () => void;
 }) {
   const { displayName } = useHeaderTabTitle(props.tab);
-  const tab = useHeaderTabAppearance(props.tab) ?? props.tab;
-  const Icon = tab.icon;
-  const customIcon = tabAppearance(tab)?.icon;
-  let icon = Icon === null ? null : <Icon className="size-4" />;
-  if (customIcon) icon = <span className="shrink-0">{customIcon}</span>;
+  const Icon = props.tab.icon;
   return (
     <CommandItem
       value={tabRefKey(props.tab)}
@@ -132,7 +126,7 @@ function HiddenTabMenuItem(props: {
         aria-hidden
         className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/8"
       >
-        {icon}
+        {Icon === null ? null : <Icon className="size-4" />}
       </span>
       <TooltipWrapper
         label={displayName}

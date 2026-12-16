@@ -46,7 +46,7 @@ import {
   otherOriginFeedId,
   notificationBellAccessibleLabel,
   useAttentionNotificationIds,
-  useMergedNotificationIds,
+  useMergedNotificationRows,
   useMergedNotificationRow,
   useMergedNotificationUnreadCount,
   useNotificationBellState,
@@ -65,6 +65,10 @@ import {
 } from "@/stores/notifications/notifications-store";
 
 const reconnectEngine = createHostReconnectEngine();
+
+function useFeedIds(): readonly string[] {
+  return useMergedNotificationRows().map((row) => row.feedId);
+}
 
 class NegotiatedCopyDeltaClient extends FakeStreamClient {
   override getMethodSchemaVersion(): { readonly major: 1; readonly minor: 9 } {
@@ -488,7 +492,7 @@ describe("merged notification projection (Attention / Recent)", () => {
     seedAppLocal([appLocalEntry("mid", 100, null)]);
     seedGlobal([globalEntry("beta", 100, null)]);
 
-    const { result: all } = renderHook(() => useMergedNotificationIds());
+    const { result: all } = renderHook(() => useFeedIds());
     expect(all.current).toEqual([
       appLocalFeedId("mid"),
       globalFeedId("beta"),
@@ -526,7 +530,7 @@ describe("merged notification projection (Attention / Recent)", () => {
       useAttentionNotificationIds(),
     );
     const { result: recent } = renderHook(() => useRecentNotificationIds());
-    const { result: all } = renderHook(() => useMergedNotificationIds());
+    const { result: all } = renderHook(() => useFeedIds());
 
     const expected = [
       hostFeedId("prompt"),
@@ -744,7 +748,7 @@ describe("local-mode unread count", () => {
     seedAppLocal([appLocalEntry("app-fail", 10, null)]);
 
     const { result } = renderHook(() => ({
-      ids: useMergedNotificationIds(),
+      ids: useFeedIds(),
       unreadCount: useMergedNotificationUnreadCount(),
     }));
     expect(result.current.unreadCount).toBe(2);
@@ -843,7 +847,7 @@ describe("cloud feed projection authority", () => {
 
   function renderCenter() {
     return renderHook(() => ({
-      ids: useMergedNotificationIds(),
+      ids: useFeedIds(),
       attention: useAttentionNotificationIds(),
       unreadCount: useMergedNotificationUnreadCount(),
       bell: useNotificationBellState(),
@@ -970,7 +974,7 @@ describe("cloud feed projection authority", () => {
     });
 
     const { result, rerender } = renderHook(() => ({
-      ids: useMergedNotificationIds(),
+      ids: useFeedIds(),
       row: useMergedNotificationRow(hostFeedId("approval-local")),
     }));
 
@@ -1465,7 +1469,7 @@ describe("cloud feed projection authority", () => {
       version: 7,
     });
     const { result } = renderHook(() => ({
-      ids: useMergedNotificationIds(),
+      ids: useFeedIds(),
       superseded: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
       reopened: useMergedNotificationRow(cloudNotificationFeedId("entry-b")),
     }));
@@ -1901,7 +1905,7 @@ describe("useNotificationBellState", () => {
     const { result } = renderHook(() => ({
       bell: useNotificationBellState(),
       unreadCount: useMergedNotificationUnreadCount(),
-      ids: useMergedNotificationIds(),
+      ids: useFeedIds(),
     }));
     expect(result.current.bell).toEqual({ kind: "clear" });
     expect(result.current.unreadCount).toBe(1);
@@ -2114,7 +2118,7 @@ describe("host unavailable / partial center state", () => {
     seedGlobal([globalEntry("collab", 10, null)]);
 
     const { result: recent } = renderHook(() => useRecentNotificationIds());
-    const { result: all } = renderHook(() => useMergedNotificationIds());
+    const { result: all } = renderHook(() => useFeedIds());
     const { result: attention } = renderHook(() =>
       useAttentionNotificationIds(),
     );
@@ -2224,7 +2228,7 @@ describe("row category and resolvedAt projection fields", () => {
     seedAppLocal([appLocalEntry("app", 20, null)]);
     seedGlobal([globalEntry("global", 10, null)]);
 
-    const { result } = renderHook(() => useMergedNotificationIds());
+    const { result } = renderHook(() => useFeedIds());
     expect(result.current).toEqual([]);
   });
 });

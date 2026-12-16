@@ -136,7 +136,7 @@ export function useChatIndicatorHostScopes(
           (a.chatIds === b.chatIds ||
             (a.chatIds.length === b.chatIds.length &&
               a.chatIds.every((id, i) => id === b.chatIds[i]))) &&
-          (a.data === b.data || replaceEqualDeep(a.data, b.data) === a.data) &&
+          sameIndicatorAnswer(a.data, b.data) &&
           a.forkOnly === b.forkOnly
         );
       }),
@@ -236,6 +236,27 @@ function mergeHostAttestation(
   }
 }
 
-function sameFolded<T>(left: T, right: T): boolean {
+function sameIndicatorAnswer(
+  left: NotificationIndicatorRecords,
+  right: NotificationIndicatorRecords,
+): boolean {
+  if (left === right) return true;
+  if (Object.keys(left.chats).length !== Object.keys(right.chats).length)
+    return false;
+  return replaceEqualDeep(left, right) === left;
+}
+
+function sameFolded<T extends { indicators: SurfaceNotificationIndicators }>(
+  left: T,
+  right: T,
+): boolean {
+  // A newly arrived chunk can change the number of rows. In that case
+  // no structural comparison of the old and new surfaces can succeed.
+  if (
+    left.indicators.chats !== right.indicators.chats &&
+    Object.keys(left.indicators.chats).length !==
+      Object.keys(right.indicators.chats).length
+  )
+    return false;
   return replaceEqualDeep(left, right) === left;
 }

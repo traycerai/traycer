@@ -70,13 +70,14 @@ import {
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowForDisplay } from "@/lib/relative-time";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
+  sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
   sandboxTodayCost,
@@ -284,7 +285,7 @@ export interface SandboxStaging {
   readonly sheet: ReactNode;
 }
 
-/** A New row's target: what a pick stages, or what a chat's fork lands on. */
+/** A New row's target: what a pick stages. */
 export type NewStagedSandboxTarget = Extract<
   StagedSandboxTarget,
   { readonly kind: "new" }
@@ -302,17 +303,15 @@ export type NewStagedSandboxTarget = Extract<
  * A `null` surface stages nothing (a picker that is not a composer's) and
  * returns `null`.
  *
- * `forkOnNew` is a chat's host chip: a chat cannot move, so a New row (or
- * the shape sheet's choice) is handed to the chat's fork instead of being
- * staged, and a host row's pick is the chip's own fork.
+ * Transfers use existing hosts only and never stage a new sandbox.
  */
 export function useSandboxStaging(input: {
   readonly surface: SandboxStagingSurface | null;
   readonly memoryHostId: string | null;
   readonly hosts: readonly HostScopeOption[];
-  readonly forkOnNew: ((target: NewStagedSandboxTarget) => void) | null;
+  readonly transfer?: boolean;
 }): SandboxStaging | null {
-  const { forkOnNew } = input;
+  const transfer = input.transfer === true;
   const { memoryHostId } = input;
   const chooseAnotherHostLabel = useStageFallbackHostLine(memoryHostId);
   const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
@@ -427,20 +426,13 @@ export function useSandboxStaging(input: {
     viewerUserId,
   ]);
 
-  // A New target goes to the chat's fork, else it is staged on the surface.
   const placeNew = useCallback(
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
-      if (forkOnNew === null) {
-        supersedeReturnedSandbox(surfaceKey);
-        void useStagedSandboxStore
-          .getState()
-          .pick(surfaceKey, namedTarget, null);
-      } else {
-        forkOnNew(namedTarget);
-      }
+      supersedeReturnedSandbox(surfaceKey);
+      void useStagedSandboxStore.getState().pick(surfaceKey, namedTarget, null);
     },
-    [forkOnNew, surfaceKey],
+    [surfaceKey],
   );
 
   const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
@@ -457,7 +449,6 @@ export function useSandboxStaging(input: {
       const current = readStagedSandbox(surfaceKey);
       // Reselecting the picked row keeps the name and shape already edited.
       if (
-        forkOnNew === null &&
         current?.target.kind === "new" &&
         created === null &&
         stageConfigurationKey(current.target.configuration) ===
@@ -487,7 +478,6 @@ export function useSandboxStaging(input: {
       catalogue,
       catalogueState,
       created,
-      forkOnNew,
       memoryHostId,
       placeNew,
       setSheetKey,
@@ -537,7 +527,16 @@ export function useSandboxStaging(input: {
     "",
   );
   const costs = useSandboxCosts().data ?? null;
-  const now = useSampledNow();
+  // Only an awake, non-burst sandbox can accrue a local estimate.
+  const now = useSampledNowForDisplay(
+    reads &&
+      input.hosts.some((host) => {
+        const summary = host.sandbox?.summary;
+        return (
+          summary?.burst === false && sandboxPublicState(summary) === "awake"
+        );
+      }),
+  );
 
   const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {
@@ -576,7 +575,7 @@ export function useSandboxStaging(input: {
           now,
           epicId,
           creatorName,
-          wakesOnPick: forkOnNew !== null,
+          wakesOnPick: transfer,
         });
         const localLine = computerSettingsLine(
           host,
@@ -605,22 +604,22 @@ export function useSandboxStaging(input: {
         if (summary === null || !summary.burst) return null;
         return hostConfigurationLabel(host);
       },
-      newRows: rows.map((row) => newRowPresentation(row, catalogueState)),
+      newRows: transfer
+        ? []
+        : rows.map((row) => newRowPresentation(row, catalogueState)),
       rememberedConfigurationKey:
         memoryHostId === null
           ? null
           : (lastConfigurationByHost[memoryHostId] ?? null),
       ...stagedPickerSelection(stage, created, stagedFacts, input.hosts),
-      pickMode: forkOnNew === null ? "stage" : "fork",
+      pickMode: transfer ? "transfer" : "stage",
       stageWakeHint: wakeHint,
       // Running, not settled: a refusal or a failure ends the wait.
       stagedBusy:
         stage !== null && stage.phase !== "staged" && stage.failure === null,
       onPickHost: (host) => {
         if (restingStageRefusal(host) !== null) return false;
-        // A chat's pick is its fork onto that host, made by the chip itself;
-        // a sleeping sandbox wakes for it, as any pin's pick does.
-        if (forkOnNew !== null) {
+        if (transfer) {
           wakeSandboxOnPick(host, null);
           return;
         }
@@ -668,7 +667,7 @@ export function useSandboxStaging(input: {
     composerViewerId,
     created,
     epicId,
-    forkOnNew,
+    transfer,
     inThisTask,
     input.hosts,
     lastConfigurationByHost,
@@ -757,7 +756,7 @@ export function useSandboxStaging(input: {
   };
 }
 
-/** A resting row needs an identifiable payer before staging or opening a fork. */
+/** A resting row needs an identifiable payer before staging or transferring. */
 function restingStageRefusal(host: HostScopeOption): string | null {
   const sandbox = host.sandbox;
   if (
@@ -998,7 +997,7 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
   return "";
 }
 
-/** The fork already discloses the immediate wake rate and payer beside the row. */
+/** The picker already discloses the immediate wake rate and payer beside the row. */
 function teamSandboxTerms(
   host: HostScopeOption,
   wakesOnPick: boolean,

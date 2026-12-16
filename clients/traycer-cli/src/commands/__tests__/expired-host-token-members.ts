@@ -23,35 +23,21 @@ function deleteServes(method: string): readonly unknown[] {
         hasBinaryPayload: false,
       },
     ];
-  if (method === "worktree.deleteByPath")
-    return [{ kind: "complete", deleted: true, hasBinaryPayload: false }];
   return [];
 }
 
-function deleteMember(title: string, lacksBatch: boolean): Member {
-  return {
-    title,
-    faultedOpen: 0,
-    prepare: (world) => {
-      if (lacksBatch) world.host.lacks = [BATCH];
-      world.host.serve = deleteServes;
-    },
-    start: (world) =>
-      buildWorktreeDeleteCommand({ worktreePath: WORKTREE })(world.ctx),
-    expectNormalResult: (outcome) => {
-      expect(completedWith(outcome).result).toMatchObject({
-        data: { worktreePath: WORKTREE, deleted: true },
-        exitCode: 0,
-      });
-    },
-  };
-}
-
-export const WORKTREE_DELETE_BATCH = deleteMember(
-  "worktree delete, batch flow",
-  false,
-);
-export const WORKTREE_DELETE_LEGACY = deleteMember(
-  "worktree delete, legacy flow",
-  true,
-);
+export const WORKTREE_DELETE_BATCH: Member = {
+  title: "worktree delete, batch flow",
+  faultedOpen: 0,
+  prepare: (world) => {
+    world.host.serve = deleteServes;
+  },
+  start: (world) =>
+    buildWorktreeDeleteCommand({ worktreePath: WORKTREE })(world.ctx),
+  expectNormalResult: (outcome) => {
+    expect(completedWith(outcome).result).toMatchObject({
+      data: { worktreePath: WORKTREE, deleted: true },
+      exitCode: 0,
+    });
+  },
+};

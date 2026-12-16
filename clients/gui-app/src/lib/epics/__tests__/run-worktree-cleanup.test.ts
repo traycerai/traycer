@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { WorktreeDeleteStreamCallbacks } from "@traycer-clients/shared/host-transport/worktree-delete-stream-client";
 import type {
   WorktreeDeleteBatchConnectionStatus,
   WorktreeDeleteBatchStreamCallbacks,
@@ -39,37 +38,6 @@ const commandMock = vi.hoisted(() => ({
   closeCount: 0,
 }));
 
-// The older-host fallback: the released per-target stream. Kept separate from
-// `commandMock` so "the fallback ran" is never inferred from a command's frames.
-const legacyMock = vi.hoisted(() => ({
-  paths: [] as string[],
-  callbacksByPath: new Map<string, WorktreeDeleteStreamCallbacks>(),
-  stopOwnersByPath: new Map<string, boolean>(),
-  /** Paths whose stream fails to open, driving `deleteOneWorktree`'s catch. */
-  throwForPaths: new Set<string>(),
-  closeCount: 0,
-}));
-
-// The renderer log sink. Making one specific message throw is how a test
-// reaches the fallback's only unguarded region - see the rejection regression.
-const loggerMock = vi.hoisted(() => ({
-  throwForMessages: new Set<string>(),
-  record: (message: string): void => {
-    if (loggerMock.throwForMessages.has(message)) {
-      throw new Error("log sink is gone");
-    }
-  },
-}));
-
-vi.mock("@/lib/logger", () => ({
-  appLogger: {
-    debug: (message: string) => loggerMock.record(message),
-    info: (message: string) => loggerMock.record(message),
-    warn: (message: string) => loggerMock.record(message),
-    error: (message: string) => loggerMock.record(message),
-  },
-}));
-
 vi.mock(
   "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client",
   () => ({
@@ -96,32 +64,6 @@ vi.mock(
   }),
 );
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/worktree-delete-stream-client",
-  () => ({
-    WorktreeDeleteStreamClient: class {
-      constructor(options: {
-        readonly worktreePath: string;
-        readonly stopOwners: boolean;
-        readonly callbacks: WorktreeDeleteStreamCallbacks;
-      }) {
-        legacyMock.paths.push(options.worktreePath);
-        legacyMock.stopOwnersByPath.set(
-          options.worktreePath,
-          options.stopOwners,
-        );
-        if (legacyMock.throwForPaths.has(options.worktreePath)) {
-          throw new Error("could not open the delete stream");
-        }
-        legacyMock.callbacksByPath.set(options.worktreePath, options.callbacks);
-      }
-      close(): void {
-        legacyMock.closeCount += 1;
-      }
-    },
-  }),
-);
-
 // Fixed copy the runner supplies where the stream carries no reason of its own.
 // Asserted literally: a `deleted: false` decline reaching the toast as
 // `undefined` is the exact regression this test exists to prevent.
@@ -132,14 +74,6 @@ const NEVER_REACHED_HOST_REASON =
 function commandCallbacks(): WorktreeDeleteBatchStreamCallbacks {
   const callbacks = commandMock.callbacks;
   if (callbacks === null) throw new Error("expected a deletion command");
-  return callbacks;
-}
-
-function legacyCallbacksFor(path: string): WorktreeDeleteStreamCallbacks {
-  const callbacks = legacyMock.callbacksByPath.get(path);
-  if (callbacks === undefined) {
-    throw new Error(`expected a per-target delete stream for ${path}`);
-  }
   return callbacks;
 }
 
@@ -206,26 +140,10 @@ function runTaskCleanup(
   });
 }
 
-/** Hands the whole cleanup to the older-host fan-out. */
-async function reportUnsupported(): Promise<void> {
-  commandCallbacks().onUnsupported();
-  await vi.waitFor(() => {
-    expect(
-      commandMock.commands.length + legacyMock.paths.length,
-    ).toBeGreaterThan(1);
-  });
-}
-
 beforeEach(() => {
   commandMock.commands = [];
   commandMock.callbacks = null;
   commandMock.closeCount = 0;
-  legacyMock.paths = [];
-  legacyMock.callbacksByPath.clear();
-  legacyMock.stopOwnersByPath.clear();
-  legacyMock.throwForPaths.clear();
-  legacyMock.closeCount = 0;
-  loggerMock.throwForMessages.clear();
 });
 
 describe("runWorktreeCleanup on a current host", () => {
@@ -247,7 +165,6 @@ describe("runWorktreeCleanup on a current host", () => {
       { worktreePath: "/wt/b", scripts: null, stopOwners: false },
       { worktreePath: "/wt/c", scripts: null, stopOwners: false },
     ]);
-    expect(legacyMock.paths).toEqual([]);
 
     commandCallbacks().onCommandComplete({
       requestedCount: 3,
@@ -296,7 +213,6 @@ describe("runWorktreeCleanup on a current host", () => {
       uncertain: [],
     });
     expect(commandMock.commands).toEqual([]);
-    expect(legacyMock.paths).toEqual([]);
   });
 
   it("tallies per-target outcomes independently of one another", async () => {
@@ -365,7 +281,6 @@ describe("runWorktreeCleanup on a current host", () => {
     // the user's back.
     expect(commandMock.commands).toHaveLength(1);
     expect(commandMock.closeCount).toBe(1);
-    expect(legacyMock.paths).toEqual([]);
   });
 
   // The remote carrier reports `open` only with the host's first frame, so a
@@ -380,7 +295,6 @@ describe("runWorktreeCleanup on a current host", () => {
       failed: [],
       uncertain: ["/wt/a"],
     });
-    expect(legacyMock.paths).toEqual([]);
   });
 
   it("ignores every reconnecting BEFORE the command was sent, with no deadline, and reports the paths failed when the stream enters backoff", async () => {
@@ -408,7 +322,6 @@ describe("runWorktreeCleanup on a current host", () => {
         failed: [{ worktreePath: "/wt/a", reason: NEVER_REACHED_HOST_REASON }],
         uncertain: [],
       });
-      expect(legacyMock.paths).toEqual([]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -448,7 +361,6 @@ describe("runWorktreeCleanup on a current host", () => {
       failed: [{ worktreePath: "/wt/a", reason: NEVER_REACHED_HOST_REASON }],
       uncertain: [],
     });
-    expect(legacyMock.paths).toEqual([]);
   });
 
   it("reports a host-rejected command as failed, carrying the host's reason", async () => {
@@ -464,9 +376,6 @@ describe("runWorktreeCleanup on a current host", () => {
       ],
       uncertain: [],
     });
-    // `command.failed` means no work ran or will run - re-running it per target
-    // would be this client inventing a deletion the host declined.
-    expect(legacyMock.paths).toEqual([]);
   });
 
   it("ignores normal startup statuses", async () => {
@@ -479,144 +388,6 @@ describe("runWorktreeCleanup on a current host", () => {
       deletedCount: 1,
       failedCount: 0,
     });
-
-    await expect(promise).resolves.toEqual({
-      removed: ["/wt/a"],
-      failed: [],
-      uncertain: [],
-    });
-  });
-});
-
-describe("runWorktreeCleanup on an older host", () => {
-  it("falls back to the bounded per-target fan-out", async () => {
-    const promise = runTaskCleanup(["/wt/a", "/wt/b", "/wt/c"]);
-    // Reported from the openAck compatibility check, BEFORE any subscribe frame
-    // reached the host - which is what makes re-issuing the work safe.
-    await reportUnsupported();
-
-    // Two at a time, exactly as the pre-migration cleanup ran.
-    expect(legacyMock.paths).toEqual(["/wt/a", "/wt/b"]);
-    legacyCallbacksFor("/wt/a").onComplete(true);
-    await vi.waitFor(() => expect(legacyMock.paths).toHaveLength(3));
-
-    legacyCallbacksFor("/wt/b").onComplete(false);
-    legacyCallbacksFor("/wt/c").onFailed(
-      "The worktree is still in use by an agent.",
-      undefined,
-      undefined,
-    );
-
-    await expect(promise).resolves.toEqual({
-      removed: ["/wt/a"],
-      failed: [
-        { worktreePath: "/wt/b", reason: DECLINED_REASON },
-        {
-          worktreePath: "/wt/c",
-          reason: "The worktree is still in use by an agent.",
-        },
-      ],
-      uncertain: [],
-    });
-    // The batch attempt started nothing, so the fan-out is the only deletion.
-    expect(commandMock.commands).toHaveLength(1);
-    expect(commandMock.closeCount).toBe(1);
-  });
-
-  // Regression: a recoverable drop (`reconnecting`, reason null) before any
-  // terminal frame must fail fast - count the path failed, tear the session down
-  // (exactly one subscribe, no reconnect re-run), and let the overall promise
-  // settle so the summary toast + cache invalidation still fire. Unchanged by
-  // the migration: an older host has no command to keep running without us.
-  it("ignores every reconnecting of a per-target stream before the request, with no deadline, and fails the paths when the stream enters backoff", async () => {
-    vi.useFakeTimers();
-    try {
-      const promise = runTaskCleanup(["/wt/a"]);
-      await reportUnsupported();
-      let settled = false;
-      void promise.then(() => {
-        settled = true;
-      });
-      legacyCallbacksFor("/wt/a").onConnectionStatus(
-        "reconnecting",
-        null,
-        null,
-        null,
-      );
-      await vi.advanceTimersByTimeAsync(LONG_WAIT_MS);
-      expect(settled).toBe(false);
-
-      legacyCallbacksFor("/wt/a").onBackoffEntered();
-      await expect(promise).resolves.toEqual({
-        removed: [],
-        failed: [{ worktreePath: "/wt/a", reason: NEVER_REACHED_HOST_REASON }],
-        uncertain: [],
-      });
-      expect(legacyMock.paths).toEqual(["/wt/a"]);
-      expect(legacyMock.closeCount).toBe(1);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("treats a per-target close before a terminal frame as a failure", async () => {
-    const promise = runTaskCleanup(["/wt/a"]);
-    await reportUnsupported();
-    legacyCallbacksFor("/wt/a").onConnectionStatus("closed", null, null, null);
-
-    await expect(promise).resolves.toEqual({
-      removed: [],
-      failed: [{ worktreePath: "/wt/a", reason: NEVER_REACHED_HOST_REASON }],
-      uncertain: [],
-    });
-  });
-
-  // The cleanup runner's standing invariant is that its promise ALWAYS settles:
-  // the Tasks are already deleted by the time it runs, so a promise that hangs
-  // costs the user their combined toast and the worktree cache invalidation,
-  // silently.
-  //
-  // This drives the one region of the fan-out that can actually break it, end to
-  // end rather than by stubbing a rejected promise: an open failure lands in
-  // `deleteOneWorktree`'s catch, whose only statement before `finish` is the log
-  // call. A log sink that throws there escapes the promise executor, so
-  // `deleteOneWorktree` REJECTS - which rejects its worker, which rejects
-  // `Promise.all`, which rejects `runFallbackCleanup`, which is the hand-off's
-  // rejection branch.
-  it("still settles when the per-target fan-out itself rejects", async () => {
-    legacyMock.throwForPaths.add("/wt/a");
-    loggerMock.throwForMessages.add(
-      "[worktree-cleanup] failed to open delete stream",
-    );
-
-    const promise = runTaskCleanup(["/wt/a", "/wt/b"]);
-    await reportUnsupported();
-
-    // Both paths went out before the fan-out came apart.
-    expect(legacyMock.paths).toEqual(["/wt/a", "/wt/b"]);
-    // Unconfirmed, not failed: the fan-out aborted at an unknown point, so a
-    // removal that already landed is real and "couldn't be removed" would be a
-    // false claim about the filesystem. And nothing is retried - an unknown
-    // destructive outcome is exactly what must not be replayed.
-    await expect(promise).resolves.toEqual({
-      removed: [],
-      failed: [],
-      uncertain: ["/wt/a", "/wt/b"],
-    });
-  });
-
-  it("ignores normal per-target startup statuses until a terminal frame arrives", async () => {
-    const promise = runTaskCleanup(["/wt/a"]);
-    await reportUnsupported();
-    legacyCallbacksFor("/wt/a").onConnectionStatus(
-      "connecting",
-      null,
-      null,
-      null,
-    );
-    legacyCallbacksFor("/wt/a").onConnectionStatus("open", null, null, null);
-    legacyCallbacksFor("/wt/a").onComplete(true);
 
     await expect(promise).resolves.toEqual({
       removed: ["/wt/a"],
@@ -653,7 +424,6 @@ describe("runWorktreeCleanup stopOwners paths", () => {
         },
       ],
     });
-    expect(legacyMock.paths).toEqual([]);
 
     reachHost();
     commandCallbacks().onTargetComplete("/wt/idle", true, undefined, undefined);
@@ -669,71 +439,6 @@ describe("runWorktreeCleanup stopOwners paths", () => {
       failed: [],
       uncertain: [],
     });
-  });
-
-  it("falls back to an unpinned normal batch plus forced per-path deletes on a 1.0 host", async () => {
-    const promise = runWorktreeCleanup(stubOpenStreamTransport(), {
-      hostId: "host-1",
-      paths: ["/wt/idle", "/wt/busy"],
-      source: "task_sweep",
-      epicId: "epic-1",
-      stopOwnersPaths: new Set(["/wt/busy"]),
-    });
-
-    expect(commandMock.commands).toHaveLength(1);
-    expect(
-      commandMock.commands[0]?.targets.some((target) => target.stopOwners),
-    ).toBe(true);
-    await reportUnsupported();
-
-    expect(commandMock.commands).toHaveLength(2);
-    expect(commandMock.commands[1]).toMatchObject({
-      source: "task_sweep",
-      epicId: "epic-1",
-      targets: [
-        {
-          worktreePath: "/wt/idle",
-          scripts: null,
-          stopOwners: false,
-        },
-      ],
-    });
-    expect(legacyMock.paths).toEqual(["/wt/busy"]);
-    expect(legacyMock.stopOwnersByPath.get("/wt/busy")).toBe(true);
-
-    legacyCallbacksFor("/wt/busy").onComplete(true);
-    commandCallbacks().onTargetComplete("/wt/idle", true, undefined, undefined);
-    commandCallbacks().onCommandComplete({
-      requestedCount: 1,
-      deletedCount: 1,
-      failedCount: 0,
-    });
-
-    await expect(promise).resolves.toEqual({
-      removed: ["/wt/idle", "/wt/busy"],
-      failed: [],
-      uncertain: [],
-    });
-  });
-
-  it("does not fall back after a pinned force command was sent", async () => {
-    const promise = runWorktreeCleanup(stubOpenStreamTransport(), {
-      hostId: "host-1",
-      paths: ["/wt/busy"],
-      source: "task_sweep",
-      stopOwnersPaths: new Set(["/wt/busy"]),
-    });
-
-    reachHost();
-    commandCallbacks().onUnsupported();
-
-    await expect(promise).resolves.toEqual({
-      removed: [],
-      failed: [],
-      uncertain: ["/wt/busy"],
-    });
-    expect(commandMock.commands).toHaveLength(1);
-    expect(legacyMock.paths).toEqual([]);
   });
 });
 
@@ -772,54 +477,6 @@ describe("runWorktreeCleanup while the host holds the stream", () => {
       removed: ["/wt/a"],
       failed: [],
       uncertain: ["/wt/b"],
-    });
-  });
-
-  it("keeps a per-target delete pending through a held reconnect and takes its terminal frame after a continued open", async () => {
-    const promise = runTaskCleanup(["/wt/a"]);
-    await reportUnsupported();
-    legacyCallbacksFor("/wt/a").onConnectionStatus("open", null, null, null);
-
-    legacyCallbacksFor("/wt/a").onConnectionStatus(
-      "reconnecting",
-      null,
-      null,
-      "held",
-    );
-    legacyCallbacksFor("/wt/a").onConnectionStatus(
-      "open",
-      null,
-      null,
-      "continued",
-    );
-    legacyCallbacksFor("/wt/a").onComplete(true);
-
-    await expect(promise).resolves.toEqual({
-      removed: ["/wt/a"],
-      failed: [],
-      uncertain: [],
-    });
-  });
-
-  it("settles a per-target delete as unconfirmed when the hold ends in a plain reconnect", async () => {
-    const promise = runTaskCleanup(["/wt/a"]);
-    await reportUnsupported();
-    legacyCallbacksFor("/wt/a").onConnectionStatus("open", null, null, null);
-
-    legacyCallbacksFor("/wt/a").onConnectionStatus(
-      "reconnecting",
-      null,
-      null,
-      "held",
-    );
-    // A plain reconnect after the hold reaches the caller as a drop after the
-    // request went out: the stream client closes rather than re-send it.
-    legacyCallbacksFor("/wt/a").onDroppedAfterStart();
-
-    await expect(promise).resolves.toEqual({
-      removed: [],
-      failed: [],
-      uncertain: ["/wt/a"],
     });
   });
 });

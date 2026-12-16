@@ -25,10 +25,6 @@ import {
 } from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 // The rows' own drawing is not the claim here, and a placeholder or a row of
 // the windowed line needs a host connection the real one reads.
 vi.mock("@/components/chat/chat-message", () => ({

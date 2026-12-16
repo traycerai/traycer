@@ -13,9 +13,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigSimulatorResponse } from "@traycer/protocol/host/simulator/schemas";
-import { buildOverviewManagement } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createLocalMaintenanceFallbackClient } from "@/lib/host/local-maintenance-fallback-client";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createAppQueryClient } from "@/lib/query-client";
 
@@ -141,11 +139,7 @@ function buildScopeClient(options: { readonly loseAnswer: boolean }): {
     }),
   );
   return {
-    client: createLocalMaintenanceFallbackClient({
-      client: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
-      localHostId: mockLocalHostEntry.hostId,
-      management: buildOverviewManagement({}),
-    }),
+    client: spine.createRequesterForHostId(mockLocalHostEntry.hostId),
     messenger,
   };
 }

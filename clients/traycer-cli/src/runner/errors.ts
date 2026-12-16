@@ -80,6 +80,13 @@ export const CLI_ERROR_CODES = {
   // running the command again is safe. Deliberately not
   // HOST_REQUEST_OUTCOME_UNKNOWN, which is a give that may have landed.
   HOST_NOT_GIVEN: "E_HOST_NOT_GIVEN",
+  // `metrics publish` refusals, each the host's typed code: the metric version
+  // is not defined in the Task, a key already recorded holds a different
+  // observation, or the Task's metrics are not offered (analytics off, or a
+  // Task kept on this computer only). Nothing in the call was recorded.
+  FACTORY_METRIC_NOT_FOUND: "E_FACTORY_METRIC_NOT_FOUND",
+  FACTORY_METRIC_CONFLICT: "E_FACTORY_METRIC_CONFLICT",
+  FACTORY_METRICS_NOT_OFFERED: "E_FACTORY_METRICS_NOT_OFFERED",
   // The host refused a run or launch on a provider the person turned off in
   // Settings -> Providers (HTTP 403, typed `PROVIDER_DISABLED`). Their own
   // setting stops the request and the message names the remedy.
@@ -433,6 +440,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_IS_SANDBOX,
     CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
     CLI_ERROR_CODES.HOST_NOT_GIVEN,
+    CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND,
+    CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT,
+    CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
     CLI_ERROR_CODES.PROVIDER_DISABLED,
     CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
     CLI_ERROR_CODES.PROFILE_NOT_READY,

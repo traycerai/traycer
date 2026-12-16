@@ -32,10 +32,7 @@ import {
   sampleAmber,
   samplePixelAt,
 } from "../support/layout-editor/pixels.ts";
-import {
-  waitForStableBox,
-  waitForStableBoxes,
-} from "../support/layout-editor/waits.ts";
+import { waitForStableBox } from "../support/layout-editor/waits.ts";
 
 // THE SIDE PLACEMENTS' REGRESSION (A11, A12, A13, L-163, D4, 6.x).
 //
@@ -791,69 +788,6 @@ async function assertTileFill(page: Page): Promise<void> {
  */
 const CHIP_DIFFERS_FLOOR = 1.05;
 
-/**
- * The group block in the expanded strip, at rest: ONE tinted box holding the
- * group's header and every member, including the split pair, with the members'
- * rows inside its box and a fill that is not the strip's own ground.
- *
- * This used to also check the 10px status badge on a 16px leading tile, but
- * a task row has no leading slot any more: its one status trails
- * (`sideTabStatusOf`), and Delta's seeded failure shows as the "Failed" chip
- * there, an element with its own coverage - so there was nothing left here to
- * measure.
- */
-async function assertRowKit(page: Page): Promise<void> {
-  const kit = await page.evaluate<{
-    readonly block: Rect | null;
-    readonly fill: string;
-    readonly header: Rect | null;
-    readonly rows: ReadonlyArray<Rect>;
-  }>(`(() => {
-    const strip = document.querySelector('[data-testid="side-tab-strip"]');
-    const rect = (node) => {
-      const r = node.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height };
-    };
-    const block = strip.querySelector('[data-testid^="side-tab-group-block-"]');
-    if (block === null) return { block: null, fill: "", header: null, rows: [] };
-    // The desktop list draws the group's label as its header.
-    const header = block.querySelector('[data-testid^="side-tab-group-label-"]');
-    return {
-      block: rect(block),
-      fill: getComputedStyle(block).backgroundColor,
-      header: header === null ? null : rect(header),
-      rows: [...block.querySelectorAll('[role="tab"]')].map(rect),
-    };
-  })()`);
-  const violations = violationLog();
-  const { block, header, rows } = kit;
-  violations.check(block !== null, "no group block in the expanded strip");
-  violations.check(header !== null, "the group block has no header inside it");
-  violations.check(
-    rows.length >= 3,
-    `${String(rows.length)} member rows inside the block, expected the seeded group's three (Alpha and the Beta/Gamma pair)`,
-  );
-  if (block !== null) {
-    note(
-      `group block: ${boxText(block)}, fill ${kit.fill}; ${String(rows.length)} rows inside`,
-    );
-    violations.check(
-      kit.fill !== "rgba(0, 0, 0, 0)",
-      "the group block paints no fill, so it does not read as one block",
-    );
-    for (const row of rows) {
-      violations.check(
-        row.x >= block.x - 0.5 &&
-          row.x + row.width <= block.x + block.width + 0.5 &&
-          row.y >= block.y - 0.5 &&
-          row.y + row.height <= block.y + block.height + 0.5,
-        `a member row at ${boxText(row)} overruns its group block at ${boxText(block)}`,
-      );
-    }
-  }
-  violations.assertNone("Row kit: the expanded group's block");
-}
-
 /** A right strip sits left of a right-docked inspector, never under it (6.1). */
 async function assertBesideInspector(
   page: Page,
@@ -1042,18 +976,6 @@ test.describe("a frameless window (no window-controls overlay)", () => {
       session: false,
     });
     await assertTileFill(page);
-  });
-
-  test("the expanded group is one tinted block holding its header and members", async () => {
-    const page = getPage();
-    await configureCanvas(page, tabsAt("left", false));
-    await moveTo(page, 1, 1);
-    await waitForStableBoxes(
-      page,
-      ['[data-testid="side-tab-strip"] [data-testid^="side-tab-group-block-"]'],
-      1,
-    );
-    await assertRowKit(page);
   });
 });
 

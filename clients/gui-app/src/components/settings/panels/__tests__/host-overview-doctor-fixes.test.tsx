@@ -763,33 +763,6 @@ function renderDoctorLogs(options: {
 }
 
 describe("Overview doctor — Show logs stays on an honest source", () => {
-  it("Show logs on a local host with a bridge and no RPC logs reads via getHostLogs", async () => {
-    const { management, rpcLogCalls } = renderDoctorLogs({
-      isLocalMachine: true,
-      withBridge: true,
-      advertiseLogs: false,
-    });
-
-    await openHostOverviewMenu();
-    fireEvent.click(screen.getByTestId("host-overview-run-doctor"));
-    fireEvent.click(
-      await screen.findByTestId("host-doctor-fix-RECENT_CRASH_MARKERS"),
-    );
-
-    await waitFor(() => {
-      // Fenced on the host the report names, not just asked for: an unfenced
-      // read would hand back a replacement host's log under this one's name.
-      expect(management.getHostLogs).toHaveBeenCalledWith({
-        tailLines: 200,
-        expectedHostId: "host-local",
-      });
-    });
-    expect(rpcLogCalls.count).toBe(0);
-    const tail = await screen.findByTestId("host-doctor-log-tail");
-    expect(tail.textContent).toContain("bridge-line-1");
-    expect(tail.textContent).not.toContain("rpc-log-line");
-  });
-
   it("withholds Show logs on a remote host that advertises doctor but not diagnostics.logs.tail", async () => {
     // Discriminator: routing on `!rpcLogsSupported` alone let a remote
     // host's Show logs button read THIS computer's log via the bridge and

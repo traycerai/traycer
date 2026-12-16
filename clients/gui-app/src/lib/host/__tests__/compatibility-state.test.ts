@@ -592,6 +592,38 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     queryClient.clear();
   });
 
+  it("reports a new session even when the entire host.status payload repeats", async () => {
+    const hostId = "desktop-identical";
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-A",
+      "local-ws",
+      undefined,
+    );
+    const { queryClient, reportSpy } = mount(hostId, () => ({
+      ...compatibleHostStatus,
+    }));
+    await waitFor(() => {
+      expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-A");
+    });
+    const renders = renderedVerdicts.length;
+    act(() => {
+      transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
+      transportEvidenceRelay.sessionEstablished(
+        hostId,
+        "s-B",
+        "local-ws",
+        undefined,
+      );
+    });
+    await askAgain(queryClient);
+    await waitFor(() => {
+      expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-B");
+    });
+    expect(renderedVerdicts).toHaveLength(renders);
+    queryClient.clear();
+  });
+
   it("hands its consumers one new verdict for each change to a field the verdict carries", async () => {
     let answer: HostStatusResponse = {
       ...compatibleHostStatus,

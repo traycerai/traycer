@@ -255,6 +255,9 @@ const committedRequests: RouteFocusRequest[] = [];
 /** The request the route names: a new one is a later focus on the same agent. */
 const requestClock = { at: 1 };
 
+/** The host a bound optional request names, or `null` for an unbound one. */
+const boundRequest = { hostId: null as string | null };
+
 function latestRequest(): RouteFocusRequest {
   if (latest === null) throw new Error("the route request was never read");
   return latest;
@@ -343,6 +346,7 @@ function Route(props: RouteProps): ReactNode {
     focusedAt: requestClock.at,
     activeArtifactId: props.active?.id ?? null,
     activeArtifactRef: props.active,
+    boundHostId: boundRequest.hostId,
   });
   useEffect(() => {
     latest = request;
@@ -520,6 +524,7 @@ beforeEach(() => {
   readiness.canExecute = true;
   latest = null;
   requestClock.at = 1;
+  boundRequest.hostId = null;
   mocks.settleAttempt.mockReset();
   // Unless a test says otherwise, the attempt reaches a peer at the line.
   mocks.settleAttempt.mockImplementation((hostId) => {
@@ -980,6 +985,51 @@ describe("a route that names an agent by its public id", () => {
       expect(latestRequest().activeSatisfiesRequest).toBe(satisfied);
     },
   );
+});
+
+describe("a bound optional request for a chat of the route's artifact id", () => {
+  const terminalTile = (hostId: string): EpicCanvasTileRef => ({
+    id: CHAT_ID,
+    instanceId: "instance-terminal",
+    type: "terminal",
+    name: "Shell",
+    titleSource: "default",
+    hostId,
+    cwd: "/repo",
+  });
+
+  it.each([
+    ["a chat of the id on the bound host", tile(SIBLING_HOST_ID), true],
+    ["a chat of the id on another host", tile(HOST_ID), false],
+    [
+      "a terminal of the id on the bound host",
+      terminalTile(SIBLING_HOST_ID),
+      false,
+    ],
+  ])(
+    "is answered by the active tile only for %s",
+    (_name, active, satisfied) => {
+      boundRequest.hostId = SIBLING_HOST_ID;
+
+      mount({
+        focusArtifactId: CHAT_ID,
+        focusAgentPublicId: undefined,
+        active,
+      });
+
+      expect(latestRequest().activeSatisfiesRequest).toBe(satisfied);
+    },
+  );
+
+  it("is answered by a same-id tile of any host or kind when it names no host", () => {
+    mount({
+      focusArtifactId: CHAT_ID,
+      focusAgentPublicId: undefined,
+      active: terminalTile(HOST_ID),
+    });
+
+    expect(latestRequest().activeSatisfiesRequest).toBe(true);
+  });
 });
 
 describe("a route whose answer names an owner other than the one that tagged the tile held at the address", () => {

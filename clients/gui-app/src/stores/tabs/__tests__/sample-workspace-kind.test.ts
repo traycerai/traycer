@@ -17,7 +17,6 @@ import {
   flattenLayoutRefs,
   repairLayout,
   tabItemId,
-  tabRefKey,
   withoutSampleWorkspace,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
@@ -252,74 +251,6 @@ describe("sample-workspace kind - persistence exclusion", () => {
     };
     expect(withoutSampleWorkspace(layout, true)).toEqual(layout);
   });
-  const SAMPLE_KEY = tabRefKey(SAMPLE_REF);
-  const EPIC_KEY = tabRefKey(epicRef);
-
-  it("withoutSampleWorkspace drops the sample's customization and a group only it belonged to", () => {
-    const layout: PersistedTabStripLayout = {
-      ...layoutWithSample(),
-      customizations: {
-        [SAMPLE_KEY]: { color: null, icon: null, groupId: "sample-only" },
-        [EPIC_KEY]: { color: "#8ab4f8", icon: null, groupId: null },
-      },
-      groups: {
-        "sample-only": { name: "Studio", color: "#c58af9", collapsed: false },
-      },
-    };
-
-    const stripped = withoutSampleWorkspace(layout, true);
-
-    expect(sampleItems(stripped)).toHaveLength(0);
-    expect(stripped.customizations).toEqual({
-      [EPIC_KEY]: { color: "#8ab4f8", icon: null, groupId: null },
-    });
-    expect(stripped.groups).toEqual({});
-    expect(JSON.stringify(stripped)).not.toContain("sample-workspace");
-  });
-
-  it("withoutSampleWorkspace keeps a shared group for its remaining members", () => {
-    const layout: PersistedTabStripLayout = {
-      ...layoutWithSample(),
-      customizations: {
-        [SAMPLE_KEY]: { color: null, icon: null, groupId: "shared" },
-        [EPIC_KEY]: { color: null, icon: null, groupId: "shared" },
-      },
-      groups: {
-        shared: { name: "Work", color: "#81c995", collapsed: false },
-      },
-    };
-
-    const stripped = withoutSampleWorkspace(layout, true);
-
-    expect(stripped.groups).toEqual({
-      shared: { name: "Work", color: "#81c995", collapsed: false },
-    });
-    expect(stripped.customizations).toEqual({
-      [EPIC_KEY]: { color: null, icon: null, groupId: "shared" },
-    });
-  });
-
-  it("the browser persist partialize carries no sample customization or group", () => {
-    useTabsStore.setState({
-      ...emptyTabStripLayout(),
-      ...layoutWithSample(),
-      stripOrder: [epicRef, SAMPLE_REF],
-      customizations: {
-        [SAMPLE_KEY]: { color: "#ff8bcb", icon: null, groupId: "sample-only" },
-      },
-      groups: {
-        "sample-only": { name: "Studio", color: "#c58af9", collapsed: false },
-      },
-    });
-
-    const persisted = useTabsStore.persist
-      .getOptions()
-      .partialize?.(useTabsStore.getState());
-
-    expect(JSON.stringify(persisted)).not.toContain("sample-workspace");
-    expect(JSON.stringify(persisted)).not.toContain("sample-only");
-  });
-
   it("the browser persist partialize never contains it", () => {
     useTabsStore.setState({
       ...emptyTabStripLayout(),

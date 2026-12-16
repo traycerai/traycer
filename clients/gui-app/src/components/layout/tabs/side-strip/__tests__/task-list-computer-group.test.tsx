@@ -371,9 +371,6 @@ function stripOf(open: readonly OpenTab[]) {
       itemId: `item-${tab.epicId}`,
       stripIndex: index,
       memberOffset: 0,
-      groupStart: null,
-      group: null,
-      hidden: false as const,
     })),
   };
 }

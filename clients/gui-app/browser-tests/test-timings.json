@@ -194,8 +194,6 @@
   "browser-tests/settings-modal-only.spec.ts": 38.7,
   "browser-tests/sheet-join-geometry.spec.ts": 3.1,
   "browser-tests/shell-ground.spec.ts": 2.1,
-  "browser-tests/side-strip-activity-group-editor.spec.ts": 50,
-  "browser-tests/side-strip-group-blocks.spec.ts": 39.8,
   "browser-tests/side-strip-rail-sections.spec.ts": 39.3,
   "browser-tests/side-strip-row-close.spec.ts": 14,
   "browser-tests/side-strip-section-motion.spec.ts": 104.9,
