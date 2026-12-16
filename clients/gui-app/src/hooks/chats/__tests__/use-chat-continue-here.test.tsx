@@ -275,6 +275,14 @@ describe("continuing a live chat", () => {
     expect(destination()).not.toBeNull();
   });
 
+  it("withholds destinations until a known incompatible source gains Give support", () => {
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["host.status"]);
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    expect(ui.queryByRole("button", { name: "This Mac" })).toBeNull();
+    act(() => recordNegotiatedHostMethods(SOURCE_HOST_ID, ["chat.give"]));
+    expect(ui.getByRole("button", { name: "This Mac" })).toBeTruthy();
+  });
+
   it("moves an offline chat without a source handshake after selecting a compatible destination", async () => {
     resetNegotiatedManifests();
     harness.directory = [

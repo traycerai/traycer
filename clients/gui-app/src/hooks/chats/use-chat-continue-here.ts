@@ -207,14 +207,20 @@ function canReceiveChat(hostId: string): boolean {
 }
 
 function moveCandidate(
-  source: HostDirectoryEntry,
+  source: HostDirectoryEntry | null,
   target: HostDirectoryEntry,
+  offline: boolean,
 ): boolean {
+  if (source === null || sourceIsRemoved(source)) return false;
+  // An offline source may have no handshake yet. The destination still
+  // asks for a Give before taking over from the saved transcript.
+  const gives = getNegotiatedHostMethods(source.hostId)?.has("chat.give");
   return (
-    !sourceIsRemoved(source) &&
+    (gives ?? offline) &&
     target.hostId !== source.hostId &&
     target.transportDialability === "dialable" &&
-    sameTransferOwner(source, target)
+    sameTransferOwner(source, target) &&
+    canReceiveChat(target.hostId)
   );
 }
 
@@ -226,9 +232,9 @@ export function useOfflineMoveTargets(sourceHostId: string) {
   const readSupport = useCallback(
     () =>
       entries
-        .map((entry) => (canReceiveChat(entry.hostId) ? "1" : "0"))
+        .map((entry) => (moveCandidate(source, entry, true) ? "1" : "0"))
         .join(""),
-    [entries],
+    [entries, source],
   );
   const support = useSyncExternalStore(
     subscribeNegotiatedManifests,
@@ -237,13 +243,7 @@ export function useOfflineMoveTargets(sourceHostId: string) {
   );
   return {
     loading: directory.isLoading,
-    targets:
-      source === null
-        ? []
-        : entries.filter(
-            (target, index) =>
-              support[index] === "1" && moveCandidate(source, target),
-          ),
+    targets: entries.filter((_, index) => support[index] === "1"),
   };
 }
 
@@ -259,20 +259,11 @@ export function useLiveChatContinueHere(args: {
   const source = useHostDirectoryEntry(args.sourceHostId);
   const target = useHostDirectoryEntry(args.targetHostId);
   const readTarget = useCallback(() => {
-    // A cold offline tile has no source handshake. The destination still
-    // asks for a Give before taking over from the saved transcript.
-    const methodsAtSource = getNegotiatedHostMethods(args.sourceHostId);
-    if (
-      source === null ||
-      (methodsAtSource === null
-        ? !args.offline
-        : !methodsAtSource.has("chat.give")) ||
-      target === null ||
-      !moveCandidate(source, target)
-    )
-      return null;
-    return canReceiveChat(target.hostId) ? target.hostId : null;
-  }, [args.sourceHostId, args.offline, source, target]);
+    return target !== null &&
+      moveCandidate(source, target, args.offline === true)
+      ? target.hostId
+      : null;
+  }, [args.offline, source, target]);
   const targetHostId = useSyncExternalStore(
     subscribeNegotiatedManifests,
     readTarget,
