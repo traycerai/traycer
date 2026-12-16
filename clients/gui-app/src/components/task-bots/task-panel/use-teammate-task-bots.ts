@@ -1,8 +1,15 @@
 import { createContext, useMemo } from "react";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  isCloudChatListSettled,
+  useCloudChatList,
+} from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
 /**
@@ -36,6 +43,28 @@ export function useTeammateTaskBots(
         : teammateTaskBots(rows, { statesKinds, artifactIds }),
     [artifactIds, rows, statesKinds],
   );
+}
+
+/**
+ * Whether the open task's teammates' bots are known: `pending` until the
+ * cloud chat list answers, `known` once it has (or never will, on a host that
+ * cannot serve it), and `unknown` when it failed or this session may not read
+ * it. Reads the same cached list as {@link useTeammateTaskBots}.
+ */
+export function useTeammateTaskBotsAnswer(
+  epicId: string,
+): "pending" | "known" | "unknown" {
+  const client = useEpicSessionHostClient();
+  const list = useCloudChatList({
+    client,
+    taskId: epicId,
+    enabled: epicId.length > 0,
+  });
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  if (!cloudAuthorized || list.isError) return "unknown";
+  return isCloudChatListSettled(list, cloudAuthorized) ? "known" : "pending";
 }
 
 /**

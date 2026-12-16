@@ -207,30 +207,23 @@ export function PanelRow(props: {
 }
 
 /**
- * What a list says, directly under its heading, while it has no rows: what
- * the list holds, and the action that adds to it when there is one. Until the
- * task's records answer, it cannot say the list is empty, so it draws rows on
- * their way instead. A list with no `text` says nothing once its records
- * answer: its heading's count is enough.
+ * What a list says, directly under its heading, while it has no rows. Until
+ * the task's records answer, it cannot say the list is empty, so it draws
+ * rows on their way instead.
  */
-export function PanelEmpty(props: {
-  readonly text: string | null;
-  readonly action: ReactNode;
-}): ReactNode {
+export function PanelEmpty(props: { readonly text: string }): ReactNode {
   const loaded = useEpicSnapshotLoaded();
   if (!loaded) return <PanelLoadingRows />;
-  if (props.text === null) return null;
   return (
     <div className="flex flex-col items-start gap-2 px-2 py-3">
       <p className="text-ui-xs text-muted-foreground">{props.text}</p>
-      {props.action}
     </div>
   );
 }
 
 const LOADING_ROWS = ["first", "second", "third"] as const;
 
-function PanelLoadingRows(): ReactNode {
+export function PanelLoadingRows(): ReactNode {
   return (
     <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>

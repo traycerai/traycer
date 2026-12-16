@@ -103,6 +103,7 @@ import {
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
+  PanelLoadingRows,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -132,7 +133,10 @@ import {
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import { TaskBotsSearchingContext } from "./task-rail-context";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  useTeammateTaskBotsAnswer,
+} from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
@@ -262,6 +266,14 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
+  const recordsAnswer = useEpicStore((state) =>
+    state.chatRecordListAuthoritative
+      ? "known"
+      : state.chatRecordListFailed
+        ? "unknown"
+        : "pending",
+  );
+  const teammatesAnswer = useTeammateTaskBotsAnswer(epicId);
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
   const live = liveBotSection({
@@ -334,19 +346,31 @@ function TaskBotsList(
       }),
     [epicId, open, teammateBots, threadFilter],
   );
-  // Loading rows until the task loads, then the sentence while nothing else
-  // is listed.
-  const empty =
+  // Loading rows while the task, its chat records or its teammates' bots are
+  // still to answer, and the sentence only once all three say there are none.
+  const listsAnswer = !loaded
+    ? "pending"
+    : recordsAnswer === "known"
+      ? teammatesAnswer
+      : recordsAnswer;
+  const nothingListed =
     props.bots.length === 0 &&
-    (!loaded || (teammateRows.length === 0 && removed.rows.length === 0));
+    teammateRows.length === 0 &&
+    removed.rows.length === 0;
+  const emptyRow =
+    props.bots.length === 0 && listsAnswer === "pending"
+      ? LOADING_BOTS_ROW
+      : nothingListed && listsAnswer === "known"
+        ? EMPTY_BOTS_ROW
+        : null;
   const rows = useMemo(
     () => [
-      ...(empty ? [EMPTY_BOTS_ROW] : []),
+      ...(emptyRow === null ? [] : [emptyRow]),
       ...live.rows,
       ...teammateRows,
       ...removed.rows,
     ],
-    [empty, live, removed, teammateRows],
+    [emptyRow, live, removed, teammateRows],
   );
   const canFocusRow = useCallback(
     (key: string) =>
@@ -404,7 +428,14 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
   key: "empty:bots",
   nodeId: null,
   estimate: 28,
-  content: <PanelEmpty text={NO_TASK_BOTS} action={null} />,
+  content: <PanelEmpty text={NO_TASK_BOTS} />,
+};
+
+const LOADING_BOTS_ROW: PanelVirtualRow = {
+  key: "loading:bots",
+  nodeId: null,
+  estimate: 28,
+  content: <PanelLoadingRows />,
 };
 
 /**
@@ -641,7 +672,7 @@ function archivedBotSection(
           key: "empty:archived",
           nodeId: null,
           estimate: 28,
-          content: <PanelEmpty text="No archived bots." action={null} />,
+          content: <PanelEmpty text="No archived bots." />,
         });
       for (const bot of archived) {
         const pinKey = `archived:${bot.chat.id}`;

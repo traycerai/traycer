@@ -60,9 +60,12 @@ export function endBotLeaving(taskId: string, botId: string): void {
 /**
  * Ends the record once `shows` holds for the task's state: a bot that left
  * stays recorded until the task shows it gone, so nothing starts another
- * delete or archive of it in between.
+ * delete or archive of it in between. A store whose session has ended never
+ * shows it, and the task reopens on a new store, so that ends the record too.
  */
-export function endBotLeavingWhenShown<S>(
+export function endBotLeavingWhenShown<
+  S extends { readonly writeSessionEnded: boolean },
+>(
   taskId: string,
   botId: string,
   store: {
@@ -71,12 +74,14 @@ export function endBotLeavingWhenShown<S>(
   },
   shows: (state: S) => boolean,
 ): void {
-  if (shows(store.getState())) {
+  const settled = (state: S): boolean =>
+    state.writeSessionEnded || shows(state);
+  if (settled(store.getState())) {
     endBotLeaving(taskId, botId);
     return;
   }
   const stop = store.subscribe((state) => {
-    if (!shows(state)) return;
+    if (!settled(state)) return;
     stop();
     endBotLeaving(taskId, botId);
   });
