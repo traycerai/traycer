@@ -14,10 +14,7 @@ import {
   type Outcome,
   type World,
 } from "./expired-host-token-harness";
-import {
-  WORKTREE_DELETE_BATCH,
-  WORKTREE_DELETE_LEGACY,
-} from "./expired-host-token-members";
+import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 
 /**
  * The caller's own limit starts at the FIRST DIAL, after the mint: a mint that
@@ -159,33 +156,3 @@ describe.each(STREAM_READS)(
     }, 20_000);
   },
 );
-
-// F1: the legacy hand-off checks the limit on the redial only. The first dial
-// keeps its own timers, so a host that took longer than the limit to say it has
-// no batch method is still asked for the legacy delete.
-describe("worktree delete, legacy flow: the first dial outlasts the limit", () => {
-  it("still sends the legacy delete", async () => {
-    prepareHostFor(WORKTREE_DELETE_LEGACY, world);
-    world.mint.respond("ok");
-    const late = deferred();
-    world.host.openAt.set(0, { answer: "admit", after: late.promise });
-    const run = timed(WORKTREE_DELETE_LEGACY);
-    try {
-      // Counted from the first open, so a slow set-up cannot shorten the delay.
-      await world.host.whenOpenedAs([FRESH_HOST_TOKEN]);
-      await flush(LIMIT_MS + 500);
-      late.settle();
-      const outcome = await run.run;
-      WORKTREE_DELETE_LEGACY.expectNormalResult(outcome);
-      expect(
-        world.host.subscribes.filter(
-          (sub) => sub.method === "worktree.deleteByPath",
-        ),
-      ).toHaveLength(1);
-      expect(await run.elapsed()).toBeGreaterThanOrEqual(LIMIT_MS + 400);
-    } finally {
-      late.settle();
-      await run.run.catch(() => undefined);
-    }
-  }, 20_000);
-});

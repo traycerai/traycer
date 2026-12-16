@@ -19,13 +19,8 @@ import type {
   StreamContinuity,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import {
-  isIncompatibleCloseForMethod,
-  signalsBackoff,
-} from "./i-stream-session";
+import { signalsBackoff } from "./i-stream-session";
 import type { IHostStreamClient } from "./host-stream-client";
-
-export const WORKTREE_DELETE_BATCH_STREAM_METHOD = "worktree.deleteBatchByPath";
 
 /**
  * Typed handlers for one `worktree.deleteBatchByPath@1.0` command. Frames flow
@@ -76,21 +71,7 @@ export interface WorktreeDeleteBatchStreamCallbacks {
   }) => void;
   /** The host rejected the command before any target ran. */
   readonly onCommandFailed: (reason: string) => void;
-  /**
-   * The host does not implement this method at all - an older build.
-   *
-   * Delivered instead of a connection failure because the two demand opposite
-   * responses: a failure means "the delete may have half-happened, tell the
-   * user", while this means "nothing was attempted, run the older path". The
-   * distinction is safe to act on because the compatibility check that
-   * produces it runs on the openAck, BEFORE the subscribe frame - so the host
-   * has not been asked to delete anything.
-   */
-  readonly onUnsupported: () => void;
-  /**
-   * Connection-status changes. An unsupported-method close is reported through
-   * `onUnsupported` instead and never reaches this handler.
-   */
+  /** Connection-status changes. */
   readonly onConnectionStatus: (
     change: WorktreeDeleteBatchConnectionStatus,
   ) => void;
@@ -132,9 +113,9 @@ export interface WorktreeDeleteBatchStreamClientOptions {
 /**
  * Typed wrapper over `WsStreamClient` for `worktree.deleteBatchByPath@1.0`.
  *
- * Subscribing opens ONE host-owned deletion command over every target. Unlike
- * the released single-target wrapper, closing this session does not stop the
- * work: the host keeps deleting and still writes the completion notification.
+ * Subscribing opens ONE host-owned deletion command over every target. Closing
+ * this session does not stop the work: the host keeps deleting and still
+ * writes the completion notification.
  * Closing means "stop telling me", which is what makes it safe to close a
  * Settings tab mid-bulk-delete.
  *
@@ -170,7 +151,6 @@ export class WorktreeDeleteBatchStreamClient {
   /** Suppresses the `closed` callback from a swap's own deliberate close. */
   private swapping: boolean;
   private closed: boolean;
-  private reportedUnsupported: boolean;
 
   constructor(options: WorktreeDeleteBatchStreamClientOptions) {
     this.callbacks = options.callbacks;
@@ -182,7 +162,6 @@ export class WorktreeDeleteBatchStreamClient {
     this.mode = "start";
     this.swapping = false;
     this.closed = false;
-    this.reportedUnsupported = false;
 
     this.session = this.openSession({
       mode: "start",
@@ -292,33 +271,6 @@ export class WorktreeDeleteBatchStreamClient {
         continuity,
         startSent,
       });
-      return;
-    }
-    // Local transports cache unsupported-method evidence on the client. Remote
-    // mux sessions deliberately do not, so their only capability evidence is
-    // the incompatible close emitted before the subscribe frame is enqueued.
-    //
-    // Only BEFORE the start was sent. `onUnsupported` is the caller's licence
-    // to run the legacy per-path delete because nothing was attempted; once
-    // the start went out the command may be running or finished, so an
-    // incompatible close on a later observe session (a host swapped for a
-    // build without this method) is a connection failure, never a fallback
-    // trigger - the fallback would run the deletion a second time.
-    if (
-      status === "closed" &&
-      !startSent &&
-      reason !== null &&
-      (this.wsStreamClient.getMethodSupport(
-        WORKTREE_DELETE_BATCH_STREAM_METHOD,
-      ) === "unsupported" ||
-        isIncompatibleCloseForMethod(
-          reason,
-          WORKTREE_DELETE_BATCH_STREAM_METHOD,
-        ))
-    ) {
-      if (this.reportedUnsupported) return;
-      this.reportedUnsupported = true;
-      this.callbacks.onUnsupported();
       return;
     }
     if (

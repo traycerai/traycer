@@ -6,8 +6,8 @@ const GENERIC_DECLINE_MESSAGE =
 /**
  * What the delete UI says when the host answered `deleted: false`.
  *
- * `null` is a host that did not say why (older than `worktree.deleteBatchByPath@1.3`,
- * or the per-path fallback), and keeps the one generic line. `count` is how many
+ * `null` is a host that did not say why (older than `worktree.deleteBatchByPath@1.3`),
+ * and keeps the one generic line. `count` is how many
  * targets the sentence speaks for: the per-target modal passes 1, while the batch
  * strip and toast pass the failure count so "this folder" is never read against
  * three failures.

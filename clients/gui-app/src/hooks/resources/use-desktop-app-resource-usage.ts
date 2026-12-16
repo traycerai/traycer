@@ -54,12 +54,7 @@ export function useDesktopAppResourceUsage(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function subscribeDesktopAppResourceUsage(
-  listener: () => void,
-): () => void {
-  // Electron installs the bridge before mounting React. A browser has no
-  // desktop row and would otherwise run a timer that can only return null.
-  if (getDesktopDiagnosticsBridge() === null) return () => undefined;
+function subscribeDesktopAppResourceUsage(listener: () => void): () => void {
   desktopAppResourceListeners.add(listener);
   if (desktopAppResourceListeners.size === 1) {
     sampleDesktopAppResourceUsage();
@@ -91,7 +86,7 @@ export function subscribeDesktopAppResourceUsage(
   };
 }
 
-export function getDesktopAppResourceSnapshot(): DesktopAppResourceUsage | null {
+function getDesktopAppResourceSnapshot(): DesktopAppResourceUsage | null {
   return desktopAppResourceSnapshot;
 }
 
@@ -139,7 +134,6 @@ function sampleDesktopAppResourceUsage(): void {
 function setDesktopAppResourceSnapshot(
   next: DesktopAppResourceUsage | null,
 ): void {
-  if (next === desktopAppResourceSnapshot) return;
   desktopAppResourceSnapshot = next;
   for (const listener of Array.from(desktopAppResourceListeners)) {
     listener();

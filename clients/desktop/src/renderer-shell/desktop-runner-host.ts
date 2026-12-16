@@ -72,8 +72,6 @@ import type {
   HostRestartRequestResult,
   HostServiceRestartResult,
   InstallVersionOk,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepair,
   QueuedDoctorRepairResult,
@@ -123,10 +121,6 @@ import type {
   TraycerShellProbeResult,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
-import type {
-  HostGetInstallationInfoResponse,
-  HostUpdateCheckResponseV11,
-} from "../ipc-contracts/host-management-types";
 import type {
   AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
@@ -624,20 +618,6 @@ export interface DesktopHostManagementBridge {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ): Promise<DoctorRepairDispatch>;
   cliManifest(): Promise<CliInstallManifestSnapshot | null>;
-  maintenanceUpdateCheck(
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ): Promise<HostUpdateCheckResponseV11>;
-  maintenanceDoctor(input: {
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceDoctorProjection>;
-  maintenanceInstallationInfo(input: {
-    readonly expectedHostId: string;
-  }): Promise<HostGetInstallationInfoResponse>;
-  maintenanceInstallVersion(input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceInstallDispatch>;
   restartHostIfIdle(input: {
     readonly expectedHostId: string;
   }): Promise<HostRestartRequestResult>;
@@ -1874,13 +1854,6 @@ function buildDesktopHostManagement(
     freePortAndRestartIfIdle: (input) =>
       managementBridge.freePortAndRestartIfIdle(input),
     cliManifest: () => managementBridge.cliManifest(),
-    maintenanceUpdateCheck: (input) =>
-      managementBridge.maintenanceUpdateCheck(input),
-    maintenanceDoctor: (input) => managementBridge.maintenanceDoctor(input),
-    maintenanceInstallationInfo: (input) =>
-      managementBridge.maintenanceInstallationInfo(input),
-    maintenanceInstallVersion: (input) =>
-      managementBridge.maintenanceInstallVersion(input),
     restartHostIfIdle: (input) => managementBridge.restartHostIfIdle(input),
     restartHostServiceIfHostIdle: (input) =>
       managementBridge.restartHostServiceIfHostIdle(input),

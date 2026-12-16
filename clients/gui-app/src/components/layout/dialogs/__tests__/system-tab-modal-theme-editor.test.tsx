@@ -121,7 +121,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
     isViewingActive: true,
     status: "unreachable",
     client: null,
-    localMaintenanceFallback: false,
     setHostId: () => {},
     isLoading: false,
     listsFailed: false,

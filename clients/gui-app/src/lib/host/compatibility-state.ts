@@ -291,9 +291,9 @@ export function useHostCompatibilityProbeForClient(
   client: HostRequester<HostRpcRegistry> | null,
   probedHostId: string | null,
 ): HostCompatibility {
-  // Fetch state only matters while retrying a failure without held data.
-  // TanStack's automatic property tracking remembers past reads even after
-  // recovery. Keep the notification policy tied to the last committed verdict.
+  // The completed fetch must notify the authority when the session changes,
+  // even if the query reuses the previous response. A retry without held
+  // data also needs fetch notifications to show its progress.
   const observed = useRef<{
     sessionId: string | null;
     failedWithoutData: boolean;
@@ -305,9 +305,7 @@ export function useHostCompatibilityProbeForClient(
   const probe = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "host.status",
-    ResponseOfMethod<HostRpcRegistry, "host.status">,
-    undefined,
-    HostStatusSnapshot | null
+    ResponseOfMethod<HostRpcRegistry, "host.status">
   >({
     cacheKeyIdentity: undefined,
     client,
@@ -331,18 +329,6 @@ export function useHostCompatibilityProbeForClient(
       return args.response;
     },
     options: {
-      // Keep the full response in the shared cache. This observer only
-      // needs the four fields the compatible verdict carries.
-      select: (answer) =>
-        hostStatusSnapshot(
-          answer.busy,
-          answer.busySessionCount,
-          answer.busyBreakdown,
-          answer.hostVersion,
-        ),
-      // An identical response can reuse the previous object and skip select.
-      // In that case the end of a fetch is still significant if the probe
-      // captured a new session. The authority must hear that verdict too.
       notifyOnChangeProps: () => {
         const last = observed.current;
         return last?.failedWithoutData || last?.sessionId !== successSession()
@@ -420,7 +406,17 @@ export function useHostCompatibilityProbeForClient(
     },
   });
   const { data, error, isError, refetch } = probe;
-  const hostStatus = data ?? null;
+  // Observe the full answer but keep the verdict stable for consumers
+  // when only unrelated host counters change.
+  const busy = data?.busy;
+  const busySessionCount = data?.busySessionCount;
+  const busyBreakdown = data?.busyBreakdown;
+  const hostVersion = data?.hostVersion;
+  const hostStatus = useMemo(
+    () =>
+      hostStatusSnapshot(busy, busySessionCount, busyBreakdown, hostVersion),
+    [busy, busySessionCount, busyBreakdown, hostVersion],
+  );
   const failedWithoutData = data === undefined && isError;
   useEffect(() => {
     observed.current = { sessionId: successSession(), failedWithoutData };

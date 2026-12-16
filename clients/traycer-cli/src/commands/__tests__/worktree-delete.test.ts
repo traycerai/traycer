@@ -21,7 +21,6 @@ import { createOutput, type ProgressInfo } from "../../runner/output";
 import type { StreamCloseReason } from "../../../../shared/host-transport/i-stream-session";
 import type { StreamDoorObserver } from "../../../../shared/host-transport/host-door-state";
 import type { HostInstance } from "../../../../shared/host-transport/released-sign-on";
-import type { StreamMethodSupport } from "../../../../shared/host-transport/ws-stream-client";
 import type { HostCredentialMintFlow } from "../../../../shared/host-transport/host-credential-mint-flow";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { resolveEndpoint } from "../../internal/host-rpc";
@@ -83,9 +82,6 @@ const hoisted = vi.hoisted(() => ({
     judgeMode: "normal" as "normal" | "read-error" | "signed-out",
     home: { path: null as string | null },
     fetch: vi.fn(),
-    // What the transport's compatibility check would say about the batch
-    // method. Flipped per test to simulate an older host.
-    methodSupport: "supported" as StreamMethodSupport,
   },
 }));
 
@@ -113,7 +109,6 @@ vi.mock("../../../../shared/host-transport/ws-stream-client", () => ({
       notifyBearerRotated: () => undefined,
       reconnectAll: () => undefined,
       isReady: () => true,
-      getMethodSupport: () => hoisted.state.methodSupport,
     };
   }),
 }));
@@ -306,7 +301,6 @@ beforeEach(async () => {
   );
   vi.stubGlobal("fetch", hoisted.state.fetch);
   hoisted.state.sessions = [];
-  hoisted.state.methodSupport = "supported";
   resolveHostAuthMock.mockResolvedValue({
     token: "token",
     userId: "user",
@@ -688,172 +682,6 @@ describe("buildWorktreeDeleteCommand judged sign-in close", () => {
     });
     expect(hoisted.state.sessions).toHaveLength(1);
     expect(hoisted.state.admissionCalls).toBe(1);
-  });
-
-  it("redials the legacy delete on B and completes on the second complete frame", async () => {
-    await seedCredentials(SIGN_IN_A);
-    const pending = startWorktreeDelete("/wt/x", ctx);
-    await waitForSessions(1);
-    const batchAdmission = hoisted.state.doorAdmission;
-    if (batchAdmission === null) throw new Error("no host door observer");
-    batchAdmission({ hostId: "host-1", observed: null });
-    hoisted.state.methodSupport = "unsupported";
-    commandSession().statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "host does not offer worktree.deleteBatchByPath",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-    await waitForSessions(2);
-    const legacy = hoisted.state.sessions[1];
-    if (legacy === undefined) throw new Error("legacy session missing");
-    expect(legacy.method).toBe("worktree.deleteByPath");
-    await saveCredentialsFromAnotherProcess(SIGN_IN_B);
-    legacy.statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: { signIn: hostSignInKey(SIGN_IN_A) ?? "" },
-      details: {
-        code: "UNAUTHORIZED",
-        reason: "bearer rejected",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-
-    const legacyOutcome = await Promise.race([
-      pending.then(
-        () => ({ kind: "completed" as const }),
-        (error: unknown) => ({ kind: "error" as const, error }),
-      ),
-      waitForSessions(3).then(() => ({ kind: "redial" as const })),
-    ]);
-    if (legacyOutcome.kind === "error") {
-      const message =
-        legacyOutcome.error instanceof Error
-          ? legacyOutcome.error.message
-          : String(legacyOutcome.error);
-      throw new Error(`legacy command ended before redial: ${message}`);
-    }
-    if (legacyOutcome.kind === "completed")
-      throw new Error("legacy command completed before redial");
-    const secondBatchProbe = hoisted.state.sessions[2];
-    if (secondBatchProbe === undefined)
-      throw new Error("second batch probe missing");
-    const redialAdmission = hoisted.state.doorAdmission;
-    if (redialAdmission === null) throw new Error("no redial door observer");
-    redialAdmission({ hostId: "host-1", observed: null });
-    hoisted.state.methodSupport = "unsupported";
-    secondBatchProbe.statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "host does not offer worktree.deleteBatchByPath",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-    await waitForSessions(4);
-    const legacyStreams = hoisted.state.sessions.filter(
-      (opened) => opened.method === "worktree.deleteByPath",
-    );
-    expect(legacyStreams).toHaveLength(2);
-    const redial = legacyStreams[1];
-    if (redial === undefined) throw new Error("legacy redial missing");
-    expect(hoisted.state.releasedSignIn?.()?.getBearerToken()).toBe(SIGN_IN_B);
-    const legacyRedialAdmission = hoisted.state.doorAdmission;
-    if (legacyRedialAdmission === null)
-      throw new Error("no legacy redial door observer");
-    legacyRedialAdmission({ hostId: "host-1", observed: null });
-    redial.statusHandler?.("open", null);
-    redial.frameHandler?.({
-      kind: "complete",
-      deleted: true,
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).resolves.toMatchObject({
-      data: { worktreePath: "/wt/x", deleted: true },
-      exitCode: 0,
-    });
-    expect(legacyStreams).toHaveLength(2);
-    expect(
-      legacyStreams.filter((stream) => stream.openRequestSent),
-    ).toHaveLength(1);
-    expect(hoisted.state.admissionCalls).toBe(3);
-  });
-
-  it("does not redial after the legacy delete was admitted and sent", async () => {
-    await seedCredentials(SIGN_IN_A);
-    const pending = startWorktreeDelete("/wt/x", ctx);
-    await waitForSessions(1);
-    const batchAdmission = hoisted.state.doorAdmission;
-    if (batchAdmission === null) throw new Error("no batch door observer");
-    batchAdmission({ hostId: "host-1", observed: null });
-    hoisted.state.methodSupport = "unsupported";
-    commandSession().statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "host does not offer worktree.deleteBatchByPath",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-    await waitForSessions(2);
-    const legacy = hoisted.state.sessions[1];
-    if (legacy === undefined) throw new Error("legacy session missing");
-    const legacyAdmission = hoisted.state.doorAdmission;
-    if (legacyAdmission === null) throw new Error("no legacy door observer");
-    legacyAdmission({ hostId: "host-1", observed: null });
-    legacy.statusHandler?.("open", null);
-    expect(legacy.openRequestSent).toBe(true);
-    await saveCredentialsFromAnotherProcess(SIGN_IN_B);
-    legacy.statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: { signIn: hostSignInKey(SIGN_IN_A) ?? "" },
-      details: {
-        code: "UNAUTHORIZED",
-        reason: "bearer rejected",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-
-    const outcome = await Promise.race([
-      pending.then(
-        () => ({ kind: "completed" as const }),
-        (error: unknown) => ({ kind: "error" as const, error }),
-      ),
-      waitForSessions(3).then(() => ({ kind: "redial" as const })),
-    ]);
-    if (outcome.kind === "redial") {
-      hoisted.state.sessions[2]?.frameHandler?.({
-        kind: "target.complete",
-        worktreePath: "/wt/x",
-        deleted: true,
-        hasBinaryPayload: false,
-      });
-      await pending;
-    }
-    expect(outcome.kind).toBe("error");
-    if (outcome.kind !== "error")
-      throw new Error("the admitted legacy delete redialed");
-    expect(outcome.error).toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      message: expect.stringContaining("may or may not have been removed"),
-    });
-    expect(
-      hoisted.state.sessions.filter(
-        (session) => session.method === "worktree.deleteByPath",
-      ),
-    ).toHaveLength(1);
-    expect(hoisted.state.admissionCalls).toBe(2);
   });
 
   it("does not redial a second verdict for B after redialing from A", async () => {
@@ -1272,37 +1100,15 @@ describe("buildWorktreeDeleteCommand terminal outcomes", () => {
         "traycer: host rejected the credential for worktree delete - run `traycer login` and retry.",
     });
   });
-
-  it("maps an INCOMPATIBLE fatal close to a host-incompatible CliError", async () => {
-    const pending = startWorktreeDelete("/wt/x", ctx);
-
-    await waitForSessions(1);
-    commandSession().statusHandler?.("closed", {
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "protocol version skew",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-
-    await expect(pending).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
-      exitCode: 1,
-    });
-  });
 });
 
-describe("buildWorktreeDeleteCommand older-host fallback", () => {
-  it("runs the released single-target stream once the host proves it lacks the command method", async () => {
-    hoisted.state.methodSupport = "unsupported";
+describe("buildWorktreeDeleteCommand host without the command method", () => {
+  it("ends with HOST_INCOMPATIBLE and sends no second subscribe", async () => {
     const pending = startWorktreeDelete("/wt/x", ctx);
 
     await waitForSessions(1);
-    // The transport marks support on the openAck and then closes the session -
-    // BEFORE the subscribe frame, so the host was never asked to delete.
+    // The transport closes the session on the openAck, BEFORE the subscribe
+    // frame, so the host was never asked to delete.
     commandSession().statusHandler?.("closed", {
       kind: "fatalError",
       signInVerdict: null,
@@ -1314,24 +1120,14 @@ describe("buildWorktreeDeleteCommand older-host fallback", () => {
       },
     });
 
-    await waitForSessions(2);
-    const legacy = hoisted.state.sessions[1]!;
-    expect(legacy.method).toBe("worktree.deleteByPath");
-    expect(legacy.params).toEqual({ worktreePath: "/wt/x", scripts: null });
-
-    legacy.frameHandler?.({
-      kind: "complete",
-      deleted: true,
-      hasBinaryPayload: false,
+    await expect(pending).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+      exitCode: 1,
     });
-
-    const result = await pending;
-    expect(result.data).toEqual({ worktreePath: "/wt/x", deleted: true });
-    expect(result.exitCode).toBe(0);
-    expect(hoisted.clientCloseMock).toHaveBeenCalled();
+    expect(hoisted.state.sessions).toHaveLength(1);
   });
 
-  it("does not fall back after a fatal close that is not an unsupported method", async () => {
+  it("does not re-issue the delete after a fatal close that is not an incompatibility", async () => {
     const pending = startWorktreeDelete("/wt/x", ctx);
 
     await waitForSessions(1);
@@ -1349,177 +1145,6 @@ describe("buildWorktreeDeleteCommand older-host fallback", () => {
     await expect(pending).rejects.toMatchObject({
       code: CLI_ERROR_CODES.UNEXPECTED,
     });
-    // Exactly one subscribe: a delete that may have half-happened is never
-    // re-issued on the older method.
     expect(hoisted.state.sessions).toHaveLength(1);
-  });
-});
-
-/**
- * Drives the command past the `worktree.deleteBatchByPath` compatibility
- * check into the released `worktree.deleteByPath@1.1` fallback stream and
- * returns that session, mirroring the "older-host fallback" setup above.
- */
-async function startLegacyFallback(): Promise<{
-  readonly pending: Promise<CommandResult>;
-  readonly legacy: FakeSession;
-}> {
-  hoisted.state.methodSupport = "unsupported";
-  const pending = startWorktreeDelete("/wt/x", ctx);
-
-  await waitForSessions(1);
-  commandSession().statusHandler?.("closed", {
-    kind: "fatalError",
-    signInVerdict: null,
-    details: {
-      code: "INCOMPATIBLE",
-      reason: "host does not offer worktree.deleteBatchByPath",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    },
-  });
-  await waitForSessions(2);
-  return { pending, legacy: hoisted.state.sessions[1]! };
-}
-
-describe("buildWorktreeDeleteCommand older-host fallback credential wait", () => {
-  it("waits out a reconnect before the released stream's first open, then deletes", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    // The stream is still finding its credential: nothing was sent yet.
-    legacy.statusHandler?.("reconnecting", null);
-    legacy.statusHandler?.("open", null);
-    legacy.frameHandler?.({
-      kind: "complete",
-      deleted: true,
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).resolves.toMatchObject({
-      data: { worktreePath: "/wt/x", deleted: true },
-    });
-  });
-
-  it("fails at once on a reconnect after the released stream opened", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    legacy.statusHandler?.("open", null);
-    legacy.statusHandler?.("reconnecting", null);
-
-    await expect(pending).rejects.toMatchObject({
-      message: expect.stringContaining("may or may not have been removed"),
-    });
-  });
-});
-
-describe("buildWorktreeDeleteCommand legacy stream v1.1 holders", () => {
-  // The v1.0 -> v1.1 diff on `worktree.deleteByPath` is an OPTIONAL `holders`
-  // field added to the `failed` arm - `worktreeBusyHoldersWireFieldSchema` is
-  // `.optional().catch(undefined)`, so a stale v1.0 decode does not fail, it
-  // silently drops the field. A busy refusal kept its prose `reason` and lost
-  // the only actionable part. Because the difference is optional-on-one-arm,
-  // a `ZodType<...>` compile-time constraint alone would NOT have caught a
-  // call site still naming the v1.0 schema - this is exactly the case the
-  // runtime canonical-identity backstop exists for (see
-  // `host-rpc.test.ts`'s "canonical stream frame pairing" suite).
-  it("surfaces holders from a v1.1 failed frame in details and the human message", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    legacy.frameHandler?.({
-      kind: "failed",
-      reason: "worktree is busy",
-      holders: [
-        {
-          ownerRef: { epicId: "e1", ownerKind: "chat", ownerId: "c1" },
-          holdKind: "chat-turn",
-          activity: "working",
-          label: "Chat: fix flaky test",
-        },
-        {
-          ownerRef: {
-            epicId: "e1",
-            ownerKind: "terminal-agent",
-            ownerId: "t1",
-          },
-          holdKind: "terminal-agent-pty",
-          activity: "idle",
-          label: "Terminal agent: refactor",
-        },
-      ],
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      exitCode: 1,
-      message: expect.stringContaining(
-        "Held by Chat: fix flaky test, Terminal agent: refactor.",
-      ),
-      details: {
-        holders: [
-          expect.objectContaining({ label: "Chat: fix flaky test" }),
-          expect.objectContaining({ label: "Terminal agent: refactor" }),
-        ],
-      },
-    });
-  });
-
-  it("keeps today's back-compat wording when an older host's failed frame omits holders", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    legacy.frameHandler?.({
-      kind: "failed",
-      reason: "worktree is busy",
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      exitCode: 1,
-      message: "traycer: worktree delete failed - worktree is busy",
-      details: null,
-    });
-  });
-
-  it("maps a v1.2 failed frame carrying WORKTREE_BUSY to the expected busy code", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    legacy.frameHandler?.({
-      kind: "failed",
-      reason: "worktree is busy",
-      code: "WORKTREE_BUSY",
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).rejects.toMatchObject({
-      code: "E_WORKTREE_BUSY",
-      exitCode: 1,
-      message: "traycer: worktree delete failed - worktree is busy",
-    });
-  });
-
-  it("settles a v1.2 failed frame whose code is unknown to this client", async () => {
-    const { pending, legacy } = await startLegacyFallback();
-
-    legacy.frameHandler?.({
-      kind: "failed",
-      reason: "worktree is busy",
-      code: "SOME_FUTURE_CODE",
-      holders: [
-        {
-          ownerRef: { epicId: "e1", ownerKind: "chat", ownerId: "c1" },
-          holdKind: "chat-turn",
-          activity: "working",
-          label: "Chat: fix flaky test",
-        },
-      ],
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      exitCode: 1,
-      message: expect.stringContaining("Held by Chat: fix flaky test."),
-    });
   });
 });
