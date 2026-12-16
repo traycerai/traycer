@@ -264,9 +264,17 @@ recordStreamOpens(RemoteStreamClient.prototype, [
 declare global {
   interface Window {
     __recordedStreams?: () => readonly StreamOpen[];
+    __allHostCalls?: () => readonly string[];
   }
 }
 window.__recordedStreams = () => streamOpens;
+/** Every request (`method`) and stream (`stream:method`) the app has made, over every messenger. */
+window.__allHostCalls = () => [
+  ...messengers.flatMap((messenger) =>
+    messenger.calls.map((call) => call.method),
+  ),
+  ...streamOpens.map((open) => `stream:${open.method}`),
+];
 /** Every messenger the app built: their request logs are the page's own. */
 const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
 

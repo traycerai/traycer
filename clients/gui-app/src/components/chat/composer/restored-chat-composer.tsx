@@ -72,6 +72,7 @@ import {
   ComposerDropScopeContext,
   type ComposerDropScopeBinding,
 } from "./composer-drop-scope";
+import { TextOnlyBoxGate } from "./text-only-box";
 import { ComposerStartupTileContext } from "./composer-startup-text-context";
 import {
   RestoredComposerContext,
@@ -537,7 +538,16 @@ function ComposerDockPane(props: {
                                                   <ComposerTopJoinContext
                                                     value={contexts.topJoin}
                                                   >
-                                                    <ChatComposer {...input} />
+                                                    <TextOnlyBoxGate
+                                                      textOnly={
+                                                        input.restoredDraft
+                                                          ?.unsent !== undefined
+                                                      }
+                                                    >
+                                                      <ChatComposer
+                                                        {...input}
+                                                      />
+                                                    </TextOnlyBoxGate>
                                                   </ComposerTopJoinContext>
                                                 </ChatOpencodeLineHeldContext>
                                               </ChatOpencodeLineContext>

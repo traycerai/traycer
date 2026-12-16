@@ -1,5 +1,8 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -126,4 +129,45 @@ export function resolvePoolTierHostClient(
     return surfaceClient;
   }
   return surfaceClient.createRequesterForHostId(POOL_HOST_ID);
+}
+
+/**
+ * `binding` with every client resolved under it refusing to send: a request
+ * rejects at the preflight, as one addressed to no host does, so nothing a
+ * subtree below it does, or is later given to do, reaches a host. What a
+ * client answers locally is the real client's: the host it names, its
+ * readiness, and so the reads already cached under that host.
+ */
+export function refusingHostBinding(
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): HostRuntimeBinding<HostRpcRegistry> {
+  return { ...binding, hostClient: refusingHostClient(binding.hostClient) };
+}
+
+function refusingHostClient(
+  client: HostClient<HostRpcRegistry>,
+): HostClient<HostRpcRegistry> {
+  const unaddressed = client.createRequesterForHostId(null);
+  return new Proxy(client, {
+    get(target, property): unknown {
+      if (property === "createRequesterForHostId")
+        return (hostId: string | null) =>
+          refusingHostClient(target.createRequesterForHostId(hostId));
+      if (property === "createRequester")
+        return (entry: HostDirectoryEntry) =>
+          refusingHostClient(target.createRequester(entry));
+      // Every way to send is named `request…`.
+      const sends =
+        typeof property === "string" && property.startsWith("request");
+      const owner = sends ? unaddressed : target;
+      const value: unknown = Reflect.get(owner, property, owner);
+      if (typeof value !== "function") return value;
+      // A `…For…` variant names its host row first; the row is dropped, so it
+      // too goes to no host.
+      if (sends && property.includes("For"))
+        return (_entry: unknown, ...rest: unknown[]): unknown =>
+          Reflect.apply(value, owner, [null, ...rest]);
+      return value.bind(owner);
+    },
+  });
 }

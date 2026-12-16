@@ -1,18 +1,27 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
 /**
  * A new task from the Start Page's Send to its first snapshot, with the
  * create's answer held by the spec (`?ack=held`, and `&pending=1` for the
- * Send's own hooks, `window.__instantTaskSend`). Before the host answers,
- * the person types in the task's message box, starts a mention and queues a
- * follow-up; then the answer and the task's first snapshot arrive. In every
- * frame from Enter, the sidebar, the strip item, the tile slot, the message
- * box and its editor are drawn and stay the same nodes, and the first
- * message's bubble is drawn where it was. Before the answer, no request or
- * stream names the task except its create, and no chat draft is stored under
- * it.
+ * Send's own hooks, `window.__instantTaskSend`). Before the host answers, the
+ * task's message box takes text only: the person types, tries the menus,
+ * the controls and a pasted image, queues a follow-up and leaves more text
+ * with the caret inside it, and nothing of that reaches a host or is stored
+ * under the task. Then the answer, the task's first snapshot and the chat's
+ * own arrive, and the follow-up goes out through the chat. In every frame
+ * from Enter, the sidebar, the strip item, the tile slot, the message box and
+ * its editor are painted and stay the same nodes, and every message bubble
+ * is painted where it settles.
  */
+
+let tileCrashes: readonly string[] = [];
+test.beforeEach(({ page }) => {
+  tileCrashes = recordTileCrashes(page);
+});
+test.afterEach(() => {
+  expect(tileCrashes, "a tile crashed").toEqual([]);
+});
 
 /** The parts drawn from Enter that must stay the very node first drawn. */
 const KEPT = {
@@ -24,27 +33,22 @@ const KEPT = {
 } as const;
 type KeptPart = keyof typeof KEPT;
 
-let tileCrashes: readonly string[] = [];
-test.beforeEach(({ page }) => {
-  tileCrashes = recordTileCrashes(page);
-});
-test.afterEach(() => {
-  expect(tileCrashes, "a tile crashed").toEqual([]);
-});
+type Rect = readonly [number, number, number, number];
 
+const PROMPT = "Inspect the project";
 const BUBBLE = "[data-user-message-display]";
 const FOLLOW_UP = "Then list open PRs";
 const UNSENT = "And close stale ones";
+/** Where the caret is left in `UNSENT`: this many characters from its end. */
+const CARET_BACK = 5;
 
 interface SendFrames {
   frames: number;
   readonly absent: Record<KeptPart, number[]>;
   readonly replaced: Record<KeptPart, number[]>;
   readonly firstSeen: Record<KeptPart, number | null>;
-  /** Where the first message's bubble is painted, `null` when it is not. */
-  readonly bubbleRects: Array<readonly [number, number] | null>;
-  /** How many message bubbles are painted. */
-  readonly bubbleCounts: number[];
+  /** Every painted message bubble, in order, per frame. */
+  readonly bubbles: Rect[][];
   stopped: boolean;
 }
 
@@ -52,6 +56,12 @@ interface SendFrames {
 // `instant-task-send.spec.ts`, from the fixture's own types.
 declare global {
   interface Window {
+    __newTaskChat?: {
+      readonly deliverChatSnapshot: () => void;
+      readonly chatSends: () => readonly string[];
+      readonly storeChatDraft: (text: string) => void;
+    };
+    __allHostCalls?: () => readonly string[];
     __sendToSnapshot?: SendFrames;
   }
 }
@@ -63,6 +73,9 @@ async function openDraftWithText(page: Page, text: string, query: string) {
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
   await expect(editor).toBeVisible();
+  // As on a Start Page open a moment: a Send before the task's code is here
+  // keeps the draft.
+  await page.evaluate(() => window.__newTaskRealScreen?.taskSurfaceLoaded());
   await editor.click();
   await page.keyboard.type(text);
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
@@ -86,8 +99,7 @@ async function recordFromEnter(page: Page): Promise<void> {
       absent: perPart(() => []),
       replaced: perPart(() => []),
       firstSeen: perPart(() => null),
-      bubbleRects: [],
-      bubbleCounts: [],
+      bubbles: [],
       stopped: false,
     };
     window.__sendToSnapshot = record;
@@ -110,20 +122,24 @@ async function recordFromEnter(page: Page): Promise<void> {
     const sample = (): void => {
       record.frames += 1;
       for (const name of names) {
-        const node = document.querySelector(selectors[name]);
+        const node = Array.from(
+          document.querySelectorAll(selectors[name]),
+        ).find(painted);
         const seen = first.get(name);
-        if (node === null) record.absent[name].push(record.frames);
+        if (node === undefined) record.absent[name].push(record.frames);
         else if (seen === undefined) {
           first.set(name, node);
           record.firstSeen[name] = record.frames;
         } else if (seen !== node) record.replaced[name].push(record.frames);
       }
-      const bubbles = Array.from(
-        document.querySelectorAll("[data-user-message-display]"),
-      ).filter(painted);
-      const rect = bubbles.at(0)?.getBoundingClientRect();
-      record.bubbleRects.push(rect === undefined ? null : [rect.x, rect.y]);
-      record.bubbleCounts.push(bubbles.length);
+      record.bubbles.push(
+        Array.from(document.querySelectorAll("[data-user-message-display]"))
+          .filter(painted)
+          .map((bubble) => {
+            const { x, y, width, height } = bubble.getBoundingClientRect();
+            return [x, y, width, height] as const;
+          }),
+      );
     };
     const tick = (): void => {
       if (record.stopped) return;
@@ -153,7 +169,12 @@ async function stopRecording(page: Page): Promise<SendFrames> {
   });
 }
 
-async function reservedIds(page: Page) {
+async function pressSend(page: Page, editor: Locator) {
+  await editor.click();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
+    .not.toBeNull();
   const reservation = await page.evaluate(
     () => window.__instantTaskSend?.reservation() ?? null,
   );
@@ -161,64 +182,172 @@ async function reservedIds(page: Page) {
   return reservation;
 }
 
-/** The ids among `ids` a stored chat draft (composer row) names. */
+/** Answers the create and opens the task's session. */
+async function acknowledge(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__newTaskRealScreen?.acknowledge();
+    window.__newTaskRealScreen?.grantOwnership();
+  });
+  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
+    "data-session-ready",
+    "true",
+  );
+}
+
+/** How many of each request and stream the app has made so far. */
+async function hostCalls(page: Page): Promise<Record<string, number>> {
+  const calls = await page.evaluate(() => window.__allHostCalls?.() ?? []);
+  const tally: Record<string, number> = {};
+  for (const call of calls) tally[call] = (tally[call] ?? 0) + 1;
+  return tally;
+}
+
+/** {@link hostCalls} once nothing new has gone out for a while. */
+async function settledHostCalls(page: Page): Promise<Record<string, number>> {
+  let calls = await hostCalls(page);
+  for (;;) {
+    await nextFrames(page, 30);
+    const next = await hostCalls(page);
+    if (JSON.stringify(next) === JSON.stringify(calls)) return next;
+    calls = next;
+  }
+}
+
+/** The calls in `after` beyond those in `before`. */
+function callsSince(
+  before: Record<string, number>,
+  after: Record<string, number>,
+): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(after)
+      .map(([call, count]) => [call, count - (before[call] ?? 0)] as const)
+      .filter(([, count]) => count > 0),
+  );
+}
+
+/** The stored chat drafts (composer rows), as stored. */
+async function storedComposerRows(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const key = Object.keys(window.localStorage).find((candidate) =>
+      candidate.endsWith(":composer-drafts-by-task"),
+    );
+    return key === undefined ? "" : (window.localStorage.getItem(key) ?? "");
+  });
+}
+
+/** The ids among `ids` a stored chat draft names. */
 async function composerRowsNaming(
   page: Page,
   ids: readonly string[],
 ): Promise<readonly string[]> {
-  return page.evaluate((names) => {
-    const key = Object.keys(window.localStorage).find((candidate) =>
-      candidate.endsWith(":composer-drafts-by-task"),
-    );
-    const rows =
-      key === undefined ? "" : (window.localStorage.getItem(key) ?? "");
-    return names.filter((id) => rows.includes(id));
-  }, ids);
+  const rows = await storedComposerRows(page);
+  return ids.filter((id) => rows.includes(id));
 }
 
 /** The task's message box, as the person sees it. */
-function taskBox(page: Page) {
+function taskBox(page: Page): Locator {
   return page
     .locator("[data-chat-composer] [contenteditable=true]")
     .filter({ visible: true });
 }
 
-test("a new task's message box takes typing, a mention and a queued message before the host answers, and its screen holds still from Enter through the first snapshot", async ({
+/** Characters of the box's text before the caret. */
+async function caretOffset(box: Locator): Promise<number | null> {
+  return box.evaluate((editor) => {
+    const selection = window.getSelection();
+    if (selection === null || selection.rangeCount === 0) return null;
+    const range = selection.getRangeAt(0);
+    const before = document.createRange();
+    before.setStart(editor, 0);
+    before.setEnd(range.endContainer, range.endOffset);
+    return before.toString().length;
+  });
+}
+
+/** A paste of one PNG into the box's editor, as the clipboard hands it over. */
+async function pasteImage(box: Locator): Promise<void> {
+  await box.evaluate((editor) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(
+      new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+        type: "image/png",
+      }),
+    );
+    editor.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+
+/** Presses every control of the box other than its editor where it is drawn. */
+async function pressEveryControl(page: Page): Promise<number> {
+  const controls = await page
+    .locator("[data-chat-composer] button")
+    .filter({ visible: true })
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+      }),
+    );
+  for (const point of controls) {
+    await page.mouse.click(point.x, point.y);
+    await nextFrames(page, 3);
+  }
+  return controls.length;
+}
+
+test("a new task's box takes text only before the host answers, nothing it does reaches a host, and its screen holds still from Enter until its queued message goes out", async ({
   page,
 }) => {
-  const draft = await openDraftWithText(
-    page,
-    "Inspect the project",
-    "ack=held&pending=1",
-  );
+  const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
   await recordFromEnter(page);
-  await draft.click();
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
-    .not.toBeNull();
-  const reservation = await reservedIds(page);
+  const atPress = await settledHostCalls(page);
+  const reservation = await pressSend(page, draft);
   expect(reservation.state).toBe("reserved");
   const ids = [reservation.epicId, reservation.chatId, reservation.tabId];
-
-  // Typed before the answer: a mention starts and is taken back, a message is
-  // queued behind the first one, and more is left in the box.
   const box = taskBox(page);
   await expect(box).toBeFocused();
-  await page.keyboard.type(FOLLOW_UP);
-  await page.keyboard.type(" @");
-  await nextFrames(page, 10);
-  await page.keyboard.press("Backspace");
-  await page.keyboard.press("Backspace");
+
+  // Every control is drawn and does nothing; `@` and `/` stay characters.
+  expect(await pressEveryControl(page)).toBeGreaterThan(0);
+  await expect(page.locator('[role="dialog"], [role="menu"]')).toHaveCount(0);
+  await box.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(`${FOLLOW_UP} @`);
+  await nextFrames(page, 5);
+  await expect(page.locator('[role="listbox"]')).toHaveCount(0);
+  await page.keyboard.type("/");
+  await nextFrames(page, 5);
+  await expect(page.locator('[role="listbox"]')).toHaveCount(0);
+  for (let index = 0; index < 3; index += 1)
+    await page.keyboard.press("Backspace");
+  // An image is refused, with nothing inserted.
+  await pasteImage(box);
+  await nextFrames(page, 5);
+  await expect(
+    page.locator("[data-chat-composer] [data-composer-image-attachment]"),
+  ).toHaveCount(0);
+  await expect(box).toHaveText(FOLLOW_UP);
+  // Enter queues it behind the first message.
   await page.keyboard.press("Enter");
   await expect(page.locator(BUBBLE)).toHaveCount(2);
   await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
   await expect(box).toHaveText("");
   await page.keyboard.type(UNSENT);
-  await nextFrames(page, 5);
+  for (let index = 0; index < CARET_BACK; index += 1)
+    await page.keyboard.press("ArrowLeft");
+  await nextFrames(page, 10);
 
-  // Nothing but the create has named the task to the host, and no chat draft
-  // is stored under it.
+  // Nothing the box did went to a host, and nothing is stored under the task.
+  // From the press, the host has heard the create and nothing else.
+  expect(callsSince(atPress, await hostCalls(page))).toEqual({
+    "epic.create": 1,
+  });
   expect(
     await page.evaluate(
       (names) => window.__instantTaskSend?.methodsFor(names) ?? [],
@@ -227,78 +356,84 @@ test("a new task's message box takes typing, a mention and a queued message befo
   ).toEqual(["epic.create"]);
   expect(await composerRowsNaming(page, ids)).toEqual([]);
 
-  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
-  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
-    "data-session-ready",
-    "true",
-  );
+  await acknowledge(page);
   await nextFrames(page, 5);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
   await expect(page.getByTestId("task-panel-bot-row")).toContainText(
     "Inspect project",
   );
-  await nextFrames(page, 5);
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  // The follow-up goes out through the chat, after the first message.
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskChat?.chatSends() ?? []))
+    .toEqual([PROMPT, FOLLOW_UP]);
+  await nextFrames(page, 10);
 
   // The text left in the box is the chat's draft now, in the same box, with
-  // the caret where the typing left it.
+  // the caret where the person left it.
   await expect(box).toHaveText(UNSENT);
   await expect(box).toBeFocused();
-  expect(
-    await box.evaluate((editor) => {
-      const selection = window.getSelection();
-      if (selection === null || selection.rangeCount === 0) return null;
-      const range = selection.getRangeAt(0);
-      const before = document.createRange();
-      before.setStart(editor, 0);
-      before.setEnd(range.endContainer, range.endOffset);
-      return before.toString().length;
-    }),
-  ).toBe(UNSENT.length);
+  expect(await caretOffset(box)).toBe(UNSENT.length - CARET_BACK);
   await expect
     .poll(() => composerRowsNaming(page, [reservation.chatId]))
     .toEqual([reservation.chatId]);
-  await expect(page.locator(BUBBLE)).toHaveCount(2);
 
   const record = await stopRecording(page);
   for (const name of Object.keys(KEPT) as KeptPart[]) {
-    expect(record.firstSeen[name], `${name} first drawn`).toBe(1);
-    expect(record.absent[name], `${name} absent in frames`).toEqual([]);
+    expect(record.firstSeen[name], `${name} first painted`).toBe(1);
+    expect(record.absent[name], `${name} not painted in frames`).toEqual([]);
     expect(record.replaced[name], `${name} replaced in frames`).toEqual([]);
   }
-  // One bubble for the first message from the first frame, and one more
-  // from the frame the queued message is drawn in, never another copy.
-  const queuedFrom = record.bubbleCounts.indexOf(2);
+  // One bubble for the first message from the first frame, one more from the
+  // frame the queued message is drawn in, never another copy, and each where
+  // it settles, to the pixel.
+  const counts = record.bubbles.map((frame) => frame.length);
+  const queuedFrom = counts.indexOf(2);
   expect(queuedFrom).toBeGreaterThan(0);
-  expect(record.bubbleCounts).toEqual(
-    record.bubbleCounts.map((_, index) => (index < queuedFrom ? 1 : 2)),
+  expect(counts).toEqual(
+    counts.map((_, index) => (index < queuedFrom ? 1 : 2)),
   );
-  // The first message's bubble is drawn from the first frame and never moves.
-  const settled = record.bubbleRects[record.bubbleRects.length - 1];
-  expect(settled).not.toBeNull();
-  record.bubbleRects.forEach((rect, index) => {
-    expect(rect, `bubble in frame ${String(index + 1)}`).not.toBeNull();
-    if (rect === null || settled === null) return;
-    expect(
-      Math.max(Math.abs(rect[0] - settled[0]), Math.abs(rect[1] - settled[1])),
-      `bubble moved in frame ${String(index + 1)}`,
-    ).toBeLessThanOrEqual(1);
+  const settled = record.bubbles[record.bubbles.length - 1];
+  record.bubbles.forEach((frame, index) => {
+    frame.forEach((rect, bubble) => {
+      const drift = Math.max(
+        ...rect.map((value, side) => Math.abs(value - settled[bubble][side])),
+      );
+      expect(
+        drift,
+        `bubble ${String(bubble + 1)} moved in frame ${String(index + 1)}`,
+      ).toBeLessThanOrEqual(1);
+    });
   });
+});
+
+test("the answer keeps a draft the chat already holds, with the box's text below it, written once", async ({
+  page,
+}) => {
+  const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
+  await pressSend(page, draft);
+  const box = taskBox(page);
+  await expect(box).toBeFocused();
+  await page.keyboard.type(UNSENT);
+  await nextFrames(page, 5);
+  await page.evaluate(() =>
+    window.__newTaskChat?.storeChatDraft("Earlier note"),
+  );
+
+  await acknowledge(page);
+  await nextFrames(page, 10);
+
+  await expect(box).toHaveText(`Earlier note${UNSENT}`);
+  const rows = await storedComposerRows(page);
+  expect(rows.split("Earlier note").length - 1).toBe(1);
+  expect(rows.split(UNSENT).length - 1).toBe(1);
 });
 
 test("a quit before the host answers leaves no chat draft stored under the task", async ({
   page,
 }) => {
-  const draft = await openDraftWithText(
-    page,
-    "Inspect the project",
-    "ack=held&pending=1",
-  );
-  await draft.click();
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
-    .not.toBeNull();
-  const reservation = await reservedIds(page);
+  const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
+  const reservation = await pressSend(page, draft);
   const box = taskBox(page);
   await expect(box).toBeFocused();
   await page.keyboard.type(UNSENT);
@@ -323,20 +458,12 @@ test("a task's first snapshot that holds an artifact lists it in the frame it la
 }) => {
   const draft = await openDraftWithText(
     page,
-    "Inspect the project",
-    "ack=held&artifact=1",
+    PROMPT,
+    "ack=held&pending=1&artifact=1",
   );
-  await draft.click();
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
-    .not.toBeNull();
+  await pressSend(page, draft);
   await expect(page.getByTestId("epic-artifact-sidebar-empty")).toBeVisible();
-  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
-  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
-    "data-session-ready",
-    "true",
-  );
+  await acknowledge(page);
   await nextFrames(page, 5);
 
   // Sampled in the frame the snapshot is painted in.

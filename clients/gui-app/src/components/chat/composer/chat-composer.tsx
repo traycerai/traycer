@@ -24,6 +24,9 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type DragEvent,
+  type ClipboardEvent,
+  type HTMLAttributes,
   type ReactNode,
 } from "react";
 import {
@@ -157,7 +160,11 @@ import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
-import { createComposerPickerStore } from "./picker/composer-picker-store";
+import {
+  createComposerPickerStore,
+  type ComposerPickerStore,
+} from "./picker/composer-picker-store";
+import { TextOnlyBoxContext } from "./text-only-box-context";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -920,6 +927,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
+  const textOnlyBox = useTextOnlyBox(pickerStore, focused);
 
   // Display snapshots for the drafts list, recorded on this chat's draft row
   // (they are not on the wire). Read TOLERANTLY: this composer also mounts
@@ -982,7 +990,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
-    isActive: focused,
+    isActive: textOnlyBox.controlsFocused,
   });
 
   // Toolbar leaves own their subscriptions; this component reads only the
@@ -1192,7 +1200,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     harnessId,
     profileId,
     mentionRoots: resolvedMentionRoots,
-    currentEpicId: mentionEpicId(restoredDraft, currentEpicId),
+    currentEpicId,
     currentChatId: taskId,
     isActive: focused,
     localSlashCommands,
@@ -1602,7 +1610,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
-          <div data-composer-stack="" className="relative flex flex-col gap-3">
+          <div
+            data-composer-stack=""
+            className="relative flex flex-col gap-3"
+            {...textOnlyBox.intake}
+          >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
@@ -1665,28 +1677,30 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     </ComposerStartupTextContext>
                   }
                   toolbar={
-                    <ChatComposerToolbarSlot
-                      store={toolbarStore}
-                      onAttachImages={attachImageFiles}
-                      onAttachFiles={attachFiles}
-                      canSubmit={canSubmit}
-                      attachmentPending={attachmentPending}
-                      onSubmit={handleSubmitFromButton}
-                      activeTurnStatus={activeTurnStatus}
-                      stopDisabled={stopDisabled}
-                      onStopTurn={onStopTurn}
-                      composerDisabledHint={sendBlockedHint}
-                      dictation={dictationControl}
-                      dictationPreparing={dictationPreparing}
-                      settingsLocked={false}
-                      settingsPending={settingsPending}
-                      createProfileHostId={tabHostId}
-                      runTargetHostId={tabHostId}
-                      terminalLoginSurface={terminalLoginSurface}
-                      autoPermissionModeProtocolSupported={
-                        autoPermissionModeProtocolSupported
-                      }
-                    />
+                    <div className="contents" inert={textOnlyBox.textOnly}>
+                      <ChatComposerToolbarSlot
+                        store={toolbarStore}
+                        onAttachImages={attachImageFiles}
+                        onAttachFiles={attachFiles}
+                        canSubmit={canSubmit}
+                        attachmentPending={attachmentPending}
+                        onSubmit={handleSubmitFromButton}
+                        activeTurnStatus={activeTurnStatus}
+                        stopDisabled={stopDisabled}
+                        onStopTurn={onStopTurn}
+                        composerDisabledHint={sendBlockedHint}
+                        dictation={dictationControl}
+                        dictationPreparing={dictationPreparing}
+                        settingsLocked={false}
+                        settingsPending={settingsPending}
+                        createProfileHostId={tabHostId}
+                        runTargetHostId={tabHostId}
+                        terminalLoginSurface={terminalLoginSurface}
+                        autoPermissionModeProtocolSupported={
+                          autoPermissionModeProtocolSupported
+                        }
+                      />
+                    </div>
                   }
                 />
               </ComposerAttachmentDropZone>
@@ -1694,6 +1708,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                 <div
                   hidden={focusLayout ? shortKeyboard : false}
                   className="contents"
+                  inert={textOnlyBox.textOnly}
                 >
                   <ComposerWorkspaceRow workspaceControls={workspaceControls} />
                 </div>
@@ -1754,15 +1769,57 @@ function composerFrame(
 }
 
 /**
- * The task whose bots, terminals and folders the @-menu offers: none for an
- * unsent chat's box, whose task no host has been told of yet.
+ * The box's part of `TextOnlyBoxGate`: while it takes text only, its controls
+ * are inert, `@`, `/` and `$` are characters, its dictation hotkey is off, and
+ * files or images pasted or dropped on it are refused with nothing inserted.
  */
-function mentionEpicId(
-  restoredDraft: RestoredChatDraft | undefined,
-  currentEpicId: string | null,
-): string | null {
-  return restoredDraft?.unsent === undefined ? currentEpicId : null;
+function useTextOnlyBox(
+  pickerStore: ComposerPickerStore,
+  focused: boolean,
+): {
+  readonly textOnly: boolean;
+  readonly controlsFocused: boolean;
+  readonly intake: FileTransferRefusal;
+} {
+  const textOnly = use(TextOnlyBoxContext);
+  useLayoutEffect(() => {
+    pickerStore.getState().setMenusAllowed(!textOnly);
+  }, [pickerStore, textOnly]);
+  return {
+    textOnly,
+    controlsFocused: focused && !textOnly,
+    intake: textOnly ? REFUSE_FILE_TRANSFERS : TAKE_FILE_TRANSFERS,
+  };
 }
+
+type FileTransferRefusal = Pick<
+  HTMLAttributes<HTMLDivElement>,
+  | "onPasteCapture"
+  | "onDragEnterCapture"
+  | "onDragOverCapture"
+  | "onDropCapture"
+>;
+
+/** Stops a transfer carrying files before the editor or a drop zone sees it. */
+function refuseFileTransfer(
+  event: ClipboardEvent<HTMLDivElement> | DragEvent<HTMLDivElement>,
+): void {
+  const transfer =
+    "clipboardData" in event ? event.clipboardData : event.dataTransfer;
+  if (!transfer.types.includes("Files")) return;
+  event.stopPropagation();
+  // A drop the page does not take would open the file in its place.
+  if (event.type === "drop" || event.type === "paste") event.preventDefault();
+}
+
+const REFUSE_FILE_TRANSFERS: FileTransferRefusal = {
+  onPasteCapture: refuseFileTransfer,
+  onDragEnterCapture: refuseFileTransfer,
+  onDragOverCapture: refuseFileTransfer,
+  onDropCapture: refuseFileTransfer,
+};
+
+const TAKE_FILE_TRANSFERS: FileTransferRefusal = {};
 
 /**
  * A restored draft's toolbar waits for the chat's own settings, unless the

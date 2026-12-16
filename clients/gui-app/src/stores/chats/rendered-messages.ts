@@ -4315,10 +4315,11 @@ function senderUserIdField(
 
 /**
  * A new task's opening as the chat draws it: as handed while its handoff
- * lives. After that its first message is drawn only while the host holds it
- * in its queue and draws it nowhere else (Detailed view lists the queue under
- * the box), from that queue item, so an edit there shows. A first message
- * that was refused or withdrawn is not drawn as sent.
+ * lives, with its first message from the host's queue item once the host
+ * holds one, so an edit there shows. After the handoff its first message is
+ * drawn only while the host holds it in its queue and draws it nowhere else
+ * (Detailed view lists the queue under the box). A first message that was
+ * refused or withdrawn is not drawn as sent.
  */
 function useKeptOpening(input: {
   readonly handed: OpeningRows | null | undefined;
@@ -4337,23 +4338,51 @@ function useKeptOpening(input: {
   const first = handed?.message ?? kept;
   const openingId = first === null ? null : first.messageId;
   const queued = queuedUserMessage(queue, openingId);
-  const drawnElsewhere =
-    openingId === withdrawnMessageId ||
-    hostRows.some((rows) => rows.some((row) => row.id === openingId));
-  const held = handed === null && queued !== undefined && !drawnElsewhere;
+  const held =
+    handed === null &&
+    queued !== undefined &&
+    !drawnElsewhere(openingId, withdrawnMessageId, hostRows);
   if (handed === null && kept !== null && !held) setKept(null);
-  const fromQueue = useMemo(
-    () =>
-      kept === null || queued === undefined
-        ? null
-        : { message: queuedOpeningRow(kept, queued), followUps: [] },
-    [kept, queued],
-  );
-  if (handed !== null) return { opening: handed, openingId };
+  const fromQueue = useQueuedOpening(kept, queued, handed);
+  if (handed !== null) return { opening: fromQueue ?? handed, openingId };
   return held
     ? { opening: fromQueue, openingId }
     : { opening: null, openingId: null };
 }
+
+/** The first message is withdrawn, or drawn from the host's own rows. */
+function drawnElsewhere(
+  openingId: string | null,
+  withdrawnMessageId: string | null,
+  hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>,
+): boolean {
+  return (
+    openingId === withdrawnMessageId ||
+    hostRows.some((rows) => rows.some((row) => row.id === openingId))
+  );
+}
+
+/**
+ * The opening with its first message as the host's queue item for it holds
+ * it now, edits included, while the handoff lives or after; `null` while
+ * the host holds no such item.
+ */
+function useQueuedOpening(
+  first: OpeningUserRow | null,
+  queued: QueuedUserMessage | undefined,
+  handed: OpeningRows | null,
+): OpeningRows | null {
+  const followUps = handed === null ? NO_OPENING_FOLLOW_UPS : handed.followUps;
+  return useMemo(
+    () =>
+      first === null || queued === undefined
+        ? null
+        : { message: queuedOpeningRow(first, queued), followUps },
+    [first, queued, followUps],
+  );
+}
+
+const NO_OPENING_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 
 type QueuedUserMessage = Extract<
   OpenChatQueuedPromptItem["message"],

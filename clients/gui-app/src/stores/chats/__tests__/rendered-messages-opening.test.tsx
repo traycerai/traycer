@@ -293,6 +293,23 @@ describe("a new task's opening rows", () => {
       expect(rows[0]?.content).toBe("Fix the build, edited");
     });
 
+    it("shows an edited queue item's text while the handoff is still handed, with its follow-ups kept", () => {
+      const { result } = render(
+        inputWith({
+          queuedPromptMessageIds: queued,
+          queueItems: [waitingItem("message-first", "Fix the build, edited")],
+          opening: OPENING,
+        }),
+      );
+
+      const userRows = result.current.filter((row) => row.role === "user");
+      expect(userRows.map((row) => [row.id, row.content])).toEqual([
+        ["message-first", "Fix the build, edited"],
+        ["message-follow-1", "Then list open PRs"],
+        ["message-follow-2", "And close the stale ones"],
+      ]);
+    });
+
     it("does not keep a refused first message as sent", () => {
       const view = render(
         inputWith({ queuedPromptMessageIds: queued, opening: OPENING }),

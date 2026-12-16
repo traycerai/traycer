@@ -612,6 +612,21 @@ describe("composer picker store", () => {
     expect(store.getState().knownSlashCommands).toBe(commands);
   });
 
+  it("keeps the menus flag through close and reset", () => {
+    const store = createComposerPickerStore();
+    expect(store.getState().menusAllowed).toBe(true);
+    store.getState().setMenusAllowed(false);
+    open(store, "src", NOOP_COMMIT);
+
+    store.getState().close();
+    expect(store.getState().menusAllowed).toBe(false);
+    store.getState().reset();
+    expect(store.getState().menusAllowed).toBe(false);
+
+    store.getState().setMenusAllowed(true);
+    expect(store.getState().menusAllowed).toBe(true);
+  });
+
   it("updateRange ignores no-op updates", () => {
     const store = createComposerPickerStore();
     open(store, "src", NOOP_COMMIT);
