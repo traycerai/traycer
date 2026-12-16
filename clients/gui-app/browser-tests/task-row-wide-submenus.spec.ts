@@ -2,10 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Representative checks for the wide "Add to group" submenu
-// (`use-wide-submenu.ts`), exercised on the live left side strip at a narrow
-// 360px viewport where a press near the left edge leaves the least room. At
-// this width Labels is not a submenu but a row that opens a sheet.
+// Representative checks for a task row's menu, exercised on the live left side
+// strip: the Labels panel beside the menu at a desktop width (`use-wide-submenu.ts`)
+// and the menu's rows on a phone, where Labels is a row that opens a sheet.
 
 const NARROW = { width: 360, height: 780 } as const;
 const STRIP_URL = `${fixture("side-tab-strip")}?edge=left`;
@@ -16,7 +15,7 @@ async function openStrip(page: Page): Promise<void> {
   await nextFrames(page, 4);
 }
 
-/** Right-clicks an ungrouped task row near its left edge, where a submenu has the least room. */
+/** Right-clicks a task row near its left edge, where a submenu has the least room. */
 async function openRowMenuAtEdge(page: Page): Promise<void> {
   const row = page.getByTestId("tab-epic-fixture-delta");
   const box = await row.boundingBox();
@@ -27,121 +26,7 @@ async function openRowMenuAtEdge(page: Page): Promise<void> {
   await expect(page.getByRole("menu").first()).toBeVisible();
 }
 
-function expectOnScreen(
-  box: { x: number; y: number; width: number; height: number } | null,
-): void {
-  expect(box).not.toBeNull();
-  if (box === null) return;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width);
-  expect(box.y).toBeGreaterThanOrEqual(0);
-  expect(box.y + box.height).toBeLessThanOrEqual(NARROW.height);
-}
-
-async function expectOneLine(text: Locator): Promise<void> {
-  await expect(text).toBeVisible();
-  const lines = await text.evaluate((element) => {
-    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
-    const tolerance = Number.isFinite(lineHeight) ? lineHeight / 2 : 8;
-    const tops: number[] = [];
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (
-      let node = walker.nextNode();
-      node !== null;
-      node = walker.nextNode()
-    ) {
-      if ((node.textContent ?? "").trim() === "") continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      for (const rect of Array.from(range.getClientRects()))
-        tops.push(rect.top);
-    }
-    tops.sort((a, b) => a - b);
-    let count = 0;
-    let previous = Number.NEGATIVE_INFINITY;
-    for (const top of tops) {
-      if (top - previous > tolerance) count += 1;
-      previous = top;
-    }
-    return count;
-  });
-  expect(lines).toBe(1);
-}
-
-async function expectSubmenuReadable(
-  page: Page,
-  oneLineTexts: readonly string[],
-): Promise<void> {
-  await expect(page.getByRole("menu")).toHaveCount(2);
-  await nextFrames(page, 4);
-  const submenu = page.getByRole("menu").last();
-  expectOnScreen(await submenu.boundingBox());
-  const { width, natural, screen } = await submenu.evaluate((element) => {
-    const clone = element.cloneNode(true);
-    if (!(clone instanceof HTMLElement)) throw new Error("not an element");
-    clone.removeAttribute("id");
-    clone.style.cssText =
-      "position:fixed;left:0;top:0;width:max-content;max-width:none;translate:none;transform:none;visibility:hidden";
-    document.body.append(clone);
-    const naturalWidth = clone.getBoundingClientRect().width;
-    clone.remove();
-    return {
-      width: element.getBoundingClientRect().width,
-      natural: naturalWidth,
-      screen: window.innerWidth,
-    };
-  });
-  expect(natural).toBeGreaterThan(0);
-  expect(width).toBeGreaterThanOrEqual(Math.min(natural, screen) - 1);
-  for (const label of oneLineTexts) {
-    await expectOneLine(submenu.getByText(label, { exact: true }));
-  }
-}
-
 test.use({ viewport: NARROW, deviceScaleFactor: 1 });
-
-test("Add to group submenu opened near the left edge stays readable, on screen, and open under the pointer", async ({
-  page,
-}) => {
-  await page.clock.install();
-  await openStrip(page);
-  await openRowMenuAtEdge(page);
-
-  await page.getByRole("menuitem", { name: "Add to group" }).hover();
-  await expectSubmenuReadable(page, ["New group…", "Work"]);
-  // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on
-  // the installed clock: advancing past them proves the submenu stays open.
-  await page.clock.runFor(600);
-  await expect(page.getByRole("menu")).toHaveCount(2);
-});
-
-test("the keyboard moving to another row closes a submenu a resting pointer held open", async ({
-  page,
-}) => {
-  await page.clock.install();
-  await openStrip(page);
-  await openRowMenuAtEdge(page);
-  const menu = page.getByRole("menu").first();
-  const addToGroup = page.getByRole("menuitem", {
-    name: "Add to group",
-    exact: true,
-  });
-  await addToGroup.hover();
-  await expect(page.getByRole("menu")).toHaveCount(2);
-  await nextFrames(page, 10);
-
-  // The mouse stays where it is: only the keyboard moves from here.
-  await page.keyboard.press("ArrowUp");
-  await nextFrames(page, 10);
-  // Past Radix's 300 ms of pointer grace, so a late close would have landed.
-  await page.clock.runFor(600);
-
-  await expect(addToGroup).not.toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("menu")).toHaveCount(1);
-  await expect(
-    menu.locator('[role="menuitem"][aria-expanded="true"]'),
-  ).toHaveCount(0);
-});
 
 test.describe("at a desktop width", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
@@ -154,10 +39,6 @@ test.describe("at a desktop width", () => {
     await openRowMenuAtEdge(page);
     const menu = page.getByRole("menu").first();
     const labels = menu.getByRole("menuitem", { name: "Labels", exact: true });
-    const addToGroup = menu.getByRole("menuitem", {
-      name: "Add to group",
-      exact: true,
-    });
     await labels.hover();
     await expect(page.getByRole("menu")).toHaveCount(2);
     const search = page.getByRole("textbox", { name: "Search labels" });
@@ -165,8 +46,8 @@ test.describe("at a desktop width", () => {
     await nextFrames(page, 4);
 
     // From the left of the Labels row to the lower part of the panel: the
-    // path leaves the menu across "Add to group" and the rows after it, in
-    // a few steps, as a hand makes it within Radix's 300 ms of pointer grace.
+    // path leaves the menu across the rows under Labels, in a few steps, as a
+    // hand makes it within Radix's 300 ms of pointer grace.
     const from = await labels.boundingBox();
     const panel = await page.getByRole("menu").last().boundingBox();
     if (from === null || panel === null) throw new Error("nothing to move on");
@@ -180,7 +61,6 @@ test.describe("at a desktop width", () => {
 
     await expect(page.getByRole("menu")).toHaveCount(2);
     await expect(search).toBeFocused();
-    await expect(addToGroup).not.toHaveAttribute("aria-expanded", "true");
   });
 });
 
@@ -273,15 +153,15 @@ test.describe("at a desktop width, in a task's own menu", () => {
     // keyboard would be in the menu, and the panel would close on the focus
     // that left it.
     const form = await name.boundingBox();
-    const addToGroup = await menu
-      .getByRole("menuitem", { name: "Add to group" })
+    const closeTab = await menu
+      .getByRole("menuitem", { name: "Close Tab" })
       .boundingBox();
-    if (form === null || addToGroup === null)
-      throw new Error("no name field or Add to group row");
+    if (form === null || closeTab === null)
+      throw new Error("no name field or Close Tab row");
     await page.mouse.move(form.x + form.width / 2, form.y + form.height / 2);
     await page.mouse.move(
-      addToGroup.x + addToGroup.width / 2,
-      addToGroup.y + addToGroup.height / 2,
+      closeTab.x + closeTab.width / 2,
+      closeTab.y + closeTab.height / 2,
       { steps: 8 },
     );
     await nextFrames(page, 4);
@@ -304,7 +184,7 @@ test.describe("at a desktop width, in a task's own menu", () => {
 test.describe("on touch", () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  test("Add to group submenu rows meet the menu's touch floor, match Labels on one line, and have no horizontal overflow", async ({
+  test("the menu's rows meet its touch floor, match Labels on one line, and have no horizontal overflow", async ({
     page,
   }) => {
     await openStrip(page);
@@ -355,25 +235,16 @@ test.describe("on touch", () => {
         };
       });
 
-    const menuSettled = (target: Locator) =>
-      target.evaluate((el) =>
-        Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
-      );
-
-    await menuSettled(menu);
+    await menu.evaluate((el) =>
+      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+    );
     const labels = await readTouchRow(
       menu.getByRole("menuitem", { name: "Labels", exact: true }),
     );
     expect(labels.minHeight).toBeCloseTo(labels.expectedFloor, 1);
     expect(labels.height).toBeGreaterThanOrEqual(labels.minHeight - 0.5);
 
-    await menu
-      .getByRole("menuitem", { name: "Add to group", exact: true })
-      .hover();
-    await expect(page.getByRole("menu")).toHaveCount(2);
-    const submenu = page.getByRole("menu").last();
-    await menuSettled(submenu);
-    const rows = submenu.getByRole("menuitem");
+    const rows = menu.getByRole("menuitem");
     const count = await rows.count();
     expect(count).toBeGreaterThanOrEqual(2);
     for (let index = 0; index < count; index += 1) {

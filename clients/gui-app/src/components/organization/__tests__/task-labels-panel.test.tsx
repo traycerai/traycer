@@ -499,7 +499,6 @@ function renderContextMenu(options: MenuOptions): void {
           title="Fix login"
           poolLabelFallback={options.poolLabelFallback}
           rightsUnknown={false}
-          onEditGroup={null}
         />
         <ContextMenuItem onSelect={() => state.closeTab()}>
           Close Tab
@@ -700,7 +699,7 @@ describe("the Labels panel in a task's menu", () => {
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chor");
 
-      screen.getByRole("menuitem", { name: "Add to group" }).focus();
+      screen.getByRole("menuitem", { name: "Close Tab" }).focus();
 
       expect(editorForm("New label")).toBe(form);
       expect(document.activeElement).toBe(nameField(form));
@@ -739,7 +738,7 @@ describe("the Labels panel in a task's menu", () => {
     it("closes the panel, not the whole menu, on an Escape pressed while no label is being edited", () => {
       openPanel(EDITOR);
 
-      screen.getByRole("menuitem", { name: "Add to group" }).focus();
+      screen.getByRole("menuitem", { name: "Close Tab" }).focus();
       fireEvent.keyDown(document.activeElement ?? document.body, {
         key: "Escape",
       });

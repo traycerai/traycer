@@ -36,12 +36,7 @@ import {
   groupNeedsYouByEpic,
   useNeedsYouItems,
 } from "@/stores/notifications/needs-you-items";
-import {
-  tabItemId,
-  tabRefKey,
-  type SplitStripItem,
-} from "@/stores/tabs/layout";
-import type { TabGroups } from "@/stores/tabs/tab-groups";
+import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { StripNeedsYouContext } from "../strip-needs-you-context";
 import type { StripSectionEntry, StripSectionGroup } from "../strip-sections";
@@ -191,7 +186,7 @@ describe("useStripSections", () => {
     const working = epicTab("epic-working");
     const needsApproval = epicTab("epic-approval");
     const background = epicTab("epic-background");
-    const doneInGroup = epicTab("epic-done");
+    const done = epicTab("epic-done");
     const needsReply = epicTab("epic-reply");
     const splitIdle = epicTab("epic-split-idle");
     const splitFailed = epicTab("epic-split-failed");
@@ -200,7 +195,7 @@ describe("useStripSections", () => {
       working,
       needsApproval,
       background,
-      doneInGroup,
+      done,
       needsReply,
       splitIdle,
       splitFailed,
@@ -210,19 +205,10 @@ describe("useStripSections", () => {
       tabItem(working),
       tabItem(needsApproval),
       tabItem(background),
-      tabItem(doneInGroup),
+      tabItem(done),
       tabItem(needsReply),
       splitItem(splitIdle, splitFailed),
     ];
-    // The account's group: only a stamped one is drawn (`drawnTabGroup`).
-    const groups: TabGroups = {
-      "group-1": {
-        name: "Later",
-        color: "#8ab4f8",
-        collapsed: true,
-        organizationOwnerId: "user-1",
-      },
-    };
     __setAgentActivityStateForTests(
       {
         "epic-working": { working: ["agent-1"], turn: ["agent-1"] },
@@ -276,12 +262,6 @@ describe("useStripSections", () => {
         useStripSections({
           headerItemIds: layoutItems.map((item) => item.id),
           layoutItems,
-          groups,
-          customizations: {
-            [tabRefKey(refOf(doneInGroup))]: {
-              groupId: "group-1",
-            },
-          },
           tabs,
         }),
       {
@@ -315,7 +295,7 @@ describe("useStripSections", () => {
       },
       {
         section: "to-review",
-        keys: [tabItemId(refOf(doneInGroup)), "split-1"],
+        keys: [tabItemId(refOf(done)), "split-1"],
       },
       {
         section: "working",
@@ -358,13 +338,7 @@ describe("useStripSections", () => {
         createdAt: 100,
       },
     ]);
-    // A collapsed group's member is listed, carrying its group.
-    expect(entryOf(tabItemId(refOf(doneInGroup)))).toMatchObject({
-      kind: "tabs",
-      group: { id: "group-1", name: "Later", color: "#8ab4f8" },
-    });
-    expect(entryOf(tabItemId(refOf(idle)))).toMatchObject({ group: null });
-    expect(rowsOf(tabItemId(refOf(doneInGroup)))).toEqual([
+    expect(rowsOf(tabItemId(refOf(done)))).toEqual([
       { section: "to-review", outcome: "done", at: 5_000 },
     ]);
     // A split pair is one entry, in the section of its more urgent half.
@@ -395,8 +369,6 @@ describe("useStripSections", () => {
         useStripSections({
           headerItemIds: layoutItems.map((item) => item.id),
           layoutItems,
-          groups: undefined,
-          customizations: undefined,
           tabs: [tab],
         }),
       { wrapper: wrapperOf({}, new Set(["epic-gated"])) },
@@ -448,8 +420,6 @@ describe("useStripSections", () => {
         useStripSections({
           headerItemIds: layoutItems.map((item) => item.id),
           layoutItems,
-          groups: undefined,
-          customizations: undefined,
           tabs: [tab, draftTab(props.draftName)],
         }),
       {
@@ -477,8 +447,6 @@ describe("useStripSections", () => {
           useStripSections({
             headerItemIds: layoutItems.map((item) => item.id),
             layoutItems,
-            groups: undefined,
-            customizations: undefined,
             tabs: [tab],
           }),
         { wrapper: wrapperOf({}, new Set<string>()) },

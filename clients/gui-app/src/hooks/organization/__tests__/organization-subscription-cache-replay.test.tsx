@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
+import { useTaskOrganization } from "@/hooks/organization/organization-context";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabItemId } from "@/stores/tabs/layout";
-import { useTabsStore } from "@/stores/tabs/store";
 
 /**
  * The organization subscription for a set of open tasks runs through the
@@ -119,12 +120,17 @@ const APPEARANCES: OrganizationView["appearances"] = [
   { taskId: "task-b", version: "0", color: null, icon: null },
 ];
 
-function viewWithoutGroup(): OrganizationView {
+function viewWithTaskLabels(names: readonly string[]): OrganizationView {
   return {
     catalog: [],
-    groups: { version: "2", groups: [], memberships: [] },
+    groups: { version: "0", groups: [], memberships: [] },
     appearances: APPEARANCES,
-    taskLabels: {},
+    taskLabels: {
+      "task-a": {
+        labels: names.map((name) => ownTaskLabel(name, "#8ab4f8")),
+        removed: [],
+      },
+    },
     ready: true,
     authenticationRequired: false,
     pending: [],
@@ -132,40 +138,18 @@ function viewWithoutGroup(): OrganizationView {
   };
 }
 
-function viewWithGroup(): OrganizationView {
-  return {
-    ...viewWithoutGroup(),
-    groups: {
-      version: "1",
-      groups: [
-        { groupId: "group-1", name: "Tracy", color: "#8ab4f8", position: 0 },
-      ],
-      memberships: [{ taskId: "task-a", groupId: "group-1", position: 0 }],
-    },
-  };
-}
-
-function openTask(taskId: string): string {
-  const tabId = useEpicCanvasStore.getState().openEpicTab(taskId, taskId);
-  const refs = useEpicCanvasStore.getState().openTabOrder.map((id) => ({
-    kind: "epic" as const,
-    id,
-  }));
-  useTabsStore.setState({
-    items: refs.map((ref) => ({
-      kind: "tab" as const,
-      id: tabItemId(ref),
-      ref,
-    })),
-    stripOrder: refs,
-    activeItemId: refs.length > 0 ? tabItemId(refs[refs.length - 1]) : null,
-    systemTabs: { history: null, settings: null },
-  });
-  return tabId;
-}
-
-function tabGroupId(tabId: string): string | null | undefined {
-  return useTabsStore.getState().customizations?.[`epic:${tabId}`]?.groupId;
+/** Shows task-a's labels, and keeps every answer it has drawn. */
+function TaskLabelsProbe(props: { readonly drawn: string[] }) {
+  const organization = useTaskOrganization("task-a", undefined);
+  const names =
+    organization === undefined
+      ? "hidden"
+      : organization.labels.map((label) => label.name).join(",") || "none";
+  const { drawn } = props;
+  useEffect(() => {
+    drawn.push(names);
+  }, [drawn, names]);
+  return <output data-testid="task-a-labels">{names}</output>;
 }
 
 function refreshesFor(taskIds: readonly string[]): number {
@@ -177,8 +161,7 @@ function refreshesFor(taskIds: readonly string[]): number {
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useTabsStore.setState(useTabsStore.getInitialState(), true);
-  state.hostView.current = viewWithGroup();
+  state.hostView.current = viewWithTaskLabels(["Tracy"]);
   state.refreshes.length = 0;
 });
 
@@ -193,48 +176,51 @@ describe("organization subscription remount", () => {
     // stays in `data`; it must be rejected the same way.
     { refetch: "fails", hostAnswers: false },
   ])(
-    "never projects an earlier mount's cached view over the host's current one when the remount refetch $refetch",
+    "never draws an earlier mount's cached view over the host's current one when the remount refetch $refetch",
     async ({ hostAnswers }) => {
-      const tabA = openTask("task-a");
+      useEpicCanvasStore.getState().openEpicTab("task-a", "task-a");
+      const drawn: string[] = [];
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
       render(
         <QueryClientProvider client={queryClient}>
-          <OrganizationProvider>{null}</OrganizationProvider>
+          <OrganizationProvider>
+            <TaskLabelsProbe drawn={drawn} />
+          </OrganizationProvider>
         </QueryClientProvider>,
       );
-      await waitFor(() => expect(tabGroupId(tabA)).toBe("group-1"));
+      await waitFor(() =>
+        expect(screen.getByTestId("task-a-labels").textContent).toBe("Tracy"),
+      );
 
-      // The group is dissolved on the host. Opening another task changes the
+      // The label is removed on the host. Opening another task changes the
       // subscribed set, so the new set's refresh carries the current view.
-      state.hostView.current = viewWithoutGroup();
+      state.hostView.current = viewWithTaskLabels([]);
       let tabB = "";
       act(() => {
-        tabB = openTask("task-b");
+        tabB = useEpicCanvasStore.getState().openEpicTab("task-b", "task-b");
       });
-      await waitFor(() => expect(tabGroupId(tabA)).toBeNull());
+      await waitFor(() =>
+        expect(screen.getByTestId("task-a-labels").textContent).toBe("none"),
+      );
 
       // Closing it again remounts the subscription for the first set, whose
-      // earlier answer still held the group.
-      const groupIdsSeen: (string | null | undefined)[] = [];
-      const unsubscribe = useTabsStore.subscribe((tabs) =>
-        groupIdsSeen.push(tabs.customizations?.[`epic:${tabA}`]?.groupId),
-      );
+      // earlier answer still held the label.
+      drawn.length = 0;
       const refreshesBefore = refreshesFor(["task-a"]);
       if (!hostAnswers) state.hostView.current = null;
       act(() => useEpicCanvasStore.getState().closeTab(tabB));
       await waitFor(() =>
         expect(refreshesFor(["task-a"])).toBeGreaterThan(refreshesBefore),
       );
-      // Let the refetch settle either way before reading what was projected.
+      // Let the refetch settle either way before reading what was drawn.
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      await waitFor(() => expect(tabGroupId(tabA)).toBeNull());
-      unsubscribe();
 
-      expect(groupIdsSeen).not.toContain("group-1");
+      expect(screen.getByTestId("task-a-labels").textContent).toBe("none");
+      expect(drawn).not.toContain("Tracy");
     },
   );
 });

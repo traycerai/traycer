@@ -50,18 +50,6 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/index";
-import {
-  OrganizationContext,
-  type OrganizationContextValue,
-} from "@/hooks/organization/organization-context";
-import { tabRefKey } from "@/stores/tabs/layout";
-import { organizationViewSource } from "@/__tests__/organization-view-source";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -155,17 +143,9 @@ function StripRow(props: { readonly row: Row; readonly index: number }) {
   );
 }
 
-/** A group's block, which the drag model reads as the group's extent. */
-interface Block {
-  readonly groupId: string;
-  readonly top: number;
-  readonly height: number;
-}
-
 function VerticalStrip(props: {
   readonly edge: StripEdge;
   readonly rows: ReadonlyArray<Row>;
-  readonly blocks: ReadonlyArray<Block>;
 }) {
   return (
     <div
@@ -173,13 +153,6 @@ function VerticalStrip(props: {
       data-strip-axis="y"
       data-strip-edge={props.edge}
     >
-      {props.blocks.map((block) => (
-        <div
-          key={block.groupId}
-          data-testid={`block-${block.groupId}`}
-          data-strip-group-extent={block.groupId}
-        />
-      ))}
       {props.rows.map((row, index) => (
         <StripRow key={row.stripItemId} row={row} index={index} />
       ))}
@@ -238,26 +211,11 @@ function seedVerticalStrip(): void {
 async function mountVerticalStrip(
   edge: "left" | "right",
 ): Promise<RenderResult> {
-  return mountStrip(edge, ROWS, [], null);
-}
-
-/**
- * The strip drawing `rows` (a collapsed group's tabs are not drawn) and
- * `blocks`, under the account's organization when there is one.
- */
-async function mountStrip(
-  edge: "left" | "right",
-  rows: ReadonlyArray<Row>,
-  blocks: ReadonlyArray<Block>,
-  organization: OrganizationContextValue | null,
-): Promise<RenderResult> {
   const router = withRouter(() => (
     <QueryClientProvider client={new QueryClient()}>
-      <OrganizationContext value={organization}>
-        <RootDndProvider>
-          <VerticalStrip edge={edge} rows={rows} blocks={blocks} />
-        </RootDndProvider>
-      </OrganizationContext>
+      <RootDndProvider>
+        <VerticalStrip edge={edge} rows={ROWS} />
+      </RootDndProvider>
     </QueryClientProvider>
   ));
   const view = await act(async () => {
@@ -270,17 +228,11 @@ async function mountStrip(
     view.getByTestId(HEADER_STRIP_SCROLL_TEST_ID),
     "getBoundingClientRect",
   ).mockReturnValue(rect(bandStart, STRIP_TOP, STRIP_WIDTH, STRIP_HEIGHT));
-  for (const row of rows) {
+  for (const row of ROWS) {
     vi.spyOn(
       view.getByTestId(`row-${row.stripItemId}`),
       "getBoundingClientRect",
     ).mockReturnValue(rect(bandStart, row.top, STRIP_WIDTH, row.height));
-  }
-  for (const block of blocks) {
-    vi.spyOn(
-      view.getByTestId(`block-${block.groupId}`),
-      "getBoundingClientRect",
-    ).mockReturnValue(rect(bandStart, block.top, STRIP_WIDTH, block.height));
   }
   return view;
 }
@@ -396,8 +348,6 @@ describe("RootDndProvider on a vertical strip", () => {
         expect(store.headerStripDragState).toEqual({
           kind: "reorder",
           targetIndex: 1,
-          groupId: null,
-          joinsGroup: false,
         });
         expect(store.headerStripOffsets.get(ROW_B.stripItemId)).toBe(-34);
         expect(store.headerStripOffsets.get(ROW_A.stripItemId)).toBe(34);
@@ -459,7 +409,6 @@ describe("RootDndProvider on a vertical strip", () => {
             expect(store.headerStripDragState).toEqual({
               kind: "merge",
               targetIndex: approach.targetIndex,
-              groupId: null,
               targetItemId: approach.target.stripItemId,
               targetSide: approach.side,
             });
@@ -501,8 +450,6 @@ describe("RootDndProvider on a vertical strip", () => {
         expect(store.headerStripDragState).toEqual({
           kind: "reorder",
           targetIndex: 3,
-          groupId: null,
-          joinsGroup: false,
         });
         // C moves up by the pair's 66px plus the gap; the pair moves down by
         // C's advance, which as the last slot is its bare 32px extent.
@@ -553,547 +500,6 @@ describe("RootDndProvider on a vertical strip", () => {
       expect(store.topLevelStripPairPreview).toBeNull();
       act(() => {
         fireEvent.keyDown(document, { code: "Escape", key: "Escape" });
-      });
-    });
-  });
-
-  describe("group membership by drop position", () => {
-    const inBand = BAND.left.start + STRIP_WIDTH / 2;
-    /**
-     * The strip's rows stacked 100..268; the group block reaches 4px past its
-     * rows. The group is the account's: a group the account does not have is
-     * closed to every drop.
-     */
-    function seedGroup(members: ReadonlyArray<TabRef>, collapsed: boolean) {
-      act(() => {
-        useTabsStore.setState({
-          groups: {
-            g: {
-              name: "Work",
-              color: "#8ab4f8",
-              collapsed,
-              organizationOwnerId: "user-1",
-            },
-          },
-          customizations: Object.fromEntries(
-            members.map((ref) => [
-              tabRefKey(ref),
-              { color: null, icon: null, groupId: "g" },
-            ]),
-          ),
-        });
-      });
-    }
-    const groupOf = (ref: TabRef): string | null =>
-      useTabsStore.getState().customizations?.[tabRefKey(ref)]?.groupId ?? null;
-    /**
-     * The group "g" as the account organization's, with `kept` the tabs the
-     * organization keeps (cloud tasks), stamped as its view's projection
-     * stamps them.
-     */
-    function seedOrganizationGroup(
-      members: ReadonlyArray<TabRef>,
-      kept: ReadonlyArray<TabRef>,
-    ) {
-      seedGroup(members, false);
-      act(() => {
-        const { groups, customizations } = useTabsStore.getState();
-        const group = groups?.g;
-        if (group === undefined) throw new Error("no group");
-        useTabsStore.setState({
-          groups: { g: { ...group, organizationOwnerId: "user-1" } },
-          customizations: {
-            ...customizations,
-            ...Object.fromEntries(
-              kept.map((ref) => [
-                tabRefKey(ref),
-                {
-                  color: null,
-                  icon: null,
-                  groupId: groupOf(ref),
-                  organizationOwnerId: "user-1",
-                },
-              ]),
-            ),
-          },
-        });
-      });
-    }
-    const organizationBlock = [{ groupId: "g", top: 130, height: 108 }];
-    /** The organization, whose view has the group's members with a closed task between B and the pair. */
-    function organizationOf(
-      command: OrganizationContextValue["command"],
-    ): OrganizationContextValue {
-      const members = ["row-b-epic", "closed-epic", "row-x-epic", "row-y-epic"];
-      return {
-        client: new HostClient<HostRpcRegistry>({
-          registry: hostRpcRegistry,
-          invalidator: { invalidateHostScope: () => undefined },
-          messenger: new MockHostMessenger<HostRpcRegistry>({
-            registry: hostRpcRegistry,
-            requestId: () => "request-1",
-            handlers: {},
-          }),
-        }),
-        supported: true,
-        hostSupport: true,
-        userId: "user-1",
-        ...organizationViewSource({
-          catalog: [],
-          groups: {
-            version: "1",
-            groups: [
-              { groupId: "g", name: "Work", color: "#8ab4f8", position: 0 },
-            ],
-            memberships: members.map((taskId, position) => ({
-              taskId,
-              groupId: "g",
-              position,
-            })),
-          },
-          appearances: [],
-          taskLabels: {},
-          ready: true,
-          authenticationRequired: false,
-          pending: [],
-          failures: [],
-        }),
-        register: () => () => undefined,
-        command,
-        refresh: () => Promise.resolve(),
-        openDialog: () => undefined,
-      };
-    }
-
-    /** A supported organization for a test that does not look at the command. */
-    const quietOrganization = (): OrganizationContextValue =>
-      organizationOf(vi.fn(() => Promise.resolve()));
-
-    it("never joins a group the account does not have, though its tabs are tasks", async () => {
-      // Residual machine-local data: no organization owner on the group.
-      seedGroup([B, X, Y], false);
-      act(() => {
-        useTabsStore.setState({
-          groups: { g: { name: "Work", color: "#8ab4f8", collapsed: false } },
-        });
-      });
-      const view = await mountStrip("left", ROWS, organizationBlock, null);
-      const drag = pressAndActivate(view, ROW_A, inBand, 26);
-      moveTo(drag, inBand, 170);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        groupId: null,
-        joinsGroup: false,
-      });
-
-      releaseAt(drag, inBand, 170);
-
-      expect(groupOf(A)).toBeNull();
-    });
-
-    it("joins an organization's group with a task the organization keeps, and saves it with the menu's command at its place among all members", async () => {
-      seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-      const command = vi.fn(() => Promise.resolve());
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        organizationBlock,
-        organizationOf(command),
-      );
-      const drag = pressAndActivate(view, ROW_A, inBand, 27);
-      // Past B, short of the pair: between them, inside the block.
-      moveTo(drag, inBand, 170);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        groupId: "g",
-        joinsGroup: true,
-      });
-
-      releaseAt(drag, inBand, 170);
-
-      expect(groupOf(A)).toBe("g");
-      // After B, so before the closed task the account keeps after B.
-      expect(command).toHaveBeenCalledExactlyOnceWith({
-        kind: "groups",
-        operations: [
-          {
-            operation: "moveTask",
-            taskId: "row-a-epic",
-            groupId: "g",
-            position: 1,
-          },
-          {
-            operation: "reorderMembers",
-            groupId: "g",
-            taskIds: [
-              "row-b-epic",
-              "row-a-epic",
-              "closed-epic",
-              "row-x-epic",
-              "row-y-epic",
-            ],
-          },
-        ],
-      });
-    });
-
-    it("takes a task the organization keeps out of its group with the menu's command, keeping the local move when the command fails", async () => {
-      seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-      const command = vi.fn(() => Promise.reject(new Error("offline")));
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        organizationBlock,
-        organizationOf(command),
-      );
-      const drag = pressAndActivate(view, ROW_B, inBand, 28);
-      // Past A's far quarter (from 108), above the block's top (130).
-      moveTo(drag, inBand, 106);
-
-      releaseAt(drag, inBand, 106);
-      await act(async () => {
-        await Promise.resolve();
-      });
-
-      expect(command).toHaveBeenCalledExactlyOnceWith({
-        kind: "groups",
-        operations: [{ operation: "removeTask", taskId: "row-b-epic" }],
-      });
-      expect(groupOf(B)).toBeNull();
-    });
-
-    it("takes the last open task of an organization's group out with the menu's command, though the move removes the emptied group", async () => {
-      seedOrganizationGroup([B], [B]);
-      const command = vi.fn(() => Promise.resolve());
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        [{ groupId: "g", top: 130, height: 40 }],
-        organizationOf(command),
-      );
-      const drag = pressAndActivate(view, ROW_B, inBand, 29);
-      moveTo(drag, inBand, 106);
-
-      releaseAt(drag, inBand, 106);
-
-      expect(useTabsStore.getState().groups?.g).toBeUndefined();
-      expect(command).toHaveBeenCalledExactlyOnceWith({
-        kind: "groups",
-        operations: [{ operation: "removeTask", taskId: "row-b-epic" }],
-      });
-    });
-
-    it("joins a task dropped between a group's tasks", async () => {
-      seedGroup([B, X, Y], false);
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        [{ groupId: "g", top: 130, height: 108 }],
-        quietOrganization(),
-      );
-      const drag = pressAndActivate(view, ROW_A, inBand, 20);
-      // Past B's centre (150), short of the pair's (201): between them.
-      moveTo(drag, inBand, 170);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        kind: "reorder",
-        groupId: "g",
-        joinsGroup: true,
-      });
-
-      releaseAt(drag, inBand, 170);
-
-      expect(groupOf(A)).toBe("g");
-      expect(stripItemIds()).toEqual([
-        ROW_B.stripItemId,
-        ROW_A.stripItemId,
-        SPLIT_ID,
-        ROW_C.stripItemId,
-      ]);
-    });
-
-    it("moves a split pair into a group as one unit", async () => {
-      seedGroup([A], false);
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        [{ groupId: "g", top: 96, height: 40 }],
-        quietOrganization(),
-      );
-      const drag = pressAndActivate(view, ROW_SPLIT, inBand, 24);
-      // Past A's centre (116) and short of B's (150), inside the block (to 136).
-      moveTo(drag, inBand, 130);
-
-      releaseAt(drag, inBand, 130);
-
-      expect(groupOf(X)).toBe("g");
-      expect(groupOf(Y)).toBe("g");
-      expect(stripItemIds()).toEqual([
-        ROW_A.stripItemId,
-        SPLIT_ID,
-        ROW_B.stripItemId,
-        ROW_C.stripItemId,
-      ]);
-    });
-
-    it("takes a task out of its group when it is dropped outside the group's block", async () => {
-      seedGroup([B, X, Y], false);
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        [{ groupId: "g", top: 130, height: 108 }],
-        quietOrganization(),
-      );
-      const drag = pressAndActivate(view, ROW_B, inBand, 21);
-      // Past A's far quarter (from 108), above the block's top (130).
-      moveTo(drag, inBand, 106);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        kind: "reorder",
-        groupId: null,
-        joinsGroup: false,
-      });
-
-      releaseAt(drag, inBand, 106);
-
-      expect(groupOf(B)).toBeNull();
-      expect(groupOf(X)).toBe("g");
-      expect(stripItemIds()).toEqual([
-        ROW_B.stripItemId,
-        ROW_A.stripItemId,
-        SPLIT_ID,
-        ROW_C.stripItemId,
-      ]);
-    });
-
-    it("removes a group whose last task is dropped out of it, without moving the task", async () => {
-      seedGroup([B], false);
-      const view = await mountStrip(
-        "left",
-        ROWS,
-        [{ groupId: "g", top: 130, height: 40 }],
-        quietOrganization(),
-      );
-      const drag = pressAndActivate(view, ROW_B, inBand, 22);
-      // Below the block's bottom (170), short of the pair's centre (201): the
-      // row keeps its place and leaves the group.
-      moveTo(drag, inBand, 190);
-
-      releaseAt(drag, inBand, 190);
-
-      expect(groupOf(B)).toBeNull();
-      expect(useTabsStore.getState().groups?.g).toBeUndefined();
-      expect(stripItemIds()).toEqual([
-        ROW_A.stripItemId,
-        ROW_B.stripItemId,
-        SPLIT_ID,
-        ROW_C.stripItemId,
-      ]);
-    });
-
-    it("joins a collapsed group as its first task when dropped on its header, leaving it collapsed", async () => {
-      seedGroup([B], true);
-      // The collapsed group draws its header (134..162) and none of its tasks.
-      const view = await mountStrip(
-        "left",
-        ROWS.filter((row) => row !== ROW_B),
-        [{ groupId: "g", top: 134, height: 28 }],
-        quietOrganization(),
-      );
-      const drag = pressAndActivate(view, ROW_C, inBand, 23);
-      moveTo(drag, inBand, 148);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        kind: "reorder",
-        groupId: "g",
-        joinsGroup: true,
-      });
-      // No line: the group's tasks are not drawn to be inserted among.
-      expect(useEpicDndStore.getState().headerStripDropIndex).toBeNull();
-
-      releaseAt(drag, inBand, 148);
-
-      expect(groupOf(C)).toBe("g");
-      expect(useTabsStore.getState().groups?.g.collapsed).toBe(true);
-      expect(stripItemIds()).toEqual([
-        ROW_A.stripItemId,
-        ROW_C.stripItemId,
-        ROW_B.stripItemId,
-        SPLIT_ID,
-      ]);
-    });
-
-    describe("while the account cannot be told", () => {
-      const ORIGINAL_ORDER = [
-        ROW_A.stripItemId,
-        ROW_B.stripItemId,
-        SPLIT_ID,
-        ROW_C.stripItemId,
-      ];
-      /** An organization whose context is not ready: a saved membership would carry no command. */
-      const unsupportedOrganization = (
-        command: OrganizationContextValue["command"],
-      ): OrganizationContextValue => ({
-        ...organizationOf(command),
-        supported: false,
-      });
-
-      it("refuses a drop that would join an account group, leaving membership and order as they were", async () => {
-        seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          organizationBlock,
-          unsupportedOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_A, inBand, 30);
-        // The same position that joins the group when the account can be told.
-        moveTo(drag, inBand, 170);
-        expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-          kind: "reorder",
-          groupId: "g",
-          joinsGroup: true,
-        });
-
-        releaseAt(drag, inBand, 170);
-
-        expect(groupOf(A)).toBeNull();
-        expect(stripItemIds()).toEqual(ORIGINAL_ORDER);
-        expect(command).not.toHaveBeenCalled();
-      });
-
-      it("refuses a drop that would take a task out of an account group, leaving membership and order as they were", async () => {
-        seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          organizationBlock,
-          unsupportedOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_B, inBand, 31);
-        // The same position that takes B out when the account can be told.
-        moveTo(drag, inBand, 106);
-        expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-          kind: "reorder",
-          groupId: null,
-          joinsGroup: false,
-        });
-
-        releaseAt(drag, inBand, 106);
-
-        expect(groupOf(B)).toBe("g");
-        expect(stripItemIds()).toEqual(ORIGINAL_ORDER);
-        expect(command).not.toHaveBeenCalled();
-      });
-
-      it("still reorders ungrouped tabs, as that changes no group", async () => {
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          [],
-          unsupportedOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_A, inBand, 32);
-        moveTo(drag, inBand, 170);
-
-        releaseAt(drag, inBand, 170);
-
-        expect(stripItemIds()).toEqual([
-          ROW_B.stripItemId,
-          ROW_A.stripItemId,
-          SPLIT_ID,
-          ROW_C.stripItemId,
-        ]);
-        expect(command).not.toHaveBeenCalled();
-      });
-    });
-
-    describe("while the account is ready but its first view has not arrived", () => {
-      const ORIGINAL_ORDER = [
-        ROW_A.stripItemId,
-        ROW_B.stripItemId,
-        SPLIT_ID,
-        ROW_C.stripItemId,
-      ];
-      /**
-       * A handshake and an account that are ready, with no projection yet: the
-       * stamped layout of the last session is on screen, and a saved
-       * membership would send no command.
-       */
-      const viewlessOrganization = (
-        command: OrganizationContextValue["command"],
-      ): OrganizationContextValue => ({
-        ...organizationOf(command),
-        supported: true,
-        ...organizationViewSource(undefined),
-      });
-
-      it("refuses a drop that would join an account group, leaving membership and order as they were", async () => {
-        seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          organizationBlock,
-          viewlessOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_A, inBand, 33);
-        moveTo(drag, inBand, 170);
-        expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-          kind: "reorder",
-          groupId: "g",
-          joinsGroup: true,
-        });
-
-        releaseAt(drag, inBand, 170);
-
-        expect(groupOf(A)).toBeNull();
-        expect(stripItemIds()).toEqual(ORIGINAL_ORDER);
-        expect(command).not.toHaveBeenCalled();
-      });
-
-      it("refuses a drop that would take a task out of an account group, leaving membership and order as they were", async () => {
-        seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          organizationBlock,
-          viewlessOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_B, inBand, 34);
-        moveTo(drag, inBand, 106);
-        expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-          kind: "reorder",
-          groupId: null,
-          joinsGroup: false,
-        });
-
-        releaseAt(drag, inBand, 106);
-
-        expect(groupOf(B)).toBe("g");
-        expect(stripItemIds()).toEqual(ORIGINAL_ORDER);
-        expect(command).not.toHaveBeenCalled();
-      });
-
-      it("still reorders ungrouped tabs, as that changes no group", async () => {
-        const command = vi.fn(() => Promise.resolve());
-        const view = await mountStrip(
-          "left",
-          ROWS,
-          [],
-          viewlessOrganization(command),
-        );
-        const drag = pressAndActivate(view, ROW_A, inBand, 35);
-        moveTo(drag, inBand, 170);
-
-        releaseAt(drag, inBand, 170);
-
-        expect(stripItemIds()).toEqual([
-          ROW_B.stripItemId,
-          ROW_A.stripItemId,
-          SPLIT_ID,
-          ROW_C.stripItemId,
-        ]);
-        expect(command).not.toHaveBeenCalled();
       });
     });
   });

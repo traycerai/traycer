@@ -51,15 +51,12 @@ function controllerOf(activeItemId: string): TabStripController {
     ...HANDLERS,
     headerItemIds: [],
     layoutItems: [],
-    groups: undefined,
-    customizations: undefined,
     tabs: [],
     activeItemId,
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
     dropIndicatorIndex: null,
-    dropGroupId: null,
     dragSourceItemId: null,
     offsets: new Map(),
     indicators: {
@@ -70,7 +67,6 @@ function controllerOf(activeItemId: string): TabStripController {
     },
     onNewTab: vi.fn(),
     onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
     dialogs: null,
   };
 }

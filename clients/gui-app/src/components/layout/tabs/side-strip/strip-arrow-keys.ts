@@ -2,8 +2,8 @@
  * Arrow keys through the vertical strip's tabs: Up and Down move focus to the
  * previous or next tab as the list draws them (a split pair's left half, then
  * its right half), and Left and Right move between a pair's two halves. They
- * stop at the ends. Only tabs count: group headers and labels, agent rows and
- * section headers are other roles, and a folded section draws only the row it
+ * stop at the ends. Only tabs count: agent rows and section headers are other
+ * roles, and a folded section draws only the row it
  * keeps, so its other tabs are not in the list to visit.
  */
 

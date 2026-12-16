@@ -83,7 +83,6 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       active={isActive}
       session={null}
       colors={NO_TAB_COLORS}
-      inBlock={false}
       titleIcon={titleIcon}
       tile={{ kind: "icon", icon }}
       badge={null}

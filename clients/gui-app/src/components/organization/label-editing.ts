@@ -6,7 +6,7 @@ import type {
 import { sendOnPress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { TAB_COLORS } from "@/stores/tabs/tab-groups";
+import { LABEL_COLORS } from "./label-colors";
 
 /**
  * Names the system labels go by. Factory is the task's kind rather than a
@@ -44,7 +44,7 @@ export function refusesSystemLabelName(
 export const LABEL_NAME_MAX_LENGTH = 80;
 
 /** Blue first, as a new label has always started on Blue; Gray last. */
-const NEW_LABEL_COLOR_ORDER = [...TAB_COLORS.slice(1), TAB_COLORS[0]].map(
+const NEW_LABEL_COLOR_ORDER = [...LABEL_COLORS.slice(1), LABEL_COLORS[0]].map(
   ({ value }) => value,
 );
 

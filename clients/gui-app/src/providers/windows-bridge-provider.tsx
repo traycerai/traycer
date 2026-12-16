@@ -56,7 +56,6 @@ import {
   forgetDesktopPendingNeutralNavigationOnAccountLoss,
   hydrateDesktopTabs,
   hydrateDesktopTabsDuringPendingBind,
-  applyDesktopOrganizationLayout,
   agreedDesktopLandingAdmission,
   installDesktopTabsPersistence,
   isDesktopTabsCapabilitySupported,
@@ -112,7 +111,6 @@ interface DesktopTabsVerification {
 }
 
 interface DesktopSnapshotObservation {
-  organizationNotice: DesktopPerWindowSnapshot | null;
   latest: DesktopPerWindowSnapshot | null;
   pendingBind: DesktopPendingBind | null;
 }
@@ -322,7 +320,6 @@ function installDesktopWindowsBridge(
 
   const snapshotObservation: DesktopSnapshotObservation = {
     latest: null,
-    organizationNotice: null,
     pendingBind: null,
   };
   let accountScopedLanding = false;
@@ -372,18 +369,6 @@ function installDesktopWindowsBridge(
   ): void {
     withSnapshotBoundary(() => applyNewestSnapshotNow(snapshot, source));
   }
-
-  const applyOrganizationNotice = (
-    snapshot: DesktopPerWindowSnapshot,
-  ): void => {
-    if (
-      (snapshot.organizationLayoutRevision ?? 0) >
-      (snapshotObservation.organizationNotice?.organizationLayoutRevision ?? 0)
-    ) {
-      snapshotObservation.organizationNotice = snapshot;
-      applyDesktopOrganizationLayout(snapshot);
-    }
-  };
 
   const olderThanLatest = (snapshot: DesktopPerWindowSnapshot): boolean =>
     snapshotObservation.latest !== null &&
@@ -506,10 +491,6 @@ function installDesktopWindowsBridge(
       incoming,
       source === "change",
     );
-    if (received.organizationLayoutOnly) {
-      applyOrganizationNotice(received);
-      return;
-    }
     if (olderThanLatest(received)) return;
     const previousBind = snapshotObservation.pendingBind;
     const keepPreviousBind =
@@ -720,11 +701,6 @@ function installDesktopWindowsBridge(
           bridge,
           Math.max(hydratedTabs.revision, verification.acknowledgedRevision),
         );
-        applyDesktopOrganizationLayout(hydrationSnapshot);
-        if (snapshotObservation.organizationNotice !== null)
-          applyDesktopOrganizationLayout(
-            snapshotObservation.organizationNotice,
-          );
       }
       trackAppOpenedOnce(
         hydrationSnapshot.epicTabs.length > 0 ||

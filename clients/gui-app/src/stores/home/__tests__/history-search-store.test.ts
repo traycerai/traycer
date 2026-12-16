@@ -82,8 +82,6 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
       chatHostMode: "all",
       labelNames: ["bug"],
       labelMode: "all",
-      groupIds: ["group-a"],
-      includeUngrouped: true,
       ownershipScopes: ["mine", "shared"],
       sort: "title-asc",
       sortExplicit: true,
@@ -96,5 +94,29 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
     await useHistorySearchStore.persist.rehydrate();
 
     expect(useHistorySearchStore.getState().search).toEqual(persistedSearch);
+  });
+
+  it("drops the group filter an older persisted state carried", async () => {
+    window.localStorage.setItem(
+      HISTORY_SEARCH_PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          search: {
+            query: "bug",
+            labelNames: ["bug"],
+            groupIds: ["group-a"],
+            includeUngrouped: true,
+          },
+        },
+        version: 1,
+      }),
+    );
+
+    await useHistorySearchStore.persist.rehydrate();
+
+    const { search } = useHistorySearchStore.getState();
+    expect(search).toMatchObject({ query: "bug", labelNames: ["bug"] });
+    expect(search).not.toHaveProperty("groupIds");
+    expect(search).not.toHaveProperty("includeUngrouped");
   });
 });

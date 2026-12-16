@@ -12,9 +12,8 @@ never enter this history. Empty drafts are excluded at capture. Text and
 image-only drafts remain recoverable; task tabs remain recoverable even when
 their canvases are empty.
 
-One eligible close creates one entry, including bulk closes. Group close waits
-for an active tab’s unsynced-edits confirmation before closing any member;
-cancelling leaves the group intact, and unrelated closes are separate actions. A task close
+One eligible close creates one entry, including bulk closes. Unrelated closes
+are separate actions. A task close
 captures one task view and its canvas, not individual child closes. Moves,
 submission of a new-task draft, and confirmed content deletions are excluded.
 Confirmed deletions prune saved references; unavailability is not deletion.
@@ -37,19 +36,16 @@ and recovering the last task does not leave an extra placeholder. Text drafts,
 image-only drafts, and deliberate split slots are preserved. Bulk header
 recovery preserves its surviving selection, including a draft.
 
-`header-layout.ts` captures each closed header tab's split, customization, and
-named-group metadata. Bulk capture reads the original layout once, so both
-sides of a split share one strip position. Recovery restores the original split
-pairing and ratio when its members are available as standalone tabs with
-compatible group membership. A surviving partner keeps its current position;
-a partner in a new split, a changed group, or a structurally locked view is left
-alone, and the closed tab returns standalone. An empty draft that is a
+`header-layout.ts` captures each closed header tab's split. Bulk capture reads
+the original layout once, so both sides of a split share one strip position.
+Recovery restores the original split pairing and ratio when its members are
+available as standalone tabs. A surviving partner keeps its current position;
+a partner in a new split or a structurally locked view is left alone, and the
+closed tab returns standalone. An empty draft that is a
 remembered split partner is retained. Only eligible recovery items are opened;
 split metadata never resurrects a missing or permanently deleted partner.
 
-Recovered tabs regain their color/icon and group membership. A removed group's
-name, color and collapsed state are restored; an existing group's newer state
-wins. The normal single/bulk navigation rules still decide selection. Plain
+The normal single/bulk navigation rules still decide selection. Plain
 tabs without placement metadata retain standalone recovery, and
 invalid optional placement metadata does not discard recoverable content.
 
@@ -99,7 +95,7 @@ The browser regression launches a disposable Chrome profile and Vite fixture.
 It uses real tab stores, coordinator, split restoration, navigation, TabStrip,
 and IndexedDB; authentication and host services are in-memory fixtures. It
 covers empty history, draft and task recovery, bulk recovery, top-level split
-recovery across reload, named-group recovery, reload persistence, and
+recovery across reload, reload persistence, and
 duplicate recovery. Set `CHOKIDAR_USEPOLLING=true` if the machine has
 exhausted native file watchers.
 

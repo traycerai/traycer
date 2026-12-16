@@ -51,8 +51,6 @@ export function SideStripTabRow(props: {
   readonly variant: SideTabRowVariant;
   /** A row of its own, or a half of a split pair's row. */
   readonly shape: SideTabRowShape;
-  /** The row sits in its group's block or column, which carries the group's colour. */
-  readonly inBlock: boolean;
   readonly dropIndicator: DropIndicator;
   /** How this row joins its task's sheet; `null` for a plain row. */
   readonly joined: SheetJoin | null;
@@ -127,7 +125,6 @@ export function SideStripTabRow(props: {
           active={isActive}
           session={sideTabSessionOf(tab, isActive)}
           colors={item.appearance?.colors ?? NO_TAB_COLORS}
-          inBlock={props.inBlock}
           titleIcon={sideTabTitleIconOf(tab.icon)}
           tile={
             // The session tab is a mode with its own icon, never a monogram.

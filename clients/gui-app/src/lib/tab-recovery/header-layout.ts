@@ -9,12 +9,6 @@ import {
   type PersistedTabStripLayout,
   type SplitStripItem,
 } from "@/stores/tabs/layout";
-import {
-  tabCustomizationSchema,
-  tabGroupSchema,
-  type TabCustomization,
-  type TabGroup,
-} from "@/stores/tabs/tab-groups";
 import type { TabRef } from "@/stores/tabs/types";
 
 // Keep journal parsing independent of the UI registry's source-store imports.
@@ -55,8 +49,7 @@ const sideSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 // A split this build cannot read (a side naming a kind it no longer opens) is
-// dropped on its own: the tab comes back whole, with its customization and
-// group, rather than losing every field beside the split.
+// dropped on its own: the tab still comes back, outside a split.
 export const closedHeaderPlacementSchema = z.object({
   split: z
     .object({
@@ -70,13 +63,9 @@ export const closedHeaderPlacementSchema = z.object({
     })
     .optional()
     .catch(undefined),
-  customization: tabCustomizationSchema.optional(),
-  group: tabGroupSchema.optional(),
 });
 export interface ClosedHeaderPlacement {
   readonly split?: SplitStripItem;
-  readonly customization?: TabCustomization;
-  readonly group?: TabGroup;
 }
 export interface ClosedHeaderLocation {
   readonly index: number;
@@ -94,41 +83,9 @@ export function captureHeaderLocation(
 ): ClosedHeaderLocation {
   const item = findStripItemForRef(layout, ref);
   if (item === null) return { index: fallbackIndex };
-  const customization = layout.customizations?.[tabRefKey(ref)];
-  const groupId = customization?.groupId ?? null;
-  const group = groupId === null ? undefined : layout.groups?.[groupId];
-  const placement: ClosedHeaderPlacement = {
-    ...(item.kind === "split" ? { split: item } : {}),
-    ...(customization === undefined ? {} : { customization }),
-    ...(group === undefined ? {} : { group }),
-  };
   return {
     index: layout.items.indexOf(item),
-    ...(Object.keys(placement).length === 0 ? {} : { placement }),
-  };
-}
-
-function restoreCustomization(
-  layout: PersistedTabStripLayout,
-  item: HeaderLayoutRecovery,
-): PersistedTabStripLayout {
-  const customization = item.placement?.customization;
-  if (customization === undefined) return layout;
-  const group = item.placement?.group;
-  const groupId = customization.groupId;
-  return {
-    ...layout,
-    customizations: {
-      ...layout.customizations,
-      [tabRefKey(item.ref)]: customization,
-    },
-    // An existing group's current name/color/collapse state always wins.
-    groups:
-      groupId !== null &&
-      group !== undefined &&
-      layout.groups?.[groupId] === undefined
-        ? { ...layout.groups, [groupId]: group }
-        : layout.groups,
+    ...(item.kind === "split" ? { placement: { split: item } } : {}),
   };
 }
 
@@ -147,14 +104,6 @@ function restoreSplit(
   if (layout.items.some((item) => item.id === split.id)) return layout;
   const members = refs.map((ref) => findStripItemForRef(layout, ref));
   if (members.some((item) => item?.kind !== "tab")) return layout;
-  const groupId = recovery.placement?.customization?.groupId ?? null;
-  if (
-    refs.some(
-      (ref) =>
-        (layout.customizations?.[tabRefKey(ref)]?.groupId ?? null) !== groupId,
-    )
-  )
-    return layout;
   const memberIds = new Set(
     members.flatMap((item) => (item === null ? [] : [item.id])),
   );
@@ -187,7 +136,7 @@ export function restoreHeaderLayout(
   );
   let layout = current;
   for (const item of additions.toSorted((a, b) => a.index - b.index)) {
-    layout = restoreCustomization(createLayoutItem(layout, item.ref), item);
+    layout = createLayoutItem(layout, item.ref);
   }
   for (const item of additions)
     layout = restoreSplit(layout, item, canSplitRef);

@@ -42,6 +42,7 @@ import {
   organizationCommandSchema,
   type OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
+import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
 import {
@@ -95,6 +96,16 @@ const organizationUnaryManifest = {
   "organization.command": organizationVersion,
   "organization.read": organizationVersion,
   "organization.refresh": organizationVersion,
+};
+const ROUTING_TEST_LABEL_COLOR = "#4488cc";
+const routingTestLabel: LabelDefinition = {
+  ownerId: "user-1",
+  labelId: "routing-test-label",
+  kind: "custom",
+  systemKey: null,
+  name: "Routing test label",
+  color: ROUTING_TEST_LABEL_COLOR,
+  version: "0",
 };
 const organizationView: OrganizationView = {
   catalog: [],
@@ -397,20 +408,17 @@ function OrganizationControls() {
         disabled={disabled}
         onClick={() =>
           void organization?.command({
-            kind: "groups",
-            operations: [
-              {
-                operation: "create",
-                groupId: "routing-test-group",
-                name: "Routing test group",
-                color: "#4488cc",
-                position: 0,
-              },
-            ],
+            kind: "catalog",
+            command: {
+              operation: "create",
+              labelId: routingTestLabel.labelId,
+              name: routingTestLabel.name,
+              color: ROUTING_TEST_LABEL_COLOR,
+            },
           })
         }
       >
-        Create group
+        Create label
       </button>
       <button
         type="button"
@@ -540,14 +548,6 @@ describe("routing with separate unary and stream handshakes", () => {
         computerHasCloudFeed: false,
         computerUnaryPending: order !== "partial-manifest",
       });
-      const computerRecovery = vi.spyOn(
-        computerStream,
-        "subscribeAvailabilityRecovered",
-      );
-      const releasePoolRecovery = vi.fn();
-      vi.spyOn(poolStream, "subscribeAvailabilityRecovered").mockReturnValue(
-        releasePoolRecovery,
-      );
       let commits = 0;
       render(
         <QueryClientProvider client={queryClient}>
@@ -571,7 +571,7 @@ describe("routing with separate unary and stream handshakes", () => {
       expect(poolStream.subscribes).toEqual([subscription]);
       expect(computerStream.subscribes).toEqual([]);
 
-      const createGroup = screen.getByRole("button", { name: "Create group" });
+      const createLabel = screen.getByRole("button", { name: "Create label" });
       const read = screen.getByRole("button", { name: "Read organization" });
       const refresh = screen.getByRole("button", {
         name: "Refresh organization",
@@ -592,7 +592,7 @@ describe("routing with separate unary and stream handshakes", () => {
             "organization.refresh": organizationVersion,
           });
         });
-        expect(createGroup.hasAttribute("disabled")).toBe(false);
+        expect(createLabel.hasAttribute("disabled")).toBe(false);
         expect(computerStream.subscribes).toEqual([]);
         expect(poolStream.sessions[0].closed).toBe(false);
         await exerciseOperations(poolEntry.hostId);
@@ -600,7 +600,7 @@ describe("routing with separate unary and stream handshakes", () => {
       } else {
         const previous = messenger.calls.length;
         advertiseStream();
-        expect(createGroup.hasAttribute("disabled")).toBe(true);
+        expect(createLabel.hasAttribute("disabled")).toBe(true);
         expect(computerStream.subscribes).toEqual([subscription]);
         act(() => {
           computerStream.sessions[0].emit(
@@ -609,7 +609,7 @@ describe("routing with separate unary and stream handshakes", () => {
               hasBinaryPayload: false,
               view: {
                 ...organizationView,
-                groups: { ...organizationView.groups, version: "42" },
+                catalog: [routingTestLabel],
               },
             },
             null,
@@ -619,23 +619,20 @@ describe("routing with separate unary and stream handshakes", () => {
           expect(
             queryClient.getQueryData<OrganizationView>(
               organizationKeys.view(computer.hostId, userId),
-            )?.groups.version,
-          ).toBe("42");
+            )?.catalog,
+          ).toEqual([routingTestLabel]);
         });
-        fireEvent.click(createGroup);
+        fireEvent.click(createLabel);
         fireEvent.click(read);
         fireEvent.click(refresh);
         expect(messenger.calls).toHaveLength(previous);
-        expect(computerRecovery).toHaveBeenCalledTimes(1);
         expect(poolStream.sessions[0].closed).toBe(true);
         advertiseUnary();
       }
 
       await waitForOrganizationView(computer.hostId);
       expect(computerStream.subscribes).toEqual([subscription]);
-      expect(computerRecovery).toHaveBeenCalledTimes(1);
       expect(poolStream.sessions[0].closed).toBe(true);
-      expect(releasePoolRecovery).toHaveBeenCalledTimes(1);
 
       const { commandId } = await exerciseOperations(computer.hostId);
       const session = computerStream.sessions[0];
@@ -651,7 +648,11 @@ describe("routing with separate unary and stream handshakes", () => {
       emitView({
         ...organizationView,
         pending: [
-          { commandIds: [commandId], scope: "groups", status: "queued" },
+          {
+            commandIds: [commandId],
+            scope: `label:${routingTestLabel.labelId}`,
+            status: "queued",
+          },
         ],
       });
       await waitFor(() => {
@@ -663,15 +664,15 @@ describe("routing with separate unary and stream handshakes", () => {
         failures: [
           {
             commandIds: [commandId],
-            scope: "groups",
+            scope: `label:${routingTestLabel.labelId}`,
             reason: "conflict",
-            message: "Group changed elsewhere",
+            message: "Label changed elsewhere",
           },
         ],
       });
       await waitFor(() => {
         expect(screen.getByRole("status").textContent).toBe(
-          "Group changed elsewhere",
+          "Label changed elsewhere",
         );
       });
       expect(commits, `${order} provider commits`).toBeLessThan(40);
@@ -708,7 +709,7 @@ describe("routing with separate unary and stream handshakes", () => {
         const commandKey = { mutationKey: organizationKeys.command() };
         fireEvent.click(read);
         fireEvent.click(refresh);
-        fireEvent.click(createGroup);
+        fireEvent.click(createLabel);
         await waitFor(() => {
           expect(mutationCache.findAll(commandKey).at(-1)?.state.status).toBe(
             "success",
