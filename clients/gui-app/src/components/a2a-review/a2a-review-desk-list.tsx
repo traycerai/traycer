@@ -320,6 +320,7 @@ export function A2aReviewDeskList(props: {
             type="button"
             variant="outline"
             size="xs"
+            disabled={props.refreshing}
             aria-busy={props.refreshing}
             onClick={props.onRefresh}
           >
@@ -397,6 +398,7 @@ export function A2aReviewDeskList(props: {
           <Button
             type="button"
             variant="ghost"
+            disabled={props.selectionDisabled}
             onClick={() => desk.dispatch({ type: "clear" })}
             data-testid="a2a-review-queue-clear-selection"
           >

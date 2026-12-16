@@ -29,15 +29,16 @@ function useDeskFocus(
     const element = root.current;
     if (focus === null || element === null || focus.serial === handled.current)
       return;
-    handled.current = focus.serial;
     const target =
       focus.target === "reader" || currentId === null
         ? element.querySelector<HTMLElement>(A2A_REVIEW_READER_FOCUS)
         : element.querySelector<HTMLElement>(
             a2aReviewRowOpenSelector(currentId),
           );
-    target?.focus();
-  }, [focus, currentId, root]);
+    if (target === null) return;
+    handled.current = focus.serial;
+    target.focus();
+  }, [focus, currentId, desk.holding, root]);
 }
 
 /**

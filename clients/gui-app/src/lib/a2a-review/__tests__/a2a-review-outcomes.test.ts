@@ -62,7 +62,7 @@ describe("describeA2aReviewDecideResult", () => {
     [
       { reviewId: "r1", outcome: "retry" as const },
       "warning",
-      "Couldn't check access in time; still pending",
+      "Still pending. Try again.",
       null,
     ],
     [

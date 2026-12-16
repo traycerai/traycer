@@ -7,7 +7,11 @@
  */
 import { createElement, type ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { focusManager, type QueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  notifyManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { expect, vi } from "vitest";
 import type {
   A2aReviewDecideRequest,
@@ -255,15 +259,11 @@ export function nextDecisionsSettled(count: number): Promise<void> {
   });
 }
 
-/**
- * Lets React commit what an awaited signal announced. The query library tells
- * its observers in a timer turn it queued when the cache changed, which is
- * before the signal reached the test; one turn queued now runs after it.
- */
+/** Run after the cache's queued observer notifications. */
 export async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  });
+  await act(
+    () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+  );
 }
 
 /** Opens the queue again: a new opening, as a notification's press makes. */

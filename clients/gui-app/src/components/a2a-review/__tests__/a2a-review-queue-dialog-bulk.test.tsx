@@ -69,6 +69,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   focusManager.setFocused(undefined);
   tearDownQueueTest();
@@ -126,11 +127,14 @@ describe("deciding more than 100 messages", () => {
     fireEvent.change(screen.getByTestId("a2a-review-queue-comment"), {
       target: { value: "my note" },
     });
+    vi.useFakeTimers();
     failSecondCall();
     const run = nextDecisionsSettled(2);
     fireEvent.click(decideButton("approve", 201));
-    await run;
-    await flush();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      await run;
+    });
 
     expect(queue.decided).toHaveLength(2);
     expect(receiptText()).toBe(
@@ -148,8 +152,9 @@ describe("deciding more than 100 messages", () => {
 
     // The decision buttons rest for a moment after a decision lands.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await vi.advanceTimersByTimeAsync(500);
     });
+    vi.useRealTimers();
     queue.decide = approvedFor;
     // The selection shrank under the reviewer: the decision waits for Continue.
     expect(isDisabled(decideButton("approve", 101))).toBe(true);
@@ -280,7 +285,7 @@ describe("deciding more than 100 messages", () => {
 
   it("ends in the refused state alone when the second call is refused: no third call, and nothing of the queue is left", async () => {
     queue.bodies = { "r-001": "SECRET-BODY" };
-    await selectEverything(101);
+    await selectEverything(201);
     queue.bodies = { "r-001": "SECRET-BODY" };
     fireEvent.change(screen.getByTestId("a2a-review-queue-comment"), {
       target: { value: "my note" },
@@ -294,7 +299,7 @@ describe("deciding more than 100 messages", () => {
     };
 
     const run = nextDecisionsSettled(2);
-    fireEvent.click(decideButton("approve", 101));
+    fireEvent.click(decideButton("approve", 201));
     await run;
     await flush();
 
@@ -314,7 +319,7 @@ describe("deciding more than 100 messages", () => {
   });
 
   it("sends nothing more once the dialog closes while the second call is out", async () => {
-    await selectEverything(101);
+    await selectEverything(201);
     const second = held<A2aReviewDecideResponse>();
     const secondSent = Promise.withResolvers<void>();
     let calls = 0;
@@ -324,7 +329,7 @@ describe("deciding more than 100 messages", () => {
       secondSent.resolve();
       return second.promise;
     };
-    fireEvent.click(decideButton("approve", 101));
+    fireEvent.click(decideButton("approve", 201));
     await secondSent.promise;
 
     const settled = nextDecisionsSettled(1);

@@ -850,8 +850,9 @@ describe("every opening reads the queue afresh", () => {
   it("shows nothing of a first opening when the next opens as a demoted admin, and purges that viewer's cache", async () => {
     resetQueue([reviewSummary("r1", {})]);
     queue.bodies = { r1: "FIRST-OPENING-BODY" };
-    await openDeskAndRead([reviewSummary("r1", {})]);
-    queue.bodies = { r1: "FIRST-OPENING-BODY" };
+    installHost(queue);
+    openQueue();
+    expect(await screen.findByText("FIRST-OPENING-BODY")).toBeTruthy();
     closeQueue();
 
     const answer = held<A2aReviewListResponse>();
@@ -927,32 +928,27 @@ describe("every opening reads the queue afresh", () => {
       expect(dialogIsOpen()).toBe(false);
       expect(useA2aReviewQueueStore.getState().target).toBeNull();
       opening.release();
+      await flush();
       expect(dialogIsOpen()).toBe(false);
       expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
       expect(queue.read).toEqual([]);
     });
 
     it("closes the queue in the transition verified, unverified, verified for one viewer, made in one act, and drops a body read and a decision held across it", async () => {
-      resetQueue([reviewSummary("r1", {})]);
-      queue.bodies = { r1: "BODY-HELD-ACROSS-THE-LAPSE" };
+      await openDeskAndRead([reviewSummary("r1", {}), reviewSummary("r2", {})]);
+      queue.bodies = { r2: "BODY-HELD-ACROSS-THE-LAPSE" };
       const readGate = held<undefined>();
       queue.readGate = readGate.promise;
       const decision = held<A2aReviewDecideResponse>();
       queue.decide = () => decision.promise;
-      installHost(queue);
-      openQueue();
-      await waitFor(() => {
-        expect(queue.read).toHaveLength(1);
-      });
-      // The body is held, so the message cannot be decided yet: let it land,
-      // press, then hold the decision.
-      const read = nextAnswer("a2aReview.read", undefined);
-      readGate.release(undefined);
-      await read;
-      await flush();
+      const settled = nextDecisionsSettled(1);
       fireEvent.click(decideButton("approve", null));
       await waitFor(() => {
         expect(queue.decided).toHaveLength(1);
+      });
+      openRow("r2");
+      await waitFor(() => {
+        expect(queue.read.at(-1)?.reviewIds).toEqual(["r2"]);
       });
       const listedBefore = queue.listed.length;
 
@@ -963,12 +959,15 @@ describe("every opening reads the queue afresh", () => {
 
       expect(dialogIsOpen()).toBe(false);
       act(() => {
+        readGate.release(undefined);
         decision.release({
           status: "ok",
           environmentId: ENV,
           results: [{ reviewId: "r1", outcome: "approved" }],
         });
       });
+      await settled;
+      await flush();
       expect(dialogIsOpen()).toBe(false);
       expect(document.body.textContent).not.toContain(
         "BODY-HELD-ACROSS-THE-LAPSE",
@@ -1039,6 +1038,7 @@ describe("every opening reads the queue afresh", () => {
       });
     });
 
+    await flush();
     expect(rowIds()).toEqual(["row-of-second"]);
     expect(dialogText()).not.toContain("row-of-first");
   });
@@ -1046,8 +1046,9 @@ describe("every opening reads the queue afresh", () => {
   it("shows a message read in the first opening only once the second reads it afresh", async () => {
     resetQueue([reviewSummary("r1", {})]);
     queue.bodies = { r1: "STALE-BODY" };
-    await openDeskAndRead([reviewSummary("r1", {})]);
-    queue.bodies = { r1: "STALE-BODY" };
+    installHost(queue);
+    openQueue();
+    expect(await screen.findByText("STALE-BODY")).toBeTruthy();
     closeQueue();
 
     queue.bodies = { r1: "FRESH-BODY" };

@@ -16,7 +16,11 @@ import {
   type EnvironmentA2aScreeningPolicy,
   type EnvironmentA2aScreeningPolicyChange,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { Query } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryObserver,
+  type Query,
+} from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { A2aScreeningPolicyRead } from "@/hooks/environment/team/use-a2a-screening-policy-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -111,10 +115,12 @@ const screeningStatus: {
   negotiated: boolean;
   /** Every environment the host was asked about, in order. */
   readonly asked: string[];
+  arrival: ArrivalSignal;
 } = {
   answer: () => ({ status: "ok", autoAvailable: true }),
   negotiated: true,
   asked: [],
+  arrival: deferred(),
 };
 
 /**
@@ -127,6 +133,8 @@ function mountWithStatus(source: ConfigurationSource): TeamPageHarness {
     handlers: {
       "a2aReview.screening.status": (request) => {
         screeningStatus.asked.push(request.environmentId);
+        screeningStatus.arrival.resolve();
+        screeningStatus.arrival = deferred();
         return screeningStatus.answer(request.environmentId);
       },
     },
@@ -165,7 +173,11 @@ interface FakeAuthn {
   gets: number;
 }
 
-function deferred(): { promise: Promise<void>; resolve: () => void } {
+interface ArrivalSignal {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+function deferred(): ArrivalSignal {
   let resolve = (): void => undefined;
   const promise = new Promise<void>((resolvePromise) => {
     resolve = resolvePromise;
@@ -299,8 +311,18 @@ function expectNoEditor(): void {
 
 /** Resolves once no read is in flight. */
 async function readsIdle(harness: TeamPageHarness): Promise<void> {
-  await waitFor(() => {
-    expect(harness.queryClient.isFetching()).toBe(0);
+  const client = harness.queryClient;
+  await act(async () => {
+    if (client.isFetching() !== 0) {
+      await new Promise<void>((resolve) => {
+        const stop = client.getQueryCache().subscribe(() => {
+          if (client.isFetching() !== 0) return;
+          stop();
+          resolve();
+        });
+      });
+    }
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
   });
 }
 
@@ -371,9 +393,8 @@ async function refetchPolicy(harness: TeamPageHarness): Promise<void> {
   await act(() =>
     invalidateEnvironmentReads(harness.queryClient, [GET_METHOD]),
   );
-  await waitFor(() => {
-    expect(harness.cloudRequests.length).toBeGreaterThan(before);
-  });
+  await readsIdle(harness);
+  expect(harness.cloudRequests.length).toBeGreaterThan(before);
 }
 
 /**
@@ -1301,7 +1322,7 @@ describe("TeamMessageReview", () => {
 
     it("drops a read of the retired origin that was sent before the retirement and answers after the editor left", async () => {
       const harness = mountWithStatus(teamSource("admin"));
-      // The read must stay cached, and in flight, while its origin is inactive.
+      // Keep the retired answer available for inspection after the switch.
       harness.queryClient.setQueryDefaults(
         [...hostQueryKeys.scope("authn"), GET_METHOD],
         { gcTime: Infinity },
@@ -1333,6 +1354,18 @@ describe("TeamMessageReview", () => {
       });
       await getArrived;
 
+      const query = harness.queryClient
+        .getQueryCache()
+        .findAll({ predicate: originOf(ENV_A) })
+        .at(0);
+      if (!query) throw new Error("missing A policy");
+      // A disabled observer prevents last-observer cancellation without
+      // starting a new fetch on invalidation.
+      const observer = new QueryObserver(harness.queryClient, {
+        queryKey: query.queryKey,
+        enabled: false,
+      });
+      const unsubscribe = observer.subscribe(() => {});
       rerender(environments.view(environments.b));
       await waitFor(() => {
         expect(instructionsValue()).toBe("B's guide.");
@@ -1341,8 +1374,10 @@ describe("TeamMessageReview", () => {
       await writesSettled(harness);
       expect(heldReads(harness, ENV_A)).toMatchObject([{ standing: "lost" }]);
 
+      expect(query.state.fetchStatus).toBe("fetching");
       releaseGet.resolve();
       await readsIdle(harness);
+      unsubscribe();
 
       expect(heldReads(harness, ENV_A)).toMatchObject([{ standing: "lost" }]);
       expect(instructionsValue()).toBe("B's guide.");
@@ -1534,10 +1569,11 @@ describe("TeamMessageReview", () => {
         ).toBe(false);
 
         await replaceInstructions("New instructions.");
+        const savedGuide = authn.putArrived;
         await userEvent.click(save());
-        await waitFor(() => {
-          expect(authn.policy.guide).toBe("New instructions.");
-        });
+        await savedGuide;
+        await writesSettled(harness);
+        expect(authn.policy.guide).toBe("New instructions.");
 
         await userEvent.click(
           screen.getByRole("button", { name: "Human review" }),
@@ -1780,9 +1816,9 @@ describe("TeamMessageReview", () => {
     }
 
     async function askedTimes(count: number): Promise<void> {
-      await waitFor(() => {
-        expect(screeningStatus.asked).toHaveLength(count);
-      });
+      while (screeningStatus.asked.length < count)
+        await screeningStatus.arrival.promise;
+      expect(screeningStatus.asked).toHaveLength(count);
     }
 
     it("does not enable Auto from a cached true after recovery until a fresh true", async () => {

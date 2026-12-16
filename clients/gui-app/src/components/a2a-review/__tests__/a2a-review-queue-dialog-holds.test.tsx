@@ -405,13 +405,8 @@ describe("a one-item selection's own draft", () => {
   const typeNote = (text: string): void => {
     fireEvent.change(note(), { target: { value: text } });
   };
-  const rest = async (): Promise<void> => {
-    // The decision buttons rest for a moment after a decision lands.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 600));
-    });
-  };
   const decideLeavingB = async (count: number, settled: string[]) => {
+    vi.useFakeTimers();
     const done = nextDecisionsSettled(1);
     queue.decide = (request) => ({
       status: "ok",
@@ -419,9 +414,12 @@ describe("a one-item selection's own draft", () => {
       results: settled.map((reviewId) => ({ reviewId, outcome: "approved" })),
     });
     fireEvent.click(decideButton("approve", count));
+    await settle();
     await done;
-    await flush();
-    await rest();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    vi.useRealTimers();
   };
 
   /** B, then B and C, where C settles and B is left, B's emptied or untouched. */

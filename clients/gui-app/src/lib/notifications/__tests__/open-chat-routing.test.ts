@@ -1283,9 +1283,32 @@ describe("a team's review decision for a terminal agent", () => {
   });
 
   describe("an explicit chat beats a stale terminal tile", () => {
-    it("opens the chat for a notice that says chat, though a same-id terminal tile is open on its host", () => {
+    it("opens the chat for a notice that says chat, though two same-id terminal tiles are open on its host", () => {
       const stale = terminalTile("host-B");
+      const duplicate = { ...stale, instanceId: "another-terminal" };
       const tabId = openTask([stale], "authoritative");
+      // Normal opens deduplicate. Recreate a restored canvas with two copies.
+      const pane = requirePane(tabId);
+      const { canvasByTabId } = useEpicCanvasStore.getState();
+      const canvas = canvasByTabId[tabId];
+      if (!canvas) throw new Error("missing restored canvas");
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          ...canvasByTabId,
+          [tabId]: {
+            ...canvas,
+            root: {
+              ...pane,
+              tabInstanceIds: [stale.instanceId, duplicate.instanceId],
+            },
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [duplicate.instanceId]: duplicate,
+            },
+          },
+        },
+      });
+      expect(requirePane(tabId).tabInstanceIds).toHaveLength(2);
       const closedBefore = closedPayloads(tabId);
       const navigate = vi.fn();
 
@@ -1303,6 +1326,7 @@ describe("a team's review decision for a terminal agent", () => {
       const activeId = requirePane(tabId).activeTabId;
       expect(activeId).not.toBe(stale.instanceId);
       expect(openedTile(tabId, stale.instanceId)).toBeUndefined();
+      expect(openedTile(tabId, duplicate.instanceId)).toBeUndefined();
       expect(closedPayloads(tabId)).toEqual(closedBefore);
       expect(JSON.stringify(lastNavigation(navigate) ?? null)).not.toContain(
         stale.instanceId,

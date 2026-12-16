@@ -2,10 +2,8 @@ import { v4 as uuidv4 } from "uuid";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { displayTitle } from "@/lib/display-title";
-import {
-  findOpenTileInTab,
-  useEpicCanvasStore,
-} from "@/stores/epics/canvas/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -28,22 +26,32 @@ export function retireStaleTerminalTiles(
   const state = useEpicCanvasStore.getState();
   for (const tab of Object.values(state.tabsById)) {
     if (tab === undefined || tab.epicId !== epicId) continue;
-    const found = findOpenTileInTab(tab.tabId, { id: chatId, hostId });
-    if (found === null) continue;
-    const tile =
-      state.canvasByTabId[tab.tabId]?.tilesByInstanceId[found.instanceId];
-    if (tile?.type !== "terminal") continue;
-    state.replacePublishedChatTileInTab(
-      tab.tabId,
-      found.paneId,
-      found.instanceId,
-      makeOpenableNodeRef({
-        id: chatId,
-        instanceId: uuidv4(),
-        type: "chat",
-        name: displayTitle("", chatTitleKindForTask(epicId, chatId)),
-        hostId,
-      }),
-    );
+    const canvas = state.canvasByTabId[tab.tabId];
+    if (canvas === undefined) continue;
+    // Replacing a duplicate can dissolve a pane. Visit the original instances
+    // once, including any terminal sharing its identity with an open chat.
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (
+          tile?.type !== "terminal" ||
+          tile.id !== chatId ||
+          tile.hostId !== hostId
+        )
+          continue;
+        state.replacePublishedChatTileInTab(
+          tab.tabId,
+          pane.id,
+          instanceId,
+          makeOpenableNodeRef({
+            id: chatId,
+            instanceId: uuidv4(),
+            type: "chat",
+            name: displayTitle("", chatTitleKindForTask(epicId, chatId)),
+            hostId,
+          }),
+        );
+      }
+    }
   }
 }

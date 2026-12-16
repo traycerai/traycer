@@ -348,6 +348,15 @@ function MessageReviewEditor(props: {
           disabled={pending}
           onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
         />
+        {pending && mutation.variables.change.kind === "mode" ? (
+          <span
+            role="status"
+            className="flex items-center gap-1 text-ui-xs text-muted-foreground"
+          >
+            <MutedAgentSpinner />
+            Saving review mode…
+          </span>
+        ) : null}
         <p className="text-ui-xs text-muted-foreground">
           {MODE_DESCRIPTION[policy.mode]}
         </p>

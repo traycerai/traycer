@@ -166,6 +166,7 @@ function ReaderBar(props: {
           type="button"
           variant="ghost"
           size="sm"
+          disabled={props.context.pendingDecision !== null}
           onClick={() => desk.dispatch({ type: "clear" })}
           data-testid="a2a-review-queue-clear-selection"
         >
@@ -309,6 +310,7 @@ function SelectionItem(props: {
           type="button"
           variant="ghost"
           size="icon-sm"
+          disabled={context.pendingDecision !== null}
           aria-label={`Remove ${name}`}
           onClick={() =>
             desk.dispatch({ type: "pick", reviewId: review.reviewId })

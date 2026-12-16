@@ -101,7 +101,7 @@ export function describeA2aReviewDecideResult(
       return {
         reviewId,
         tone: "warning",
-        title: "Couldn't check access in time; still pending",
+        title: "Still pending. Try again.",
         detail: null,
       };
     case "not_found":

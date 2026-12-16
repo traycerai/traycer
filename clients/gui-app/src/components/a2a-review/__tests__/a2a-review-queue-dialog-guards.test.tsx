@@ -280,13 +280,14 @@ describe("a target that changes under the reviewer", () => {
 
 describe("a refusal of a decision", () => {
   it("ends in the refused state with counts only, and asks the queue for no further list", async () => {
-    await openDeskAndRead(rowsOf("r1", "r2", "r3"));
+    await openPolling(rowsOf("r1", "r2", "r3"));
     const listedBefore = queue.listed.length;
     queue.decide = () => ({ status: "refused", reason: "not_admin" });
     const settled = nextDecisionsSettled(1);
     fireEvent.click(decideButton("approve", null));
+    await settle();
     await settled;
-    await flush();
+    await pollOnce();
 
     expect(
       screen.getByText("You're not an admin of this environment."),
