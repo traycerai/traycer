@@ -2499,6 +2499,8 @@ interface PressKind {
     mounted: MountedController,
     point: { readonly clientX: number; readonly clientY: number },
   ) => void;
+  /** Whether a same-document URL update drops a press still held in the grant queue. */
+  readonly dropsOnUrlUpdate: boolean;
 }
 
 function nativeTouchPhone(): MountedController {
@@ -2526,6 +2528,7 @@ const PRESS_KINDS: readonly PressKind[] = [
       return mounted;
     },
     press: (mounted, point) => fireTap(mounted.overlay, point),
+    dropsOnUrlUpdate: false,
   },
   {
     name: "a native touch start",
@@ -2545,6 +2548,7 @@ const PRESS_KINDS: readonly PressKind[] = [
       fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
       fireEvent.pointerUp(mounted.overlay, { ...touch, buttons: 0 });
     },
+    dropsOnUrlUpdate: true,
   },
   {
     name: "a settled focus tap",
@@ -2555,6 +2559,7 @@ const PRESS_KINDS: readonly PressKind[] = [
       return mounted;
     },
     press: (mounted, point) => fireTap(mounted.overlay, point),
+    dropsOnUrlUpdate: false,
   },
 ];
 
@@ -2713,7 +2718,8 @@ type NamedEvent =
   | "letterX"
   | "imeLetterX"
   | "streamLoss"
-  | "streamOpen";
+  | "streamOpen"
+  | "urlUpdate";
 
 type PressInput = "pressB" | "pressC";
 type PersonInput = "letter" | "nontext" | "backspace" | PressInput;
@@ -2879,6 +2885,8 @@ interface ScheduleWorld {
   secondBoundarySampled: boolean;
   /** Input access is `none` until it returns. */
   accessNone: boolean;
+  /** How many same-document URL updates the page has made. */
+  urlUpdates: number;
   readonly kind: PressKind;
   /** The presses the person made, in order. */
   readonly pressesMade: PressInput[];
@@ -2911,6 +2919,7 @@ function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
     boundarySampled: false,
     secondBoundarySampled: false,
     accessNone: false,
+    urlUpdates: 0,
     kind,
     pressesMade: [],
     pressesLost: new Set(),
@@ -3219,6 +3228,17 @@ const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
   },
   streamLoss: dropStream,
   streamOpen: reopenStreamStep,
+  urlUpdate: (world) => {
+    const { controller } = world.mounted;
+    if (world.urlUpdates === 0) controller.noteNavState(SEARCH_URL, false);
+    world.urlUpdates += 1;
+    // A native touch held in the grant queue leaves with the carry.
+    if (world.kind.dropsOnUrlUpdate) endClaim(world);
+    controller.noteNavState(
+      `${SEARCH_URL}${"x".repeat(world.urlUpdates)}`,
+      false,
+    );
+  },
   imeLetter: ({ mounted }) => {
     const value = `${mounted.imeInput.value}k`;
     typeIme(mounted, value, "k");
@@ -3250,6 +3270,8 @@ const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
 
 interface WireUnit {
   readonly input: PersonInput;
+  /** The kind plus what makes it that one: a letter's character, a key's code. */
+  readonly identity: string;
   /** The wire index of the unit's first and last frame. */
   readonly start: number;
   readonly end: number;
@@ -3262,10 +3284,26 @@ interface ParsedWire {
 }
 
 function inputOfCode(code: string): PersonInput | null {
-  if (code === "KeyK" || code === "KeyM") return "letter";
+  if (/^Key[A-Z]$/.test(code)) return "letter";
   if (code === "Backspace") return "backspace";
   if (code === "Tab" || code === "ArrowLeft") return "nontext";
   return null;
+}
+
+/** What identifies the key with `code` among the inputs of its kind. */
+function identityOfCode(code: string, input: PersonInput): string {
+  if (input === "letter") return `letter:${code.slice(3).toLowerCase()}`;
+  if (input === "nontext") return `nontext:${code}`;
+  return input;
+}
+
+/** The identity of the input an event stands for, if it stands for one. */
+function identityOfEvent(event: NamedEvent): string | null {
+  const character = LETTER_CHARACTER[event];
+  if (character !== undefined) return `letter:${character}`;
+  if (event === "nontext") return "nontext:Tab";
+  if (event === "arrowLeft") return "nontext:ArrowLeft";
+  return personInputOf(event);
 }
 
 interface WireReading {
@@ -3309,6 +3347,7 @@ function readPointer(
     else
       reading.units.push({
         input: reading.open.input,
+        identity: reading.open.input,
         start: reading.open.start,
         end: index,
       });
@@ -3326,7 +3365,13 @@ function readKey(
     if (chars !== undefined) reading.faults.push(`${frame.code} down twice`);
     reading.keysDown.set(frame.code, 0);
     const input = inputOfCode(frame.code);
-    if (input !== null) reading.units.push({ input, start: index, end: index });
+    if (input !== null)
+      reading.units.push({
+        input,
+        identity: identityOfCode(frame.code, input),
+        start: index,
+        end: index,
+      });
   } else if (frame.type === "char") {
     if (chars === undefined)
       reading.faults.push(`${frame.code} char with no down at ${index}`);
@@ -3348,9 +3393,19 @@ function readEdit(
     reading.faults.push(`edit ${frame.editSeq} sent twice at ${index}`);
   reading.editSeqs.add(identity);
   if (frame.text !== "")
-    reading.units.push({ input: "letter", start: index, end: index });
+    reading.units.push({
+      input: "letter",
+      identity: `letter:${frame.text}`,
+      start: index,
+      end: index,
+    });
   else if (frame.deleteBefore > 0)
-    reading.units.push({ input: "backspace", start: index, end: index });
+    reading.units.push({
+      input: "backspace",
+      identity: "backspace",
+      start: index,
+      end: index,
+    });
 }
 
 /**
@@ -3381,7 +3436,12 @@ function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
     else if (frame.kind === "keyboard") readKey(reading, frame, index);
     else if (frame.kind === "textEdit") readEdit(reading, frame, index);
     else if (frame.kind === "insertText")
-      reading.units.push({ input: "letter", start: index, end: index });
+      reading.units.push({
+        input: "letter",
+        identity: `letter:${frame.text}`,
+        start: index,
+        end: index,
+      });
   }
   if (reading.open !== null) reading.faults.push("a press never released");
   for (const code of reading.keysDown.keys())
@@ -3394,10 +3454,10 @@ function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
  * match is out of order or sent twice.
  */
 function matchMade(
-  made: readonly PersonInput[],
-  units: readonly PersonInput[],
-): { readonly unmatched: PersonInput[]; readonly reached: Set<number> } {
-  const unmatched: PersonInput[] = [];
+  made: readonly string[],
+  units: readonly string[],
+): { readonly unmatched: string[]; readonly reached: Set<number> } {
+  const unmatched: string[] = [];
   const reached = new Set<number>();
   let from = 0;
   for (const unit of units) {
@@ -3537,12 +3597,16 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
     const input = personInputOf(event);
     return input === null ? [] : [input];
   });
+  const madeIdentities = order.flatMap((event) => {
+    const identity = identityOfEvent(event);
+    return identity === null ? [] : [identity];
+  });
   const wire = wireOf(world);
   const parsed = parseWire(wire);
   expect(parsed.faults).toEqual([]);
   const { unmatched, reached } = matchMade(
-    made,
-    parsed.units.map((unit) => unit.input),
+    madeIdentities,
+    parsed.units.map((unit) => unit.identity),
   );
   expect(unmatched).toEqual([]);
   const dropped = made.filter((_, index) => !reached.has(index));
@@ -3576,6 +3640,7 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
     (event) =>
       event === "reconnect" ||
       event === "streamLoss" ||
+      event === "urlUpdate" ||
       event === "sampleA" ||
       event === "sampleB",
   );
@@ -3690,8 +3755,53 @@ function lossOrders(third: "letterX" | "imeLetterX"): NamedEvent[][] {
   return validOrders(events, before, () => true);
 }
 
+/** Typed letters, a tap behind them, a same-document URL update, and the read's answer. */
+function urlOrders(): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "urlUpdate",
+    "answer",
+    "letterX",
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["letter", "answer"],
+    ["pressB", "letterX"],
+    ["pressB", "urlUpdate"],
+  ];
+  return validOrders(events, before, () => true);
+}
+
+/** The same, with the stream lost after the update and the resume answered. */
+function urlRedialOrders(): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "urlUpdate",
+    "streamLoss",
+    "streamOpen",
+    "grant",
+    "letterX",
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["pressB", "urlUpdate"],
+    ["urlUpdate", "streamLoss"],
+    ["streamLoss", "streamOpen"],
+    ["streamOpen", "grant"],
+    ["pressB", "letterX"],
+  ];
+  return validOrders(events, before, () => true);
+}
+
 interface ScheduleRow {
   readonly name: string;
+  readonly kind: PressKind;
   readonly answer: HostAnswer;
   readonly order: readonly NamedEvent[];
 }
@@ -3699,32 +3809,55 @@ interface ScheduleRow {
 /** The host's three answers matter only to an order that reconnects. */
 function scheduleRows(): ScheduleRow[] {
   const answers: readonly HostAnswer[] = ["honoured", "declined", "revoked"];
+  const [translated] = PRESS_KINDS;
+  const row = (
+    kind: PressKind,
+    answer: HostAnswer,
+    name: string,
+    order: readonly NamedEvent[],
+  ): ScheduleRow => ({
+    name: `${kind === translated ? "" : `${kind.name} · `}${answer} · ${name}`,
+    kind,
+    answer,
+    order,
+  });
+  // A declined resume differs from an honoured one only in the refusal it
+  // adds to A's first sample, which matters where typing waits for that sample.
+  const answersFor = (order: readonly NamedEvent[]): readonly HostAnswer[] => {
+    if (!order.includes("reconnect")) return answers.slice(0, 1);
+    return order.includes("letter") ? answers : ["honoured", "revoked"];
+  };
   const generic = orderRows(scheduleOrders()).flatMap(({ name, order }) =>
-    (order.includes("reconnect") ? answers : answers.slice(0, 1)).map(
-      (answer) => ({ name: `${answer} · ${name}`, answer, order }),
-    ),
+    answersFor(order).map((answer) => row(translated, answer, name, order)),
   );
   const withAccess = orderRows(accessOrders()).flatMap(({ name, order }) =>
-    (["honoured", "revoked"] as const).map((answer) => ({
-      name: `${answer} · ${name}`,
-      answer,
-      order,
-    })),
+    (["honoured", "revoked"] as const).map((answer) =>
+      row(translated, answer, name, order),
+    ),
   );
-  const withLoss = [
+  const loss = [
     ...orderRows(lossOrders("letterX")),
     ...orderRows(lossOrders("imeLetterX")),
-  ].flatMap(({ name, order }) =>
-    answers.map((answer) => ({ name: `${answer} · ${name}`, answer, order })),
+  ];
+  const withLoss = PRESS_KINDS.flatMap((kind) =>
+    loss.flatMap(({ name, order }) =>
+      answers.map((answer) => row(kind, answer, name, order)),
+    ),
   );
-  return [...generic, ...withAccess, ...withLoss];
+  const withUrl = PRESS_KINDS.flatMap((kind) => [
+    ...orderRows(urlOrders()).map(({ name, order }) =>
+      row(kind, "honoured", name, order),
+    ),
+    ...orderRows(urlRedialOrders()).flatMap(({ name, order }) =>
+      answers.map((answer) => row(kind, answer, name, order)),
+    ),
+  ]);
+  return [...generic, ...withAccess, ...withLoss, ...withUrl];
 }
 
 describe("the page receives what the person did, in the order they did it", () => {
-  const translatedTap = PRESS_KINDS[0];
-
-  it.each(scheduleRows())("$name", ({ answer, order }) => {
-    expectOneOrder(order, runSchedule(translatedTap, answer, order));
+  it.each(scheduleRows())("$name", ({ kind, answer, order }) => {
+    expectOneOrder(order, runSchedule(kind, answer, order));
   });
 });
 
@@ -3791,6 +3924,49 @@ describe("the order check", () => {
     expect(parseWire(wireOf(run.world)).faults).not.toEqual([]);
     expect(() => expectOneOrder(order, run)).toThrow();
   });
+});
+
+describe("the order check by identity", () => {
+  const order = ["letter", "answer", "letterM", "pressB"] as const;
+  type KeyGroupFrame = Extract<
+    BrowserScreencastClientFrame,
+    { kind: "keyboard" | "textRead" }
+  >;
+
+  /** The frames of a key group, carrying the sequence numbers of the slot they take. */
+  function inSlot(
+    group: readonly KeyGroupFrame[],
+    slot: readonly KeyGroupFrame[],
+  ): KeyGroupFrame[] {
+    return group.map((frame, index) => ({ ...frame, seq: slot[index].seq }));
+  }
+
+  it.each([
+    { name: "m then k", first: 1, second: 0 },
+    { name: "k then k", first: 0, second: 0 },
+  ])(
+    "a recorded k, answer, m, tap trace with its complete key groups swapped to $name fails",
+    ({ first, second }) => {
+      const run = runSchedule(PRESS_KINDS[0], "honoured", order);
+      const { sent } = run.world.mounted;
+      const base = run.world.baseline;
+      expect(parseWire(wireOf(run.world)).faults).toEqual([]);
+      const keyFrames = sent
+        .slice(base, base + 8)
+        .flatMap((frame) =>
+          frame.kind === "keyboard" || frame.kind === "textRead" ? [frame] : [],
+        );
+      const groups = [keyFrames.slice(0, 4), keyFrames.slice(4, 8)];
+      sent.splice(
+        base,
+        8,
+        ...inSlot(groups[first], groups[0]),
+        ...inSlot(groups[second], groups[1]),
+      );
+      expect(parseWire(wireOf(run.world)).faults).toEqual([]);
+      expect(() => expectOneOrder(order, run)).toThrow();
+    },
+  );
 });
 
 describe("the named schedules", () => {
@@ -4513,4 +4689,421 @@ describe("typing after a dropped press is refused until a fresh press reaches th
       expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
     });
   });
+});
+
+const SEARCH_URL = "https://example.test/?q=a";
+const SEARCH_URL_UPDATED = "https://example.test/?q=ax";
+
+/** The page updates its URL in place: same document, same focus. */
+const urlUpdate =
+  (url: string): WorldStep =>
+  ({ mounted }) => {
+    mounted.controller.noteNavState(url, false);
+  };
+
+const NATIVE_FINGER = {
+  pointerId: 9,
+  pointerType: "touch",
+  isPrimary: true,
+  ...TAP,
+  button: 0,
+} as const;
+const nativeFingerDown: WorldStep = ({ mounted }) => {
+  fireEvent.pointerDown(mounted.overlay, { ...NATIVE_FINGER, buttons: 1 });
+};
+const nativeFingerUp: WorldStep = ({ mounted }) => {
+  fireEvent.pointerUp(mounted.overlay, { ...NATIVE_FINGER, buttons: 0 });
+};
+
+/** Every frame of a touch or pointer press on the wire. */
+function pressFramesOf(world: ScheduleWorld): BrowserScreencastClientFrame[] {
+  return wireOf(world).filter((frame) => frame.kind === "pointer");
+}
+
+/** After a dropped press: a fresh press reaches the page once, and a letter after it goes. */
+function expectFreshPressRestoresTyping(world: ScheduleWorld): void {
+  runSteps(world, ["pressC", settle]);
+  expect(pointersOf(world)).toEqual(["C"]);
+  const mark = world.mounted.sent.length;
+  runSteps(world, ["letterM", settle]);
+  const after = world.mounted.sent.slice(mark);
+  expect(
+    after.filter((frame) => carriesCharacter(frame, "m")).length,
+  ).toBeGreaterThan(0);
+  expect(aEditsOf(after)).toEqual([]);
+}
+
+describe("a same-document URL update with a native tap held", () => {
+  const [, nativeTouch] = PRESS_KINDS;
+  const KEYS = [
+    { how: "a soft-keyboard insertion", k: softInsertion("k") },
+    { how: "a hardware key", k: hardLetter("k", "KeyK") },
+  ] as const;
+  const TYPED: WorldStep[] = [
+    urlUpdate(SEARCH_URL),
+    hardLetter("x", "KeyX"),
+    hardLetter("y", "KeyY"),
+  ];
+  const SCENES = [
+    {
+      scene: "before the answer",
+      steps: (k: WorldStep): WorldStep[] => [
+        ...TYPED,
+        "pressB",
+        urlUpdate(SEARCH_URL_UPDATED),
+        "answer",
+        acknowledgedEdits,
+        k,
+      ],
+    },
+    {
+      scene: "before the answer and across an honoured redial",
+      steps: (k: WorldStep): WorldStep[] => [
+        ...TYPED,
+        "pressB",
+        urlUpdate(SEARCH_URL_UPDATED),
+        lostStream,
+        reopenStreamStep,
+        honouredResume,
+        acknowledgedEdits,
+        k,
+      ],
+    },
+    {
+      scene: "with the finger still down, lifted afterwards",
+      steps: (k: WorldStep): WorldStep[] => [
+        ...TYPED,
+        nativeFingerDown,
+        urlUpdate(SEARCH_URL_UPDATED),
+        nativeFingerUp,
+        "answer",
+        acknowledgedEdits,
+        k,
+      ],
+    },
+  ] as const;
+
+  describe.each(SCENES)("$scene", ({ steps }) => {
+    it.each(KEYS)(
+      "$how: y goes once as A's edit, no touch of B and nothing of k reaches the wire, k is told once, and a fresh press restores typing",
+      ({ k }) => {
+        const world = playWorld(nativeTouch, "honoured", [...steps(k), settle]);
+        expect(
+          wireOf(world).filter(
+            (frame) =>
+              frame.kind === "textEdit" &&
+              frame.targetToken === "field-1" &&
+              frame.text === "y",
+          ),
+        ).toHaveLength(1);
+        expect(pressFramesOf(world)).toEqual([]);
+        expect(
+          wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+        ).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+        expectFreshPressRestoresTyping(world);
+      },
+    );
+  });
+
+  describe.each([PRESS_KINDS[0], PRESS_KINDS[2]])(
+    "control: $name kept across the carry",
+    (kind) => {
+      it("goes after y and k typed behind it goes as text, never as an edit of A", () => {
+        const world = playWorld(kind, "honoured", [
+          ...TYPED,
+          "pressB",
+          urlUpdate(SEARCH_URL_UPDATED),
+          hardLetter("k", "KeyK"),
+          "answer",
+          acknowledgedEdits,
+          settle,
+        ]);
+        const marks = pageFrames(wireOf(world));
+        expect(marks.indexOf("pointer down")).toBeGreaterThan(
+          marks.indexOf("textEdit field-1"),
+        );
+        expect(pointersOf(world)).toEqual(["B"]);
+        expect(marks.slice(-1)).toEqual(["text k"]);
+        expect(
+          wireOf(world).filter(
+            (frame) => frame.kind === "textEdit" && frame.text.includes("k"),
+          ),
+        ).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+    },
+  );
+});
+
+const touchFinger = (pointerId: number) =>
+  ({
+    pointerId,
+    pointerType: "touch",
+    isPrimary: true,
+    ...TAP,
+    button: 0,
+  }) as const;
+const translatedFingerDown: WorldStep = ({ mounted }) => {
+  fireEvent.pointerDown(mounted.overlay, { ...touchFinger(5), buttons: 1 });
+};
+const mouseDown: WorldStep = ({ mounted }) => {
+  fireEvent.pointerDown(mounted.overlay, {
+    pointerId: 1,
+    clientX: TAP.clientX,
+    clientY: TAP.clientY,
+    button: 0,
+    buttons: 1,
+    detail: 1,
+  });
+};
+const secondMouseDown: WorldStep = ({ mounted }) => {
+  fireEvent.pointerDown(mounted.overlay, {
+    pointerId: 1,
+    clientX: SECOND_TAP.clientX,
+    clientY: SECOND_TAP.clientY,
+    button: 0,
+    buttons: 1,
+    detail: 1,
+  });
+};
+const mouseUp: WorldStep = ({ mounted }) => {
+  fireEvent.pointerUp(mounted.overlay, {
+    pointerId: 1,
+    clientX: SECOND_TAP.clientX,
+    clientY: SECOND_TAP.clientY,
+    button: 0,
+    buttons: 0,
+    detail: 1,
+  });
+};
+const claimEnds: Record<string, readonly WorldStep[]> = {
+  revoked: [
+    ({ mounted }) => {
+      mounted.controller.noteArmDisplaced();
+    },
+  ],
+  "the stream lost and redialled": [dropStream, reopenStreamStep],
+  "watch-only": [
+    ({ mounted }) => {
+      mounted.controller.setInputEnabled(false);
+      mounted.controller.setInputEnabled(true);
+    },
+  ],
+  "pointers abandoned": [
+    ({ mounted }) => {
+      mounted.controller.abandonPointers();
+    },
+  ],
+};
+
+const TRANSLATED_KIND = PRESS_KINDS[0];
+const NATIVE_KIND = PRESS_KINDS[1];
+
+interface DroppedPress {
+  readonly name: string;
+  readonly kind: PressKind;
+  readonly steps: readonly WorldStep[];
+  /** What the person does next, and the presses that then are on the wire. */
+  readonly freshPress: readonly WorldStep[];
+  readonly pointersAfter: readonly string[];
+  readonly olderHost: boolean;
+  /** Whether two letters are typed first, so the press waits in the grant queue. */
+  readonly heldBehindTyping: boolean;
+}
+
+/** Typing held in the field queue, so a press made behind it waits in the grant queue. */
+const HELD_BEHIND: WorldStep[] = [
+  hardLetter("x", "KeyX"),
+  hardLetter("y", "KeyY"),
+];
+
+const DROPPED_PRESSES: readonly DroppedPress[] = [
+  {
+    name: "a mouse press held on an older host when the URL changes",
+    kind: TRANSLATED_KIND,
+    steps: [mouseDown, urlUpdate("https://example.test/b")],
+    freshPress: ["pressC", settle],
+    pointersAfter: ["C"],
+    olderHost: true,
+    heldBehindTyping: true,
+  },
+  ...(
+    [
+      ["a translated finger", TRANSLATED_KIND, translatedFingerDown],
+      ["a native finger", NATIVE_KIND, nativeFingerDown],
+    ] as const
+  ).flatMap(([finger, kind, down]) =>
+    Object.entries(claimEnds).map(([end, steps]): DroppedPress => ({
+      name: `${finger} still down when the claim ends: ${end}`,
+      kind,
+      steps: [down, ...steps],
+      freshPress: ["pressC", settle],
+      pointersAfter: ["C"],
+      olderHost: false,
+      heldBehindTyping: false,
+    })),
+  ),
+  {
+    name: "a tap refused at replay because a newer frame was presented, on an older host",
+    kind: TRANSLATED_KIND,
+    steps: ["pressB", freshFrame],
+    freshPress: ["pressC", settle],
+    pointersAfter: ["C"],
+    olderHost: true,
+    heldBehindTyping: true,
+  },
+  {
+    name: "a native first finger that maps to no painted frame",
+    kind: NATIVE_KIND,
+    steps: [
+      ({ mounted }) => {
+        mounted.controller.retirePresentedFrame();
+      },
+      nativeFingerDown,
+      nativeFingerUp,
+      freshFrame,
+    ],
+    freshPress: ["pressC", settle],
+    pointersAfter: ["C"],
+    olderHost: false,
+    heldBehindTyping: false,
+  },
+  {
+    name: "a second press on the button while its first press is still held",
+    kind: TRANSLATED_KIND,
+    steps: [mouseDown, secondMouseDown],
+    freshPress: [mouseUp, "pressC", settle],
+    pointersAfter: ["B", "C"],
+    olderHost: false,
+    heldBehindTyping: true,
+  },
+];
+
+describe("after a press is dropped, typing is refused until a fresh press reaches the page", () => {
+  it.each(DROPPED_PRESSES)(
+    "$name",
+    ({
+      kind,
+      steps,
+      freshPress,
+      pointersAfter,
+      olderHost,
+      heldBehindTyping,
+    }) => {
+      const world = newWorld(kind, "honoured");
+      if (olderHost) world.mounted.setHostJudgesStalePress(false);
+      runSteps(world, [
+        urlUpdate(SEARCH_URL),
+        ...(heldBehindTyping ? HELD_BEHIND : [hardLetter("x", "KeyX")]),
+        ...steps,
+        hardLetter("k", "KeyK"),
+        "answer",
+        acknowledgedEdits,
+        settle,
+      ]);
+      expect(
+        wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+      ).toEqual([]);
+      expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+      runSteps(world, freshPress);
+      expect(pointersOf(world)).toEqual(pointersAfter);
+      const mark = world.mounted.sent.length;
+      runSteps(world, ["letterM", settle]);
+      expect(
+        world.mounted.sent
+          .slice(mark)
+          .filter((frame) => carriesCharacter(frame, "m")).length,
+      ).toBeGreaterThan(0);
+    },
+  );
+});
+
+describe("input that is not a dropped press keeps typing admitted", () => {
+  const pinch: WorldStep = ({ mounted }) => {
+    expect(mounted.controller.cancelTouchForPinch(5)).toBe(true);
+  };
+  const CONTROLS: ReadonlyArray<{
+    readonly name: string;
+    readonly kind: PressKind;
+    readonly steps: readonly WorldStep[];
+    /** The pointer frames that reach the wire, by type. */
+    readonly pointers: readonly string[];
+  }> = [
+    {
+      name: "access falling to none and returning with a tap held: the tap goes",
+      kind: TRANSLATED_KIND,
+      steps: [...HELD_BEHIND, "pressB", "accessNone", "accessAll"],
+      pointers: ["down", "up"],
+    },
+    {
+      name: "a page dialog opening and closing with a tap held: the tap goes",
+      kind: TRANSLATED_KIND,
+      steps: [
+        ...HELD_BEHIND,
+        "pressB",
+        ({ mounted }) => {
+          mounted.controller.setActiveDialog(pageDialog(1));
+        },
+        ({ mounted }) => {
+          mounted.controller.setActiveDialog(null);
+        },
+      ],
+      pointers: ["down", "up"],
+    },
+    {
+      name: "a pinch taking over a translated touch",
+      kind: TRANSLATED_KIND,
+      steps: [hardLetter("x", "KeyX"), translatedFingerDown, pinch],
+      pointers: [],
+    },
+    {
+      name: "a platform pointercancel on a translated touch",
+      kind: TRANSLATED_KIND,
+      steps: [
+        hardLetter("x", "KeyX"),
+        translatedFingerDown,
+        ({ mounted }) => {
+          fireEvent.pointerCancel(mounted.overlay, touchFinger(5));
+        },
+      ],
+      pointers: [],
+    },
+    {
+      name: "a native touchcancel",
+      kind: NATIVE_KIND,
+      steps: [
+        hardLetter("x", "KeyX"),
+        nativeFingerDown,
+        ({ mounted }) => {
+          fireEvent.pointerCancel(mounted.overlay, NATIVE_FINGER);
+        },
+      ],
+      pointers: ["touchStart", "touchCancel"],
+    },
+  ];
+
+  it.each(CONTROLS)(
+    "$name: typing after it goes and nothing is told",
+    (control) => {
+      const world = newWorld(control.kind, "honoured");
+      runSteps(world, [
+        urlUpdate(SEARCH_URL),
+        ...control.steps,
+        hardLetter("k", "KeyK"),
+        "answer",
+        acknowledgedEdits,
+        settle,
+      ]);
+      expect(
+        wireOf(world).filter((frame) => carriesCharacter(frame, "k")).length,
+      ).toBeGreaterThan(0);
+      expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      expect(
+        pressFramesOf(world).flatMap((frame) =>
+          frame.kind === "pointer" ? [frame.type] : [],
+        ),
+      ).toEqual(control.pointers);
+    },
+  );
 });

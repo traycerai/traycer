@@ -2712,26 +2712,9 @@ export function createScreencastController(options: {
   };
 
   const resetTransientInput = (): void => {
-    // A press discarded here never reached the page, so the field it chose
-    // never took focus: the text that follows must not reach the old one. A
-    // finger still down and not yet scrolling is such a press too: its
-    // release, with nothing left to end, records nothing.
-    if (
-      (activeTouch !== null && !activeTouch.scrolling) ||
-      pendingInput.some(
-        (entry) =>
-          entry.kind === "tap" ||
-          (entry.kind === "pointer" && entry.frame.type === "down") ||
-          (entry.kind === "touch" && entry.frame.type === "touchStart") ||
-          entry.kind === "lostPress",
-      )
-    ) {
-      textTargetLost = true;
-    }
-    activeTouch = null;
-    releaseNativeTouches();
+    abandonTouches(performance.now());
+    dropHeldInput(() => true);
     focusPress = null;
-    pendingInput = [];
     setPendingKey(null);
     forwardedKeyDowns.clear();
     sentKeyDowns.clear();
@@ -2803,7 +2786,7 @@ export function createScreencastController(options: {
         keepsWord: preserveKeyboard,
       },
     });
-    cancelNativeTouch(performance.now());
+    abandonTouches(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
@@ -3240,6 +3223,45 @@ export function createScreencastController(options: {
     }
   };
 
+  /** A held entry whose leaving unsent loses a press the person made. */
+  const startsPress = (entry: PendingInput): boolean =>
+    entry.kind === "tap" ||
+    entry.kind === "lostPress" ||
+    (entry.kind === "pointer" && entry.frame.type === "down") ||
+    (entry.kind === "touch" && entry.frame.type === "touchStart");
+
+  /**
+   * The one way input held for the grant leaves it unsent: `drops` names what
+   * leaves, and what stays keeps its order. A press among what leaves (a
+   * pointer down, a native touch start, a tap, or a loss already recorded) is
+   * lost. It stays as a `lostPress` in its place, which the replay notes in
+   * its turn (`noteLostPress`), so typing made before it still goes and
+   * typing made after it does not (`typingTargetLost`). With nothing else
+   * left to order it against, it closes new typing at once. A native contact
+   * whose start leaves is retired: its later frames go nowhere.
+   */
+  const dropHeldInput = (drops: (entry: PendingInput) => boolean): void => {
+    const kept: PendingInput[] = [];
+    const left: PendingInput[] = [];
+    for (const entry of pendingInput) {
+      if (!drops(entry)) {
+        kept.push(entry);
+        continue;
+      }
+      left.push(entry);
+      if (startsPress(entry)) kept.push({ kind: "lostPress" });
+    }
+    retireHeldNativeTouch(left);
+    if (kept.some((entry) => entry.kind !== "lostPress")) {
+      pendingInput = kept;
+      return;
+    }
+    pendingInput = [];
+    if (kept.length === 0) return;
+    pointerClickCount = null;
+    textTargetLost = true;
+  };
+
   const retainInputAcrossNavigation = (
     entry: PendingInput,
     judged: boolean,
@@ -3254,10 +3276,9 @@ export function createScreencastController(options: {
       case "wheel":
         if (judged) pendingInput.push({ ...entry, navigated: true });
         break;
-      case "touch":
-        break;
       case "composition":
       case "pointer":
+      case "touch":
       case "lostPress":
       case "nav":
       case "tap":
@@ -3274,13 +3295,17 @@ export function createScreencastController(options: {
    * made on, so they go as they were made and the host refuses them if that
    * page is gone; an older host would land some of them, so there only a tap
    * is kept, judged on its frame when it is replayed (`pressStillAimed`). A
-   * nav is a request about no page at all. A mirrored word stays in order
-   * with those requests until the host withdraws its target.
+   * native touch is lost. A nav is a request about no page at all. A mirrored
+   * word stays in order with those requests until the host withdraws its
+   * target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
+    dropHeldInput(
+      (entry) =>
+        entry.kind === "touch" || (!judged && entry.kind === "pointer"),
+    );
     if (!judged) {
-      discardHeldPresses(() => true);
       for (const [button, pointer] of pointerDowns) {
         if (pointer.kind !== "held") continue;
         pointerDowns.delete(button);
@@ -3289,7 +3314,6 @@ export function createScreencastController(options: {
     }
     const held = pendingInput;
     pendingInput = [];
-    retireHeldNativeTouch(held);
     for (const entry of held) retainInputAcrossNavigation(entry, judged);
     settlePressWaiters();
   };
@@ -3861,11 +3885,15 @@ export function createScreencastController(options: {
     endNativeComposition();
   };
 
-  /** A press refused before it reached the page, in the order it was made. */
+  /**
+   * A press refused before it reached the page, in the order it was made:
+   * behind input the grant queue holds, which the replay notes in its turn,
+   * or at once.
+   */
   const noteLostPress = (): void => {
     // A press the page never received breaks its multi-click chain.
     pointerClickCount = null;
-    if (activeArmEpoch === null) {
+    if (activeArmEpoch === null || grantHoldsOrder()) {
       pendingInput.push({ kind: "lostPress" });
       return;
     }
@@ -4062,28 +4090,15 @@ export function createScreencastController(options: {
     releaseForwardedPageKeys();
   };
 
-  const discardHeldPresses = (
-    discards: (gesture: HeldPointer) => boolean,
-  ): void => {
-    if (pendingInput.length === 0) return;
-    const kept: PendingInput[] = [];
-    for (const entry of pendingInput) {
-      if (entry.kind !== "pointer" || !discards(entry.gesture)) {
-        kept.push(entry);
-      } else if (entry.frame.type === "down") {
-        kept.push({ kind: "lostPress" });
-      }
-    }
-    pendingInput = kept;
-  };
-
   const endLostPresses = (
     lost: (pointer: PressPointer) => boolean,
     modifiers: number,
   ): void => {
-    discardHeldPresses(
-      (gesture) =>
-        pointerDowns.get(gesture.frame.button) === gesture && lost(gesture),
+    dropHeldInput(
+      (entry) =>
+        entry.kind === "pointer" &&
+        pointerDowns.get(entry.gesture.frame.button) === entry.gesture &&
+        lost(entry.gesture),
     );
     for (const [button, pointer] of pointerDowns) {
       if (!lost(pointer)) continue;
@@ -4109,9 +4124,7 @@ export function createScreencastController(options: {
   };
 
   const abandonPointers = (): void => {
-    cancelNativeTouch(performance.now());
-    if (activeTouch !== null && !activeTouch.scrolling) noteLostPress();
-    activeTouch = null;
+    abandonTouches(performance.now());
     focusPress = null;
     enforceTextFocus();
     if (activeArmEpoch === null) {
@@ -4689,11 +4702,28 @@ export function createScreencastController(options: {
     releaseNativeTouches();
   };
 
+  /**
+   * Ends, for the person, what they are still pressing. A finger down that
+   * has not scrolled, translated or native, is a press that never reaches
+   * the page (`noteLostPress`): its release, with nothing left to end,
+   * records nothing. A native contact gets its cancel.
+   */
+  const abandonTouches = (at: number): void => {
+    if (
+      (activeTouch !== null && !activeTouch.scrolling) ||
+      [...nativeTouches.values()].some((touch) => touch.mayFocus)
+    )
+      noteLostPress();
+    cancelNativeTouch(at);
+    activeTouch = null;
+  };
+
+  /** A pinch takes over the finger's scroll; it was never a press. */
   const cancelTouchForPinch = (pointerId: number): boolean => {
     if (activeTouch?.pointerId !== pointerId) return false;
     const { contact } = activeTouch;
-    pendingInput = pendingInput.filter(
-      (entry) => entry.kind !== "wheel" || entry.contact !== contact,
+    dropHeldInput(
+      (entry) => entry.kind === "wheel" && entry.contact === contact,
     );
     activeTouch = null;
     if (capturedPointer?.pointerId === pointerId) releaseCapturedPointer();
@@ -4730,7 +4760,11 @@ export function createScreencastController(options: {
     )
       return;
     const frame = nativeTouchFrame(event, "touchStart");
-    if (frame === null) return;
+    if (frame === null) {
+      // A first finger off the painted frame is a press the page never gets.
+      if (first === undefined) noteLostPress();
+      return;
+    }
     retiredTouches.delete(event.pointerId);
     if (first !== undefined) first.mayFocus = false;
     const contact = first?.contact ?? Symbol();
