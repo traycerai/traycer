@@ -78,7 +78,10 @@ export interface TaskReservationStores {
     taskMayExist: boolean,
     held: JsonContent | null,
   ) => JsonContent[];
-  /** Adds `typed`, held in the box until the answer, below the chat's draft. */
+  /**
+   * Adds `typed`, held in the box until the answer, below the chat's draft.
+   * A draft that could not be stored stays in the box, and the person is told.
+   */
   readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
   /**
    * Moves `task`'s queue to the task under `ids`, whose record is saved, and
