@@ -21,6 +21,7 @@ import {
 import {
   SIGNED_IN_USER,
   byBot,
+  deletedSkill,
   findListRow,
   listedSkill,
   mountSkillsPage,
@@ -908,5 +909,195 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+});
+
+describe("a skill opened from a chat's skill card onto the Skills page", () => {
+  it("opens the skill itself, with no version asked, when the confirmed list holds it though the page's list predates it", async () => {
+    const shell = shellWith([]);
+    shell.skills = [draftWith([])];
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    shell.skills = [draftWith([]), skillWith([])];
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "notes",
+        version: null,
+      }),
+    );
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
+    mountSkillsPage(shellWith([]), "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "never-listed",
+        version: null,
+      }),
+    );
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Built-in tab", async () => {
+    const shell = shellWith([]);
+    shell.skills = [
+      skillWith([]),
+      listedSkill({
+        skillId: "traycer-review",
+        builtIn: { name: "traycer-review", settled: "app-v0" },
+        shared: "app-v0",
+        inUse: null,
+        waiting: [],
+      }),
+    ];
+    mountSkillsPageWithHandlers(shell, "team", "admin", {
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          { name: "traycer-review", description: "Review instructions." },
+        ],
+      }),
+      "environment.builtInSkills.read": ({ name }) => ({
+        outcome: "read",
+        release: "app-v1",
+        files: [
+          {
+            path: "SKILL.md",
+            content: btoa(
+              `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
+            ),
+          },
+        ],
+      }),
+    });
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        version: null,
+      }),
+    );
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("opens a removed built-in with a waiting restore as that change's comparison, the one the Needs approval strip opens, and does not say it changed", async () => {
+    const user = userEvent.setup();
+    const restore = waitingChange({
+      version: "restore-v1",
+      name: "traycer-removed",
+      by: byBot("Scribe"),
+    });
+    const shell = shellWith([]);
+    shell.skills = [
+      skillWith([]),
+      listedSkill({
+        skillId: "copy-removed",
+        builtIn: { name: "traycer-removed", settled: "marker-v1" },
+        shared: "gone-v1",
+        inUse: null,
+        waiting: [restore],
+      }),
+    ];
+    shell.addVersion(
+      "gone-v1",
+      { "SKILL.md": "The deleted built-in copy.\n" },
+      { name: "traycer-removed", gone: true },
+    );
+    shell.addVersion(
+      "restore-v1",
+      { "SKILL.md": "The restored built-in copy.\n" },
+      { name: "traycer-removed" },
+    );
+    const removed = deletedSkill({
+      skillId: "copy-removed",
+      name: "traycer-removed",
+      builtIn: true,
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "marker-v1",
+      },
+    ];
+    // The catalog no longer ships the removed built-in, so it has no entry to open by name.
+    mountSkillsPageWithHandlers(shell, "team", "admin", {
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          { name: "traycer-review", description: "Review instructions." },
+        ],
+      }),
+    });
+    await screen.findByRole("region", { name: "Needs approval" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "copy-removed",
+        version: null,
+      }),
+    );
+
+    // The decision on Scribe's restore, as the strip's name opens it.
+    const comparison = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    expect(within(comparison).getByText(/Change from Scribe/)).toBeTruthy();
+    expect(
+      within(comparison).getByRole("button", { name: "Accept" }),
+    ).toBeTruthy();
+    expect(
+      within(comparison).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+
+    await user.click(within(comparison).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(
+      within(strip).getByRole("button", { name: "traycer-removed" }),
+    );
+    const fromStrip = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    expect(within(fromStrip).getByText(/Change from Scribe/)).toBeTruthy();
+    expect(
+      within(fromStrip).getByRole("button", { name: "Accept" }),
+    ).toBeTruthy();
+    expect(
+      within(fromStrip).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
   });
 });

@@ -142,6 +142,8 @@ export type HistoryVersion = {
     | { readonly took: "request"; readonly by: Author; readonly reason: string }
     | { readonly took: "nothing" }
     | null;
+  /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
+  readonly decided?: "accepted" | "declined" | null;
 };
 
 /** What a copied skill was drafted from, as History's answer sends it. */
