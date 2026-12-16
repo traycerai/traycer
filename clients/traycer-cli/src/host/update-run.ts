@@ -103,7 +103,6 @@ import {
 } from "./update-progress-marker";
 import {
   retireLocalActivationPark,
-  runDesktopInstallReplacingPark,
   runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
   type DesktopStagedApply,
@@ -160,37 +159,12 @@ export async function deferDesktopActivation(
   return outcome?.kind === "committed" ? "cancelled" : "moved";
 }
 
-export async function runHostInstallWithAttempt<T>(
+export function runHostInstallWithAttempt<T>(
   options: WithCliUpdateContenderOptions,
-  replaceDesktopPark: boolean,
   run: RunHostInstallInAttempt<T>,
 ): Promise<T> {
-  if (replaceDesktopPark) {
-    const observed = await readUpdateAttemptRecord(
-      options.hostHomeDir ?? hostHomeDir(options.environment),
-    );
-    if (observed.kind === "valid") {
-      const record = observed.value;
-      const installGeneration = record.claim?.installGeneration;
-      const continuation = record.continuation;
-      if (
-        record.execution === "parked" &&
-        installGeneration !== undefined &&
-        ((record.phase === "waiting-for-work" &&
-          continuation === "resume-apply") ||
-          (record.phase === "waiting-to-activate" &&
-            continuation === "activate"))
-      ) {
-        return runDesktopInstallReplacingPark(
-          options,
-          { record, continuation, installGeneration },
-          run,
-        );
-      }
-    }
-  }
   return withCliUpdateExecutionSegment(options, (capability) =>
-    run(capability, options, null),
+    run(capability, options),
   );
 }
 

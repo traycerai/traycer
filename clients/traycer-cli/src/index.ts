@@ -1773,7 +1773,6 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
-      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1854,7 +1853,6 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },

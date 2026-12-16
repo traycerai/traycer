@@ -1914,7 +1914,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   });
 
   // Required test: drive the REAL doctor read and queued
-  // repair handlers against a fake bundled CLI that keeps reporting
+  // repair handlers against a fake CLI that keeps reporting
   // HOST_SERVICE_DEFINITION_STALE until it has actually seen `host service
   // refresh` - proving the wire-through (queued repair -> hostController
   // .refreshServiceDefinition -> the CLI verb -> the next doctor read),
@@ -1926,6 +1926,104 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   interface FakeServiceRefreshPayload {
     readonly result: FakeServiceRefreshResult;
   }
+
+  it("the HOST_SERVICE_DEFINITION_STALE doctor issue clears after the queued refresh-service repair runs, against a fake CLI", async () => {
+    writeEnrollment(LIVE_HOST_ID);
+    const invoke = RunnerHostInvoke;
+    let refreshSeen = 0;
+    installFakeCli((args) => {
+      if (args[0] === "host" && args[1] === "doctor") {
+        return Promise.resolve({
+          issues:
+            refreshSeen > 0
+              ? []
+              : [
+                  {
+                    code: "HOST_SERVICE_DEFINITION_STALE",
+                    severity: "warning",
+                    title: "Host service definition is out of date",
+                    message:
+                      "The registered service predates the current launcher.",
+                    fixAction: "service-refresh",
+                    terminalCommand: "traycer host service refresh",
+                    details: null,
+                  },
+                ],
+        });
+      }
+      if (
+        args[0] === "host" &&
+        args[1] === "service" &&
+        args[2] === "refresh"
+      ) {
+        refreshSeen += 1;
+        return Promise.resolve({
+          label: "traycer",
+          environment: "production",
+          result: {
+            kind: "refreshed",
+            form: "launcher-file",
+            appliesAt: "next-start",
+          },
+        });
+      }
+      return Promise.reject(
+        new Error(`unexpected CLI call: ${args.join(" ")}`),
+      );
+    });
+    const mgmt = await import("../host-management-ipc");
+    mgmt.setActiveEnvironment("production");
+    const bridge = makeBridge();
+    bridge.options.hostController.refreshServiceDefinition = async () => {
+      const { runBundledTraycerCliJson } =
+        await import("../../cli/traycer-cli");
+      const raw = await runBundledTraycerCliJson<FakeServiceRefreshPayload>([
+        "host",
+        "service",
+        "refresh",
+      ]);
+      return {
+        kind: "ok" as const,
+        value: { result: raw.result.kind, appliesAt: raw.result.appliesAt },
+      };
+    };
+    mgmt.registerHostManagementIpc(bridge as never);
+    const doctor = bridge.handlers.get(invoke.traycerHostDoctor);
+    const repair = bridge.handlers.get(invoke.traycerDoctorRepairQueued);
+    if (doctor === undefined || repair === undefined) {
+      throw new Error("expected doctor and repair handlers");
+    }
+
+    const before = await doctor(null, { expectedHostId: LIVE_HOST_ID });
+    expect(before).toMatchObject({
+      issues: [
+        {
+          code: "HOST_SERVICE_DEFINITION_STALE",
+          severity: "warning",
+          title: "Host service definition is out of date",
+          message: "The registered service predates the current launcher.",
+          fixAction: "service-refresh",
+          terminalCommand: "traycer host service refresh",
+          details: null,
+        },
+      ],
+    });
+
+    await expect(
+      repair(null, {
+        repair: "refresh-service",
+        expectedHostId: LIVE_HOST_ID,
+      }),
+    ).resolves.toEqual({ kind: "applied" });
+
+    const after = await doctor(null, { expectedHostId: LIVE_HOST_ID });
+    expect(after).toMatchObject({ issues: [] });
+
+    const refreshCalls = bundledCliCalls.filter(
+      (call) => call.join(" ") === "host service refresh",
+    );
+    expect(refreshCalls).toHaveLength(1);
+  });
 
   // The lifecycle card's new idle-gated SERVICE channel
   // (`traycerHostServiceRestartIfHostIdle`), which shares
