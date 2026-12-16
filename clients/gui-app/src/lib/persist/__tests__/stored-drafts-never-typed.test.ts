@@ -1,3 +1,4 @@
+import { mirroredDraft } from "./mirrored-draft-delivery.fixture";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1003,5 +1004,41 @@ it.each([false, true])(
     );
     expect(editor.composer.composerDraftIsDirty(before.draftId)).toBe(true);
     await expectUpsert(editor, before.draftId, hashed);
+  },
+);
+
+it.each([true, false])(
+  "takes a sibling acknowledgement only for the complete remapped document (lost reply %s)",
+  async (lost) => {
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      typedDocument("typed"),
+      lost,
+      true,
+      false,
+    );
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const row = sibling.composer.readComposerDraftSnapshot(address);
+    sibling.composer.composerDraftRememberSynced(
+      "successor",
+      1,
+      row.generation,
+      identity.hostId,
+    );
+    await main.flush();
+    await release();
+    expect(editor.composer.composerDraftIsDirty("successor")).toBe(false);
+    const content = typedDocument("newer host text");
+    editor.composer.applyComposerHostDocument({
+      ...mirroredDraft({
+        draftId: "successor",
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content,
+      }),
+      revision: 2,
+    });
+    expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+      content,
+    );
   },
 );

@@ -999,6 +999,28 @@ function remappedComposerRow(
   };
 }
 
+function withProjectedMetadata(
+  retained: DraftState,
+  incoming: DraftState,
+  complete: boolean,
+): DraftState {
+  return {
+    ...incoming,
+    content: retained.content,
+    selection: retained.selection,
+    resetEpoch: retained.resetEpoch,
+    // The editor and its in-flight upserts use the live generation.
+    // The decoded record starts counting from one on every read.
+    generation: retained.generation,
+    // A sibling can acknowledge this exact document. A saved
+    // copy missing pending attachments covers only the stripped text.
+    syncedGeneration:
+      complete && incoming.syncedGeneration === incoming.generation
+        ? retained.generation
+        : retained.syncedGeneration,
+  };
+}
+
 function rowsPreservedOverStaleOwnProjection(
   persisted: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -1034,16 +1056,11 @@ function rowsPreservedOverStaleOwnProjection(
         )
           continue;
         if (!jsonValuesEqual(incoming.content, stripped)) continue;
-        retained = {
-          ...incoming,
-          content: current.content,
-          selection: current.selection,
-          resetEpoch: current.resetEpoch,
-          // The editor and its in-flight upserts use the live generation.
-          // The decoded record starts counting from one on every read.
-          generation: retained.generation,
-          syncedGeneration: retained.syncedGeneration,
-        };
+        retained = withProjectedMetadata(
+          retained,
+          incoming,
+          stripped === current.content,
+        );
       }
       readRows.set(key, { raw, draft: retained });
     }
