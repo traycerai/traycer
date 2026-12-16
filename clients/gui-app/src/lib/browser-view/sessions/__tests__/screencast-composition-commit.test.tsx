@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent } from "@testing-library/react";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
@@ -1098,6 +1101,95 @@ describe("a press ends the keyboard's composition", () => {
       "insertText d",
       "insertText x",
     ]);
+  });
+
+  describe("a word for a field with no mirror, across a tap and the next field's sample", () => {
+    type TextField = Extract<
+      BrowserScreencastServerFrame,
+      { kind: "textField" }
+    >;
+
+    function fieldFrame(overrides: Partial<TextField>): TextField {
+      return {
+        kind: "textField",
+        hasBinaryPayload: false,
+        documentToken: "document-1",
+        targetToken: "field-1",
+        mode: "keys",
+        inputType: "password",
+        inputMode: null,
+        enterKeyHint: null,
+        autocapitalize: null,
+        autocorrect: null,
+        spellcheck: null,
+        multiline: false,
+        text: "",
+        windowStart: 0,
+        selectionStart: 0,
+        selectionEnd: 0,
+        composingStart: null,
+        composingEnd: null,
+        rect: null,
+        caret: null,
+        appliedSeq: 0,
+        refusedSeq: null,
+        sampleSeq: 1,
+        ...overrides,
+      };
+    }
+
+    const FIELD_B = fieldFrame({
+      mode: "mirrored",
+      inputType: "text",
+      targetToken: "field-2",
+      sampleSeq: 3,
+    });
+
+    function keysModeWord(text: string) {
+      const mounted = mountController(undefined);
+      const { controller, imeInput } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      controller.noteTextFieldReady(true);
+      controller.noteTextField(fieldFrame({}));
+      imeInput.focus();
+      compose(imeInput, text);
+      return mounted;
+    }
+
+    it("sends the word once ahead of the tap and nothing at its unchanged end", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      controller.noteTextField(FIELD_B);
+      fireEvent.compositionEnd(imeInput, { data: "か" });
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(0);
+    });
+
+    it("sends no more of a word that grew after the tap, and tells once", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      composeTo(imeInput, "かな");
+      controller.noteTextField(FIELD_B);
+      fireEvent.compositionEnd(imeInput, { data: "かな" });
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(1);
+    });
+
+    it("tells nothing when the word ends before the next field's sample", () => {
+      const mounted = keysModeWord("か");
+      const { controller, overlay, imeInput, sent, fieldConflicts } = mounted;
+      press(overlay, "touch");
+      fireEvent.compositionEnd(imeInput, { data: "か" });
+      controller.noteTextField(FIELD_B);
+
+      expect(pageInput(sent)).toEqual(["insertText か", "down", "up"]);
+      expect(told(fieldConflicts)).toBe(0);
+    });
   });
 
   it.each([

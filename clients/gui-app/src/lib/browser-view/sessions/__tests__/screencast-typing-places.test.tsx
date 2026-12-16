@@ -1568,7 +1568,10 @@ type EdgeName =
   | "firstSample"
   | "modeBecomesMirrored"
   | "readerCycle"
-  | "withdrawn";
+  | "withdrawn"
+  | "press"
+  | "pressThenSample"
+  | "answerThenPress";
 const EDGE_NAMES: readonly EdgeName[] = [
   "dialog",
   "blur",
@@ -1584,6 +1587,9 @@ const EDGE_NAMES: readonly EdgeName[] = [
   "modeBecomesMirrored",
   "readerCycle",
   "withdrawn",
+  "press",
+  "pressThenSample",
+  "answerThenPress",
 ];
 
 interface EdgePlace {
@@ -1602,7 +1608,7 @@ interface EdgePlace {
   readonly openEmptyWord: ((mounted: MountedController) => void) | null;
   readonly finish: (mounted: MountedController) => void;
   /** Whether the edge itself tells; a word tells at its own end instead. */
-  readonly tellsAtEdge: boolean;
+  readonly tellsAtEdge: (edge: EdgeName) => boolean;
   readonly expected: (edge: EdgeName) => Trace | null;
 }
 
@@ -1616,7 +1622,12 @@ function momentOr(
   notBuilt: readonly EdgeName[],
   otherwise: Trace,
 ): Trace | null {
-  return edge === "withdrawn" || notBuilt.includes(edge) ? null : otherwise;
+  return edge === "withdrawn" ||
+    edge === "pressThenSample" ||
+    edge === "answerThenPress" ||
+    notBuilt.includes(edge)
+    ? null
+    : otherwise;
 }
 
 const FIRST_URL = "https://first.test/";
@@ -1646,7 +1657,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "field keys behind a read",
     identity: "unidentified",
     focusedByTap: true,
-    tellsAtEdge: true,
+    tellsAtEdge: () => true,
     build: () => {
       const mounted = mirroredPhone();
       mounted.controller.noteNavState(FIRST_URL, false);
@@ -1658,18 +1669,34 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     },
     openEmptyWord: openMirroredWord,
     finish: (mounted) => mounted.controller.noteTextField(X_LANDED),
-    expected: (edge) =>
+    expected: (edge) => {
+      // The answer comes before the tap, so the Backspace goes to its own field
+      // ahead of the tap.
+      if (edge === "answerThenPress")
+        return {
+          frames: [
+            ...READ_OF_X,
+            "key rawKeyDown Backspace",
+            "key keyUp Backspace",
+          ],
+          told: 0,
+        };
       // The field already has its tokens and mode.
-      momentOr(edge, ["firstSample", "modeBecomesMirrored"], {
+      if (edge === "pressThenSample") return { frames: READ_OF_X, told: 1 };
+      return momentOr(edge, ["firstSample", "modeBecomesMirrored"], {
         frames: READ_OF_X,
         told: 1,
-      }),
+      });
+    },
   },
   {
     name: "grant queue",
     identity: "unidentified",
     focusedByTap: false,
-    tellsAtEdge: true,
+    // The tap is queued behind the text. At the grant the replayed text waits for
+    // the field's first sample, so the replayed tap retires it: told at the grant,
+    // not at the tap.
+    tellsAtEdge: (edge) => edge !== "press",
     build: () => {
       coarsePointer();
       const mounted = unarmedDesktop();
@@ -1686,7 +1713,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "undecided key",
     identity: "unidentified",
     focusedByTap: false,
-    tellsAtEdge: true,
+    tellsAtEdge: () => true,
     build: () => {
       coarsePointer();
       const mounted = armedDesktop();
@@ -1704,7 +1731,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "keys held before the field is named",
     identity: "unidentified",
     focusedByTap: true,
-    tellsAtEdge: true,
+    tellsAtEdge: () => true,
     build: () => {
       const mounted = unclassifiedPhone();
       mounted.controller.noteNavState(FIRST_URL, false);
@@ -1736,7 +1763,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "numbered draft",
     identity: "identified",
     focusedByTap: false,
-    tellsAtEdge: false,
+    tellsAtEdge: () => false,
     build: () => {
       const mounted = mirroredPhone();
       mounted.controller.noteNavState(FIRST_URL, false);
@@ -1752,6 +1779,8 @@ const EDGE_PLACES: readonly EdgePlace[] = [
       mounted.controller.noteTextField(SAME_FIELD);
     },
     expected: (edge) => {
+      if (edge === "pressThenSample") return DROPPED;
+      if (edge === "answerThenPress") return { frames: ["edit b"], told: 0 };
       // The draft's field is already mirrored, so these are not moments here.
       if (
         edge === "withdrawn" ||
@@ -1769,7 +1798,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "keys-mode word with text",
     identity: "unidentified",
     focusedByTap: false,
-    tellsAtEdge: false,
+    tellsAtEdge: () => false,
     build: () => {
       const mounted = keysPhone();
       mounted.controller.noteNavState(FIRST_URL, false);
@@ -1782,13 +1811,19 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     openEmptyWord: null,
     finish: (mounted) =>
       fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" }),
-    expected: (edge) => momentOr(edge, ["firstSample"], DROPPED),
+    expected: (edge) =>
+      // The press commits the word ahead of itself, so its end sends nothing.
+      momentOr(
+        edge,
+        ["firstSample"],
+        edge === "press" ? { frames: ["text 秘密"], told: 0 } : DROPPED,
+      ),
   },
   {
     name: "keys-mode empty word",
     identity: "unidentified",
     focusedByTap: false,
-    tellsAtEdge: false,
+    tellsAtEdge: () => false,
     build: () => {
       const mounted = keysPhone();
       mounted.controller.noteNavState(FIRST_URL, false);
@@ -1805,7 +1840,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "desktop word with text",
     identity: "identified",
     focusedByTap: false,
-    tellsAtEdge: false,
+    tellsAtEdge: () => false,
     build: () => {
       const mounted = wordSent();
       mounted.controller.noteTextField(field({ sampleSeq: 1 }));
@@ -1821,7 +1856,10 @@ const EDGE_PLACES: readonly EdgePlace[] = [
         edge === "notEditable" ||
         edge === "handoff" ||
         edge === "firstSample" ||
-        edge === "modeBecomesMirrored"
+        edge === "modeBecomesMirrored" ||
+        // The order rows are about a field's old answer, which a word has no part in.
+        edge === "pressThenSample" ||
+        edge === "answerThenPress"
       )
         return null;
       if (edge === "dialog" || edge === "streamLost" || edge === "newArm")
@@ -1841,7 +1879,7 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     name: "desktop word erased to nothing",
     identity: "identified",
     focusedByTap: false,
-    tellsAtEdge: false,
+    tellsAtEdge: () => false,
     build: () => {
       const mounted = wordSent();
       composeTo(mounted, "");
@@ -1858,7 +1896,10 @@ const EDGE_PLACES: readonly EdgePlace[] = [
         edge === "notEditable" ||
         edge === "handoff" ||
         edge === "firstSample" ||
-        edge === "modeBecomesMirrored"
+        edge === "modeBecomesMirrored" ||
+        // The order rows are about a field's old answer, which a word has no part in.
+        edge === "pressThenSample" ||
+        edge === "answerThenPress"
       )
         return null;
       const sent = [WORD_UPDATE, "word update "];
@@ -1899,13 +1940,22 @@ function refocusViaTap(mounted: MountedController): void {
   report(up.focusTapId);
 }
 
-function runEdge(mounted: MountedController, edge: EdgeName): void {
-  const { controller, imeInput } = mounted;
-  if (edge === "dialog") {
+/** A tap reaching the page, with the next field's sample after it when `sampled`. */
+function tapReachesPage(mounted: MountedController, sampled: boolean): void {
+  mounted.controller.setVisible(true);
+  fireTap(mounted.overlay, { clientX: 200, clientY: 300 });
+  if (sampled) mounted.controller.noteTextField(OTHER_FIELD);
+}
+
+const EDGE_ACTIONS: Record<EdgeName, (mounted: MountedController) => void> = {
+  dialog: ({ controller }) => {
     controller.setActiveDialog(pageDialog(1));
     controller.setActiveDialog(null);
-  } else if (edge === "blur") fireEvent.blur(imeInput);
-  else if (edge === "notEditable") {
+  },
+  blur: ({ imeInput }) => {
+    fireEvent.blur(imeInput);
+  },
+  notEditable: ({ controller }) => {
     for (const editable of [true, false])
       controller.noteTextFocus({
         kind: "textFocus",
@@ -1915,29 +1965,41 @@ function runEdge(mounted: MountedController, edge: EdgeName): void {
         settledTapId: null,
         editable,
       });
-  } else if (edge === "handoff") controller.noteTextFocusReady(true);
-  else if (edge === "fieldChange") controller.noteTextField(OTHER_FIELD);
-  else if (edge === "accessNavigation") {
+  },
+  handoff: ({ controller }) => controller.noteTextFocusReady(true),
+  fieldChange: ({ controller }) => controller.noteTextField(OTHER_FIELD),
+  accessNavigation: ({ controller }) => {
     controller.setInputAccess("navigation");
     controller.setInputAccess("all");
-  } else if (edge === "accessNone") {
+  },
+  accessNone: ({ controller }) => {
     controller.setInputAccess("none");
     controller.setInputAccess("all");
-  } else if (edge === "urlChange")
-    controller.noteNavState("https://second.test/", false);
-  else if (edge === "streamLost") {
+  },
+  urlChange: ({ controller }) =>
+    controller.noteNavState("https://second.test/", false),
+  streamLost: ({ controller }) => {
     controller.noteStreamLost(true);
     controller.noteStreamOpened(true);
     controller.noteArmed(2);
-  } else if (edge === "newArm") controller.noteArmDisplaced();
-  else if (edge === "firstSample") controller.noteTextField(FIRST_MIRRORED);
-  else if (edge === "modeBecomesMirrored")
-    controller.noteTextField({ ...KEYS_FIELD, mode: "mirrored", sampleSeq: 4 });
-  else if (edge === "readerCycle") {
+  },
+  newArm: ({ controller }) => controller.noteArmDisplaced(),
+  firstSample: ({ controller }) => controller.noteTextField(FIRST_MIRRORED),
+  modeBecomesMirrored: ({ controller }) =>
+    controller.noteTextField({ ...KEYS_FIELD, mode: "mirrored", sampleSeq: 4 }),
+  readerCycle: ({ controller }) => {
     controller.noteTextFieldReady(false);
     controller.noteTextFieldReady(true);
     controller.noteTextField(FIRST_MIRRORED);
-  } else advertise(mounted, "editable-other");
+  },
+  withdrawn: (mounted) => advertise(mounted, "editable-other"),
+  press: (mounted) => tapReachesPage(mounted, false),
+  pressThenSample: (mounted) => tapReachesPage(mounted, true),
+  answerThenPress: (mounted) => tapReachesPage(mounted, true),
+};
+
+function runEdge(mounted: MountedController, edge: EdgeName): void {
+  EDGE_ACTIONS[edge](mounted);
 }
 
 describe("every edge retires the typing a place holds", () => {
@@ -1956,10 +2018,11 @@ describe("every edge retires the typing a place holds", () => {
           }
           place.type(mounted);
           if (column === "empty word") place.openEmptyWord?.(mounted);
+          if (edge === "answerThenPress") place.finish(mounted);
           runEdge(mounted, edge);
           const toldAtEdge = timesTold(mounted.fieldConflicts);
-          place.finish(mounted);
-          if (place.tellsAtEdge) expect(toldAtEdge).toBe(expected.told);
+          if (edge !== "answerThenPress") place.finish(mounted);
+          if (place.tellsAtEdge(edge)) expect(toldAtEdge).toBe(expected.told);
           expect(traceOf(mounted)).toEqual(expected);
         });
       }
@@ -2399,5 +2462,158 @@ describe("typing held for a field whose target changes", () => {
         expect(timesTold(mounted.fieldConflicts)).toBe(told);
       },
     );
+  });
+});
+
+describe("a press settles the typing held before it", () => {
+  const TAP = { clientX: 200, clientY: 300 } as const;
+  const TOUCH = {
+    pointerId: 9,
+    pointerType: "touch",
+    isPrimary: true,
+    ...TAP,
+    button: 0,
+  } as const;
+
+  interface PressKind {
+    readonly name: string;
+    /** A phone with mirrored A at `a|`, ready for the press. */
+    readonly phone: () => MountedController;
+    readonly press: (mounted: MountedController) => void;
+  }
+
+  function nativeTouchPhone(): MountedController {
+    coarsePointer();
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    mounted.controller.noteTextFieldReady(true);
+    mounted.imeInput.focus();
+    armViaGesture(mounted, 1);
+    mounted.controller.notePresentedFrame(presentedAt(1));
+    mounted.controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    return mounted;
+  }
+
+  const KINDS: readonly PressKind[] = [
+    {
+      name: "a translated tap",
+      phone: () => {
+        const mounted = mirroredPhone();
+        mounted.controller.setVisible(true);
+        return mounted;
+      },
+      press: (mounted) => fireTap(mounted.overlay, TAP),
+    },
+    {
+      name: "a native touch start",
+      phone: () => {
+        const mounted = nativeTouchPhone();
+        mounted.controller.setVisible(true);
+        return mounted;
+      },
+      press: (mounted) => {
+        fireEvent.pointerDown(mounted.overlay, { ...TOUCH, buttons: 1 });
+        fireEvent.pointerUp(mounted.overlay, { ...TOUCH, buttons: 0 });
+      },
+    },
+    {
+      name: "a settled focus tap",
+      phone: () => {
+        const mounted = mirroredPhone();
+        mounted.controller.noteTextFocusReady(true);
+        refocusViaTap(mounted);
+        return mounted;
+      },
+      press: (mounted) => fireTap(mounted.overlay, TAP),
+    },
+  ];
+
+  /** The last frame of `kind`: a settled focus tap's own opening tap comes earlier. */
+  function indexOfKind(
+    sent: MountedController["sent"],
+    kind: "textRead" | "pointer" | "textEdit",
+  ): number {
+    return sent.findLastIndex((frame) => frame.kind === kind);
+  }
+
+  describe.each(KINDS)("$name", ({ phone, press: pressIt }) => {
+    it("keeps a key typed behind a read as the field's own edit and sends it before the next field's sample", () => {
+      const mounted = phone();
+      physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+      physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
+      pressIt(mounted);
+      mounted.controller.noteTextField(X_LANDED);
+      mounted.controller.noteTextField(OTHER_FIELD);
+
+      expect(traceOf(mounted)).toEqual({
+        frames: [...READ_OF_X, "edit k"],
+        told: 0,
+      });
+      const { sent } = mounted;
+      expect(indexOfKind(sent, "textRead")).toBeLessThan(
+        indexOfKind(sent, "pointer"),
+      );
+      expect(indexOfKind(sent, "pointer")).toBeLessThan(
+        indexOfKind(sent, "textEdit"),
+      );
+      expect(
+        sent.flatMap((frame) => (frame.kind === "textEdit" ? [frame] : [])),
+      ).toMatchObject([
+        { text: "k", documentToken: "document-1", targetToken: "field-1" },
+      ]);
+    });
+
+    it("retires a Backspace held behind a read and tells at the press", () => {
+      const mounted = phone();
+      physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+      tap(mounted, "Backspace", "Backspace");
+      pressIt(mounted);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      mounted.controller.noteTextField(X_LANDED);
+      mounted.controller.noteTextField(OTHER_FIELD);
+
+      expect(traceOf(mounted)).toEqual({ frames: READ_OF_X, told: 1 });
+    });
+  });
+
+  it("leaves what is typed after the press alone: it goes after the edit as its own key and read", () => {
+    const mounted = mirroredPhone();
+    mounted.controller.setVisible(true);
+    physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+    physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
+    fireTap(mounted.overlay, TAP);
+    physical(mounted, { key: "m", code: "KeyM", value: "axkm", caret: 4 });
+    mounted.controller.noteTextField(X_LANDED);
+
+    expect(traceOf(mounted)).toEqual({
+      frames: [
+        ...READ_OF_X,
+        "edit k",
+        "key rawKeyDown KeyM",
+        "key char KeyM",
+        "read",
+        "key keyUp KeyM",
+      ],
+      told: 0,
+    });
+  });
+
+  it("still sends the release of a key whose down was sent before the read", () => {
+    const mounted = mirroredPhone();
+    mounted.controller.setVisible(true);
+    press(mounted, "Shift", "ShiftLeft", true);
+    physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+    press(mounted, "Shift", "ShiftLeft", false);
+    fireTap(mounted.overlay, TAP);
+    mounted.controller.noteTextField(X_LANDED);
+
+    const shift = typingFrames(mounted.sent).filter((mark) =>
+      mark.includes("ShiftLeft"),
+    );
+    expect(shift).toEqual(["key rawKeyDown ShiftLeft", "key keyUp ShiftLeft"]);
   });
 });
