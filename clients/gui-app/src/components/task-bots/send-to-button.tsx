@@ -6,6 +6,7 @@ import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
@@ -69,43 +70,58 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
     send();
   };
   return (
-    // The name gives up its width first, so on a phone the arrow stays.
+    // In a narrow place the main part gives up its width and the arrow keeps
+    // its own; the main part clips what no longer fits rather than painting
+    // over its neighbours.
     <ButtonGroup className="min-w-0 max-w-full">
-      <Button
-        type="button"
-        variant={props.variant}
-        size="sm"
-        className="min-w-0 shrink"
-        disabled={busy || (sendTo === null && onNewBot === null)}
-        // A press must not take focus from what it sends: the editor's
-        // selection bar and a canvas selection go when their surface blurs.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          if (sendTo !== null) props.onSend(sendTo.chatId);
-          else onNewBot?.();
-        }}
+      {/* A shortened name can still be read in full on hover. */}
+      <TooltipWrapper
+        label={sendTo === null ? null : `${props.verb} ${sendTo.title}`}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
       >
-        {props.pending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : (
-          <MessageSquareShare aria-hidden="true" />
-        )}
-        {sendTo === null ? (
-          "New bot"
-        ) : (
-          <>
-            <span className="shrink-0">{props.verb}</span>
-            {/* Not drawn between flex items, but read: the button's name is
-                "Send to <name>", not one run-on word. */}{" "}
-            <RecipientMark recipient={sendTo} />
-            <span className="min-w-0 truncate">{sendTo.title}</span>
-          </>
-        )}
-      </Button>
+        <Button
+          type="button"
+          variant={props.variant}
+          size="sm"
+          className="min-w-0 shrink overflow-hidden"
+          disabled={busy || (sendTo === null && onNewBot === null)}
+          // A press must not take focus from what it sends: the editor's
+          // selection bar and a canvas selection go when their surface blurs.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            if (sendTo !== null) props.onSend(sendTo.chatId);
+            else onNewBot?.();
+          }}
+        >
+          {props.pending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : (
+            <MessageSquareShare aria-hidden="true" />
+          )}
+          {sendTo === null ? (
+            "New bot"
+          ) : (
+            <>
+              {/* The name gives way first: it shrinks a hundred times faster,
+                  so the words shorten only once it is gone. The icon and the
+                  mark never shrink, and are the last to be clipped. */}
+              <span className="min-w-0 truncate">{props.verb}</span>
+              {/* Not drawn between flex items, but read: the button's name is
+                  "Send to <name>", not one run-on word. */}{" "}
+              <RecipientMark recipient={sendTo} />
+              <span className="min-w-0 shrink-100 truncate">
+                {sendTo.title}
+              </span>
+            </>
+          )}
+        </Button>
+      </TooltipWrapper>
       <DropdownMenu
         modal={false}
         onOpenChange={props.onMenuOpenChange ?? undefined}

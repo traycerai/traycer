@@ -2,6 +2,7 @@ import "../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SendToButton } from "@/components/task-bots/send-to-button";
 import type { Recipient } from "@/components/task-bots/recipients";
 import {
@@ -33,6 +34,7 @@ const KICKOFF_THREAD = recipient("thread-kickoff", "Sketch", {
 const DOCS = recipient("bot-docs", "Docs", {});
 
 interface ButtonProps {
+  readonly verb: string;
   readonly recipients: ReadonlyArray<Recipient>;
   readonly sendTo: Recipient | null;
   readonly onSend: (chatId: string) => void;
@@ -48,7 +50,7 @@ function ButtonUnderTest(props: ButtonProps) {
       epicId={EPIC_ID}
       recipients={props.recipients}
       sendTo={props.sendTo}
-      verb="Send to"
+      verb={props.verb}
       onSend={props.onSend}
       onNewBot={props.onNewBot}
       variant="outline"
@@ -65,16 +67,19 @@ function renderButton(overrides: Partial<ButtonProps>) {
   const onSend = vi.fn();
   const onNewBot = vi.fn();
   render(
-    <ButtonUnderTest
-      recipients={[KICKOFF, KICKOFF_THREAD, DOCS]}
-      sendTo={KICKOFF}
-      onSend={onSend}
-      onNewBot={onNewBot}
-      onMenuOpenChange={null}
-      disabled={false}
-      pending={false}
-      {...overrides}
-    />,
+    <TooltipProvider delayDuration={0}>
+      <ButtonUnderTest
+        verb="Send to"
+        recipients={[KICKOFF, KICKOFF_THREAD, DOCS]}
+        sendTo={KICKOFF}
+        onSend={onSend}
+        onNewBot={onNewBot}
+        onMenuOpenChange={null}
+        disabled={false}
+        pending={false}
+        {...overrides}
+      />
+    </TooltipProvider>,
   );
   return { onSend, onNewBot };
 }
@@ -89,7 +94,7 @@ async function openList(): Promise<void> {
 // a browser puts between a flex container's items.
 function mainPart(recipientName: string): HTMLElement {
   return screen.getByRole("button", {
-    name: new RegExp(`^Send to\\s*${recipientName}$`),
+    name: new RegExp(`^Send(?: \\d+)? to\\s*${recipientName}$`),
   });
 }
 
@@ -156,6 +161,7 @@ describe("the main part", () => {
   it("keeps both parts shut while a send is under way or the caller says so", () => {
     const first = render(
       <ButtonUnderTest
+        verb="Send to"
         recipients={[KICKOFF]}
         sendTo={KICKOFF}
         onSend={vi.fn()}
@@ -175,6 +181,7 @@ describe("the main part", () => {
 
     render(
       <ButtonUnderTest
+        verb="Send to"
         recipients={[KICKOFF]}
         sendTo={KICKOFF}
         onSend={vi.fn()}
@@ -316,6 +323,63 @@ describe("the list", () => {
     // it out of reach.
     expect(rows?.className).toContain("overflow-y-auto");
     expect(rows?.contains(footer)).toBe(false);
+  });
+});
+
+describe("in a narrow place", () => {
+  const LONG_NAME = "Docs Refresh Bot Initialization";
+  const LONG = recipient("bot-long", LONG_NAME, {});
+
+  it("clips what no longer fits instead of painting over its neighbours", () => {
+    renderButton({});
+
+    expect(mainPart("Kickoff").classList.contains("overflow-hidden")).toBe(
+      true,
+    );
+  });
+
+  it("gives the name up before the words: the name shrinks far faster, and both can be cut", () => {
+    renderButton({});
+
+    const main = mainPart("Kickoff");
+    const verb = within(main).getByText("Send to");
+    const name = within(main).getByText("Kickoff");
+    expect(name.classList.contains("shrink-100")).toBe(true);
+    expect(verb.classList.contains("shrink-100")).toBe(false);
+    for (const part of [verb, name]) {
+      expect(part.classList.contains("truncate")).toBe(true);
+      expect(part.classList.contains("min-w-0")).toBe(true);
+    }
+  });
+
+  it("reads the full name in a tooltip when the main part is hovered", async () => {
+    renderButton({ verb: "Send 3 to", sendTo: LONG, recipients: [LONG] });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await userEvent.hover(mainPart(LONG_NAME));
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      `Send 3 to ${LONG_NAME}`,
+    );
+  });
+
+  it("reads the full name in a tooltip when the main part is reached by keyboard", async () => {
+    renderButton({ sendTo: LONG, recipients: [LONG] });
+
+    await userEvent.tab();
+
+    expect(document.activeElement).toBe(mainPart(LONG_NAME));
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      `Send to ${LONG_NAME}`,
+    );
+  });
+
+  it("has no tooltip where the main part is New bot", async () => {
+    renderButton({ recipients: [], sendTo: null });
+
+    await userEvent.hover(screen.getByRole("button", { name: "New bot" }));
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
 

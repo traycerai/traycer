@@ -155,7 +155,8 @@ export interface PanelBotOrThread {
 
 /**
  * The task panel's Bots list: each bot in the order it was added, followed by
- * the threads listed under it that someone has written in, newest first.
+ * the threads listed under it that someone has written in, in the order the
+ * panel lists them ({@link compareNewestStarted}).
  */
 export function taskPanelBotsAndThreads(
   state: Pick<
@@ -191,24 +192,32 @@ export function taskPanelBotsAndThreads(
         kind: "bot" as const,
         title: displayTitle(bot.title, "bot"),
       },
-      ...(threadsByBot.get(id) ?? []).toSorted(newestFirst).map((thread) => ({
-        chat: thread,
-        kind: "thread" as const,
-        // The panel names an untitled thread by its anchor message, which is
-        // not read here; it shows the panel's own fallback until its first
-        // message titles it.
-        title: threadDisplayTitle(thread.title, null),
-      })),
+      ...(threadsByBot.get(id) ?? [])
+        .toSorted(compareNewestStarted)
+        .map((thread) => ({
+          chat: thread,
+          kind: "thread" as const,
+          // The panel names an untitled thread by its anchor message, which is
+          // not read here; it shows the panel's own fallback until its first
+          // message titles it.
+          title: threadDisplayTitle(thread.title, null),
+        })),
     ];
   });
 }
 
-function newestFirst(left: ChatProjection, right: ChatProjection): number {
-  if (right.updatedAt !== left.updatedAt)
-    return right.updatedAt - left.updatedAt;
+/**
+ * The order the task panel lists a bot's threads in: by when each was
+ * started, newest first, so a thread keeps its place as it is written in.
+ */
+export function compareNewestStarted(
+  left: { readonly id: string; readonly createdAt: number },
+  right: { readonly id: string; readonly createdAt: number },
+): number {
+  if (right.createdAt !== left.createdAt)
+    return right.createdAt - left.createdAt;
   if (left.id < right.id) return -1;
-  if (left.id > right.id) return 1;
-  return 0;
+  return left.id > right.id ? 1 : 0;
 }
 
 /**

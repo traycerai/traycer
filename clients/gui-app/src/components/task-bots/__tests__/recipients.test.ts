@@ -15,6 +15,12 @@ import {
   type Recipient,
 } from "@/components/task-bots/recipients";
 import {
+  summarizeTaskBots,
+  taskChatRowOf,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import { newestStartedFirst } from "@/components/task-bots/task-panel/task-thread-state";
+import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
@@ -88,27 +94,96 @@ function ids(recipients: ReadonlyArray<Recipient>): string[] {
 }
 
 describe("taskRecipients", () => {
-  it("lists bots in the order they were added, each followed by its threads, newest first", () => {
+  it("lists bots in the order they were added, each followed by its threads, the newest started first", () => {
+    // Started order, last-written order and id order all differ, so only the
+    // started order puts these threads where the task panel does.
     const recipients = recipientsOf(
       [
         bot("bot-second", { createdAt: 20 }),
-        thread("second-old", "bot-second", { updatedAt: 5 }),
+        thread("second-a", "bot-second", { createdAt: 3, updatedAt: 80 }),
         bot("bot-first", { createdAt: 10 }),
-        thread("first-old", "bot-first", { updatedAt: 30 }),
-        thread("first-new", "bot-first", { updatedAt: 90 }),
-        thread("second-new", "bot-second", { updatedAt: 50 }),
+        thread("first-a", "bot-first", { createdAt: 30, updatedAt: 5 }),
+        thread("first-b", "bot-first", { createdAt: 90, updatedAt: 1 }),
+        thread("first-c", "bot-first", { createdAt: 60, updatedAt: 99 }),
+        thread("second-b", "bot-second", { createdAt: 9, updatedAt: 10 }),
       ],
       null,
     );
 
     expect(recipients.map(({ chatId, kind }) => [chatId, kind])).toEqual([
       ["bot-first", "bot"],
-      ["first-new", "thread"],
-      ["first-old", "thread"],
+      ["first-b", "thread"],
+      ["first-c", "thread"],
+      ["first-a", "thread"],
       ["bot-second", "bot"],
-      ["second-new", "thread"],
-      ["second-old", "thread"],
+      ["second-b", "thread"],
+      ["second-a", "thread"],
     ]);
+  });
+
+  it("keeps a thread below one started after it when it is written in later", () => {
+    expect(
+      ids(
+        recipientsOf(
+          [
+            bot("bot-a", {}),
+            thread("started-earlier-written-later", "bot-a", {
+              createdAt: 10,
+              updatedAt: 900,
+            }),
+            thread("started-later-written-earlier", "bot-a", {
+              createdAt: 20,
+              updatedAt: 50,
+            }),
+          ],
+          null,
+        ),
+      ),
+    ).toEqual([
+      "bot-a",
+      "started-later-written-earlier",
+      "started-earlier-written-later",
+    ]);
+  });
+
+  it("breaks an equal start on the chat id", () => {
+    expect(
+      ids(
+        recipientsOf(
+          [
+            bot("bot-a", {}),
+            thread("tie-b", "bot-a", { createdAt: 5, updatedAt: 1 }),
+            thread("tie-a", "bot-a", { createdAt: 5, updatedAt: 2 }),
+          ],
+          null,
+        ),
+      ),
+    ).toEqual(["bot-a", "tie-a", "tie-b"]);
+  });
+
+  it("lists a bot's threads in the order the task panel does", () => {
+    const chats = [
+      bot("bot-a", {}),
+      thread("thread-1", "bot-a", { createdAt: 40, updatedAt: 5 }),
+      thread("thread-2", "bot-a", { createdAt: 10, updatedAt: 90 }),
+      thread("thread-3", "bot-a", { createdAt: 40, updatedAt: 60 }),
+      thread("thread-4", "bot-a", { createdAt: 25, updatedAt: 30 }),
+    ];
+
+    const panelThreads = summarizeTaskBots({
+      chats: chats.map((chat) => taskChatRowOf(chat, {})),
+      artifactIds: [],
+      uncheckedChatIds: [],
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    }).flatMap((summary) => newestStartedFirst(summary.threads));
+
+    expect(
+      recipientsOf(chats, null)
+        .filter((recipient) => recipient.kind === "thread")
+        .map((recipient) => recipient.chatId),
+    ).toEqual(panelThreads.map((entry) => entry.chat.id));
   });
 
   it("names a bot and a thread as the task panel does", () => {
@@ -118,12 +193,12 @@ describe("taskRecipients", () => {
         bot("bot-untitled", { title: "", createdAt: 5 }),
         thread("thread-named", "bot-named", {
           title: "Changelog",
-          updatedAt: 9,
+          createdAt: 9,
         }),
         thread("thread-branched", "bot-named", {
           title: "",
           anchorMessageId: "message-1",
-          updatedAt: 1,
+          createdAt: 1,
         }),
       ],
       null,
