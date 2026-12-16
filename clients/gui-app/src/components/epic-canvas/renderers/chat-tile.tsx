@@ -3966,7 +3966,7 @@ function useChatTileSessionViewModel(
   const currentUserId = profile?.userId ?? null;
   // The `/btw` side chat's create, on this tab's own host client: the fork is
   // bound to the source's host for life, like the source itself.
-  const createSideChat = useEpicCreateChatForHost();
+  const { mutateAsync: createSideChat } = useEpicCreateChatForHost();
   const localSnapshotClearMarker = useLocalSnapshotClearStore((store) =>
     localSnapshotsClearedAt(
       store.clearedAtByScope,
@@ -5777,7 +5777,7 @@ function useChatTileSessionViewModel(
         ),
         placement: sideChatPlacementForTile(viewTabId, node.id),
         createChat: (request, callbacks) => {
-          void createSideChat.mutateAsync(request).then((result) => {
+          void createSideChat(request).then((result) => {
             // Consume the captured queue edit only after the fork exists;
             // a failed create must leave the original queued prompt intact.
             if (
