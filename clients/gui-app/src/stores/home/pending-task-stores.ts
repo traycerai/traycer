@@ -29,8 +29,11 @@ import {
 // A background tab can close before its task route has ever rendered.
 useEpicCanvasStore.subscribe((state, previous) => {
   if (state.openTabOrder === previous.openTabOrder) return;
-  for (const { tabId, state: phase } of taskReservationsSnapshot().values()) {
-    if (phase === "adopted" && !state.openTabOrder.includes(tabId))
+  const reservations = taskReservationsSnapshot();
+  if (reservations.size === 0) return;
+  const open = new Set(state.openTabOrder);
+  for (const { tabId, state: phase } of reservations.values()) {
+    if (phase === "adopted" && !open.has(tabId))
       retireAdoptedTaskReservation(tabId);
   }
 });
