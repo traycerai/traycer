@@ -10,12 +10,11 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import {
-  createEmptyNewConversationContent,
-  useNewConversationModalStore,
-} from "@/stores/epics/new-conversation-modal-store";
 
-import { appendBlocks } from "./append-quote-to-draft";
+import {
+  appendBlocks,
+  appendBlocksToNewConversationDraft,
+} from "./append-quote-to-draft";
 
 export interface ArtifactQuote {
   readonly epicId: string;
@@ -87,22 +86,15 @@ export function appendArtifactQuoteToDraft(
 
 /**
  * The same two blocks, appended to the new-conversation modal's per-epic draft
- * - the quote path for a chat that does not exist yet. Must be written BEFORE
- * the open request or the composer opens empty; the caret is dropped so the
- * composer's `autofocus: "end"` lands after the chip.
+ * - the quote path for a chat that does not exist yet.
  */
 export function appendArtifactQuoteToNewConversationDraft(
   quote: ArtifactQuote,
 ): void {
-  const store = useNewConversationModalStore.getState();
-  const current =
-    store.draftPatchesByEpicId[quote.epicId]?.content ??
-    createEmptyNewConversationContent();
-  store.setContent(
+  appendBlocksToNewConversationDraft(
     quote.epicId,
-    appendBlocks(current, buildArtifactQuoteBlocks(quote)),
+    buildArtifactQuoteBlocks(quote),
   );
-  store.clearSelection(quote.epicId);
 }
 
 function artifactMention(quote: ArtifactQuote): EntityMentionAttachment {
