@@ -29,9 +29,10 @@ function context(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: null,
-    agentEntries: [],
     botEntries: [],
     threadEntries: [],
+    unlistedChatEntries: [],
+    workerEntries: [],
     terminalEntries: [],
     browserTabEntries: [],
     epicAttachedRoots: new Set(),
@@ -69,7 +70,7 @@ function terminal(fields: {
   };
 }
 
-function chatAgent(
+function chatEntry(
   chatId: string,
   label: string,
   updatedAt: number,
@@ -386,11 +387,11 @@ describe("mention provider registry", () => {
     ).toBeNull();
   });
 
-  it("adds Agents as a current-epic provider", () => {
-    const agentEntries = [chatAgent("chat-1", "Kickoff chat", 10)];
+  it("adds Workers as a current-task provider", () => {
+    const workerEntries = [chatEntry("chat-1", "Kickoff chat", 10)];
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
-      context({ currentEpicId: "epic-1", agentEntries }),
+      context({ currentEpicId: "epic-1", workerEntries }),
     );
 
     expect(labels(entries)).toEqual([
@@ -402,23 +403,23 @@ describe("mention provider registry", () => {
       "Pull requests",
       "Issues",
       "Task",
-      "Agents",
+      "Workers",
       "Terminals",
     ]);
 
-    const agentRows = mentionProviderRegistry.entries(
-      navigateEntry(entryByLabel(entries, "Agents")),
-      context({ currentEpicId: "epic-1", agentEntries }),
+    const workerRows = mentionProviderRegistry.entries(
+      navigateEntry(entryByLabel(entries, "Workers")),
+      context({ currentEpicId: "epic-1", workerEntries }),
     );
 
-    expect(labels(agentRows)).toEqual(["Back", "Kickoff chat"]);
+    expect(labels(workerRows)).toEqual(["Back", "Kickoff chat"]);
     expect(
       mentionProviderRegistry.menuCopy(
-        navigateEntry(entryByLabel(entries, "Agents")),
+        navigateEntry(entryByLabel(entries, "Workers")),
       ),
-    ).toEqual({ header: "Agents", empty: "No agents available" });
+    ).toEqual({ header: "Workers", empty: "No workers available" });
 
-    expect(completeEntry(agentRows[1])).toMatchObject({
+    expect(completeEntry(workerRows[1])).toMatchObject({
       contextType: "chat",
       path: "chat:epic-1/chat-1",
       epicId: "epic-1",
@@ -426,7 +427,7 @@ describe("mention provider registry", () => {
     });
   });
 
-  it("lists Task terminals in their own category, separate from Agents", () => {
+  it("lists Task terminals in their own category, separate from Workers", () => {
     const terminalEntries = [
       terminal({
         terminalId: "term-1",
@@ -441,19 +442,19 @@ describe("mention provider registry", () => {
         updatedAt: 20,
       }),
     ];
-    const agentEntries = [chatAgent("chat-1", "Kickoff chat", 30)];
+    const workerEntries = [chatEntry("chat-1", "Kickoff chat", 30)];
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
-      context({ currentEpicId: "epic-1", agentEntries, terminalEntries }),
+      context({ currentEpicId: "epic-1", workerEntries, terminalEntries }),
     );
     const terminalsStep = navigateEntry(entryByLabel(entries, "Terminals"));
 
     const rows = mentionProviderRegistry.entries(
       terminalsStep,
-      context({ currentEpicId: "epic-1", agentEntries, terminalEntries }),
+      context({ currentEpicId: "epic-1", workerEntries, terminalEntries }),
     );
 
-    // Terminals never appear under Agents: a shell has no inbox, so listing it
+    // Terminals never appear under Workers: a shell has no inbox, so listing it
     // there would imply it can be messaged.
     expect(labels(rows)).toEqual(["Back", "web · vite", "repo · zsh"]);
     expect(rows.map((row) => row.detail)).toEqual([
@@ -510,18 +511,18 @@ describe("mention provider registry", () => {
     ).not.toContain("Terminals");
   });
 
-  it("keeps an Agent row selectable and stamps its activity on updatedAt", () => {
+  it("keeps a Worker row selectable and stamps its activity on updatedAt", () => {
     const rows = mentionProviderRegistry
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
         context({
           currentEpicId: "epic-1",
-          agentEntries: [chatAgent("chat-1", "Kickoff", 10)],
+          workerEntries: [chatEntry("chat-1", "Kickoff", 10)],
         }),
       )
       .slice(1);
@@ -531,22 +532,22 @@ describe("mention provider registry", () => {
     expect(rows.every((row) => row.action.kind === "complete")).toBe(true);
   });
 
-  it("ranks archived Agents below live ones at equal match quality", () => {
+  it("ranks archived Workers below live ones at equal match quality", () => {
     const rows = mentionProviderRegistry
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
         context({
           currentEpicId: "epic-1",
-          agentEntries: [
+          workerEntries: [
             // The archived record is the more recent one: archived-ness must
             // outweigh recency, not just tie-break it.
-            { ...chatAgent("chat-arch", "Archived run", 100), archived: true },
-            chatAgent("chat-live", "Live run", 10),
+            { ...chatEntry("chat-arch", "Archived run", 100), archived: true },
+            chatEntry("chat-live", "Live run", 10),
           ],
         }),
       )
@@ -568,16 +569,16 @@ describe("mention provider registry", () => {
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
         context({
           currentEpicId: "epic-1",
           query: "auth",
-          agentEntries: [
-            chatAgent("chat-live", "my oauth notes", 10),
-            { ...chatAgent("chat-arch", "auth runner", 5), archived: true },
+          workerEntries: [
+            chatEntry("chat-live", "my oauth notes", 10),
+            { ...chatEntry("chat-arch", "auth runner", 5), archived: true },
           ],
         }),
       )
@@ -597,43 +598,43 @@ describe("mention provider registry", () => {
       context({
         currentEpicId: "epic-1",
         query: "auth",
-        agentEntries: [
+        unlistedChatEntries: [
           // Same label = same fuzzy score and same prefix tier: the tie falls
           // back to the provider's input order, where archived sorts last.
-          { ...chatAgent("chat-arch", "auth runner", 100), archived: true },
-          chatAgent("chat-live", "auth runner", 10),
+          { ...chatEntry("chat-arch", "auth runner", 100), archived: true },
+          chatEntry("chat-live", "auth runner", 10),
           // A live substring hit sits in a LOWER tier than the archived
           // prefix hits - demotion never lifts it above them.
-          chatAgent("chat-sub", "my auth helper", 200),
+          chatEntry("chat-sub", "my auth helper", 200),
         ],
       }),
     );
 
-    const agentIds = entries
+    const chatIds = entries
       .map((entry) => entry.id)
       .filter((id) => id.startsWith("chat:epic-1:"));
-    expect(agentIds).toEqual([
+    expect(chatIds).toEqual([
       "chat:epic-1:chat-live",
       "chat:epic-1:chat-arch",
       "chat:epic-1:chat-sub",
     ]);
   });
 
-  it("filters Agents by query and falls back to untitled labels", () => {
+  it("filters Workers by query and falls back to untitled labels", () => {
     const rows = mentionProviderRegistry
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
         context({
           currentEpicId: "epic-1",
           query: "untitled",
-          agentEntries: [
-            chatAgent("chat-1", "Untitled chat", 10),
-            chatAgent("chat-2", "Refactor run", 8),
+          workerEntries: [
+            chatEntry("chat-1", "Untitled chat", 10),
+            chatEntry("chat-2", "Refactor run", 8),
           ],
         }),
       )
@@ -692,7 +693,7 @@ describe("mention provider registry", () => {
             updatedAt: 20,
           },
         ],
-        agentEntries: [chatAgent("chat-1", "Auth chat", 20)],
+        unlistedChatEntries: [chatEntry("chat-1", "Auth chat", 20)],
         currentEpicId: "epic-1",
       }),
     );
@@ -1291,10 +1292,10 @@ describe("mention preview payloads", () => {
     });
   });
 
-  it("previews an Agent entry with its title, not the epic title", () => {
+  it("previews a Worker entry with its title, not the epic title", () => {
     const step: MentionFlowStep = {
       kind: "provider",
-      providerId: "chat",
+      providerId: "workers",
       stepId: "root",
       workspacePath: null,
     };
@@ -1302,7 +1303,7 @@ describe("mention preview payloads", () => {
       step,
       context({
         currentEpicId: "epic-1",
-        agentEntries: [chatAgent("chat-1", "Kickoff", 10)],
+        workerEntries: [chatEntry("chat-1", "Kickoff", 10)],
       }),
     );
 

@@ -182,7 +182,7 @@ export function useEpicSnapshotMeta(): SnapshotMetaEpic | null {
 }
 
 export function useEpicConnectionStatus(): StreamConnectionStatus {
-  return useEpicStore((s) => s.connectionStatus);
+  return useMaybeEpicStore((s) => s.connectionStatus, "connecting");
 }
 
 // Maybe-scoped rather than throwing outside <EpicSessionProvider>: the
@@ -546,7 +546,7 @@ export function useEpicDurabilityPromotionState(): NonNullable<
  * `reconnecting` verdict and must not get the same grace.
  */
 export function useEpicHostTransportStatus(): StreamConnectionStatus {
-  return useEpicStore((s) => s.hostTransportStatus);
+  return useMaybeEpicStore((s) => s.hostTransportStatus, "connecting");
 }
 
 /**
@@ -898,33 +898,36 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
 }
 
 export function useEpicPermissionRole(): PermissionRole | null {
-  return useEpicStore((s) => s.permissionRole);
+  return useMaybeEpicStore((s) => s.permissionRole, null);
 }
 
 export function useEpicSnapshotLoaded(): boolean {
-  return useEpicStore((s) => s.snapshotLoaded);
+  return useMaybeEpicStore((s) => s.snapshotLoaded, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {
-  return useEpicStore((s) => s.chatRecordListAuthoritative);
+  return useMaybeEpicStore((s) => s.chatRecordListAuthoritative, false);
 }
 
 export function useEpicChatRecordListFailed(): boolean {
-  return useEpicStore((s) => s.chatRecordListFailed);
+  return useMaybeEpicStore((s) => s.chatRecordListFailed, false);
 }
 
 export function useEpicChatPublicationRedirectRevision(): string | null {
-  return useEpicStore((s) => s.chatPublicationRedirectRevision);
+  return useMaybeEpicStore((s) => s.chatPublicationRedirectRevision, null);
 }
 
 export function useEpicChatPublicationRedirectRevisionSupported():
   | boolean
   | null {
-  return useEpicStore((s) => s.chatPublicationRedirectRevisionSupported);
+  return useMaybeEpicStore(
+    (s) => s.chatPublicationRedirectRevisionSupported,
+    null,
+  );
 }
 
 export function useEpicSnapshotFetchError(): SnapshotFetchError | null {
-  return useEpicStore((s) => s.snapshotFetchError);
+  return useMaybeEpicStore((s) => s.snapshotFetchError, null);
 }
 
 export function useEpicRequestFreshSnapshot(): () => void {
@@ -1289,13 +1292,12 @@ export function epicNodeRecency(
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  const handle = useOpenEpicHandle();
-  return useStore(
-    handle.store,
+  return useMaybeEpicStore(
     useShallow((s): ReadonlyArray<ChatProjection> => {
       if (s.chats.allIds.length === 0) return EMPTY_CHAT_PROJECTIONS;
       return s.chats.allIds.map((id) => s.chats.byId[id]);
     }),
+    EMPTY_CHAT_PROJECTIONS,
   );
 }
 
@@ -1414,10 +1416,9 @@ export function useEpicChatIdsNamedByCloudRows(
  * re-render on every one of those.
  */
 export function useEpicChatIds(): ReadonlyArray<string> {
-  const handle = useOpenEpicHandle();
-  return useStore(
-    handle.store,
+  return useMaybeEpicStore(
     useShallow((s) => sortedChatIds(s.chats.allIds)),
+    EMPTY_TREE_ID_ARRAY,
   );
 }
 
@@ -1457,7 +1458,7 @@ export function useEpicAgentNodeIds(): ReadonlyArray<string> {
 export function useEpicArtifact(
   artifactId: string | null,
 ): ArtifactProjection | ChatProjection | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.artifacts.byId, artifactId)) {
       return s.artifacts.byId[artifactId];
@@ -1466,7 +1467,7 @@ export function useEpicArtifact(
       return s.chats.byId[artifactId];
     }
     return null;
-  });
+  }, null);
 }
 
 const MIN_AGENT_REFERENCE_PREFIX_LENGTH = 4;
@@ -1524,7 +1525,7 @@ export function useEpicAgentReference(
 export function useEpicLiveArtifactTitle(
   artifactId: string | null,
 ): string | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.artifacts.byId, artifactId)) {
       const title = s.artifacts.byId[artifactId].title;
@@ -1535,7 +1536,7 @@ export function useEpicLiveArtifactTitle(
       return title.length > 0 ? title : null;
     }
     return null;
-  });
+  }, null);
 }
 
 /**
@@ -1842,17 +1843,19 @@ function titleSourceVerdict(
 
 /** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
 function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
-  const refs = useEpicStore((s) => s.chatRecordRefs.byKey);
+  const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
   return (ownerUserId) =>
-    Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+    refs !== null && Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
 }
 
 /** The owner of the projection row a chat's live title is read from. */
 function useEpicLiveChatTitleOwner(chatId: string | null): string | null {
-  return useEpicStore((s) =>
-    chatId !== null && Object.hasOwn(s.chats.byId, chatId)
-      ? s.chats.byId[chatId].userId
-      : null,
+  return useMaybeEpicStore(
+    (s) =>
+      chatId !== null && Object.hasOwn(s.chats.byId, chatId)
+        ? s.chats.byId[chatId].userId
+        : null,
+    null,
   );
 }
 
@@ -1902,8 +1905,9 @@ function useCloudChatTitleForAbsentRecord(
   node: EpicTabDisplayTitleNode,
   epicId: string,
 ): OwnedTitle | null {
-  const chatRecordAbsent = useEpicStore(
+  const chatRecordAbsent = useMaybeEpicStore(
     (s) => node.type === "chat" && !Object.hasOwn(s.chats.byId, node.id),
+    false,
   );
   const sessionHostClient = useEpicSessionHostClient();
   const cloudChats = useCloudChatList({
@@ -1973,7 +1977,7 @@ function useArmChatTitle(
   boundHostId: string | null,
 ): OwnedTitle | null {
   const hostId = boundHostId === UNKNOWN_HOST_PLACEHOLDER ? null : boundHostId;
-  const held = useEpicStore(
+  const held = useMaybeEpicStore(
     useShallow((s): ArmTitleHeld => {
       if (chatId === null) return ARM_TITLE_HELD_TITLED;
       if (!Object.hasOwn(s.chats.byId, chatId)) return ARM_TITLE_HELD_ABSENT;
@@ -1987,6 +1991,7 @@ function useArmChatTitle(
       if (chat.title.length > 0) return ARM_TITLE_HELD_TITLED;
       return { kind: "untitled", hostId: chat.hostId, userId: chat.userId };
     }),
+    ARM_TITLE_HELD_TITLED,
   );
   const armChats = useEnvironmentArmChats(
     chatId === null || held.kind === "titled" ? "" : epicId,
@@ -2184,23 +2189,23 @@ export function useEpicLiveArtifactTitleGenerating(
   epicId: string,
   boundHostId: string | null,
 ): boolean {
-  const projectedTitle = useEpicStore((s) => {
+  const projectedTitle = useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       const chat = s.chats.byId[artifactId];
       return chat.title.length > 0 ? chat.title : null;
     }
     return null;
-  });
+  }, null);
   const armTitle = useArmChatTitle(epicId, artifactId, boundHostId);
   const currentTitle = projectedTitle ?? armTitle?.title ?? null;
-  const currentUpdatedAt = useEpicStore((s) => {
+  const currentUpdatedAt = useMaybeEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
       return s.chats.byId[artifactId].updatedAt;
     }
     return null;
-  });
+  }, null);
   return useEpicCanvasStore((s) => {
     if (artifactId === null) return false;
     const entry = Object.hasOwn(s.pendingChatTitles, artifactId)
@@ -2415,7 +2420,7 @@ const registeredLiveAgentIdsCache = new WeakMap<
  * The set of agents currently "working" (executing right now) anywhere in the
  * epic, unioned across every host publishing into the user's notification room
  * - so it is cross-host and reactive (re-renders when any host's working set
- * changes). Replaces the `agent.list` 2s poll for the Active Agents / stop
+ * changes). Replaces the `agent.list` 2s poll for the Workers / stop
  * panels.
  */
 export function useEpicActiveAgentIds(): ReadonlySet<string> {
@@ -2821,13 +2826,13 @@ export function useChatById(id: string | null): ChatProjection | null {
 export function useEpicChatRetraction(
   chatId: string | null,
 ): ChatRecordRemovalReason | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (chatId === null) return null;
     if (Object.hasOwn(s.chatRetractions, chatId)) {
       return s.chatRetractions[chatId];
     }
     return null;
-  });
+  }, null);
 }
 
 /**
@@ -2843,12 +2848,12 @@ export function useEpicChatRetraction(
  * change, so the consuming row bails the render. See RENDER_PERF_INVARIANTS.md.
  */
 export function useEpicNodeHostId(nodeId: string): string | null {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     if (Object.hasOwn(s.chats.byId, nodeId)) {
       return s.chats.byId[nodeId].hostId;
     }
     return null;
-  });
+  }, null);
 }
 
 /**

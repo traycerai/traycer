@@ -53,6 +53,7 @@ import {
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
   toolCallNextStepsSchema,
+  toolCallSkillChangeSchema,
   externalReplyStampSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
@@ -650,12 +651,22 @@ export const toolCallCompletedEventSchemaPreNextSteps = lazySchema(() =>
     connectorProposal: connectorProposalStampSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.59` and `@1.60`: the next steps, and no skill change. */
+export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
   toolCallCompletedEventSchemaPreNextSteps.extend({
     // The next steps a send to the person offers, host-stamped on an accepted
     // `traycer_reply` (`chat.subscribe@1.59`). Optional for the same reason
     // as `quotedPersonMessage`.
     nextSteps: toolCallNextStepsSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSkillChange.extend({
+    // The skill change an agent made, host-stamped on a card the host writes
+    // itself. No registered `chat.subscribe` line carries it yet
+    // (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). Optional for the same reason as
+    // `quotedPersonMessage`.
+    skillChange: toolCallSkillChangeSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

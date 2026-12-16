@@ -54,14 +54,6 @@ function makeManagementWithRunDoctorRepairQueued(
     runDoctorRepairQueued: vi.fn(runDoctorRepairQueued),
     freePortAndRestartIfIdle: vi.fn(notImplemented("freePortAndRestartIfIdle")),
     cliManifest: vi.fn(notImplemented("cliManifest")),
-    maintenanceUpdateCheck: vi.fn(notImplemented("maintenanceUpdateCheck")),
-    maintenanceDoctor: vi.fn(notImplemented("maintenanceDoctor")),
-    maintenanceInstallationInfo: vi.fn(
-      notImplemented("maintenanceInstallationInfo"),
-    ),
-    maintenanceInstallVersion: vi.fn(
-      notImplemented("maintenanceInstallVersion"),
-    ),
     restartHostIfIdle: vi.fn(notImplemented("restartHostIfIdle")),
     restartHostServiceIfHostIdle: vi.fn(
       notImplemented("restartHostServiceIfHostIdle"),

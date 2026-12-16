@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
   ListNamedByPanelHeaderContext,
@@ -48,12 +49,17 @@ export function BotsRailBody(props: RailBodyProps): ReactNode {
  * The Bots header's count: the task's bots, teammates' included, as listed.
  * While a search's results stand in for the list there is no list to count.
  */
-export function BotsRailCount(): ReactNode {
+export function BotsRailCount(props: RailBodyProps): ReactNode {
   const { bots } = useTaskRailBots();
   const teammateBots = use(TeammateTaskBotsContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   if (searching) return null;
-  return <RailHeaderCount count={bots.length + teammateBots.length} />;
+  return (
+    <RailHeaderCount
+      epicId={props.epicId}
+      count={bots.length + teammateBots.length}
+    />
+  );
 }
 
 /**
@@ -80,9 +86,13 @@ export function BotsRailAdd(props: RailBodyProps): ReactNode {
  * still loading, and a teammate's bots, which come from elsewhere, would
  * make a part of the list read as all of it.
  */
-function RailHeaderCount(props: { readonly count: number }): ReactNode {
+function RailHeaderCount(props: {
+  readonly epicId: string;
+  readonly count: number;
+}): ReactNode {
   const loaded = useEpicSnapshotLoaded();
-  if (!loaded) return null;
+  const handoff = useNewTaskHandoff(props.epicId);
+  if (!loaded && handoff === null) return null;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
       {String(props.count)}

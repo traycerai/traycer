@@ -98,8 +98,8 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
           props.onConfirm();
           return;
         }
-        // A bot this deletes is leaving from here on, so no other bot's
-        // archive or delete counts on it while the delete runs.
+        // A bot this deletes is leaving from here on, so no other delete or
+        // archive of it starts while the delete runs.
         const leavingBots = beginBotsDelete(
           handle.epicId,
           handle.store.getState(),

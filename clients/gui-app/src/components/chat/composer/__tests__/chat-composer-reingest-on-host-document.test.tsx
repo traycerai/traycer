@@ -97,6 +97,7 @@ function useReingestOnReplacementHarness(props: HarnessProps): {
 } {
   useChatComposerDraft({
     address: epic1Chat(props.chatId),
+    followsStoredDraft: true,
     chatTitle: null,
     epicTitle: null,
     hostId: "host-1",

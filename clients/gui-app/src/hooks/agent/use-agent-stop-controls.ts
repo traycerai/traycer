@@ -29,7 +29,7 @@ export interface AgentStopControls {
 const EMPTY: ReadonlyArray<AgentRow> = Object.freeze([]);
 
 /**
- * Drives the Active agents panel: the current agent on top with Stop all, its
+ * Drives the Workers panel: the current agent on top with Stop all, its
  * active descendants beneath.
  *
  * Structure + titles come from the reactive epic tree (instant on spawn); the

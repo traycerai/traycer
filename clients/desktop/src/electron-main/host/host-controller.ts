@@ -6951,24 +6951,9 @@ export class HostController {
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
-    return this.enqueueVersionInstall(pin, force, false);
-  }
-
-  installVersionFromSettingsFallback(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>> {
-    return this.enqueueVersionInstall(pin, force, true);
-  }
-
-  private enqueueVersionInstall(
-    pin: string,
-    force: boolean,
-    replacePark: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>> {
     return this.enqueueHostStart<MutationOutcome<InstallVersionOk>>(
       "install",
-      `install:${pin}:${force}:${replacePark}`,
+      `install:${pin}:${force}`,
       "defer",
       async () => {
         // Explicit reinstall clears the removed-by-user sentinel (host-
@@ -6977,9 +6962,9 @@ export class HostController {
           await clearHostRemovedByUser();
         }
         if (await this.isPackagedMacOwned()) {
-          return this.installVersionPackagedMac(pin, force, replacePark);
+          return this.installVersionPackagedMac(pin, force);
         }
-        return this.installVersionCliOwned(pin, force, replacePark);
+        return this.installVersionCliOwned(pin, force);
       },
     );
   }
@@ -6987,16 +6972,14 @@ export class HostController {
   private async installVersionCliOwned(
     pin: string,
     force: boolean,
-    replacePark: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
     try {
-      raw = await this.streamBundledWithPrivateOption(
+      raw = await this.streamBundled<unknown>(
         force
           ? ["host", "install", "--release", pin]
           : ["host", "install", "--release", pin, "--if-idle"],
-        replacePark ? ["--desktop-replace-park"] : null,
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
@@ -7036,14 +7019,16 @@ export class HostController {
   private async installVersionPackagedMac(
     pin: string,
     force: boolean,
-    replacePark: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     let raw: unknown;
     try {
-      raw = await this.streamBundledWithPrivateOption(
-        ["host", "install", "--release", pin, "--no-service-register"],
-        replacePark ? ["--desktop-replace-park"] : null,
-      );
+      raw = await this.streamBundled<unknown>([
+        "host",
+        "install",
+        "--release",
+        pin,
+        "--no-service-register",
+      ]);
     } catch (err) {
       // Bytes-only install never busy-checks CLI-side either.
       return this.classifyMutationSubprocessError(err, "retry-with-force");

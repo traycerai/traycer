@@ -125,7 +125,7 @@ function suggestionKey(surfaceKey: string, draftId: string | null): string {
     : surfaceKey;
 }
 
-/** The composer's own pick and any restored send take precedence over a default. */
+/** Only offer a paid draft start while discovery still supports the default. */
 export function usePoolSandboxDefault(input: {
   readonly hosts: readonly HostScopeOption[];
   readonly surfaceKey: string | null;
@@ -134,7 +134,7 @@ export function usePoolSandboxDefault(input: {
   readonly pinnedHostId: string | null;
   readonly unavailable: boolean;
   readonly hasDraft: boolean;
-}): void {
+}): boolean {
   const { hasDraft } = input;
   const surfaceKey = input.active ? input.surfaceKey : null;
   const claimDraftId = hasDraft ? input.landingDraftId : null;
@@ -206,4 +206,5 @@ export function usePoolSandboxDefault(input: {
     teardowns,
     unavailable,
   ]);
+  return enabled;
 }

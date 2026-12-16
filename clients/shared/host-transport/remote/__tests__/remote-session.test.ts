@@ -205,7 +205,6 @@ import {
   credentialUpdateOf,
   subscribeOf,
 } from "./fake-relay-host";
-import { WorktreeDeleteStreamClient } from "../../worktree-delete-stream-client";
 import { SessionImportRunClient } from "../../session-import-run-client";
 import { NoiseChannel } from "@traycer/protocol/host-transport/remote/noise-channel";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
@@ -3496,7 +3495,7 @@ describe("RemoteStreamClient dynamic subscribe params", () => {
   );
 
   it(
-    "routes a pinned remote incompatibility through the batch client's unsupported fallback seam",
+    "reports a pinned remote incompatibility as a closed connection before the batch start was sent",
     async () => {
       const relay = new FakeRelayHost();
       relay.streamManifest = {
@@ -3512,7 +3511,6 @@ describe("RemoteStreamClient dynamic subscribe params", () => {
         VersionedRpcRegistry,
         typeof hostStreamRpcRegistry
       >(session);
-      const onUnsupported = vi.fn();
       const onConnectionStatus = vi.fn();
       const batch = new WorktreeDeleteBatchStreamClient({
         wsStreamClient: streamClient,
@@ -3529,18 +3527,17 @@ describe("RemoteStreamClient dynamic subscribe params", () => {
           onTargetFailed: () => undefined,
           onCommandComplete: () => undefined,
           onCommandFailed: () => undefined,
-          onUnsupported,
           onConnectionStatus,
           onBackoffEntered: () => undefined,
         },
       });
       try {
         await vi.waitFor(
-          () => expect(onUnsupported).toHaveBeenCalledOnce(),
+          () =>
+            expect(onConnectionStatus).toHaveBeenCalledWith(
+              expect.objectContaining({ status: "closed", startSent: false }),
+            ),
           WAIT,
-        );
-        expect(onConnectionStatus).not.toHaveBeenCalledWith(
-          expect.objectContaining({ status: "closed" }),
         );
         expect(goFatal).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -14868,76 +14865,6 @@ describe("RemoteSession: a start request sent and never answered", () => {
   }
 
   it(
-    "closes a single-target delete and reports its outcome unknown, never re-sending it",
-    async () => {
-      const { relay, session, streamClient } = startSession();
-      const onDroppedAfterStart = vi.fn();
-      const deleteCallbacks = {
-        onStarted: () => undefined,
-        onPhase: () => undefined,
-        onOutput: () => undefined,
-        onComplete: () => undefined,
-        onFailed: () => undefined,
-        onConnectionStatus: () => undefined,
-        onBackoffEntered: () => undefined,
-      };
-      const remove = new WorktreeDeleteStreamClient({
-        wsStreamClient: streamClient,
-        worktreePath: "/wt/a",
-        scripts: null,
-        stopOwners: false,
-        callbacks: { ...deleteCallbacks, onDroppedAfterStart },
-      });
-      const sentinel = new WorktreeDeleteStreamClient({
-        wsStreamClient: streamClient,
-        worktreePath: "/wt/sentinel",
-        scripts: null,
-        stopOwners: false,
-        callbacks: { ...deleteCallbacks, onDroppedAfterStart: () => undefined },
-      });
-      try {
-        await vi.waitFor(
-          () => expect(relay.subscribeParams).toHaveLength(2),
-          WAIT,
-        );
-        sentinel.close();
-        await dropAndReconnect(relay, session);
-        const afterDrop = new WorktreeDeleteStreamClient({
-          wsStreamClient: streamClient,
-          worktreePath: "/wt/after-drop",
-          scripts: null,
-          stopOwners: false,
-          callbacks: {
-            ...deleteCallbacks,
-            onDroppedAfterStart: () => undefined,
-          },
-        });
-        try {
-          await vi.waitFor(
-            () =>
-              expect(relay.subscribeParams).toContainEqual(
-                expect.objectContaining({ worktreePath: "/wt/after-drop" }),
-              ),
-            WAIT,
-          );
-          expect(
-            relay.subscribeParams.map(
-              (params) => (params as { worktreePath: string }).worktreePath,
-            ),
-          ).toEqual(["/wt/a", "/wt/sentinel", "/wt/after-drop"]);
-          expect(onDroppedAfterStart).toHaveBeenCalledOnce();
-        } finally {
-          afterDrop.close();
-        }
-      } finally {
-        remove.close();
-        session.close();
-      }
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
     "re-opens a batch delete as observe, never re-sending its start",
     async () => {
       const { relay, session, streamClient } = startSession();
@@ -14950,7 +14877,6 @@ describe("RemoteSession: a start request sent and never answered", () => {
         onTargetFailed: () => undefined,
         onCommandComplete: () => undefined,
         onCommandFailed: () => undefined,
-        onUnsupported: () => undefined,
         onBackoffEntered: () => undefined,
       };
       const batch = new WorktreeDeleteBatchStreamClient({

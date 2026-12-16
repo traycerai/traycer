@@ -30,7 +30,7 @@ interface SharedClock {
   readonly getSnapshot: () => number;
   /**
    * The instant sampled at construction, subscription, or the last fire - and
-   * the source of every snapshot passed to `useSyncExternalStore`, so
+   * the snapshot hooks pass to `useSyncExternalStore` when displaying time, so
    * each one renders from the value that call RETURNS.
    *
    * Never from a second read of the clock beside a tick snapshot. The desktop
@@ -153,7 +153,7 @@ export function createSharedClock(intervalMs: number): SharedClock {
       // high (a 5s window paints "6s"), and a row mounting 50s into the minute
       // clock's renders "Just now" for something a minute old.
       //
-      // Re-sampling is the correction. Each snapshot reads `sampledNow`,
+      // When a hook displays time, re-sampling corrects its snapshot,
       // and `useSyncExternalStore` re-reads the snapshot right after
       // subscribe for exactly this case, a store that moved between render
       // and effect. The tick is bumped too, because the coalesced refresh
@@ -276,22 +276,14 @@ export function formatCompactRelativeTime(
   return formatShortDate(timestamp, now);
 }
 
-// Return the displayed primitive as the snapshot. Minute ticks and the
-// refresh on a sibling's mount often leave an older timestamp unchanged.
-function useMinuteReading<T extends string | boolean | null>(
-  read: (now: number) => T,
-): T {
-  const snapshot = () => read(sampledNowOf());
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
 /**
  * `formatCompactRelativeTime` bound to the shared 60s clock. Same leaf-component
  * guidance as {@link useRelativeTimestamp}: call it from a small leaf so the
  * tick repaints the label rather than its surrounding row.
  */
 export function useCompactRelativeTime(timestamp: number): string {
-  return useMinuteReading((now) => formatCompactRelativeTime(timestamp, now));
+  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  return formatCompactRelativeTime(timestamp, now);
 }
 
 /**
@@ -301,7 +293,8 @@ export function useCompactRelativeTime(timestamp: number): string {
  * list row does not re-render when the clock ticks.
  */
 export function useRelativeTimestamp(createdAt: number): string {
-  return useMinuteReading((now) => formatRelativeTimestamp(createdAt, now));
+  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  return formatRelativeTimestamp(createdAt, now);
 }
 
 export function useSampledNow(): number {
@@ -367,9 +360,9 @@ export function formatResetCountdown(resetsAt: number, now: number): string {
  * still pays for only one interval.
  */
 export function useResetCountdown(resetsAt: number | null): string | null {
-  return useMinuteReading((now) =>
-    resetsAt === null ? null : formatResetCountdown(resetsAt, now),
-  );
+  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  if (resetsAt === null) return null;
+  return formatResetCountdown(resetsAt, now);
 }
 
 /**
@@ -398,9 +391,9 @@ export function isFarReset(resetsAt: number, now: number): boolean {
  * display without a remount.
  */
 export function useIsFarReset(resetsAt: number | null): boolean {
-  return useMinuteReading(
-    (now) => resetsAt !== null && isFarReset(resetsAt, now),
-  );
+  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  if (resetsAt === null) return false;
+  return isFarReset(resetsAt, now);
 }
 
 /**
@@ -574,7 +567,10 @@ export function formatFullTimestamp(timestamp: number): string {
  * rather than the transcript row around it.
  */
 export function useMessageTime(timestamp: number): string {
-  return useMinuteReading((now) => formatMessageTime(timestamp, now));
+  // Using the returned sample lets the React Compiler key the label on
+  // both the current time and `timestamp`.
+  const now = useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  return formatMessageTime(timestamp, now);
 }
 
 /**

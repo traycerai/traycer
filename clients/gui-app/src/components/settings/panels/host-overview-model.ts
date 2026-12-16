@@ -74,17 +74,15 @@ export function overviewMethodDegrade(
 }
 
 /**
- * {@link overviewMethodDegrade} with the local-maintenance fallback folded in:
- * a method the handshake definitively refused (`false`) does NOT degrade when
- * the fallback lane can serve it — the control renders live and the decorated
- * client answers it over the desktop CLI bridge instead.
+ * {@link overviewMethodDegrade} with a fallback route folded in: a method the
+ * handshake definitively refused (`false`) does NOT degrade when a route can
+ * stand in for it — the control renders live and dispatches over that route
+ * instead (Restart's bridge respawn).
  *
  * Enablement and routing must read the SAME two inputs or they tear: a button
- * enabled here while the client would still send the RPC dispatches a call the
- * handshake already refused, and the inverse leaves a served method behind a
- * degrade notice. The routing half lives in
- * `lib/host/local-maintenance-fallback-client.ts`, whose serve condition is
- * exactly `supported === false && fallbackServes`.
+ * enabled here while the page would still send the RPC dispatches a call the
+ * handshake already refused, and the inverse leaves a served action behind a
+ * degrade notice.
  *
  * `null` stays "no degrade, no fallback": the tri-state discipline above is
  * unchanged, and the fallback never triggers on ignorance — a call in flight

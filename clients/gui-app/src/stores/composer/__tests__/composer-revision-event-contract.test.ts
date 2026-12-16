@@ -39,6 +39,7 @@ describe("composer revision event contract", () => {
     renderHook(() =>
       useChatComposerDraft({
         address: epic1Chat(taskId),
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef: { current: handle },
         editorReadyTick: 1,

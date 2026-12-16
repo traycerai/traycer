@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHAT_POWERS_NOTICE,
   chatPowers,
   chatPowersNotice,
-  SET_ASIDE_REPORT_CONTEXT,
-  UNCHECKED_REPORT_CONTEXT,
   hasStatedOrKeptRole,
   TEAM_COMPUTER_CHAT_POWERS,
   type ChatPowersFacts,
@@ -309,31 +306,6 @@ describe("chatPowersNotice", () => {
     }
     expect(chatPowersNotice("updating", "thread")).toBe(
       "This thread is read-only until its update finishes.",
-    );
-  });
-
-  it("reads the table of notices as an agent, the word for a chat of unsettled kind", () => {
-    expect(CHAT_POWERS_NOTICE.unknown).toBe(
-      "This agent is read-only until Traycer has checked it.",
-    );
-    expect(CHAT_POWERS_NOTICE.unchecked).toBe(
-      "We couldn't finish checking this agent. It's read-only for now.",
-    );
-    expect(CHAT_POWERS_NOTICE.updating).toBe(
-      "This agent is read-only until its update finishes.",
-    );
-    expect(CHAT_POWERS_NOTICE["set-aside"]).toBe(
-      "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
-    );
-    expect(CHAT_POWERS_NOTICE.older).toBe(chatPowersNotice("older", "chat"));
-  });
-
-  it("titles the two reports with the agent word", () => {
-    expect(SET_ASIDE_REPORT_CONTEXT.title).toBe(
-      "This agent couldn't be updated",
-    );
-    expect(UNCHECKED_REPORT_CONTEXT.title).toBe(
-      "Couldn't finish checking this agent",
     );
   });
 });

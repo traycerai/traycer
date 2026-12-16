@@ -1131,14 +1131,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
-          // The maintenance-RPC projections the GUI's local fallback serves
-          // when a local host too old for the v1.2.0 `host.*` maintenance
-          // family negotiated it away. Registered by the same
-          // `registerHostManagementIpc` call as the block above.
-          RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-          RunnerHostInvoke.traycerMaintenanceDoctor,
-          RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-          RunnerHostInvoke.traycerMaintenanceInstallVersion,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -9162,7 +9154,7 @@ exit 1
     }
   });
 
-  it("keeps a replaced host's Doctor recovery instruction through main and preload", async () => {
+  it("keeps a replaced host's recovery instruction through main and preload", async () => {
     const { RunnerIpcBridge } = await import("../register-runner-ipc");
     const dir = await mkdtemp(join(tmpdir(), "doctor-identity-"));
     const host = new FakeHost();
@@ -9183,10 +9175,10 @@ exit 1
       window: buildWindow(),
     });
     bridge.install();
-    const channel = RunnerHostInvoke.traycerMaintenanceDoctor;
+    const channel = RunnerHostInvoke.traycerHostLogs;
     const handler = ipcMainState.handlers.get(channel);
-    if (handler === undefined) throw new Error("Doctor handler missing");
-    const request = { expectedHostId: "original" };
+    if (handler === undefined) throw new Error("host logs handler missing");
+    const request = { tailLines: 200, expectedHostId: "original" };
     const transport = vi
       .spyOn(ipcRenderer, "invoke")
       .mockImplementation((_channel, payload) =>
@@ -9200,7 +9192,7 @@ exit 1
         },
       });
       const guidance = buildHostManagementBridge()
-        .maintenanceDoctor(request)
+        .getHostLogs(request)
         .catch(runnerHostRecoveryGuidance);
       await expect(guidance).resolves.toBe(
         "This computer's host changed while that was open. Reopen Settings and try again.",

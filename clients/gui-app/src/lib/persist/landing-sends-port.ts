@@ -626,7 +626,12 @@ export function settleDesktopChatDraftSend(
 export function returnDesktopDraftTake(
   scope: ChatDraftSendScope,
   messageId: string,
-  evidence: { queueEdit?: true; clientActionId?: string; fromChat?: true },
+  evidence: {
+    queueEdit?: true;
+    clientActionId?: string;
+    fromChat?: true;
+    savedHandBack?: true;
+  },
 ): "slot" | "displaced" | "saved" | "cleared" | "held" | "unknown" {
   const answer = callLandingRetirement({
     kind: "refuse-chat-draft-send",

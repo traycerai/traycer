@@ -1,6 +1,9 @@
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
+import { BotTabMascot } from "@/components/task-bots/bot-tab-state-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 /**
  * Pure mark renderer for surfaces that already resolved the mark from a shared
@@ -46,6 +50,7 @@ export function ResolvedTaskChatMarkIcon(props: {
  * the surface's ordinary icon, for a tab no mark decides.
  */
 export function TaskChatTabIcon(props: {
+  readonly epicId?: string;
   readonly tab: TaskChatTabIdentity;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
@@ -54,21 +59,47 @@ export function TaskChatTabIcon(props: {
    * tab-icon surface has a smaller existing icon slot.
    */
   readonly mascotSize?: BotMascotSize;
+  /**
+   * The live chat tile whose bot wears its state on the mascot's corner
+   * ({@link BotTabMascot}), in the desktop canvas strip only; `null` for none.
+   */
+  readonly botStateTile: EpicArtifactRef | null;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
-  if (mark === null) return props.fallback;
+  const first = useNewTaskHandoff(props.epicId ?? null);
+  const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
+  if (mark === null) {
+    const opening =
+      first?.chatId === props.tab.chatId && first.hostId === props.tab.hostId;
+    if (
+      props.tab.ownerUserId === null &&
+      (opening || unlisted?.chatId === props.tab.chatId)
+    ) {
+      return (
+        <BotMascot
+          chatId={props.tab.chatId}
+          appearance={null}
+          size={props.mascotSize ?? "xs"}
+        />
+      );
+    }
+    return props.fallback;
+  }
   switch (mark.kind) {
     case "thread":
       return <ThreadMark className="size-3.5" />;
-    case "bot":
-      return (
+    case "bot": {
+      const mascot = (
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
           size={props.mascotSize ?? "xs"}
         />
       );
+      if (props.botStateTile === null) return mascot;
+      return <BotTabMascot tile={props.botStateTile}>{mascot}</BotTabMascot>;
+    }
     case "agent":
       return props.worker;
   }
@@ -76,9 +107,9 @@ export function TaskChatTabIcon(props: {
 
 /**
  * A chat of the open task where a list or a chip names it (the @-menu, a
- * mention chip, the Send to agent roster, a tab's drag chip, the phone's last
- * open tile): a bot's mascot, a thread's mark, an agent's worker mark, the
- * marks its tab wears without the tab's live status. `fallback` is the
+ * mention chip, a tab's drag chip, the phone's last open tile): a bot's
+ * mascot, a thread's mark, an agent's worker mark, the marks its tab wears
+ * without the tab's live status. `fallback` is the
  * surface's own icon, for a chat the task does not place or with no task open.
  */
 export function TaskChatMark(props: {

@@ -159,7 +159,7 @@ it("refreshes the real toolbar formatting controls when the successor presents m
         editor={editor}
         scrollTarget={null}
         commentAction={null}
-        quoteAction={null}
+        sendToAction={null}
         suppressBubbleMenu={false}
       />
     </>,

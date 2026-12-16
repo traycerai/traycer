@@ -89,6 +89,7 @@ function makeMutateAsync<TVariables>(
 }
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => mocks.handle.current,
   useOpenEpicHandle: () => {
     if (mocks.handle.current === null) throw new Error("no handle seeded");
     return mocks.handle.current;

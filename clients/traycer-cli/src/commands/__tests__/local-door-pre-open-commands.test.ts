@@ -601,12 +601,8 @@ async function refuseOpenWith(
   socket.fireFrame(refusal);
 }
 
-/** The host admits this socket's OPEN carrying `token`, serving every method but `manifestOmitting`. */
-async function ackOpenCarrying(
-  index: number,
-  token: string,
-  manifestOmitting: string | null,
-): Promise<void> {
+/** The host admits this socket's OPEN carrying `token`, serving every method. */
+async function ackOpenCarrying(index: number, token: string): Promise<void> {
   const socket = await socketAt(index);
   socket.fireOpen();
   await vi.advanceTimersByTimeAsync(0);
@@ -615,7 +611,7 @@ async function ackOpenCarrying(
   expect(open.token).toBe(token);
   socket.fireFrame({
     kind: "openAck",
-    manifest: withoutMethod(open.manifest, manifestOmitting),
+    manifest: open.manifest,
     optionalManifest: open.optionalManifest,
   });
   await vi.advanceTimersByTimeAsync(0);
@@ -626,7 +622,7 @@ async function admitOpenCarrying(
   index: number,
   token: string,
 ): Promise<Record<string, unknown>> {
-  await ackOpenCarrying(index, token, null);
+  await ackOpenCarrying(index, token);
   const socket = await socketAt(index);
   await vi.waitFor(
     () => expect(framesOfKind(socket, "subscribe")).toHaveLength(1),
@@ -635,16 +631,6 @@ async function admitOpenCarrying(
   const subscribe = framesOfKind(socket, "subscribe")[0];
   if (subscribe === undefined) throw new Error("subscribe frame missing");
   return subscribe;
-}
-
-/** The manifest this client sent, minus one method: a host that does not serve it. */
-function withoutMethod(manifest: unknown, method: string | null): unknown {
-  if (method === null) return manifest;
-  if (typeof manifest !== "object" || manifest === null)
-    throw new Error("manifest was not an object");
-  return Object.fromEntries(
-    Object.entries(manifest).filter(([name]) => name !== method),
-  );
 }
 
 async function stillWaiting<T>(settled: Promise<T>): Promise<void> {
@@ -841,113 +827,6 @@ describe("traycer worktree delete against a released computer", () => {
     ).toHaveLength(1);
   });
 
-  it("redials the legacy delete on the sign-in saved before the terminal verdict is read", async () => {
-    harness.state.refresh = "rejected";
-    await seedRealCredentials(SIGN_IN);
-    const commandContext = makeCtx();
-    const pending = buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(
-      commandContext,
-    );
-    const settled = settledOf(pending);
-
-    await refuseProbeBare(0);
-    await ackOpenCarrying(1, SIGN_IN, "worktree.deleteBatchByPath");
-    const legacyProbe = await socketAt(2);
-    legacyProbe.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openToken(legacyProbe)).toBe("no-host-only-token");
-    legacyProbe.fireFrame(
-      releasedRefusalWith("Authenticated user does not own this host"),
-    );
-    const legacy = await socketAt(3);
-    legacy.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openToken(legacy)).toBe(SIGN_IN);
-
-    harness.state.beforePostCloseSignInRead = async () =>
-      saveRealCredentialsFromAnotherProcess("pre-open-sign-in-b");
-    let redialSocket: (socket: Socket) => void = () => undefined;
-    const redial = new Promise<Socket>((resolve) => {
-      redialSocket = resolve;
-    });
-    harness.state.onSocketCreated = redialSocket;
-    legacy.fireFrame(releasedRefusalWith("Token has been revoked"));
-
-    const outcome = await Promise.race([
-      settled.then((result) => ({ kind: "settled" as const, result })),
-      redial.then((socket) => ({ kind: "redial" as const, socket })),
-    ]);
-    expect(outcome.kind).toBe("redial");
-    if (outcome.kind !== "redial")
-      throw new Error("the legacy stream ended before redialing");
-    outcome.socket.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openToken(outcome.socket)).toBe("no-host-only-token");
-    outcome.socket.fireFrame(
-      releasedRefusalWith("Authenticated user does not own this host"),
-    );
-
-    const redialSignIn = await socketAt(5);
-    redialSignIn.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    const redialOpen = framesOfKind(redialSignIn, "open")[0];
-    if (redialOpen === undefined)
-      throw new Error("redial sign-in open frame missing");
-    expect(redialOpen.token).toBe("pre-open-sign-in-b");
-    redialSignIn.fireFrame({
-      kind: "openAck",
-      manifest: withoutMethod(
-        redialOpen.manifest,
-        "worktree.deleteBatchByPath",
-      ),
-      optionalManifest: redialOpen.optionalManifest,
-    });
-
-    const redialLegacyProbe = await socketAt(6);
-    redialLegacyProbe.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openToken(redialLegacyProbe)).toBe("no-host-only-token");
-    redialLegacyProbe.fireFrame(
-      releasedRefusalWith("Authenticated user does not own this host"),
-    );
-    const redialLegacy = await socketAt(7);
-    redialLegacy.fireOpen();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openToken(redialLegacy)).toBe("pre-open-sign-in-b");
-    const redialLegacyOpen = framesOfKind(redialLegacy, "open")[0];
-    if (redialLegacyOpen === undefined)
-      throw new Error("legacy redial open frame missing");
-    redialLegacy.fireFrame({
-      kind: "openAck",
-      manifest: redialLegacyOpen.manifest,
-      optionalManifest: redialLegacyOpen.optionalManifest,
-    });
-    await vi.waitFor(
-      () => expect(framesOfKind(redialLegacy, "subscribe")).toHaveLength(1),
-      WAIT,
-    );
-    expect(framesOfKind(redialLegacy, "subscribe")[0]?.method).toBe(
-      "worktree.deleteByPath",
-    );
-    redialLegacy.fireFrame({
-      kind: "complete",
-      deleted: true,
-      hasBinaryPayload: false,
-    });
-
-    await expect(pending).resolves.toMatchObject({
-      data: { worktreePath: "/wt/x", deleted: true },
-      exitCode: 0,
-    });
-    const deletes = harness.sockets.flatMap((socket) =>
-      framesOfKind(socket, "subscribe").filter(
-        (frame) => frame.method === "worktree.deleteByPath",
-      ),
-    );
-    expect(deletes).toHaveLength(1);
-    expect((await settled).error).toBeNull();
-  });
-
   it("waits out the stream finding its credential and deletes", async () => {
     const pending = buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(
       makeCtx(),
@@ -1126,36 +1005,6 @@ describe("a one-shot command against a team host that cannot yet check membershi
     });
   });
 
-  it("deletes through the older single-target stream once its next reconnect is admitted", async () => {
-    const settled = settledOf(
-      buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
-    );
-
-    // The host serves no batch delete: the first admitted OPEN says so, and the
-    // command opens the single-target stream on a socket of its own.
-    await ackOpenCarrying(0, HELD_TOKEN, "worktree.deleteBatchByPath");
-    await refuseOpenWith(
-      1,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-    await vi.advanceTimersByTimeAsync(5_000);
-    await stillWaiting(settled);
-    const subscribe = await admitOpenCarrying(2, HELD_TOKEN);
-    expect(subscribe.method).toBe("worktree.deleteByPath");
-    (await socketAt(2)).fireFrame({
-      kind: "complete",
-      deleted: true,
-      hasBinaryPayload: false,
-    });
-
-    const outcome = await settled;
-    expect(outcome.error).toBeNull();
-    expect(outcome.value?.data).toEqual({
-      worktreePath: "/wt/x",
-      deleted: true,
-    });
-  });
-
   it("ends the delete with the team-membership sentence when its deadline passes while the host still cannot check", async () => {
     const settled = settledOf(
       buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
@@ -1177,52 +1026,6 @@ describe("a one-shot command against a team host that cannot yet check membershi
     });
   });
 
-  it("ends the older single-target delete with the team-membership sentence when its deadline passes", async () => {
-    const settled = settledOf(
-      buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
-    );
-
-    await ackOpenCarrying(0, HELD_TOKEN, "worktree.deleteBatchByPath");
-    await refuseEveryOpenFor(
-      FRAME_TIMEOUT_MS - 2_000,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-    await stillWaiting(settled);
-    await refuseEveryOpenFor(
-      4_000,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-
-    expect((await settled).error).toMatchObject({
-      code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_UNAVAILABLE,
-      message: expect.stringContaining(TEAM_UNAVAILABLE_SENTENCE),
-    });
-  });
-
-  // A refusal no retry can answer ends the command at once, with the team's line.
-  it.each(["not_admitted", "membership_removed"] as const)(
-    "ends the delete at once with the team-membership line on a non-retryable TEAM_MEMBERSHIP_REQUIRED naming %s",
-    async (doorReason) => {
-      const settled = settledOf(
-        buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
-      );
-
-      await refuseOpenWith(
-        0,
-        teamAdmissionRefusal("TEAM_MEMBERSHIP_REQUIRED", false, doorReason),
-      );
-
-      expect((await settled).error).toMatchObject({
-        code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_REQUIRED,
-        message: NOT_A_MEMBER_SENTENCE,
-        exitCode: 1,
-      });
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(harness.sockets).toHaveLength(1);
-    },
-  );
-
-  // A guard: a refusal with no reason is an older host's, on c8b3e988 too.
   it("keeps a reasonless TEAM_MEMBERSHIP_REQUIRED on the older-host route", async () => {
     const settled = settledOf(
       buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),

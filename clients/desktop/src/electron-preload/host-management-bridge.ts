@@ -15,7 +15,6 @@ import type {
   HostAvailableVersionsInput,
   HostControllerStatus,
   HostDoctorReport,
-  HostGetInstallationInfoResponse,
   HostInstalledRecord,
   HostLogsTailResult,
   HostNameSettings,
@@ -25,10 +24,7 @@ import type {
   HostServiceRestartResult,
   HostTrayCommand,
   HostUninstallResult,
-  HostUpdateCheckResponseV11,
   InstallVersionOk,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepair,
   QueuedDoctorRepairResult,
@@ -100,22 +96,6 @@ export interface HostManagementBridgeSurface {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ): Promise<DoctorRepairDispatch>;
   cliManifest(): Promise<CliInstallManifestSnapshot | null>;
-  // Maintenance-RPC projections for the GUI's local fallback — protocol
-  // response shapes, classified in main (see `host-management-ipc.ts`).
-  maintenanceUpdateCheck(
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ): Promise<HostUpdateCheckResponseV11>;
-  maintenanceDoctor(input: {
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceDoctorProjection>;
-  maintenanceInstallationInfo(input: {
-    readonly expectedHostId: string;
-  }): Promise<HostGetInstallationInfoResponse>;
-  maintenanceInstallVersion(input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceInstallDispatch>;
   restartHostIfIdle(input: {
     readonly expectedHostId: string;
   }): Promise<HostRestartRequestResult>;
@@ -236,25 +216,6 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.traycerCliManifestRead,
       ) as Promise<CliInstallManifestSnapshot | null>,
-    maintenanceUpdateCheck: ({ includePreReleases, expectedHostId }) =>
-      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceUpdateCheck, {
-        includePreReleases,
-        expectedHostId,
-      }) as Promise<HostUpdateCheckResponseV11>,
-    maintenanceDoctor: ({ expectedHostId }) =>
-      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceDoctor, {
-        expectedHostId,
-      }) as Promise<MaintenanceDoctorProjection>,
-    maintenanceInstallationInfo: ({ expectedHostId }) =>
-      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceInstallationInfo, {
-        expectedHostId,
-      }) as Promise<HostGetInstallationInfoResponse>,
-    maintenanceInstallVersion: ({ version, force, expectedHostId }) =>
-      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceInstallVersion, {
-        version,
-        force,
-        expectedHostId,
-      }) as Promise<MaintenanceInstallDispatch>,
     restartHostIfIdle: ({ expectedHostId }) =>
       invokeRunnerHost(RunnerHostInvoke.traycerHostRestartIfIdle, {
         expectedHostId,

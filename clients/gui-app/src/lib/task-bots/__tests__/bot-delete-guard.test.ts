@@ -180,12 +180,19 @@ describe("botDeletePlan", () => {
 });
 
 describe("botDeleteBlock", () => {
-  const none: ReadonlySet<string> = new Set();
+  it("lets a task's only bot go", () => {
+    const state = stateOf([bot(BOT, {})], []);
 
-  it("lets a bot go when another active, settled bot stays", () => {
-    const state = stateOf([bot(BOT, {}), bot(OTHER_BOT, {})], []);
+    expect(botDeleteBlock(state, [BOT])).toBeNull();
+  });
 
-    expect(botDeleteBlock(state, [BOT], none)).toBeNull();
+  it("lets a several-row delete include the task's only bot", () => {
+    const state = stateOf(
+      [bot(BOT, {}), chat(THREAD, { parentId: BOT, chatKind: "thread" })],
+      [],
+    );
+
+    expect(botDeleteBlock(state, [THREAD, BOT])).toBeNull();
   });
 
   it("blocks a bot with another bot anywhere under it, whatever else stays", () => {
@@ -199,53 +206,6 @@ describe("botDeleteBlock", () => {
       [],
     );
 
-    expect(botDeleteBlock(state, [BOT], none)).toEqual({
-      botId: BOT,
-      reason: "nested-bot",
-    });
-  });
-
-  it.each([
-    {
-      why: "an archived bot",
-      other: bot(OTHER_BOT, { archivedAt: 1 }),
-      deleting: none,
-      ids: [BOT],
-    },
-    {
-      why: "a bot whose own delete is running",
-      other: bot(OTHER_BOT, {}),
-      deleting: new Set([OTHER_BOT]),
-      ids: [BOT],
-    },
-    {
-      why: "a bot deleted in the same batch",
-      other: bot(OTHER_BOT, {}),
-      deleting: none,
-      ids: [BOT, OTHER_BOT],
-    },
-  ])("does not count $why as a bot that stays", ({ other, deleting, ids }) => {
-    const state = stateOf([bot(BOT, {}), other], []);
-
-    expect(botDeleteBlock(state, ids, deleting)).toEqual({
-      botId: BOT,
-      reason: "last",
-    });
-  });
-
-  it("does not count a provisional bot as one that stays", () => {
-    const state = stateOf([bot(BOT, {}), bot(OTHER_BOT, {})], []);
-    const provisional: OpenEpicState = {
-      ...state,
-      recordStandIns: {
-        ...state.recordStandIns,
-        provisionalChatSourceHosts: { [OTHER_BOT]: "guard-host" },
-      },
-    };
-
-    expect(botDeleteBlock(provisional, [BOT], none)).toEqual({
-      botId: BOT,
-      reason: "last",
-    });
+    expect(botDeleteBlock(state, [BOT])).toBe(BOT);
   });
 });

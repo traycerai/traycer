@@ -23,7 +23,6 @@ const NOOP_CALLBACKS = {
   onTargetFailed: () => undefined,
   onCommandComplete: () => undefined,
   onCommandFailed: () => undefined,
-  onUnsupported: () => undefined,
   onConnectionStatus: () => undefined,
   onBackoffEntered: () => undefined,
 };
@@ -116,10 +115,9 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     batch.close();
   });
 
-  it("reports an incompatible close on the observe session as a connection failure, not unsupported", () => {
+  it("reports an incompatible close on the observe session as a connection failure", () => {
     const { factory, sockets } = makeStubSocketFactory();
     const client = makeStubSocketStreamClient(factory);
-    const onUnsupported = vi.fn();
     const onConnectionStatus = vi.fn();
     const batch = new WorktreeDeleteBatchStreamClient({
       wsStreamClient: client,
@@ -128,7 +126,6 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
       targets: [{ worktreePath: "/wt/a", scripts: null, stopOwners: false }],
       callbacks: {
         ...NOOP_CALLBACKS,
-        onUnsupported,
         onConnectionStatus,
       },
     });
@@ -139,8 +136,7 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     sockets[0].fireClose(1006, "abnormal");
     expect(sockets).toHaveLength(2);
 
-    // The replacement host lacks the method. `onUnsupported` here would
-    // licence the legacy fallback to run the deletion a second time.
+    // The replacement host lacks the method.
     const reason = {
       kind: "fatalError" as const,
       details: {
@@ -159,7 +155,6 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     };
     sockets[1].fireText(reason);
 
-    expect(onUnsupported).not.toHaveBeenCalled();
     expect(onConnectionStatus).toHaveBeenLastCalledWith({
       status: "closed",
       reason: { ...reason, signInVerdict: null },
@@ -191,28 +186,19 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     batch.close();
   });
 
-  it("reports an unsupported method instead of a connection failure", () => {
+  it("reports a host without the method as a closed connection that never sent the start", () => {
     const { factory, sockets } = makeStubSocketFactory();
     const client = makeStubSocketStreamClient(factory);
-    let unsupported = 0;
-    let statusClosed = 0;
+    const onConnectionStatus = vi.fn();
     const batch = new WorktreeDeleteBatchStreamClient({
       wsStreamClient: client,
       commandId: COMMAND_ID,
       source: "settings",
       targets: [{ worktreePath: "/wt/a", scripts: null, stopOwners: false }],
-      callbacks: {
-        ...NOOP_CALLBACKS,
-        onUnsupported: () => {
-          unsupported += 1;
-        },
-        onConnectionStatus: ({ status }) => {
-          if (status === "closed") statusClosed += 1;
-        },
-      },
+      callbacks: { ...NOOP_CALLBACKS, onConnectionStatus },
     });
 
-    // An older host: its manifest simply has no entry for the method.
+    // A host whose manifest has no entry for the method.
     sockets[0].fireOpen();
     const open = JSON.parse(sockets[0].textSent[0]) as {
       readonly manifest: Record<string, { major: number; minor: number }>;
@@ -221,9 +207,11 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     delete olderManifest["worktree.deleteBatchByPath"];
     sockets[0].fireText({ kind: "openAck", manifest: olderManifest });
 
-    expect(unsupported).toBe(1);
-    expect(statusClosed).toBe(0);
-    // Rejected on the openAck: no subscribe frame, so no host work started.
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: "closed", startSent: false }),
+    );
+    // Rejected on the openAck: no subscribe frame, and nothing re-subscribed.
+    expect(sockets).toHaveLength(1);
     expect(sockets[0].textSent).toHaveLength(2);
     expect(JSON.parse(sockets[0].textSent[1])).toMatchObject({
       kind: "fatalError",
@@ -234,7 +222,6 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
   it("reports a generic incompatible close as a connection failure", () => {
     const { factory, sockets } = makeStubSocketFactory();
     const client = makeStubSocketStreamClient(factory);
-    const onUnsupported = vi.fn();
     const onConnectionStatus = vi.fn();
     const batch = new WorktreeDeleteBatchStreamClient({
       wsStreamClient: client,
@@ -243,7 +230,6 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
       targets: [{ worktreePath: "/wt/a", scripts: null, stopOwners: false }],
       callbacks: {
         ...NOOP_CALLBACKS,
-        onUnsupported,
         onConnectionStatus,
       },
     });
@@ -260,7 +246,6 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
     completeHandshake(sockets[0]);
     sockets[0].fireText(reason);
 
-    expect(onUnsupported).not.toHaveBeenCalled();
     expect(onConnectionStatus).toHaveBeenLastCalledWith({
       status: "closed",
       reason: { ...reason, signInVerdict: null },
@@ -274,13 +259,13 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
   it("rejects a force-target @1.1 command against a 1.0 host before subscribe", () => {
     const { factory, sockets } = makeStubSocketFactory();
     const client = makeStubSocketStreamClient(factory);
-    const onUnsupported = vi.fn();
+    const onConnectionStatus = vi.fn();
     const batch = new WorktreeDeleteBatchStreamClient({
       wsStreamClient: client,
       commandId: COMMAND_ID,
       source: "settings",
       targets: [{ worktreePath: "/wt/force", scripts: null, stopOwners: true }],
-      callbacks: { ...NOOP_CALLBACKS, onUnsupported },
+      callbacks: { ...NOOP_CALLBACKS, onConnectionStatus },
     });
 
     sockets[0].fireOpen();
@@ -295,7 +280,9 @@ describe("WorktreeDeleteBatchStreamClient replay safety", () => {
       },
     });
 
-    expect(onUnsupported).toHaveBeenCalledOnce();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: "closed", startSent: false }),
+    );
     expect(sockets[0].textSent).toHaveLength(2);
     expect(JSON.parse(sockets[0].textSent[1])).toMatchObject({
       kind: "fatalError",

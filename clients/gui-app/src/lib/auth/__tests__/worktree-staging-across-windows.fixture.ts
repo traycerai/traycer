@@ -247,6 +247,8 @@ async function mountStagingComposer(
     const { submitDraft } = useChatComposerSubmit({
       taskId: epicId,
       draftAddress: { epicId, chatId },
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore,
       toolbarStore,

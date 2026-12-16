@@ -61,6 +61,7 @@ import {
   buildPublishDesktopSlotCommand,
 } from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
+import { buildLinuxImageCheck } from "./commands/linux-image-check";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
 import { buildAgentArchiveCommand } from "./commands/agent-archive";
 import { buildAgentRenameCommand } from "./commands/agent-rename";
@@ -1773,7 +1774,6 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
-      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1854,7 +1854,6 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -2901,6 +2900,28 @@ function registerCliCommands(program: Command): void {
     "Update the 'traycer' command itself, or point it at a binary you installed by hand. " +
       "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
   );
+
+  if (config.environment === "staging") {
+    withRunner(
+      cli
+        .command("check-linux-image", { hidden: true })
+        .description(
+          "Boot one paid staging Linux image, check its version and remove it.",
+        )
+        .requiredOption("--task <uuid>", "Empty staging task for this check")
+        .requiredOption("--receipt <path>", "Reviewed Linux upload receipt")
+        .requiredOption(
+          "--receipt-sha256 <digest>",
+          "Approved SHA-256 of the versioned receipt",
+        ),
+      (opts) =>
+        buildLinuxImageCheck({
+          task: opts.task,
+          receipt: opts.receipt,
+          receiptSha256: opts.receiptSha256,
+        }),
+    );
+  }
 
   withRunner(
     cli

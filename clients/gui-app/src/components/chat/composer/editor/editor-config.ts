@@ -27,6 +27,7 @@ import {
 } from "./extensions/chat-paste-handler";
 import { ChatCopySerializer } from "./extensions/chat-copy-serializer";
 import { ChipPointerExtension } from "./extensions/chip-pointer-extension";
+import { createTextOnlyGuardExtension } from "./extensions/text-only-guard-extension";
 
 export interface BuildComposerExtensionsArgs {
   readonly pickerStore: ComposerPickerStore;
@@ -138,5 +139,6 @@ export function buildComposerExtensions(
     // commands) instead of ProseMirror's default blank-line-joined textContent.
     ChatCopySerializer,
     ChipPointerExtension,
+    createTextOnlyGuardExtension({ pickerStore: args.pickerStore }),
   ];
 }

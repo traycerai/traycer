@@ -9,7 +9,6 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
 import {
   HOST_UNARY_RPC_ROUTES,
   RETAINED_SKILL_CONFIGURATION_METHODS,
@@ -129,16 +128,6 @@ function checkResponse(
   };
 }
 
-const EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS = [
-  "host.profileSync.apply",
-  "host.profileSync.fetchCredential",
-  "host.profileSync.offerCredential",
-  "providers.profileSync.acceptAccount",
-  "providers.profileSync.overview",
-  "providers.profileSync.setKeepInSync",
-  "providers.profileSync.syncNow",
-].sort();
-
 const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
   "environment.configuration.skills.list",
   "environment.configuration.skills.remove",
@@ -191,21 +180,11 @@ describe("host method poll policy table", () => {
     }
   });
 
-  it("omits exactly the protocol-retained profile-sync and skill configuration methods from app policy and polling", () => {
-    const protocolRetained = Object.keys(PROFILE_SYNC_LINK_RPC_METHODS).sort();
-    const skillConfigurationRetained = [
+  it("omits exactly the protocol-retained skill configuration methods from app policy and polling", () => {
+    const retained: readonly string[] = [
       ...RETAINED_SKILL_CONFIGURATION_METHODS,
     ].sort();
-    const retained = [
-      ...protocolRetained,
-      ...skillConfigurationRetained,
-    ].sort();
-    expect(protocolRetained).toEqual(
-      EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS,
-    );
-    expect(skillConfigurationRetained).toEqual(
-      EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
-    );
+    expect(retained).toEqual(EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS);
     expect(
       Object.keys(hostRpcRegistry)
         .filter((method) => retained.includes(method))

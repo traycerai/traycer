@@ -14,6 +14,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -74,6 +75,7 @@ function PresentedTaskPanelDrawer(
   useCloseOnFrontTileChange(props.frontInstanceId, close);
   useApplyPendingView(epicId, tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handoff = useNewTaskHandoff(epicId);
   // A task being repointed keeps its handle but takes no input; the drawer
   // portals out of the canvas's inert box, so it goes inert itself.
   const presentation = use(EpicSessionPresentationContext);
@@ -125,7 +127,7 @@ function PresentedTaskPanelDrawer(
                 defaultOpen
                 className="h-full min-h-0 w-full flex-col"
               >
-                {sessionReady ? (
+                {sessionReady || handoff !== null ? (
                   <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
                 ) : (
                   <TaskPanelLoading

@@ -1,4 +1,3 @@
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -19,7 +18,7 @@ import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-v
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import {
   isNewTaskBotPending,
-  useNewTaskBotSubscription,
+  useNewTaskBotsVersion,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
@@ -124,8 +123,7 @@ export function useChatPowers(
 ): ChatPowers {
   const laneHostId = useEpicSessionHostId();
   const createdHere = useChatCreatedHere(chatId);
-  const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
-  useNewTaskBotSubscription(hostId, epicId, chatId);
+  useNewTaskBotsVersion();
   const hostRunsOlder = useHostRunsOlderTraycer(hostId ?? "");
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   const facts: ChatPowersFacts = {

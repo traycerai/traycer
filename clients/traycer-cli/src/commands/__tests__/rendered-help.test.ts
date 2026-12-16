@@ -1589,7 +1589,6 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host activation-handoff --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
-        "traycer host install --desktop-replace-park",
         "traycer host service install --desktop-register-over-park",
         // Host lifecycle modes: the desktop's automatic quit-time stop in
         // Linked and Stop-if-idle modes. A person stops a host with plain
