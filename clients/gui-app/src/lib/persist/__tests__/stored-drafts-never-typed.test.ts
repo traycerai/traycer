@@ -20,6 +20,9 @@ import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  base,
+  dispatchCaptured,
+  parkComposerProjection,
   identity,
   mountEchoHost,
   type Renderer,
@@ -731,5 +734,135 @@ it.each([false, true])(
     expect(
       reopened.composer.readComposerDraftSnapshot(address).draftId,
     ).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "preserves typing in a stale sibling after a carry (prior Send %s)",
+  async (priorSend) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    bindSource(renderer);
+    const id = authorSource(renderer);
+    await main.flush();
+    const release = parkComposerProjection(main, "w2");
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    if (priorSend) {
+      const sending = await harness.openRenderer(main, ledger, "sender");
+      dispatchCaptured(sending);
+      await main.flush();
+      authorSource(renderer);
+      await main.flush();
+    }
+    const carried =
+      renderer.composer.readComposerDraftSnapshot(address).draftId;
+    if (carried === null) throw new Error("expected a source to carry");
+    await renderer.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+      id,
+    );
+    const content = typedDocument("typed more");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, content, null);
+    sibling.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    release();
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    const row = reopened.composer.readComposerDraftSnapshot(address);
+    expect(row.content).toEqual(content);
+    if (row.draftId === null || row.draftId === id)
+      throw new Error("expected a new editable draft");
+    expect(row.draftId).not.toBe(carried);
+    expect(ledger.store.retiredState(carried)).toBe("retired");
+    await expectUpsert(reopened, row.draftId, content);
+  },
+);
+
+it.each(["confirm", "restart"] as const)(
+  "keeps the consumed successor of a pending Send detached on %s",
+  async (step) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    const original = authorSource(renderer);
+    await main.flush();
+    const release = parkComposerProjection(main, "w2");
+    const sending = await harness.openRenderer(main, ledger, "w2");
+    const content = typedDocument("newer text");
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, content, null);
+    renderer.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    const messageId = dispatchCaptured(sending);
+    release();
+    await main.flush();
+    const editor = await harness.openRenderer(main, ledger, "w3");
+    const kept = editor.composer.readComposerDraftSnapshot(address);
+    expect(kept.content).toEqual(content);
+    if (kept.draftId === null || kept.draftId === original)
+      throw new Error("expected a kept successor");
+    bindSource(editor);
+    await editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(
+      editor.composer.composerSubmittedDraftDeleteIsPending(kept.draftId),
+    ).toBe(true);
+    if (step === "confirm") {
+      sending.session.callbacks().onMessageDeliveryChanged({
+        ...base,
+        kind: "messageDeliveryChanged",
+        delivery: {
+          messageId,
+          revision: 1,
+          state: {
+            phase: "started",
+            turnId: "turn",
+            assistantMessageId: "answer",
+          },
+          worktreeIntent: null,
+        },
+      });
+      await main.flush();
+      expect(ledger.view().deliveries).toContainEqual(
+        expect.objectContaining({ draftId: original }),
+      );
+      return;
+    }
+    await ledger.close();
+    await main.quit();
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    await restarted.flush();
+    const reader = await harness.openRendererBeforeSnapshot(
+      restarted,
+      reopened,
+      "w4",
+      null,
+    );
+    expect(
+      reader.port.readDesktopChatDraftTakes(identity.userId),
+    ).toMatchObject([{ messageId, resumed: true }]);
+    expect(
+      reader.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    const nextId = authorSource(reader);
+    expect(nextId).not.toBe(kept.draftId);
+    await restarted.flush();
+    const next = await harness.openRenderer(restarted, reopened, "w5");
+    expect(next.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: nextId,
+      content: typedDocument("typed"),
+    });
   },
 );

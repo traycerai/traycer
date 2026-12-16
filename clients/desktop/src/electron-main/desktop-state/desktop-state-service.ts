@@ -301,8 +301,13 @@ interface WriteStreak {
   failing: boolean;
 }
 
+interface DetachedComposer {
+  readonly draftId: string;
+  readonly key: string;
+}
+
 type RecordEditOutcome = PreferenceOperationOutcome & {
-  readonly detachedId?: string;
+  readonly detached?: DetachedComposer;
 };
 
 /** What an edit makes of the live record. */
@@ -310,7 +315,7 @@ type RecordEditResult =
   | {
       readonly kind: "set";
       readonly value: DesktopStateRecordValue;
-      readonly detachedId?: string;
+      readonly detached?: DetachedComposer;
     }
   | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
@@ -1453,9 +1458,9 @@ export class DesktopStateService {
     }
     if (outcome.kind !== "applied") return outcome;
     if (jsonValuesEqual(outcome.record, record)) return { kind: "unchanged" };
-    return detach?.detachedId === undefined
+    return detach?.detached === undefined
       ? outcome
-      : { ...outcome, detachedId: detach.detachedId };
+      : { ...outcome, detached: detach.detached };
   }
 
   private migrated(
@@ -4047,13 +4052,21 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    const detachedId = result.kind === "set" ? result.detachedId : undefined;
-    if (detachedId !== undefined) this.detachedComposerIds.add(detachedId);
+    const detached = result.kind === "set" ? result.detached : undefined;
+    if (detached !== undefined) {
+      // Like a Send, a carry closes this id to publication but still lets
+      // an editor on the same chat submit unseen typing to its successor.
+      this.detachedComposerIds.add(detached.draftId);
+      this.takenDraftAddresses.set(detached.draftId, {
+        kind: "chat-composer",
+        key: detached.key,
+      });
+    }
     const published = this.publishRecord(
       requestId,
       unit,
       applied,
-      detachedId !== undefined,
+      detached !== undefined,
     );
     return { applied, published };
   }
@@ -4426,7 +4439,11 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    const slot = admitAuthoredDraftEdit(edit, current);
+    const slot = admitAuthoredDraftEdit(
+      edit,
+      current,
+      taken !== undefined && address.kind === "chat-composer",
+    );
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
@@ -4740,7 +4757,7 @@ export class DesktopStateService {
       PreferenceEdit["operation"],
       { kind: "composer-detach" }
     >,
-  ): PreferenceEdit & { readonly detachedId?: string } {
+  ): PreferenceEdit & { readonly detached?: DetachedComposer } {
     const { key, windowId, hostId, pendingEditId } = operation;
     const state = asRecordValue(record?.state ?? null);
     const drafts = asRecordValue(state?.drafts ?? null);
@@ -4808,9 +4825,16 @@ export class DesktopStateService {
     if (windowId !== null)
       fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
-    if (asRecordValue(leases?.[key] ?? null)?.draftId === current.draftId)
-      fields.push({ kind: "delete", path: ["draftSlotsByAddress", key] });
-    return { version, fields, detachedId: current.draftId };
+    if (asRecordValue(leases?.[key] ?? null)?.draftId === current.draftId) {
+      // A pending Send must see that its kept draft was consumed even on
+      // restart. Release the id so the next edit cannot reuse it.
+      fields.push({
+        kind: "set",
+        path: ["draftSlotsByAddress", key],
+        value: { draftId: current.draftId, used: true, released: true },
+      });
+    }
+    return { version, fields, detached: { draftId: current.draftId, key } };
   }
 
   private admitMirroredDraftEdits(
@@ -5365,9 +5389,9 @@ function recordEditResult(outcome: RecordEditOutcome): RecordEditResult {
       return {
         kind: "set",
         value: outcome.record,
-        ...(outcome.detachedId === undefined
+        ...(outcome.detached === undefined
           ? {}
-          : { detachedId: outcome.detachedId }),
+          : { detached: outcome.detached }),
       };
     case "unchanged":
       return { kind: "unchanged" };

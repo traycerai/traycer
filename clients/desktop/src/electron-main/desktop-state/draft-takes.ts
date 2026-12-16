@@ -76,10 +76,14 @@ export function prepareDraftTake(
 export function admitAuthoredDraftEdit(
   edit: AuthoredDraftEdit,
   current: DraftTakeSlot | null,
+  inputTaken: boolean,
 ): DraftTakeSlot | null {
   const row = parseMirroredDraftRow(edit.row);
   if (row === null) return null;
-  const draftId = current?.draftId ?? edit.draftId;
+  // A carry can also consume a Send successor while a sibling still
+  // shows the original. Neither consumed id can be used for new input.
+  const draftId =
+    current?.draftId ?? (inputTaken ? randomUUID() : edit.draftId);
   return {
     draftId,
     inputId: edit.draftId,

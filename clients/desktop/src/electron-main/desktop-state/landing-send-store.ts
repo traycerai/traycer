@@ -1394,6 +1394,7 @@ export class LandingSendStore {
     fallbackTarget: LandingDraftDeleteTarget | null,
   ): boolean {
     if (
+      this.options.ledger.composerDraftWasDetached?.(supersededId) === true ||
       this.originatedChatTakes.has(supersededId) ||
       this.openTakenDraftIds().has(supersededId) ||
       this.readyState().retirements.entries.has(supersededId) ||
