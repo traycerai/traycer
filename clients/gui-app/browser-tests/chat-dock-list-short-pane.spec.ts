@@ -31,7 +31,7 @@ async function attachedPanelSettled(page: Page): Promise<void> {
     .poll(async () =>
       page.evaluate((slotSelector) => {
         const slot = document.querySelector<HTMLElement>(slotSelector);
-        const measuredChild = slot?.firstElementChild;
+        const measuredChild = slot?.firstElementChild ?? null;
         return (
           slot !== null &&
           measuredChild !== null &&

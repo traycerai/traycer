@@ -740,49 +740,70 @@ const driver: SendDriver = {
       incomingAgentMessageCount += 1;
       const messageId = `incoming-agent-${String(incomingAgentMessageCount)}`;
       const timestamp = Date.now() + incomingAgentMessageCount;
-      liveCallbacks().onMessageAccepted({
-        kind: "messageAccepted",
+      const message = messageSchema.parse({
+        role: "assistant",
+        messageId,
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "claude",
+          displayName: "Claude",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        blocks: [
+          {
+            type: "tool_call",
+            blockId: `${messageId}-send`,
+            status: "completed",
+            timestamp,
+            toolName: "mcp__traycer_a2a__traycer_send_message",
+            agentMessageSend: {
+              receiverAgentId: COURIER_PERSON_RECIPIENT,
+              message: text,
+              responseId: null,
+              expectReply: false,
+            },
+            agentMessageReceipt: null,
+            error: null,
+          },
+        ],
+        startedAt: timestamp,
+        timestamp,
+        turnId: `turn-${messageId}`,
+        usage: null,
+        reasoningEffort: null,
+        serviceTier: null,
+        envCredentialVar: null,
+        imageResolutions: [],
+      });
+      const baseChat = chatRecord(false);
+      const snapshotFrame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0] = {
+        kind: "snapshot",
         hasBinaryPayload: false,
         epicId: EPIC_ID,
         chatId: CHAT_ID,
-        message: messageSchema.parse({
-          role: "assistant",
-          messageId,
-          sender: {
-            type: "agent",
-            harnessId: "claude",
-            agentId: "claude",
-            displayName: "Claude",
-            reply: { expectsReply: false },
-            inReplyTo: null,
-          },
-          blocks: [
-            {
-              type: "tool_call",
-              blockId: `${messageId}-send`,
-              status: "completed",
-              timestamp,
-              toolName: "mcp__traycer_a2a__traycer_send_message",
-              agentMessageSend: {
-                receiverAgentId: COURIER_PERSON_RECIPIENT,
-                message: text,
-                responseId: null,
-                expectReply: false,
-              },
-              agentMessageReceipt: null,
-              error: null,
-            },
-          ],
-          startedAt: timestamp,
-          timestamp,
-          turnId: `turn-${messageId}`,
-          usage: null,
-          reasoningEffort: null,
-          serviceTier: null,
-          envCredentialVar: null,
-          imageResolutions: [],
-        }),
-      });
+        snapshot: {
+          chat: { ...baseChat, messages: [...baseChat.messages, message] },
+          access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          queue: { status: "idle", items: [] },
+          runStatus: "idle",
+          turnInProgress: false,
+          sendWouldQueue: false,
+          activeTurn: null,
+          pendingApprovals: [],
+          pendingInterviews: [],
+          pendingRequests: [],
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+          pendingFileEditApprovals: [],
+          accumulatedFileChanges: [],
+          managedCommands: [],
+          heldUpdates: [],
+          portForwards: [],
+        },
+      };
+      liveCallbacks().onSnapshot(snapshotFrame);
       return `assistant:turn-${messageId}`;
     },
     turnStarted: (messageId) => {
