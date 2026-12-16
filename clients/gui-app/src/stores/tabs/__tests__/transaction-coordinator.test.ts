@@ -564,6 +564,33 @@ describe("tab command coordinator transactions", () => {
       ]);
     });
 
+    it("vetoes without consuming the draft when the reserved record is absent from the canvas", () => {
+      const draftRef = openDraftSource();
+      const claim = prepareGuardedEpicTab(
+        "reserved-tab",
+        "epic-sent",
+        undefined,
+      );
+      expect(
+        useEpicCanvasStore.getState().tabsById["reserved-tab"],
+      ).toBeUndefined();
+
+      const result = replaceGuarded(draftRef.id, claim.tab, true);
+
+      expect(result.kind).toBe("veto");
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === draftRef.id),
+      ).toBe(true);
+      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+        "reserved-tab",
+      );
+      expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toEqual([
+        tabRefKey(draftRef),
+      ]);
+    });
+
     it("keeps the reservation out of openTabOrder when applyRemovals vetoes it, while the tab already placed stays", () => {
       const placed = openEpicSource("epic-placed", "Placed");
       const draftRef = openDraftSource();

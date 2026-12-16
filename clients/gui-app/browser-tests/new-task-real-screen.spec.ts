@@ -545,6 +545,15 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
       `Artifacts heading ${where}`,
     );
   }
+  // The reference frame draws the always-shown controls the sweep compares
+  // against: one at opacity 0 in every frame would otherwise match itself.
+  // Rename task shows on hover only.
+  expect(
+    drawn[drawn.length - 1].controls
+      .filter((control) => control.opacity > 0.02)
+      .map((control) => control.key),
+    "controls painted in the loaded frame",
+  ).toEqual(expect.arrayContaining(["strip/tab#0", "Add artifact#0"]));
   expect(
     controlProblems(drawn),
     "controls drawn unlike the loaded frame",

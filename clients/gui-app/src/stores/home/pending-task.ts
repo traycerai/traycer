@@ -678,7 +678,10 @@ export class PendingTask {
   /** Returns everything to the draft and closes the task, unsent. */
   edit(): void {
     if (this.view.getState() === null) return;
-    this.giveBack(false);
+    // A Retry under a lost create's ids shares that create's record.
+    this.giveBack(
+      this.issued !== null && this.reservation?.ids === this.issued.ids,
+    );
     this.hide();
   }
 

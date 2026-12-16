@@ -1483,11 +1483,10 @@ export class TabCommandCoordinator {
     const sourceUnclaimed = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       const record = canvas.tabsById[command.epicTabId];
+      if (reservedTab === null) return record === undefined;
       return (
-        record === undefined ||
-        (reservedTab !== null &&
-          record === reservedTab &&
-          !canvas.openTabOrder.includes(command.epicTabId))
+        record === reservedTab &&
+        !canvas.openTabOrder.includes(command.epicTabId)
       );
     };
     if (findStripItemForRef(original, nextRef) !== null || !sourceUnclaimed())

@@ -169,6 +169,14 @@ async function openTask(page: Page): Promise<void> {
   await nextFrames(page, 5);
 }
 
+/** The chat's first snapshot, once the live chat shows the first prompt. */
+async function deliverFirstSnapshot(page: Page): Promise<void> {
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await expect(page.locator(BUBBLE).first()).toContainText(
+    "Check the status of the release branch.",
+  );
+}
+
 /** From the first frame the record draws anything in. */
 function framesFromRecord(
   all: ReadonlyArray<FrameSample>,
@@ -240,7 +248,7 @@ test("the opening holds still from the press through the first snapshot", async 
   await box.focus();
   await nextFrames(page, 5);
   await openTask(page);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const frames = framesFromRecord(await framesOf(page));
@@ -283,7 +291,7 @@ test("the box keeps its node, text and caret when the task's session arrives aft
   await page.keyboard.press("ArrowLeft");
   await nextFrames(page, 5);
   await openTask(page);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const frames = framesFromRecord(await framesOf(page));
@@ -316,7 +324,7 @@ test("a long first message in a short pane holds still from the press through th
   await openAtPress(page, "&prompt=long");
   await nextFrames(page, 5);
   await openTask(page);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   expectHeldStill(framesFromRecord(await framesOf(page)));
@@ -332,7 +340,7 @@ test("a chat Send started in Detailed view is drawn in it from the press through
   ).toHaveAttribute("aria-pressed", "true");
   await nextFrames(page, 5);
   await openTask(page);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const frames = framesFromRecord(await framesOf(page));
@@ -358,7 +366,7 @@ test("a chat first drawn with the task's session already there holds still throu
   await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
   await page.waitForFunction("window.__firstSendProbe.streamConnected()");
   await nextFrames(page, 5);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   expectHeldStill(framesFromRecord(await framesOf(page)));
@@ -376,7 +384,7 @@ test("a message queued before the task opens keeps the rail's active mark on its
   await expect(page.locator("[data-user-message-display]")).toHaveCount(2);
   await nextFrames(page, 5);
   await openTask(page);
-  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const all = await framesOf(page);
@@ -548,7 +556,16 @@ test("a chat that opens with the first message already in it keeps the chat, mes
     const found: string[] = [];
     window.__newTaskRealScreen?.deliverSnapshot();
     for (let frame = 1; frame <= 10; frame += 1) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+      // After the frame's layout, where a resize observer can still hide a node.
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          const observer = new ResizeObserver(() => {
+            observer.disconnect();
+            resolve();
+          });
+          observer.observe(document.documentElement);
+        });
+      });
       for (const [name, selector, original] of originals) {
         const node = document.querySelector(selector);
         if (original === null || node !== original)
@@ -602,7 +619,7 @@ async function recordBotFrames(page: Page): Promise<void> {
           })
         );
       };
-      const tick = (): void => {
+      const record = (): void => {
         frames.push({
           heading:
             document.querySelector(`${section} p`)?.parentElement
@@ -625,6 +642,14 @@ async function recordBotFrames(page: Page): Promise<void> {
             .filter(painted)
             .map((node) => node.textContent),
         });
+      };
+      // After the frame's layout and resize callbacks.
+      const tick = (): void => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          record();
+        });
+        observer.observe(document.documentElement);
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
@@ -844,7 +869,7 @@ async function recordQueueFrames(page: Page): Promise<void> {
         const { x, y, width, height } = first.getBoundingClientRect();
         return { count: shown.length, rect: [x, y, width, height] };
       };
-      const tick = (): void => {
+      const record = (): void => {
         const shownPanel = Array.from(document.querySelectorAll(panel)).filter(
           painted,
         );
@@ -859,6 +884,14 @@ async function recordQueueFrames(page: Page): Promise<void> {
           box: sample("[data-chat-composer]"),
           panelInert: shownPanel.some((node) => node.closest("[inert]")),
         });
+      };
+      // After the frame's layout and resize callbacks.
+      const tick = (): void => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          record();
+        });
+        observer.observe(document.documentElement);
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);

@@ -15,10 +15,13 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
   const chatId = handoff?.chatId ?? unlisted?.chatId ?? null;
   const hostId = handoff?.hostId ?? sessionHost;
   const createdAt = handoff?.createdAt ?? unlisted?.createdAt ?? 0;
-  const projected = useMaybeEpicStore(
-    (state) => chatId !== null && Object.hasOwn(state.chats.byId, chatId),
-    false,
-  );
+  // A record on another computer under the same id is another chat.
+  const projected = useMaybeEpicStore((state) => {
+    if (chatId === null || !Object.hasOwn(state.chats.byId, chatId))
+      return false;
+    const listedHostId = state.chats.byId[chatId].hostId;
+    return hostId === null || listedHostId === null || listedHostId === hostId;
+  }, false);
   return useMemo(
     () =>
       chatId === null || userId === null || projected

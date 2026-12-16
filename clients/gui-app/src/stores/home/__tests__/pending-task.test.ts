@@ -180,6 +180,47 @@ describe("PendingTask's reserved task", () => {
     expect(reservedIds()).toEqual(first);
   });
 
+  describe("cancelling a Send's task", () => {
+    function recordOf(epicId: string) {
+      return selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+        hostId: HOST_ID,
+        userId: SENDING_USER_ID,
+        epicId,
+      });
+    }
+
+    it("keeps the record of a lost create when a Retry under its ids is cancelled", () => {
+      const content = text("hello");
+      const input = beginInput(content);
+      expect(pending.begin(input)).toBe(true);
+      const first = reservedIds();
+      const lost = { ...sendingAttempt(draftId, content), createStarted: true };
+      pending.attach(lost, HOST_ID);
+      pending.request(lost, CREATE_REQUEST, input.launch, () =>
+        Promise.resolve("unknown"),
+      );
+      pending.finish(lost);
+      expect(recordOf(first.epicId)).not.toBeNull();
+
+      expect(pending.begin(beginInput(content))).toBe(true);
+      expect(reservedIds()).toEqual(first);
+      pending.edit();
+
+      expect(taskReservationsSnapshot().has(draftId)).toBe(false);
+      expect(recordOf(first.epicId)).not.toBeNull();
+    });
+
+    it("withdraws the record of a first Send that made no create", () => {
+      expect(pending.begin(beginInput(text("hello")))).toBe(true);
+      const first = reservedIds();
+      expect(recordOf(first.epicId)).not.toBeNull();
+
+      pending.edit();
+
+      expect(recordOf(first.epicId)).toBeNull();
+    });
+  });
+
   it("names a sending draft's header tab as the untitled task", async () => {
     const ready = Promise.withResolvers<void>();
     installTabSyncCoordinator({ readyPromise: ready.promise });

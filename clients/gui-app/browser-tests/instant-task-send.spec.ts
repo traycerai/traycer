@@ -134,7 +134,9 @@ async function watchFramesFromEnter(
       "keydown",
       (event) => {
         if (event.key !== "Enter") return;
-        const watch = (): void => {
+        // Sampled after the frame's layout and resize callbacks, so a part a
+        // resize observer hides before paint is seen.
+        const sample = (): void => {
           if (record.stopped) return;
           record.frames += 1;
           for (const name of names) {
@@ -175,6 +177,14 @@ async function watchFramesFromEnter(
                   ?.getAttribute("data-visible") === "true";
             }
           }
+        };
+        const watch = (): void => {
+          if (record.stopped) return;
+          const observer = new ResizeObserver(() => {
+            observer.disconnect();
+            sample();
+          });
+          observer.observe(document.documentElement);
           requestAnimationFrame(watch);
         };
         requestAnimationFrame(watch);
@@ -221,7 +231,7 @@ async function recordBubbleImages(page: Page): Promise<void> {
       const { width, height } = element.getBoundingClientRect();
       return width > 0 && height > 0;
     };
-    const tick = (): void => {
+    const record = (): void => {
       frames.push(
         Array.from(
           document.querySelectorAll<HTMLImageElement>(
@@ -231,6 +241,14 @@ async function recordBubbleImages(page: Page): Promise<void> {
           .filter((image) => painted(image) && image.naturalWidth > 0)
           .map((image) => image.currentSrc),
       );
+    };
+    // Sampled after the frame's layout and resize callbacks.
+    const tick = (): void => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        record();
+      });
+      observer.observe(document.documentElement);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -460,12 +478,12 @@ test("a refused create brings the draft back with its text and a Retry that send
   expect(
     await page.evaluate(() => window.__instantTaskSend?.reservation()),
   ).toBeNull();
-  expect(
-    await page.evaluate(
-      (ref) => window.__instantTaskSend?.headerTabName(ref),
-      draftSurface,
-    ),
-  ).not.toBe("Untitled task");
+  const restoredLabel = await page.evaluate(
+    (ref) => window.__instantTaskSend?.headerTabName(ref) ?? null,
+    draftSurface,
+  );
+  expect(restoredLabel, "the restored draft has a tab label").not.toBeNull();
+  expect(restoredLabel).not.toBe("Untitled task");
 
   await page.getByRole("button", { name: "Retry" }).click();
   await expect
