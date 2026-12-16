@@ -390,6 +390,11 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
     expect(screen.getByText("1 more bot")).not.toBeNull();
     expect(screen.getByText("Threads")).not.toBeNull();
+    expect(
+      screen
+        .getByText("Threads")
+        .parentElement?.querySelector(".lucide-thread-spool"),
+    ).not.toBeNull();
   });
 
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {

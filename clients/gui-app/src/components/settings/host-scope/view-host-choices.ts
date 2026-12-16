@@ -11,7 +11,7 @@ export function viewPickerHosts(
   listsAgentSandboxes: boolean,
 ): readonly HostScopeOption[] {
   const visible = hosts.filter(
-    (host) => hostOptionPickerGroup(host, true, null) !== "hidden",
+    (host) => hostOptionPickerGroup(host, true) !== "hidden",
   );
   return listsAgentSandboxes
     ? visible

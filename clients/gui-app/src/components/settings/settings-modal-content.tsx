@@ -33,8 +33,8 @@ import { DiagnosticsSettingsPanel } from "@/components/settings/panels/diagnosti
 import {
   McpServersSettingsPanel,
   ProvidersSettingsPanel,
-  SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
@@ -126,7 +126,7 @@ const SETTINGS_PANELS = {
   providers: ProvidersSettingsPanel,
   secrets: SecretsSettingsPanel,
   "mcp-servers": McpServersSettingsPanel,
-  skills: SkillsSettingsPanel,
+  skills: SkillsSettingsPage,
   "agent-definitions": AgentsSettingsPanel,
   "machine-setup": SandboxesSettingsPanel,
   // Retired with notification hooks; opens Alerts like its route.

@@ -247,7 +247,7 @@ describe("supportedTabsFor", () => {
 
 describe("tabsForView", () => {
   // Providers keeps every tab, MCP and Skills included, in the order it came
-  // in; a page view keeps only its own tab.
+  // in; the MCP servers page keeps only its own tab.
   const EVERY_TAB: readonly ProviderTabKey[] = PROVIDER_TAB_ORDER;
 
   const CASES: ReadonlyArray<{
@@ -261,11 +261,9 @@ describe("tabsForView", () => {
       expected: EVERY_TAB,
     },
     { view: "mcp-servers", tabs: EVERY_TAB, expected: ["mcp"] },
-    { view: "skills", tabs: EVERY_TAB, expected: ["skills"] },
     // A provider that does not advertise the page's tab has nothing on that
     // page, which is what narrows the page's provider rail.
     { view: "mcp-servers", tabs: ["general", "env", "skills"], expected: [] },
-    { view: "skills", tabs: ["general", "mcp"], expected: [] },
     // A provider with only MCP and Skills keeps both on Providers.
     { view: "providers", tabs: ["mcp", "skills"], expected: ["mcp", "skills"] },
     {
@@ -282,12 +280,10 @@ describe("tabsForView", () => {
     },
   );
 
-  it("gives the Providers view the mcp and skills tabs, and a page view no other tab", () => {
+  it("gives the Providers view the mcp and skills tabs, and the MCP servers page no other tab", () => {
     expect(tabsForView(EVERY_TAB, "providers")).toContain("mcp");
     expect(tabsForView(EVERY_TAB, "providers")).toContain("skills");
-    for (const view of ["mcp-servers", "skills"] as const) {
-      expect(tabsForView(EVERY_TAB, view)).toHaveLength(1);
-    }
+    expect(tabsForView(EVERY_TAB, "mcp-servers")).toHaveLength(1);
   });
 });
 

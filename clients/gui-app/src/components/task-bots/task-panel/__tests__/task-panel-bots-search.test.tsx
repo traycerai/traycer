@@ -696,7 +696,7 @@ describe("TaskPanelBotsTab task search", () => {
     const thread = results.getByRole("button", {
       name: /^Thread of Needle helper:\s*Zeta review$/,
     });
-    expect(thread.querySelector(".lucide-messages-square")).not.toBeNull();
+    expect(thread.querySelector(".lucide-thread-spool")).not.toBeNull();
     expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
   });
 

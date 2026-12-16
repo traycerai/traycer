@@ -101,8 +101,8 @@ describe("Layout section placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    // The four desktop Account pages sit ahead of Providers.
-    expect(providersIndex).toBe(14);
+    // The five desktop Account pages sit ahead of Providers.
+    expect(providersIndex).toBe(15);
     for (const id of [
       "devices",
       "link-phone",
@@ -136,7 +136,6 @@ describe("Layout section placement and digit reassignment", () => {
     expect(environment.map((section) => section.label)).toEqual([
       "Providers",
       "Connectors",
-      "Skills",
       "Permissions",
       "Agents",
       "Model routing",
@@ -157,6 +156,16 @@ describe("Layout section placement and digit reassignment", () => {
       .map((section) => section.group);
     const runs = production.filter((group, i) => group !== production[i - 1]);
     expect(new Set(runs).size).toBe(runs.length);
+  });
+
+  it("places Skills straight after Credits in Account, and not in Environment", () => {
+    setMobileApp(false);
+    const sections = visibleSettingsSections();
+    const ids = sections.map((section) => section.id);
+    expect(ids.indexOf("skills")).toBe(ids.indexOf("credits") + 1);
+    expect(sections.find((section) => section.id === "skills")?.group).toBe(
+      "account",
+    );
   });
 
   it("places Credits straight after Usage in Account", () => {

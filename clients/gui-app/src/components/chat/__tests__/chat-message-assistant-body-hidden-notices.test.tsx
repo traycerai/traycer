@@ -162,6 +162,8 @@ function renderBody(
   );
 }
 
+const VISIBLE_NOTICE =
+  "1 queued message was held because this turn ended with an error, and it was not sent.";
 const QUEUE_NOTICE_MESSAGE =
   "1 queued message was held because this turn ended with an error, and it was not sent. Resume the queue to send it.";
 
@@ -319,7 +321,7 @@ describe("AssistantMessageBody hides for the queue notice", () => {
       payerHostId: TRANSCRIPT_HOST_ID,
     });
 
-    expect(screen.getByText(QUEUE_NOTICE_MESSAGE)).not.toBeNull();
+    expect(screen.getByText(VISIBLE_NOTICE)).not.toBeNull();
     expect(
       document.querySelector('[data-block-id="queue-paused:u1"]'),
     ).not.toBeNull();
@@ -335,14 +337,14 @@ describe("AssistantMessageBody hides for the queue notice", () => {
       payerHostId: TRANSCRIPT_HOST_ID,
     });
 
-    expect(screen.queryByText(QUEUE_NOTICE_MESSAGE)).toBeNull();
+    expect(screen.queryByText(VISIBLE_NOTICE)).toBeNull();
   });
 
   // N3: no session at all - the absent-probe reading is `null`, which hides.
   it("N3: hides the queue notice when there is no session", () => {
     renderBody(<Body segments={[QUEUE_NOTICE]} />, null);
 
-    expect(screen.queryByText(QUEUE_NOTICE_MESSAGE)).toBeNull();
+    expect(screen.queryByText(VISIBLE_NOTICE)).toBeNull();
   });
 
   // N4: a hidden queue notice must mount no navigation anchor either - not

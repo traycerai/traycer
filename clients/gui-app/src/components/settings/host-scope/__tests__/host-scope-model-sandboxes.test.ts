@@ -257,19 +257,18 @@ describe("sandbox grouping predicates", () => {
   });
 
   it("puts each row in the group the host list and the pickers agree on", () => {
-    expect(hostOptionPickerGroup(personal, false, null)).toBe("personal");
-    expect(hostOptionPickerGroup(normal, false, null)).toBe("sandbox");
-    expect(hostOptionPickerGroup(burst, true, null)).toBe("agent-sandbox");
-    expect(hostOptionPickerGroup(burst, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(unanswered, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(unanswered, true, null)).toBe("sandbox");
+    expect(hostOptionPickerGroup(personal, false)).toBe("personal");
+    expect(hostOptionPickerGroup(normal, false)).toBe("sandbox");
+    expect(hostOptionPickerGroup(burst, true)).toBe("agent-sandbox");
+    expect(hostOptionPickerGroup(burst, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(unanswered, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(unanswered, true)).toBe("sandbox");
   });
 
   it("keeps the list's own order inside each group and never drops the row a surface points at", () => {
     const groups = groupHostOptions(
       [normal, burst, personal, unanswered],
       false,
-      null,
       "b",
     );
     expect(groups.personal.map((h) => h.hostId)).toEqual(["p"]);
@@ -355,8 +354,8 @@ describe("sleeping sandbox picks", () => {
       connectable: true,
       kind: "automation",
     });
-    expect(hostOptionPickerGroup(pod, false, null)).toBe("hidden");
-    expect(hostOptionPickerGroup(pod, true, null)).toBe("hidden");
+    expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
+    expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
     expect(pickableHostOptions([pod], null)).toEqual([]);
   });
 
@@ -368,40 +367,11 @@ describe("sleeping sandbox picks", () => {
         connectable: state === "awake",
         kind: "automation",
       });
-      expect(hostOptionPickerGroup(pod, false, null)).toBe("hidden");
-      expect(hostOptionPickerGroup(pod, false, { userId: "u" })).toBe("hidden");
-      expect(hostOptionPickerGroup(pod, true, null)).toBe("hidden");
-      expect(groupHostOptions([pod], false, null, null).sandboxes).toEqual([]);
-      expect(groupHostOptions([pod], true, null, null).sandboxes).toEqual([]);
+      expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
+      expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
+      expect(groupHostOptions([pod], false, null).sandboxes).toEqual([]);
+      expect(groupHostOptions([pod], true, null).sandboxes).toEqual([]);
     }
-  });
-
-  it("does not let a composer viewer unhide a burst sandbox or an unanswered one", () => {
-    const burstRow = hostScopeOptionFixture({
-      hostId: "b",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: sandboxSummaryFixture({ hostId: "b", burst: true }),
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    const unansweredRow = hostScopeOptionFixture({
-      hostId: "u",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: null,
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    const viewer = { userId: "u" };
-    expect(hostOptionPickerGroup(burstRow, false, viewer)).toBe("hidden");
-    expect(hostOptionPickerGroup(unansweredRow, false, viewer)).toBe("hidden");
   });
 
   it("treats a released, not frozen pod as a sleeping pick and a frozen one as not", () => {
