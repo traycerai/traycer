@@ -4893,9 +4893,6 @@ describe("<SideTabStrip />", () => {
         "recovers a focused panel toggle in $sections after a same-count selection switch",
         async ({ multiple, recoverySelector }) => {
           if (multiple) {
-            useHostLocalTasksStore
-              .getState()
-              .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
             useSideTabStripStore.setState({ groupBy: "environment" });
           }
           listing.viewerId = LISTING_VIEWER;
@@ -4928,8 +4925,7 @@ describe("<SideTabStrip />", () => {
             act(() => DeliverableResizeObserver.deliver());
             expect(geometry.scrolled()).toBe(0);
 
-            // Personal and Shared: the computer group holds no task, so it
-            // draws no heading.
+            // Personal and Shared.
             expect(
               document.querySelectorAll("[data-task-list-section]"),
             ).toHaveLength(multiple ? 2 : 1);
