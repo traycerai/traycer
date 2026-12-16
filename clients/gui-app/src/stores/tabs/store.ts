@@ -1,10 +1,3 @@
-import {
-  DEFAULT_TAB_CUSTOMIZATION,
-  parseTabCustomizations,
-  parseTabGroups,
-  setLayoutTabGroup,
-  type TabCustomization,
-} from "./tab-groups";
 import { create } from "zustand";
 import {
   createJSONStorage,
@@ -110,20 +103,6 @@ export interface TabsStoreState extends PersistedTabsStoreState {
   separateSplit: (splitId: string) => void;
   replaceRef: (args: ReplaceRefArgs) => void;
   reorderItem: (args: ReorderItemArgs) => void;
-  /**
-   * The only tab customization a client writes. Colour, icon and group
-   * membership are the account's and arrive through the organization
-   * projection; this is the draft tab's unsent choice of group, which has no
-   * task to name yet.
-   */
-  setTabCustomization: (
-    ref: TabRef,
-    patch: Pick<TabCustomization, "pendingGroupId">,
-  ) => void;
-  setTabGroup: (ref: TabRef, groupId: string | null) => void;
-  /** Folding a group is this window's display choice, not organization data. */
-  setGroupCollapsed: (groupId: string, collapsed: boolean) => void;
-  repair: () => void;
 }
 
 const TABS_PERSIST_KEY = persistKey(STORE_KEYS.tabs);
@@ -230,8 +209,6 @@ function canonicalLayoutFromState(
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 
@@ -340,8 +317,6 @@ export function migrateTabsPersistedState(
                 ? value.activeItemId
                 : null,
             systemTabs,
-            customizations: parseTabCustomizations(value.customizations),
-            groups: parseTabGroups(value.groups),
             activationHistory: Array.isArray(value.activationHistory)
               ? value.activationHistory.flatMap(parseTabRef)
               : undefined,
@@ -508,8 +483,6 @@ export const useTabsStore = create<TabsStoreState>()(
           activeItemId: layout.activeItemId,
           systemTabs: layout.systemTabs,
           activationHistory: layout.activationHistory,
-          customizations: layout.customizations,
-          groups: layout.groups,
         });
       },
 
@@ -699,49 +672,6 @@ export const useTabsStore = create<TabsStoreState>()(
           return committedLayout(reorderStripItem(layout, args));
         });
       },
-
-      setTabCustomization: (ref, patch) => {
-        set((state) => {
-          const layout = layoutFromState(state);
-          const item = findStripItemForRef(layout, ref);
-          if (item === null || itemContainsStructurallyLockedRef(item))
-            return state;
-          const key = tabRefKey(ref);
-          const customizations = {
-            ...layout.customizations,
-            [key]: {
-              ...(layout.customizations?.[key] ?? DEFAULT_TAB_CUSTOMIZATION),
-              ...patch,
-            },
-          };
-          return committedLayout({ ...layout, customizations });
-        });
-      },
-
-      setTabGroup: (ref, groupId) => {
-        set((state) => {
-          const layout = layoutFromState(state);
-          const item = findStripItemForRef(layout, ref);
-          if (item === null || itemContainsStructurallyLockedRef(item))
-            return state;
-          return committedLayout(setLayoutTabGroup(layout, ref, groupId));
-        });
-      },
-
-      setGroupCollapsed: (groupId, collapsed) => {
-        set((state) => {
-          const group = state.groups?.[groupId];
-          if (group === undefined) return state;
-          return committedLayout({
-            ...layoutFromState(state),
-            groups: { ...state.groups, [groupId]: { ...group, collapsed } },
-          });
-        });
-      },
-
-      repair: () => {
-        set((state) => committedLayout(layoutFromState(state)));
-      },
     }),
     {
       ...basePersistOptions(TABS_PERSIST_KEY),
@@ -781,8 +711,6 @@ export function readTabStripLayout(): PersistedTabStripLayout {
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 

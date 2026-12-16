@@ -267,40 +267,41 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   // after this runs, in the frame's callbacks, still before its paint.
   useLayoutEffect(() => {
     if (!railActive) return;
-    let observer: ResizeObserver | null = null;
+    const measure = (viewport: Element): void => {
+      const viewportRect = viewport.getBoundingClientRect();
+      // The rows centre in the list's width less its scrollbar, whose gutter
+      // is always reserved (`chat-timeline.tsx`), so the bar's side is not
+      // the only side it moves.
+      const scroller = listRef.current?.getScrollableNode() ?? null;
+      const scrollbarWidth =
+        scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
+      const width = resolveChatTurnMinimapHitStripWidth({
+        rootFontSize: uiFontSize,
+        viewportWidth: viewportRect.width - scrollbarWidth,
+        contentMaxWidth: readingWidthMaxPx({
+          rootFontSize: uiFontSize,
+          windowWidth: window.innerWidth,
+        }),
+      });
+      setHitStripWidth(width);
+      setMaxVisibleItems(
+        resolveMinimapVisibleItemCapacity(
+          Math.max(0, viewportRect.height - bottomInset),
+        ),
+      );
+      if (width === 0) {
+        setOpen(false);
+        hitStripRef.current?.blur();
+      }
+      refreshCurrentRef.current();
+    };
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) measure(entry.target);
+    });
     const start = (): void => {
       const viewport = viewportRef.current;
       if (viewport === null) return;
-      const measure = (): void => {
-        const viewportRect = viewport.getBoundingClientRect();
-        // The rows centre in the list's width less its scrollbar, whose gutter
-        // is always reserved (`chat-timeline.tsx`), so the bar's side is not
-        // the only side it moves.
-        const scroller = listRef.current?.getScrollableNode() ?? null;
-        const scrollbarWidth =
-          scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
-        const width = resolveChatTurnMinimapHitStripWidth({
-          rootFontSize: uiFontSize,
-          viewportWidth: viewportRect.width - scrollbarWidth,
-          contentMaxWidth: readingWidthMaxPx({
-            rootFontSize: uiFontSize,
-            windowWidth: window.innerWidth,
-          }),
-        });
-        setHitStripWidth(width);
-        setMaxVisibleItems(
-          resolveMinimapVisibleItemCapacity(
-            Math.max(0, viewportRect.height - bottomInset),
-          ),
-        );
-        if (width === 0) {
-          setOpen(false);
-          hitStripRef.current?.blur();
-        }
-        refreshCurrentRef.current();
-      };
-      measure();
-      observer = new ResizeObserver(measure);
+      measure(viewport);
       observer.observe(viewport);
     };
     const frame =
@@ -308,7 +309,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     if (frame === null) start();
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
-      observer?.disconnect();
+      observer.disconnect();
     };
   }, [
     bottomInset,

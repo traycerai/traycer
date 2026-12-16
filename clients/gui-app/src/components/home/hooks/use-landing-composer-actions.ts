@@ -89,6 +89,7 @@ import {
   type DraftSubmissionSettlement,
   type DraftRuntime,
 } from "@/stores/home/draft-runtime-registry";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { pendingTaskStores } from "@/stores/home/pending-task-stores";
 import {
   failPendingInitialChatHandoffByAction,
@@ -2336,10 +2337,7 @@ export function useLandingComposerActions(
     ): boolean => {
       const { editor } = args;
       if (editor === null || !stagedSubmissionCurrent(args)) return false;
-      // Taken at the press, before any wait: the account this Send is made as,
-      // and the view its bot starts in.
       const press = takeWritePress();
-      const newBotDetailed = readNewBotsDetailedView();
 
       const normalized = normalizeComposerContentWithSelection(
         editor.getJSON(),
@@ -2372,6 +2370,7 @@ export function useLandingComposerActions(
       let releaseAttemptUpload = (): void => {};
       const desktopAtPress =
         desktopLandingSends() || accountPreferencesServedByMainProcess();
+      const newBotDetailed = submittedBotDetailedView(draftId);
       const originalEpoch = draftOwnershipEpochAtPress(draftId);
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
@@ -3212,6 +3211,7 @@ export function useLandingComposerActions(
       const createdAt = Date.now();
       const begun = runtime.pendingTask.begin({
         content,
+        detailedView: readNewBotsDetailedView(),
         hostId,
         account,
         userId,
@@ -3437,6 +3437,14 @@ function openEpicBeforeCreate(
     undefined,
   );
   return finishLaunch;
+}
+
+/** Admission can outlast a change to the device default in another window. */
+function submittedBotDetailedView(draftId: string): boolean {
+  return (
+    taskReservationsSnapshot().get(draftId)?.detailedView ??
+    readNewBotsDetailedView()
+  );
 }
 
 function ensureSubmissionDraft(

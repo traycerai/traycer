@@ -1566,38 +1566,6 @@ describe("<TabStrip />", () => {
     ).toBe("#12ab34");
   });
 
-  it("draws a grouped tab in its group's colour, and in its own again once it leaves the group", async () => {
-    const { beta } = seedTwoEpicTabs();
-    seedTabColor(beta, "#ff0000");
-    // A commit drops a group with no members, so the group comes after.
-    useTabsStore.setState({
-      // The account's group: the strip draws no other kind.
-      groups: {
-        g: {
-          name: "Work",
-          color: "#8ab4f8",
-          collapsed: false,
-          organizationOwnerId: "user-1",
-        },
-      },
-    });
-    useTabsStore.getState().setTabGroup(beta, "g");
-    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
-    const tab = await screen.findByTestId("tab-epic-e-b");
-    const edge = (): string =>
-      within(tab)
-        .getByTestId("tab-color-edge-line")
-        .style.getPropertyValue("--swatch");
-
-    expect(edge()).toBe("#8ab4f8");
-
-    act(() => {
-      useTabsStore.getState().setTabGroup(beta, null);
-    });
-
-    expect(edge()).toBe("#ff0000");
-  });
-
   it("outlines a task's active tab in its first label's colour over the ordinary fill, and draws an inactive one's edge line in it", async () => {
     const { alpha, beta } = seedTwoEpicTabs();
     // Listed by name, so "Ant" is first whatever order they were added in.
@@ -1951,7 +1919,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "merge",
         targetIndex: 0,
-        groupId: null,
         targetItemId: "tab:epic:e-b",
         targetSide: "left",
       });
@@ -1994,8 +1961,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "reorder",
         targetIndex: 0,
-        groupId: null,
-        joinsGroup: false,
       });
       dndStore.headerStripDropIndexChanged(1);
     });
@@ -2033,7 +1998,6 @@ describe("<TabStrip />", () => {
       dndStore.headerStripDragStateChanged({
         kind: "merge",
         targetIndex: 1,
-        groupId: null,
         targetItemId: "tab:epic:e-b",
         targetSide: "right",
       });

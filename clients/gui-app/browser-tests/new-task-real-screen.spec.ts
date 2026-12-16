@@ -1,12 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A new task, on the stack of Bots, Artifacts and Terminals, from the host's acknowledgement of `epic.create` to its first
-// snapshot, on the Start Page fixture (`?ack=held&stack=terminals`, see
-// `src/__tests__/browser/new-task-real-screen-host.ts`). The page records the
-// sidebar and the tab strip in every animation frame; the spec reads that
-// record. The chat tile's own contents belong to the chat ticket, so nothing
-// here looks inside it.
+// The Start Page fixture holds the create, tab claim and task snapshot
+// separately so a single frame of loading UI in any of them is observable.
 
 interface Rect {
   readonly x: number;
@@ -37,6 +33,7 @@ interface Frame {
   readonly botRows: number;
   readonly botRow: Rect | null;
   readonly botRowText: string | null;
+  readonly addFolder: Rect | null;
   readonly botsHeading: Rect | null;
   readonly botsHeadingText: string | null;
   readonly artifactsHeading: Rect | null;
@@ -185,12 +182,19 @@ function startRecording(page: Page): Promise<void> {
             ?.getAttribute("data-session-ready") ?? null,
         busy,
         placeholder:
-          [sidebar, ...document.querySelectorAll('[role="tablist"]')]
+          [
+            sidebar,
+            ...document.querySelectorAll(
+              '[role="tablist"], [data-chat-composer]',
+            ),
+          ]
             .flatMap((region) => [...(region?.querySelectorAll("*") ?? [])])
             .filter(
               (element) =>
                 element.children.length === 0 &&
-                /waiting for|loading|connecting/i.test(element.textContent),
+                /waiting for|loading|connecting|linking folder/i.test(
+                  element.textContent,
+                ),
             )
             .map(
               (element) =>
@@ -200,6 +204,11 @@ function startRecording(page: Page): Promise<void> {
           .length,
         botRow: row === null ? null : rectOf(row),
         botRowText: row?.textContent ?? null,
+        addFolder: rectOrNull(
+          document.querySelector(
+            '[data-chat-composer] [data-testid="folder-add"]',
+          ),
+        ),
         botsHeading: rectOrNull(bots),
         botsHeadingText:
           section("bots")
@@ -340,11 +349,13 @@ const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
   "Add artifact#0",
 ]);
 
-test("a new task's sidebar and tab strip never show a loading state or move from the press through the acknowledgement to the first snapshot", async ({
+test("a new task keeps its sidebar, tab strip and empty folder selection from Send through the accepted send", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`${fixture("new-draft-shortcut")}?ack=held&stack=terminals`);
+  await page.goto(
+    `${fixture("new-draft-shortcut")}?ack=held&stack=terminals&folders=none`,
+  );
   const editor = page.locator(
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
@@ -433,6 +444,14 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   );
   await nextFrames(page, 2);
 
+  // The chat accepts the first send before the task activity feed reports it.
+  await setStage(page, "chat-snapshot");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskChat?.transport()))
+    .toContain("chat.send Fix the flaky upload test");
+  await nextFrames(page, 3);
+
   const slotConnected = await slot.evaluate((node) => node.isConnected);
   const frames = await page.evaluate(() => {
     window.__newTaskRecorder?.stop();
@@ -451,9 +470,18 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   ).toEqual(Array<string>(first).fill("draft"));
   const drawn = frames.slice(first);
   expect(new Set(drawn.map((frame) => frame.stage))).toEqual(
-    new Set(["pre-ack", "acknowledged", "granted", "snapshot"]),
+    new Set([
+      "pre-ack",
+      "acknowledged",
+      "granted",
+      "snapshot",
+      "chat-snapshot",
+    ]),
   );
   const [reference] = drawn;
+  await expect(
+    page.locator('[data-chat-composer] [data-testid="folder-add"]'),
+  ).toBeVisible();
   for (const frame of drawn) {
     const where = `in a frame at stage ${frame.stage}`;
     expect(frame.busy, `busy elements ${where}`).toBe(0);
@@ -465,6 +493,11 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     expect(frame.terminalsText, `empty Terminals ${where}`).toBe(
       "TerminalsNo terminals yet.",
     );
+    // The bot row says Working and Add folder stays through the epic snapshot's
+    // record for it (titled Inspect project), the chat's own snapshot and the
+    // accepted first message.
+    expect(frame.botRowText, `bot activity ${where}`).toContain("Working");
+    expectSameRect(frame.addFolder, reference.addFolder, `Add folder ${where}`);
     expect(frame.artifactsEmpty, `empty Artifacts ${where}`).toBe(true);
     expect(frame.tabLabels.join("|"), `the chat's tab ${where}`).toMatch(
       /New bot|Inspect project/,

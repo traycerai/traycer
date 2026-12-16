@@ -7,7 +7,7 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import type { CSSProperties } from "react";
-import { Group, Tag } from "lucide-react";
+import { Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import {
@@ -49,12 +49,6 @@ export function OrganizationDetails(props: {
   if (!data) return null;
   return (
     <div className="space-y-1 text-ui-xs">
-      {data.group ? (
-        <div className="flex items-center gap-1.5">
-          <Group className="size-3" />
-          <span>Group: {data.group.name}</span>
-        </div>
-      ) : null}
       {[...data.labels]
         .sort(compareLabels(organization?.userId ?? null))
         .map((label) => (
@@ -89,26 +83,23 @@ export function OrganizationMetadata(props: {
 }) {
   const organization = useOrganization();
   const data = useTaskOrganization(props.taskId, props.fallback);
-  if (!data || (!data.group && data.labels.length === 0)) return null;
+  if (!data || data.labels.length === 0) return null;
   // The order every surface draws labels in, so the chips shown first are the
   // labels whose colours lead the task's sidebar bar.
   const labels = [...data.labels].sort(
     compareLabels(organization?.userId ?? null),
   );
-  const visible = labels.slice(0, data.group ? 1 : 2);
+  const visible = labels.slice(0, 2);
   const overflow = labels.length - visible.length;
   const showOwners = hasSharedLabelOwner(
     data.labels,
     organization?.userId ?? null,
   );
-  const description = [
-    data.group ? `Group: ${data.group.name}` : "",
-    ...labels.map(
+  const description = labels
+    .map(
       (l) =>
         `Label: ${l.name}${l.kind === "system" || showOwners ? ` (${labelOwnerName(l, organization?.userId ?? null)})` : ""}`,
-    ),
-  ]
-    .filter(Boolean)
+    )
     .join("; ");
   return (
     <TooltipWrapper
@@ -134,17 +125,6 @@ export function OrganizationMetadata(props: {
           });
         }}
       >
-        {data.group ? (
-          <span
-            className="flex min-w-0 shrink items-center gap-1 rounded px-1.5 py-0.5 text-ui-xs font-medium text-foreground bg-[color-mix(in_srgb,var(--organization-color)_28%,transparent)]"
-            style={
-              { "--organization-color": data.group.color } as CSSProperties
-            }
-          >
-            <Group className="size-3 shrink-0" />
-            <span className="truncate">{data.group.name}</span>
-          </span>
-        ) : null}
         {visible.map((label) => (
           <span
             key={`${label.ownerId}:${label.labelId}`}
@@ -166,7 +146,6 @@ export function OrganizationMetadata(props: {
 export function OrganizationSyncNote(props: {
   readonly taskId: string | null;
   readonly labels: readonly LabelDefinition[];
-  readonly includeGroups?: boolean;
 }) {
   const userId = useOrganization()?.userId;
   const scopes = new Set(
@@ -174,7 +153,6 @@ export function OrganizationSyncNote(props: {
       .filter((label) => label.ownerId === userId)
       .map((label) => `label:${label.labelId}`),
   );
-  if (props.includeGroups) scopes.add("groups");
   if (props.taskId !== null) {
     scopes.add(`labels:${props.taskId}`);
     scopes.add(`automation:${props.taskId}`);

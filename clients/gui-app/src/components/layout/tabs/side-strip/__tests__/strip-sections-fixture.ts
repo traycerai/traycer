@@ -32,7 +32,6 @@ export function sectionsOf(
       itemId,
       stripIndex,
       section,
-      group: null,
       members: [],
     })),
   );

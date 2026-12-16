@@ -218,9 +218,9 @@ export interface HeaderStripHandoffReport {
 /**
  * An item's slot along `axis`, measured from the same origin for every item:
  * its own layout offset plus those of the positioned ancestors it is measured
- * against in turn. A tab in a group's block is offset within the block, which
- * is itself offset in the strip, and a commit that moves the block moves the
- * tab though its own offset does not change.
+ * against in turn. A tab in a positioned container is offset within it, which
+ * is itself offset in the strip, and a commit that moves the container moves
+ * the tab though its own offset does not change.
  */
 function layoutBaselineOf(node: HTMLElement, axis: StripAxis): number {
   let baseline = axis.layoutOffset(node);
@@ -237,9 +237,8 @@ function layoutBaselineOf(node: HTMLElement, axis: StripAxis): number {
  * slot to preserve a position against. A new item a commit put in another's
  * place (`seededStarts`) starts where that one was and settles into its slot.
  * Otherwise an item that joined late is reported - but not when it carries no
- * displacement: a tab dropped into or out of a group, or the tabs of a group
- * block it re-keyed, mount anew, and a frame that was never drawn at an old
- * position and has no transform to unwind is already at its place.
+ * displacement: a frame that mounted anew, was never drawn at an old position
+ * and has no transform to unwind is already at its place.
  */
 function firstLayoutOf(
   entry: HeaderStripItemEntry,

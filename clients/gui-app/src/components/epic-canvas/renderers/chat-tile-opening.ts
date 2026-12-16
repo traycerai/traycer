@@ -179,7 +179,7 @@ function typedText(content: JsonContent): string {
 /**
  * The folders a new task's first message was sent with, as Send saved them
  * with it, while its chat's own binding has not arrived; no host is asked.
- * `null` when there are none, or `enabled` is false.
+ * An empty selection is known at Send. Only a missing selection is unresolved.
  */
 export function useOpeningBinding(
   chat: OpeningChat,
@@ -194,7 +194,7 @@ export function useOpeningBinding(
 function openingBindingOf(
   rows: ReadonlyArray<WorktreeBindingSelectorRowV12> | undefined,
 ): WorktreeBinding | null {
-  if (rows === undefined || rows.length === 0) return null;
+  if (rows === undefined) return null;
   return {
     entries: rows.map((row) => ({
       workspacePath: row.workspacePath,

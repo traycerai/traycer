@@ -79,7 +79,7 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV110,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -571,7 +571,7 @@ describe("agent command capability", () => {
   it("sends the supplied capability through a unary command without normal auth", async () => {
     const capability = "00000000-0000-4000-8000-000000000011";
     agentEnvironment.capability = capability;
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 
@@ -643,7 +643,7 @@ describe("agent command capability", () => {
   });
 
   it("uses ordinary sign-in auth for the same command outside an agent session", async () => {
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 
@@ -1321,6 +1321,38 @@ describe("callHostRpc", () => {
       },
     });
   });
+
+  it.each([
+    ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+    ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+    [
+      "E_FACTORY_METRICS_NOT_OFFERED",
+      CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+    ],
+  ] as const)(
+    "maps the host's %s refusal of a metrics publish to the same-named CLI code",
+    async (hostCode, cliCode) => {
+      expect(cliCode).toBe(hostCode);
+      expect(EXPECTED_CLI_ERROR_CODES.has(cliCode)).toBe(true);
+      await expect(
+        toAgentCliError(
+          Promise.reject(
+            new HostRpcError({
+              code: hostCode,
+              message: "The metric is not defined for this task.",
+              requestId: "r1",
+              method: "host.factory.metrics.publish",
+              fatalDetails: null,
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: cliCode,
+        message: "traycer: The metric is not defined for this task.",
+        details: null,
+      });
+    },
+  );
 
   it("maps oversized agent messages to invalid argument", async () => {
     await expect(
@@ -2819,11 +2851,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV110 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV110);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV112);
   });
 });

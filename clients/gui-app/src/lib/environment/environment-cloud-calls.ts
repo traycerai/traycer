@@ -14,6 +14,7 @@ import {
   deleteConfigurationMcpServer,
   listConfigurationMcpServers,
   listConfigurationPlans,
+  putA2aScreeningPolicy,
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
@@ -66,6 +67,7 @@ type EnvironmentCloudWriteMethod =
   | "environment.configuration.mcpServers.delete"
   | "environment.configuration.mcpServers.setEnabled"
   | "environment.configuration.policy.put"
+  | "environment.configuration.a2aScreeningPolicy.put"
   | "environment.members.invite"
   | "environment.members.setRole"
   | "environment.members.remove"
@@ -148,6 +150,7 @@ const WRITE_CALLS: {
   "environment.configuration.mcpServers.setEnabled": (cloud, request) =>
     setConfigurationMcpServerEnabled(cloud, request, null),
   "environment.configuration.policy.put": putConfigurationPolicy,
+  "environment.configuration.a2aScreeningPolicy.put": putA2aScreeningPolicy,
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,
   "environment.members.remove": removeConfigurationMember,

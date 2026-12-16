@@ -15,13 +15,12 @@ import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-sel
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
   isNewTaskBotPending,
-  useNewTaskBotSubscription,
+  useNewTaskBotsVersion,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -62,10 +61,9 @@ export const OpeningBotContext = createContext<OpeningBot | null>(null);
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
+  useNewTaskBotsVersion();
   const tabHostId = use(TabHostContext);
   const laneHostId = useEpicSessionHostId();
-  const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
-  useNewTaskBotSubscription(tabHostId ?? laneHostId, epicId, chatId);
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   const openingBot = use(OpeningBotContext);
   const openingHostRunsOlder = useHostRunsOlderTraycer(

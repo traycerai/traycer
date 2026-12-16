@@ -60,7 +60,7 @@ describe("home active selection", () => {
     resetStores();
   });
 
-  it("flag ON: a null activeItemId survives repair() and stripOrder still lists the items", () => {
+  it("flag ON: a null activeItemId survives a layout commit and stripOrder still lists the items", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
     const epicRef: TabRef = { kind: "epic", id: "epic-a" };
     useTabsStore.setState({
@@ -72,7 +72,7 @@ describe("home active selection", () => {
       stripOrder: [epicRef],
     });
 
-    useTabsStore.getState().repair();
+    useTabsStore.getState().finalizeTransactionLayout();
 
     const state = useTabsStore.getState();
     expect(state.activeItemId).toBeNull();
@@ -80,7 +80,7 @@ describe("home active selection", () => {
     expect(layoutHomeIsActive(readTabStripLayout())).toBe(true);
   });
 
-  it("flag OFF: the same null-activeItemId seed resolves to the first item after repair() - byte-identical to pre-Home behavior", () => {
+  it("flag OFF: the same null-activeItemId seed resolves to the first item after a layout commit - byte-identical to pre-Home behavior", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     const epicRef: TabRef = { kind: "epic", id: "epic-a" };
     useTabsStore.setState({
@@ -92,7 +92,7 @@ describe("home active selection", () => {
       stripOrder: [epicRef],
     });
 
-    useTabsStore.getState().repair();
+    useTabsStore.getState().finalizeTransactionLayout();
 
     const state = useTabsStore.getState();
     expect(state.activeItemId).toBe("tab:epic:epic-a");

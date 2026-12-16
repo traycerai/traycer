@@ -1,21 +1,27 @@
 /**
- * The live "Allow in this chat" passes on a host, for Settings > Permissions.
+ * The live allows on a host, for Settings > Permissions.
  *
- * Two methods:
+ * Three methods:
  *
  * - `permissionAllows.list` - every live allow on this host that the caller
- *   may act on, once each, on the chat that minted it.
- * - `permissionAllows.remove` - takes one back.
+ *   may act on, once each: an "Allow in this chat" on the chat that minted
+ *   it, and (@1.1) each "Always allow" rule the caller saved.
+ * - `permissionAllows.remove` - takes an "Allow in this chat" back.
+ * - `permissionAllows.removeRule` - removes one of the caller's rules.
  *
- * Both are OPTIONAL capabilities. Neither is in `RELEASED_FLOOR_METHOD_NAMES`
- * and neither may ever enter it: the floor is fail-closed on the name UNION,
+ * All are OPTIONAL capabilities. None is in `RELEASED_FLOOR_METHOD_NAMES`
+ * and none may ever enter it: the floor is fail-closed on the name UNION,
  * so a name present on only one peer would make the whole connection
  * incompatible. Each declares `degrade: { kind: "unsupported" }` in the
  * registry and the renderer feature-detects: a host that predates the list
- * advertises neither, and the tab says the host is too old.
+ * advertises none, and the tab says the host is too old; a host that
+ * predates rules advertises no `removeRule` and lists none.
  */
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /** The longest command or input summary an allow carries; the host cuts to it. */
@@ -45,31 +51,86 @@ export type PermissionAllowSubject = z.infer<
 >;
 
 /**
- * One live allow. `kind: "chat"` is the only kind; the union leaves room for
- * another without a new line.
+ * Where an allowed command runs, for display only (@1.1); absent for any
+ * other tool and for a file edit, whose paths are its subject.
+ *
+ * - `folder`: inside a worktree of the repo; `rel` is the folder relative to
+ *   the worktree's root (`""` for the root), the same in every worktree of
+ *   the checkout.
+ * - `path`: an absolute folder on the host outside every worktree.
+ * - `anywhere`: its agent names no folder. A rule covers the exact text
+ *   anywhere in its repo; a chat allow covers it in its own chat only.
+ */
+export const permissionAllowPlaceSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("folder"), rel: z.string() }),
+    z.object({ kind: z.literal("path"), path: z.string().min(1) }),
+    z.object({ kind: z.literal("anywhere") }),
+  ]),
+);
+export type PermissionAllowPlace = z.infer<typeof permissionAllowPlaceSchema>;
+
+/**
+ * An "Allow in this chat" pass.
  *
  * - `chatTitle`: the minting chat's title, `""` when it has none.
  * - `allowedAt`: ISO-8601 time of the allow.
- * - `always`: the person chose "Allow from now on"; this pass covers the
- *   chat until the rule they save takes over, and removing it leaves any
- *   saved rule alone.
+ * - `always`: `true` only from a host that predates saved rules, where
+ *   "Always allow" minted this pass; a host that saves rules lists those as
+ *   `kind: "rule"` and sends `false` here.
  * - `alsoCovers`: how many other chats of the minting chat's family the allow
  *   also lets through.
  * - `fromAgentChat`: the minting chat is an agent's, started by another chat.
  */
+const permissionChatAllowSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("chat"),
+    requestId: z.string().min(1),
+    taskId: z.string().min(1),
+    chatId: z.string().min(1),
+    chatTitle: z.string(),
+    subject: permissionAllowSubjectSchema,
+    allowedAt: z.string().min(1),
+    always: z.boolean(),
+    alsoCovers: z.number().int().nonnegative(),
+    fromAgentChat: z.boolean(),
+  }),
+);
+
+/** One live allow as `permissionAllows.list@1.0` speaks it: chat passes only. */
+export const permissionAllowSchemaV10 = lazySchema(() =>
+  z.discriminatedUnion("kind", [permissionChatAllowSchema]),
+);
+
+/** A chat pass at @1.1: the @1.0 row and where it runs. */
+const permissionChatAllowSchemaV11 = lazySchema(() =>
+  permissionChatAllowSchema.extend({
+    place: permissionAllowPlaceSchema.optional(),
+  }),
+);
+export type PermissionAllowV10 = z.infer<typeof permissionAllowSchemaV10>;
+
+/**
+ * One live allow: a chat pass, or (@1.1) an "Always allow" rule the caller
+ * saved on this computer. A rule lets the exact call through without the
+ * judge or a card in every chat the caller created that works in `repo`.
+ *
+ * - `ruleId`: the handle `permissionAllows.removeRule` takes.
+ * - `repo`: the checkout on this computer the rule holds in, as an absolute
+ *   path; its worktrees count as it.
+ * - `allowedAt`: ISO-8601 time the rule was saved.
+ * - `place`: where it runs ({@link permissionAllowPlaceSchema}).
+ */
 export const permissionAllowSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
+    permissionChatAllowSchemaV11,
     z.object({
-      kind: z.literal("chat"),
-      requestId: z.string().min(1),
-      taskId: z.string().min(1),
-      chatId: z.string().min(1),
-      chatTitle: z.string(),
+      kind: z.literal("rule"),
+      ruleId: z.string().min(1),
+      repo: z.string().min(1),
       subject: permissionAllowSubjectSchema,
       allowedAt: z.string().min(1),
-      always: z.boolean(),
-      alsoCovers: z.number().int().nonnegative(),
-      fromAgentChat: z.boolean(),
+      place: permissionAllowPlaceSchema.optional(),
     }),
   ]),
 );
@@ -82,8 +143,19 @@ export type PermissionAllowsListRequest = z.infer<
 
 /**
  * Newest first. `complete` is `false` while the host is still reading the
- * chats nobody has opened since it started; a later read may list more.
+ * chats nobody has opened since it started, or (@1.1) cannot read its saved
+ * rules; a later read may list more.
  */
+export const permissionAllowsListResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    allows: z.array(permissionAllowSchemaV10),
+    complete: z.boolean(),
+  }),
+);
+export type PermissionAllowsListResponseV10 = z.infer<
+  typeof permissionAllowsListResponseSchemaV10
+>;
+
 export const permissionAllowsListResponseSchema = lazySchema(() =>
   z.object({
     allows: z.array(permissionAllowSchema),
@@ -98,8 +170,43 @@ export const permissionAllowsListV10 = defineRpcContract({
   method: "permissionAllows.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: permissionAllowsListRequestSchema,
+  responseSchema: permissionAllowsListResponseSchemaV10,
+});
+
+export const permissionAllowsListV11 = defineRpcContract({
+  method: "permissionAllows.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: permissionAllowsListRequestSchema,
   responseSchema: permissionAllowsListResponseSchema,
 });
+
+/** A `1.0` host's answer read as `1.1`: it lists no rules, so it passes through. */
+export const permissionAllowsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof permissionAllowsListV10,
+  typeof permissionAllowsListV11
+>({
+  from: { major: 1, minor: 0 },
+  to: { major: 1, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * What a `1.0` caller is served (`projectResponseWithinMajor`): the chat
+ * passes without their place, and none of the rules it has no row for.
+ */
+export function projectPermissionAllowsListResponseToV10(
+  response: PermissionAllowsListResponse,
+): PermissionAllowsListResponseV10 {
+  return {
+    allows: response.allows.flatMap((allow): PermissionAllowV10[] => {
+      if (allow.kind !== "chat") return [];
+      const { place: _place, ...row } = allow;
+      return [row];
+    }),
+    complete: response.complete,
+  };
+}
 
 export const permissionAllowsRemoveRequestSchema = lazySchema(() =>
   z.object({
@@ -129,5 +236,25 @@ export const permissionAllowsRemoveV10 = defineRpcContract({
   method: "permissionAllows.remove",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: permissionAllowsRemoveRequestSchema,
+  responseSchema: permissionAllowsRemoveResponseSchema,
+});
+
+export const permissionAllowsRemoveRuleRequestSchema = lazySchema(() =>
+  z.object({ ruleId: z.string().min(1) }),
+);
+export type PermissionAllowsRemoveRuleRequest = z.infer<
+  typeof permissionAllowsRemoveRuleRequestSchema
+>;
+
+/**
+ * Removes one of the caller's own rules; the next call it covered asks again.
+ * `removed: false` for an unknown id, a rule already removed, and another
+ * person's rule (answered alike, so a caller learns of no one else's). A host
+ * that cannot read or write its rules answers an error.
+ */
+export const permissionAllowsRemoveRuleV10 = defineRpcContract({
+  method: "permissionAllows.removeRule",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: permissionAllowsRemoveRuleRequestSchema,
   responseSchema: permissionAllowsRemoveResponseSchema,
 });

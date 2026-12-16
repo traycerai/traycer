@@ -118,14 +118,19 @@ recordNegotiatedHostManifest(localHost.hostId, {
 useComposerRunSettingsStore
   .getState()
   .setGlobalRunSettings(localHost.hostId, PICKED_SETTINGS, Date.now());
-useWorkspaceFoldersStore.getState().addResolvedFolders(localHost.hostId, [
-  {
-    path: "/home/fixture/project",
-    name: "project",
-    repoIdentifier: null,
-    hostId: localHost.hostId,
-  },
-]);
+// `?folders=none`: a Start Page whose draft has chosen no folder.
+const noFolder =
+  new URLSearchParams(window.location.search).get("folders") === "none";
+if (!noFolder) {
+  useWorkspaceFoldersStore.getState().addResolvedFolders(localHost.hostId, [
+    {
+      path: "/home/fixture/project",
+      name: "project",
+      repoIdentifier: null,
+      hostId: localHost.hostId,
+    },
+  ]);
+}
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
@@ -385,6 +390,7 @@ const heldCreate = ackHeld
       snapshotArtifact:
         new URLSearchParams(window.location.search).get("artifact") === "1",
       priorDraft: new URLSearchParams(window.location.search).get("prior"),
+      noFolder,
     })
   : null;
 

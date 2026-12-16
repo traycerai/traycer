@@ -2,7 +2,6 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { MoreHorizontal, Tag } from "lucide-react";
 import {
   useOrganization,
-  useOrganizationView,
   organizationPreflight,
 } from "@/hooks/organization/organization-context";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
@@ -50,12 +49,7 @@ export function OrganizationHistoryFilters(props: {
 }) {
   const organization = useOrganization();
   if (!organization?.supported) return null;
-  return (
-    <>
-      <LabelHistoryFilters {...props} />
-      <GroupHistoryFilters {...props} />
-    </>
-  );
+  return <LabelHistoryFilters {...props} />;
 }
 function toggled(values: readonly string[], value: string) {
   return values.includes(value)
@@ -126,52 +120,6 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
     </FilterSection>
   );
 }
-function GroupHistoryFilters(props: OrganizationFilterProps) {
-  const viewGroups = useOrganizationView(
-    (view) => view?.groups.groups,
-    Object.is,
-  );
-  const selectedGroups = props.search.groupIds ?? [];
-  const selectedGroupSet = new Set(selectedGroups);
-  const groups = new Map(
-    (viewGroups ?? []).map((group) => [group.groupId, group.name]),
-  );
-  for (const groupId of selectedGroups) {
-    if (!groups.has(groupId)) groups.set(groupId, "Unavailable group");
-  }
-  return (
-    <FilterSection label="Groups" trailing={null}>
-      <div className="max-h-44 overflow-y-auto">
-        <FilterOption
-          label="No group"
-          truncateLabelFromStart={false}
-          count={undefined}
-          checked={props.search.includeUngrouped ?? false}
-          onToggle={() =>
-            props.onSearchChange({
-              includeUngrouped: !props.search.includeUngrouped,
-            })
-          }
-        />
-        {[...groups].map(([groupId, name]) => (
-          <FilterOption
-            key={groupId}
-            label={name}
-            truncateLabelFromStart={false}
-            count={undefined}
-            checked={selectedGroupSet.has(groupId)}
-            onToggle={() =>
-              props.onSearchChange({
-                groupIds: toggled(selectedGroups, groupId),
-              })
-            }
-          />
-        ))}
-      </div>
-    </FilterSection>
-  );
-}
-
 function LabelFilterStatus(props: {
   readonly pending: boolean;
   readonly failed: boolean;

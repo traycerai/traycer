@@ -110,6 +110,7 @@ import {
   type PlacedCanvas,
   type TilePlacement,
   findPaneTabForRef,
+  findPaneTabForRefExcept,
   promotePreview,
   restorePreview,
   renameArtifact,
@@ -3646,7 +3647,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             pane !== null &&
             pane.tabInstanceIds.length === 1 &&
             pane.tabInstanceIds[0] === publishedInstanceId &&
-            findPaneTabForRef(before, liveRef) !== null
+            findPaneTabForRefExcept(before, liveRef, publishedInstanceId) !==
+              null
           ) {
             flushChatTabViewportHandoff(
               paneRemovalDissolveHandoffTargets(before.root, paneId),

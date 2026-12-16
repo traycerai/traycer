@@ -32,8 +32,6 @@ function Strip(props: { readonly draftName: string }): ReactNode {
       controller={{
         headerItemIds: LAYOUT_ITEMS.map((item) => item.id),
         layoutItems: LAYOUT_ITEMS,
-        groups: undefined,
-        customizations: undefined,
         tabs: [TASK_TAB, draftTab(props.draftName)],
       }}
     >

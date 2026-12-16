@@ -18,6 +18,7 @@ import type {
   ChatSubscribeClientFrame,
   ChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatSubscribeWindowedClientFrameSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
@@ -909,7 +910,9 @@ describe("Stop while the send owns its turn", () => {
 
     const stops = stopFrames(opened);
     expect(stops).toHaveLength(1);
-    expect(stops[0]).toMatchObject({ kind: "stop", turnId: "turn-1" });
+    expect(
+      chatSubscribeWindowedClientFrameSchema.parse(stops[0]),
+    ).toMatchObject({ kind: "stop", turnId: "turn-1", fromStopButton: true });
     expect(stateOf(opened).heldStop).toBeNull();
   });
 
@@ -995,7 +998,9 @@ describe("Stop while the send owns its turn", () => {
 
     const stops = stopFrames(opened);
     expect(stops).toHaveLength(1);
-    expect(stops[0]).toMatchObject({ kind: "stop", turnId: null });
+    expect(
+      chatSubscribeWindowedClientFrameSchema.parse(stops[0]),
+    ).toMatchObject({ kind: "stop", turnId: null, fromStopButton: true });
     expect(stateOf(opened).heldStop).toBeNull();
   });
 });
@@ -2478,6 +2483,7 @@ describe("a session stop while a local send is pending behind another host turn"
     const stops = framesOfKind(opened, "stop");
     expect(stops).toHaveLength(1);
     expect(stops[0]).toMatchObject({ kind: "stop", turnId: "turn-a" });
+    expect(stops[0]).not.toHaveProperty("fromStopButton");
     expect(stateOf(opened).heldStop).toBeNull();
     expect(stateOf(opened).pendingBackgroundSessionStop).toMatchObject({
       awaitingTurnEnd: true,

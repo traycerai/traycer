@@ -140,10 +140,9 @@ export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";
  * padding - never tinted, never auto-hashed (`tabAutoTint` no longer
  * reaches this mark). It stacks one piece per colour with 1px between them,
  * so a tab with one colour draws one whole bar, and three pieces in a 20px
- * bar stay half again as tall as the bar is wide. Rendered on every row outside
- * a group's block or column; a colourless tab draws it with no pieces, so the
- * mark reserves its space without inventing a colour. A row inside a group
- * draws none: its block or column carries the group's colour.
+ * bar stay half again as tall as the bar is wide. Rendered on every row; a
+ * colourless tab draws it with no pieces, so the mark reserves its space
+ * without inventing a colour.
  */
 export const SIDE_TAB_ACCENT_BAR_CLASS =
   "pointer-events-none absolute inset-y-1.5 start-0 flex w-1 flex-col gap-px";
@@ -185,63 +184,6 @@ export const SIDE_TAB_DROP_LINE_SEAT_CLASS: Readonly<
   expanded: { before: "-top-0.5", after: "-bottom-0.5" },
   collapsed: { before: "-top-1.25", after: "-bottom-1.25" },
 };
-/**
- * A tab group's fill, in the expanded strip's block and the rail's column: its
- * colour (`--side-tab-group-color`) at 12% over the strip's ground (dark) or
- * 16% (light), and 20% / 26% while a drop would join the group
- * (`data-joining`). The ground is the strip's own, so the fill tints whatever
- * the theme paints there (`SIDE_STRIP_GROUND_FILL_CLASS`).
- */
-const SIDE_TAB_GROUP_FILL_CLASS = cn(
-  "[--side-tab-group-strength:16%] dark:[--side-tab-group-strength:12%]",
-  // A drop that would join the group brightens it a step.
-  "data-[joining=true]:[--side-tab-group-strength:26%] dark:data-[joining=true]:[--side-tab-group-strength:20%]",
-  "bg-[color-mix(in_srgb,var(--side-tab-group-color)_var(--side-tab-group-strength),var(--canvas))] md:bg-[color-mix(in_srgb,var(--side-tab-group-color)_var(--side-tab-group-strength),var(--shell-ground))]",
-);
-/**
- * The fill of a block or column while a drag lays the strip out around it: a
- * layer over the group's own box, which the drag moves and resizes to where the
- * group's tabs now are while the box keeps its place (the measured geometry
- * must not move under the model). The box paints nothing meanwhile
- * (`data-placed`). The caller gives the layer its radius.
- */
-export const SIDE_TAB_GROUP_FILL_LAYER_CLASS = cn(
-  "pointer-events-none absolute inset-x-0 top-0",
-  SIDE_TAB_GROUP_FILL_CLASS,
-);
-/** A tab group in the expanded strip: one rounded block holding the header and the rows, 4px inside its edge. */
-export const SIDE_TAB_GROUP_BLOCK_CLASS = cn(
-  "relative flex flex-col gap-0.5 rounded-xl p-1 text-foreground",
-  SIDE_TAB_GROUP_FILL_CLASS,
-  "data-[placed=true]:bg-transparent",
-);
-/**
- * A tab group in the rail: one rounded column around its tiles, 4px inside its
- * edge and 4px between them. It is 48px wide against the 44px the list leaves,
- * so it overhangs 2px on each side, into the list's own 8px padding. The 14px
- * radius sits concentric round the tiles' 10px. A split pair in it drops its
- * side padding, so it is a tile wide and keeps the tiles' 4px inset.
- */
-export const SIDE_TAB_GROUP_COLUMN_CLASS = cn(
-  "relative -mx-0.5 flex flex-col items-center gap-1 rounded-3xl p-1 [&_[data-side-split-pair]]:px-0",
-  SIDE_TAB_GROUP_FILL_CLASS,
-  "data-[placed=true]:bg-transparent",
-);
-/** The Layered view's group header: a 28px row, its name on the rows' own title edge. */
-export const SIDE_TAB_GROUP_HEADER_CLASS = "h-7";
-/**
- * The block's header name, in the group's colour lifted to 4.5:1 on the block
- * (`--side-tab-group-name`, set by `useGroupNameColor`); it falls back to the
- * group's colour.
- */
-export const SIDE_TAB_GROUP_NAME_CLASS =
-  "font-medium text-(--side-tab-group-name,var(--side-tab-group-color))";
-/**
- * The Activity view's block label: a 20px line in 11px medium text, under the
- * section header's own weight so the sections stay the loudest structure.
- */
-export const SIDE_TAB_GROUP_LABEL_CLASS =
-  "flex h-5 shrink-0 items-center gap-1 px-2 text-overline font-medium select-none";
 /**
  * A collapsed-rail tile: the collapsed row itself, 40x44 with a 10px
  * radius, stacking the monogram over the meter 4px apart.
@@ -312,8 +254,6 @@ export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
-/** A collapsed group's badge on its header: the trailing 20px cell a row's status has. */
-export const SIDE_TAB_BADGE_CLASS = "size-5 shrink-0";
 /**
  * The rail tile's badge: a 14px disc of the strip's ground holding a 12px
  * status glyph, at the tile's top-right, 1px above and 1px in.
@@ -401,8 +341,6 @@ export const SIDE_TAB_ROW_PLACEHOLDER_CLASS = "h-8 w-full rounded-lg";
 export const SIDE_STRIP_INSET_CLASS = "px-2";
 /** The foot: 8px around and between its controls. */
 export const SIDE_STRIP_FOOT_CLASS = "gap-2 p-2";
-/** A group header's member count. */
-export const SIDE_TAB_GROUP_COUNT_CLASS = "text-ui-xs tabular-nums";
 /**
  * A nav control's collapsed form - the expand toggle, Notifications, All tasks, New
  * Task and the avatar: a 32px icon tile, on the rail's axis. The rail's

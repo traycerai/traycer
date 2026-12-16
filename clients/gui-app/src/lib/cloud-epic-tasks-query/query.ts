@@ -731,8 +731,6 @@ export function listCloudTasksRequestForHistorySearch(
     filters.labelNames = [...search.labelNames].sort();
     filters.labelMatchMode = search.labelMode ?? "any";
   }
-  if (search.groupIds?.length) filters.groupIds = [...search.groupIds].sort();
-  if (search.includeUngrouped) filters.includeUngrouped = true;
   if (query.length > 0) filters.query = query;
   if (repoIdentifiers.length > 0) {
     filters.repoIdentifiers = repoIdentifiers;
@@ -916,11 +914,7 @@ async function dispatchScopedPageWithCurrentRequestContext(
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
-  return Boolean(
-    filters?.labelNames?.length ||
-    filters?.groupIds?.length ||
-    filters?.includeUngrouped,
-  );
+  return Boolean(filters?.labelNames?.length);
 }
 async function fetchOrganizationHistory(
   client: HostClient<HostRpcRegistry>,

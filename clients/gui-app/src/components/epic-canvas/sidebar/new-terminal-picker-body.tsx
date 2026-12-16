@@ -406,7 +406,6 @@ function useTerminalStagedLaunch(input: {
     surface,
     memoryHostId: input.resolvedHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: null,
   });
   // Opened from the line before the handoff, the terminal is the one this
   // stage was for: the stage ends so the handoff opens no second one.

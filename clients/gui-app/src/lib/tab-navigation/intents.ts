@@ -112,7 +112,6 @@ export type TabActivationIntent =
   | {
       readonly kind: "new-draft";
       readonly settings: ChatRunSettings | null;
-      readonly groupId?: string;
       /**
        * The draft is opened to be marked a New task or New factory, so it is
        * never one the mirror holds (`CoordinatedTabActivationTarget`).

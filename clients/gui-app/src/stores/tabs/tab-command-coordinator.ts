@@ -58,7 +58,6 @@ import {
   focusLayoutRef,
   focusSplitSide,
   pairLayoutRefs,
-  moveStripItem,
   reorderStripItem,
   removeLayoutRef,
   repairLayout,
@@ -71,7 +70,7 @@ import {
   type PersistedTabStripLayout,
   type CreateEmptySplitArgs,
   type PairLayoutArgs,
-  type MoveItemArgs,
+  type ReorderItemArgs,
   type ResizeSplitArgs,
   type SplitSide,
   type SplitSideName,
@@ -88,7 +87,6 @@ import {
 } from "@/stores/tabs/strip-motion";
 import type { TabRef } from "@/stores/tabs/types";
 import { canMutateTabSplits } from "@/stores/tabs/tab-split-compatibility";
-import { stripItemGroupId } from "@/stores/tabs/tab-groups";
 import {
   isTabCloseLocked,
   isTabStructurallyLocked,
@@ -280,8 +278,6 @@ function authoritativeLayout(): PersistedTabStripLayout {
     activeItemId: state.activeItemId,
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
-    customizations: state.customizations,
-    groups: state.groups,
   };
 }
 
@@ -488,9 +484,6 @@ function markRestoredStripItems(input: {
       );
       return reopened !== undefined && fresh ? [reopened] : [];
     }),
-    returningGroupIds: Object.keys(restored.groups ?? {}).filter(
-      (groupId) => previous.groups?.[groupId] === undefined,
-    ),
     glowRef: input.glowRef,
   });
 }
@@ -771,8 +764,8 @@ export class TabCommandCoordinator {
     return true;
   }
 
-  /** A strip drop: the item moves, and takes the group the drop landed in. */
-  moveStripItem(command: MoveItemArgs): boolean {
+  /** A strip drop: the item moves to where it was dropped. */
+  moveStripItem(command: ReorderItemArgs): boolean {
     const layout = currentLayout();
     const item = layout.items.find(
       (candidate) => candidate.id === command.itemId,
@@ -785,7 +778,7 @@ export class TabCommandCoordinator {
     ) {
       return false;
     }
-    const next = moveStripItem(layout, command);
+    const next = reorderStripItem(layout, command);
     if (next === layout) return false;
     this.execute({
       layout: next,
@@ -835,7 +828,7 @@ export class TabCommandCoordinator {
   }
 
   /**
-   * Keeps a fixed entry's tab first in the strip, alone and in no group,
+   * Keeps a fixed entry's tab first in the strip, alone,
    * where its owner draws it beside Home. The one move a structurally locked
    * ref takes: the lock keeps every gesture from moving it, and this puts it
    * back after a restore or a reconciliation appended it. A ref that was
@@ -852,18 +845,8 @@ export class TabCommandCoordinator {
       found.kind === "split" ? separateSplit(layout, found.id) : layout;
     const item = findStripItemForRef(alone, ref);
     if (item?.kind !== "tab") return false;
-    if (
-      alone === layout &&
-      layout.items[0]?.id === item.id &&
-      stripItemGroupId(item, layout.customizations) === null
-    ) {
-      return false;
-    }
-    const next = moveStripItem(alone, {
-      itemId: item.id,
-      targetIndex: 0,
-      groupId: null,
-    });
+    if (alone === layout && layout.items[0]?.id === item.id) return false;
+    const next = reorderStripItem(alone, { itemId: item.id, targetIndex: 0 });
     if (next === layout) return false;
     this.execute({
       layout: next,
@@ -1764,7 +1747,7 @@ export class TabCommandCoordinator {
    * Re-key the strip item of `previousDraftId` onto a successor row that a
    * HOST document supplies (a re-mint, or a fork made on another device,
    * whose `supersedes` names the row open here), keeping the item's strip
-   * position and group. Order inside the transaction: `installNext` runs
+   * position. Order inside the transaction: `installNext` runs
    * FIRST, putting the successor in the store (a `false` aborts before
    * anything moves); the strip item is then re-keyed onto it; the previous
    * row is retired locally last, so the host's following `delete` frame
@@ -2024,7 +2007,6 @@ export class TabCommandCoordinator {
         return {
           ...focusLayoutRef(layout, survivor),
           activationHistory: layout.activationHistory,
-          groups: layout.groups,
         };
       },
       reservedAdditions: refs,
@@ -2637,8 +2619,6 @@ export class TabCommandCoordinator {
         activeItemId: layout.activeItemId,
         systemTabs: layout.systemTabs,
         activationHistory: layout.activationHistory,
-        customizations: layout.customizations,
-        groups: layout.groups,
         stripOrder: flattenLayoutRefs(layout),
       });
       return null;

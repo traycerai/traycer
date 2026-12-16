@@ -246,8 +246,7 @@ export function OpeningWorkspaceControls(props: {
             missingWorktreePaths: [],
             bindingResolved: binding !== null,
             onBindingCommitted: null,
-            onForkOnHost: null,
-            onForkOnNewSandbox: null,
+            onMoveToHost: null,
           }}
         />
       }

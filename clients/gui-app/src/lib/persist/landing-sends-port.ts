@@ -8,6 +8,9 @@ import {
   landingDraftContentFingerprint,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
+  ChatDraftRestoreClaim,
+  ChatDraftReturnDestination,
+  DraftRestoreExpectation,
   ChatDraftSendScope,
   ChatDraftTakeProjection,
   DesktopDraftDelivery,
@@ -121,7 +124,26 @@ export function desktopLandingDraftPresentation(
 
 let bridge: LandingSendsBridge | null = null;
 let appliedDraftClear = 0;
-const mainDraftHandBacks = new Set<string>();
+
+/** What main did with a refused send's draft, kept until a restorer settles it. */
+export interface MainDraftHandBack {
+  readonly outcome: "slot" | "cleared" | "held";
+  /** The slot and id main put the draft back at, for `slot`. */
+  readonly returnedTo: ChatDraftReturnDestination | null;
+  /** Whether that slot still holds the draft main put back. */
+  readonly holdsReturn: boolean;
+}
+
+/** A hand-back and the send it answers, which main is asked about again. */
+interface KeptHandBack {
+  readonly handBack: MainDraftHandBack;
+  readonly scope: ChatDraftSendScope;
+  readonly messageId: string;
+  readonly queueEdit: true | undefined;
+  readonly clientActionId: string | undefined;
+}
+
+const mainDraftHandBacks = new Map<string, KeptHandBack>();
 
 /**
  * Serve the landing sends from main in this window. The desktop entry calls
@@ -224,6 +246,67 @@ export function authorDesktopDraft(
     accountId,
   });
   return result.kind === "draft-authored" ? result.draftId : null;
+}
+
+export type DesktopDraftRestore =
+  | {
+      readonly kind: "restored";
+      readonly draftId: string;
+      readonly editId: string;
+    }
+  | {
+      readonly kind: "conflict";
+      readonly draftId: string;
+      readonly editId: string | null;
+      readonly row: string;
+    }
+  | { readonly kind: "claimed"; readonly acknowledged: boolean }
+  | { readonly kind: "refused" };
+
+/**
+ * Ask main to admit a restored prompt over the slot as the restore observed it
+ * (`expected`), saving `claim` with the row before it answers.
+ */
+export function restoreDesktopDraft(
+  edit: AuthoredDraftEdit,
+  accountId: string,
+  expected: DraftRestoreExpectation,
+  claim: ChatDraftRestoreClaim | null,
+): DesktopDraftRestore {
+  const answer = callLandingRetirement({
+    kind: "restore-draft",
+    edit,
+    accountId,
+    expected,
+    ...(claim === null ? {} : { claim }),
+  });
+  if (answer.kind === "draft-restored")
+    return {
+      kind: "restored",
+      draftId: answer.draftId,
+      editId: answer.editId,
+    };
+  if (answer.kind === "draft-restore-conflict")
+    return {
+      kind: "conflict",
+      draftId: answer.draftId,
+      editId: answer.editId,
+      row: answer.row,
+    };
+  return answer.kind === "draft-restore-claimed"
+    ? { kind: "claimed", acknowledged: answer.acknowledged }
+    : { kind: "refused" };
+}
+
+/**
+ * What a claimed restore owed is settled (the host was told it landed, or its
+ * handoff released what it wrote): main owes it nothing more.
+ */
+export function acknowledgeDesktopDraftRestore(
+  claim: ChatDraftRestoreClaim,
+): void {
+  if (bridge !== null)
+    callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
 }
 
 export function occupyDesktopDraftSlot(
@@ -557,7 +640,17 @@ export function returnDesktopDraftTake(
       answer.returned === "cleared" ||
       answer.returned === "held")
   )
-    mainDraftHandBacks.add(messageId);
+    mainDraftHandBacks.set(messageId, {
+      handBack: {
+        outcome: answer.returned,
+        returnedTo: answer.returnedTo ?? null,
+        holdsReturn: answer.returnedTo !== undefined,
+      },
+      scope,
+      messageId,
+      queueEdit: evidence.queueEdit,
+      clientActionId: evidence.clientActionId,
+    });
   heard(answer);
   return answer.kind === "chat-draft-send-settled"
     ? (answer.returned ?? "unknown")
@@ -616,14 +709,79 @@ export function finishDesktopDisplacedDraftReturn(
   );
 }
 
+/**
+ * Main's hand-back of a refused send's draft, left in place and read again
+ * from main: a draft it held can have been settled since by a retry or the
+ * account's return, and one it put back can have left its slot. A draft main
+ * has since displaced or saved elsewhere is no longer a hand-back (`null`).
+ */
+export function peekMainDraftHandBack(
+  messageId: string | null,
+  actionId: string,
+): MainDraftHandBack | null {
+  const key = mainDraftHandBacks.has(messageId ?? actionId)
+    ? (messageId ?? actionId)
+    : actionId;
+  const kept = mainDraftHandBacks.get(key);
+  if (kept === undefined) return null;
+  const { handBack } = kept;
+  if (handBack.outcome === "cleared" || bridge === null) return handBack;
+  const answer = callLandingRetirement({
+    kind: "read-chat-draft-return",
+    scope: kept.scope,
+    messageId: kept.messageId,
+    ...(kept.queueEdit === undefined ? {} : { queueEdit: kept.queueEdit }),
+    ...(kept.clientActionId === undefined
+      ? {}
+      : { clientActionId: kept.clientActionId }),
+    ...(handBack.returnedTo === null
+      ? {}
+      : { returnedTo: handBack.returnedTo }),
+  });
+  if (answer.kind !== "chat-draft-return") return handBack;
+  const next = refreshedHandBack(handBack, answer);
+  if (next === null) mainDraftHandBacks.delete(key);
+  else mainDraftHandBacks.set(key, { ...kept, handBack: next });
+  return next;
+}
+
+function refreshedHandBack(
+  previous: MainDraftHandBack,
+  answer: Extract<LandingSendsResponse, { kind: "chat-draft-return" }>,
+): MainDraftHandBack | null {
+  switch (answer.returned) {
+    case "held":
+    case "cleared":
+      return { outcome: answer.returned, returnedTo: null, holdsReturn: false };
+    case "slot":
+      return {
+        outcome: "slot",
+        returnedTo: answer.returnedTo,
+        holdsReturn: answer.holdsReturn,
+      };
+    // Main no longer tracks the send: what it put back stands where it was,
+    // and a draft it still held is left to the copy it can be recovered from.
+    case "gone":
+      return {
+        outcome: "slot",
+        returnedTo: previous.outcome === "slot" ? previous.returnedTo : null,
+        holdsReturn: previous.outcome === "slot" && answer.holdsReturn,
+      };
+    case "displaced":
+    case "saved":
+      return null;
+  }
+}
+
+/** {@link peekMainDraftHandBack}, settled: the restorer has acted on it. */
 export function consumeMainDraftHandBack(
   messageId: string | null,
   actionId: string,
-): boolean {
-  return (
-    mainDraftHandBacks.delete(messageId ?? actionId) ||
-    mainDraftHandBacks.delete(actionId)
-  );
+): MainDraftHandBack | null {
+  const handBack = peekMainDraftHandBack(messageId, actionId);
+  mainDraftHandBacks.delete(messageId ?? actionId);
+  mainDraftHandBacks.delete(actionId);
+  return handBack;
 }
 
 export function settleDesktopQueueEditDraft(

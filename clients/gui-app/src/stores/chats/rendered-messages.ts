@@ -1610,13 +1610,20 @@ export function useRenderedMessages(
   );
   const { opening, openingId } = useKeptOpening({
     handed: input.opening,
+    pending: input.pendingUserMessages,
     hostRows: [persisted, activeTurn, waiting],
     queue: input.queueItems,
     withdrawnMessageId,
   });
   const pending = useMemo(
-    () => renderPendingRows(input.pendingUserMessages, opening, displayContext),
-    [input.pendingUserMessages, opening, displayContext],
+    () =>
+      renderPendingRows(
+        input.pendingUserMessages,
+        opening,
+        openingId,
+        displayContext,
+      ),
+    [input.pendingUserMessages, opening, openingId, displayContext],
   );
 
   const live = useMemo(
@@ -4316,13 +4323,13 @@ function senderUserIdField(
 /**
  * A new task's opening as the chat draws it: as handed while its handoff
  * lives, with its first message from the host's queue item once the host
- * holds one, so an edit there shows. After the handoff its first message is
- * drawn only while the host holds it in its queue and draws it nowhere else
- * (Detailed view lists the queue under the box). A first message that was
- * refused or withdrawn is not drawn as sent.
+ * holds one, so an edit there shows. Acceptance can retire the handoff
+ * before the local copy is replaced. Keep its identity until neither the
+ * pending list nor the queue needs it, or the transcript takes over.
  */
 function useKeptOpening(input: {
   readonly handed: OpeningRows | null | undefined;
+  readonly pending: ReadonlyArray<PendingUserMessage>;
   readonly hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>;
   readonly queue: ReadonlyArray<OpenChatQueuedItem> | undefined;
   readonly withdrawnMessageId: string | null;
@@ -4338,13 +4345,14 @@ function useKeptOpening(input: {
   const first = handed?.message ?? kept;
   const openingId = first === null ? null : first.messageId;
   const queued = queuedUserMessage(queue, openingId);
-  const held =
-    handed === null &&
-    queued !== undefined &&
-    !drawnElsewhere(openingId, withdrawnMessageId, hostRows);
-  if (handed === null && kept !== null && !held) setKept(null);
   const fromQueue = useQueuedOpening(kept, queued, handed);
   if (handed !== null) return { opening: fromQueue ?? handed, openingId };
+  const held =
+    openingId !== null &&
+    (queued !== undefined ||
+      input.pending.some((message) => message.messageId === openingId)) &&
+    !drawnElsewhere(openingId, withdrawnMessageId, hostRows);
+  if (kept !== null && !held) setKept(null);
   return held
     ? { opening: fromQueue, openingId }
     : { opening: null, openingId: null };
@@ -4427,7 +4435,7 @@ export function renderOpeningRows(
   opening: OpeningRows,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
-  return renderPendingRows([], opening, ctx);
+  return renderPendingRows([], opening, opening.message.messageId, ctx);
 }
 
 /**
@@ -4437,9 +4445,9 @@ export function renderOpeningRows(
 function renderPendingRows(
   pendingUserMessages: ReadonlyArray<PendingUserMessage>,
   opening: OpeningRows | null,
+  openingId: string | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
-  const openingId = opening?.message.messageId ?? null;
   const rows = pendingUserMessages.map((message) =>
     message.messageId === openingId
       ? renderUnstoredUserRow(message, null, ctx)

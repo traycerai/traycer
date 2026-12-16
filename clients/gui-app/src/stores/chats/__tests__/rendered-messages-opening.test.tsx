@@ -175,16 +175,32 @@ describe("a new task's opening rows", () => {
     expect(userRows[0]?.content).toBe("Fix the build");
   });
 
-  it("draws a pending copy of the first message as one sent row, never Sending", () => {
-    const { result } = render(
-      inputWith({
-        pendingUserMessages: [pendingCopy("message-first", "Fix the build")],
-      }),
-    );
+  it("keeps the first row sent after acceptance until its pending copy leaves", () => {
+    const first = pendingCopy("message-first", "Fix the build");
+    const other = pendingCopy("message-other", "Another message");
+    const view = render(inputWith({ pendingUserMessages: [first] }));
+    const statuses = () =>
+      view.result.current
+        .filter(
+          (row) => row.id === first.messageId || row.id === other.messageId,
+        )
+        .map((row) => [row.id, row.statusLabel ?? null]);
 
-    const rows = result.current.filter((row) => row.id === "message-first");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.statusLabel ?? null).toBeNull();
+    expect(statuses()).toEqual([["message-first", null]]);
+    view.rerender({
+      current: inputWith({
+        pendingUserMessages: [first, other],
+        opening: null,
+      }),
+    });
+    expect(statuses()).toEqual([
+      ["message-first", null],
+      ["message-other", "Sending"],
+    ]);
+    view.rerender({
+      current: inputWith({ pendingUserMessages: [other], opening: null }),
+    });
+    expect(statuses()).toEqual([["message-other", "Sending"]]);
   });
 
   it("is replaced by the stored message with the same id, in one row", () => {

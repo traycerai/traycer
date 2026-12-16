@@ -126,7 +126,7 @@ import {
   EMPTY_TREE_SLICE,
   hasUnprovenArtifactBody,
 } from "@/stores/epics/open-epic/types";
-import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import {
   chatTitleKind,
   type ChatTitleKind,
@@ -2906,9 +2906,12 @@ export function useEpicNodeArchived(nodeId: string): boolean {
   });
 }
 
-/** See {@link isChatPendingMove}. */
-export function useEpicChatPendingMove(chatId: string): boolean {
-  return useEpicStore((s) => isChatPendingMove(s.chats, chatId));
+/** See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`. */
+export function useEpicChatPendingMove(
+  chatId: string,
+  hostId: string,
+): boolean {
+  return useEpicStore((s) => isChatPendingMoveOnHost(s.chats, chatId, hostId));
 }
 
 /**

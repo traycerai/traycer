@@ -89,19 +89,7 @@ import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import {
-  flattenStripItemRefs,
-  tabItemId,
-  type SplitStripItem,
-  type StripItem,
-} from "@/stores/tabs/layout";
-import { stripItemGroupId } from "@/stores/tabs/tab-groups";
-import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
-import {
-  useOrganization,
-  type OrganizationCommandAction,
-  type OrganizationContextValue,
-} from "@/hooks/organization/organization-context";
+import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
@@ -132,7 +120,6 @@ import {
   overlayStartForPointer,
   remapGeometryToSlots,
   resolveStripDragState,
-  stripLayoutFor,
   stripOffsetsFor,
   type MergeSide,
   type StripDragGeometry,
@@ -143,7 +130,6 @@ import {
   HEADER_STRIP_SCROLL_TEST_ID,
   measureHeaderStripGeometry,
   readHeaderStripContentOrigin,
-  readHeaderStripGroups,
   readHeaderStripItemRect,
   readHeaderStripSession,
   readHeaderStripSlots,
@@ -187,11 +173,9 @@ const HEADER_TAB_TEAR_OFF_RELEASE_PX = 16;
 /** Stable empty map so clearing offsets never churns store identity. */
 const EMPTY_HEADER_OFFSETS: ReadonlyMap<string, number> = new Map();
 
-/** No tab and no group's chrome displaced: the strip as it is drawn. */
+/** No tab displaced: the strip as it is drawn. */
 function clearHeaderStripLayout(): void {
-  const dndStore = useEpicDndStore.getState();
-  dndStore.headerStripOffsetsChanged(EMPTY_HEADER_OFFSETS);
-  dndStore.headerStripGroupPlacementsChanged([]);
+  useEpicDndStore.getState().headerStripOffsetsChanged(EMPTY_HEADER_OFFSETS);
 }
 
 /**
@@ -623,7 +607,6 @@ function preserveSourceTileStripGap(): void {
   const geometry = remapGeometryToSlots(
     drag.geometry,
     readTileStripSlots(drag.groupId),
-    [],
   );
   if (geometry === null) {
     reportStripGeometryFailure("tile");
@@ -709,7 +692,7 @@ function updateTileStripPreview(
     const contentOrigin = readTileStripContentOriginX(groupId);
     if (contentOrigin === null) return rejectTileStripFrame(refs);
     const slots = readTileStripSlots(groupId);
-    const geometry = remapGeometryToSlots(drag.geometry, slots, []);
+    const geometry = remapGeometryToSlots(drag.geometry, slots);
     if (geometry === null) return rejectTileStripFrame(refs);
     activeTileDrag = { ...drag, geometry };
     const next = resolveStripDragState({
@@ -729,7 +712,6 @@ function updateTileStripPreview(
     const sourceGeometry = remapGeometryToSlots(
       drag.geometry,
       readTileStripSlots(drag.groupId),
-      [],
     );
     if (sourceGeometry === null) return rejectTileStripFrame(refs);
     activeTileDrag = { ...drag, geometry: sourceGeometry };
@@ -835,18 +817,16 @@ function updateHeaderTabSourcePreview(input: {
 /**
  * Explicit per-item displacement, the same mechanism the tile strip uses. No
  * layout projection means no projection can be left mid-flight. The strip is
- * laid out as the move would leave it, a group's header and block moving with
- * its tabs; a split shows over that same layout, which is the one its zones
- * were read against, so showing it moves nothing.
+ * laid out as the move would leave it; a split shows over that same layout,
+ * which is the one its zones were read against, so showing it moves nothing.
  */
 function publishHeaderStripLayout(
   geometry: StripDragGeometry,
   state: StripDragState,
 ): void {
-  const dndStore = useEpicDndStore.getState();
-  const layout = stripLayoutFor(geometry, state.targetIndex, state.groupId);
-  dndStore.headerStripOffsetsChanged(layout.offsets);
-  dndStore.headerStripGroupPlacementsChanged(layout.groups);
+  useEpicDndStore
+    .getState()
+    .headerStripOffsetsChanged(stripOffsetsFor(geometry, state.targetIndex));
 }
 
 /**
@@ -887,11 +867,7 @@ function publishHeaderStripDragState(input: {
   const geometry =
     session === null
       ? null
-      : remapGeometryToSlots(
-          session.geometry,
-          pairableSlots(headerTab, slots),
-          readHeaderStripGroups(session.axis, slots, headerTab.stripItemId),
-        );
+      : remapGeometryToSlots(session.geometry, pairableSlots(headerTab, slots));
   activeHeaderStripSession =
     session === null || geometry === null ? null : { ...session, geometry };
   const contentOrigin =
@@ -916,13 +892,10 @@ function publishHeaderStripDragState(input: {
   // A merge shows the pair highlight and nothing else - an insertion line
   // beside a highlighted merge target advertises two different outcomes for
   // one release. Plain reorder shows the line at the settled model boundary,
-  // where the displacement gap is opening. A drop that changes nothing, or
-  // that joins a collapsed group (whose tabs are not drawn to be inserted
-  // among), shows none.
+  // where the displacement gap is opening. A drop that changes nothing shows
+  // none.
   dndStore.headerStripDropIndexChanged(
-    next.kind === "reorder" &&
-      stripDropChangesLayout(geometry, next) &&
-      !stripDropJoinsCollapsedGroup(geometry, next)
+    next.kind === "reorder" && stripDropChangesLayout(geometry, next)
       ? insertionIndexForTarget(geometry.sourceIndex, next.targetIndex)
       : null,
   );
@@ -935,30 +908,12 @@ function publishHeaderStripDragState(input: {
   );
 }
 
-/**
- * Whether releasing at `state` writes anything: the item moves, or its group
- * changes.
- */
+/** Whether releasing at `state` writes anything: the item moves. */
 function stripDropChangesLayout(
   geometry: StripDragGeometry,
   state: Extract<StripDragState, { readonly kind: "reorder" }>,
 ): boolean {
-  const sourceGroupId = geometry.slots[geometry.sourceIndex]?.groupId ?? null;
-  return (
-    state.targetIndex !== geometry.sourceIndex ||
-    state.groupId !== sourceGroupId
-  );
-}
-
-/** Whether the drop joins a group none of whose tabs are drawn (a collapsed one). */
-function stripDropJoinsCollapsedGroup(
-  geometry: StripDragGeometry,
-  state: Extract<StripDragState, { readonly kind: "reorder" }>,
-): boolean {
-  return (
-    state.groupId !== null &&
-    !geometry.slots.some((slot) => slot.groupId === state.groupId)
-  );
+  return state.targetIndex !== geometry.sourceIndex;
 }
 
 /**
@@ -1028,7 +983,6 @@ function commitHeaderTabDrop(input: {
   readonly navigate: UseNavigateResult<string>;
   readonly geometry: StripDragGeometry | null;
   readonly dragState: StripDragState | null;
-  readonly organization: OrganizationContextValue | null;
 }): void {
   const headerTab = readHeaderTabDragData(input.event.active.data.current);
   const target =
@@ -1087,177 +1041,14 @@ function commitHeaderTabDrop(input: {
     ),
   );
   if (targetIndex === null) return;
-  commitHeaderStripReorder({
-    stripItemId: headerTab.stripItemId,
-    geometry: input.geometry,
-    dragState: input.dragState,
-    organization: input.organization,
-    targetIndex,
-  });
-}
-
-/** Writes the reorder, and tells the account about any group it changed. */
-function commitHeaderStripReorder(move: {
-  readonly stripItemId: string;
-  readonly geometry: StripDragGeometry;
-  readonly dragState: StripDragState;
-  readonly organization: OrganizationContextValue | null;
-  readonly targetIndex: number;
-}): void {
-  const { stripItemId, geometry, dragState, organization, targetIndex } = move;
-  // Read before the move: it repairs the layout, which drops a group left with
-  // no tab, and an organization's group emptied by this very drop is still the
-  // one the task is leaving.
-  const leavesOrganization = isOrganizationGroup(
-    geometry.slots[geometry.sourceIndex]?.groupId ?? null,
-  );
-  if (
-    groupDropCannotBeSaved(organization, leavesOrganization, dragState.groupId)
-  )
-    return;
   // Arm BEFORE the move is written: the strip items re-base their transform
   // against the new baseline in the layout effect of the render this causes, so
   // the flag has to be set by the time that render commits.
   armHeaderStripCommitHandoff();
   tabCommandCoordinator.moveStripItem({
-    itemId: stripItemId,
+    itemId: headerTab.stripItemId,
     targetIndex,
-    groupId: dragState.groupId,
   });
-  saveOrganizationGroupMove(organization, stripItemId, {
-    leavesOrganization,
-    to: dragState.groupId,
-  });
-}
-
-/**
- * Whether a drop would change an account group's membership at a moment the
- * account cannot be told about it.
- *
- * Such a drop is refused BEFORE the layout is written. Writing it would
- * persist a membership that no command carries and no projection confirms,
- * and show it until the next frame quietly took it away. A reorder that
- * joins no group and leaves none is local, and stays allowed.
- *
- * Both halves of what the save needs, not just the first. `supported` can be
- * true before the first projection has arrived - a handshake and an account
- * that are ready while the view is still undefined, with a stamped layout
- * from the last session on screen - and the save returns without sending in
- * exactly that state. Asking only about `supported` would write the move and
- * send nothing.
- */
-function groupDropCannotBeSaved(
-  organization: OrganizationContextValue | null,
-  leavesOrganization: boolean,
-  to: string | null,
-): boolean {
-  if (!leavesOrganization && !isOrganizationGroup(to)) return false;
-  return (
-    organization?.supported !== true || organization.readView() === undefined
-  );
-}
-
-function isOrganizationGroup(groupId: string | null): groupId is string {
-  return (
-    groupId !== null &&
-    Boolean(useTabsStore.getState().groups?.[groupId]?.organizationOwnerId)
-  );
-}
-
-/**
- * Sends the menu's own command for a drop that changed an organization group,
- * so the account keeps it. A failure is reported by the command, as the menu's
- * is, and the organization's next view puts the tab back.
- */
-function saveOrganizationGroupMove(
-  organization: OrganizationContextValue | null,
-  stripItemId: string,
-  groups: DroppedGroups,
-): void {
-  const view = organization?.supported ? organization.readView() : undefined;
-  if (organization === null || view === undefined) return;
-  const action = organizationGroupAction(view, stripItemId, groups);
-  if (action !== null) void organization.command(action).catch(() => undefined);
-}
-
-/** The groups a drop changed: whether it left an organization's, and the one it landed in. */
-interface DroppedGroups {
-  readonly leavesOrganization: boolean;
-  readonly to: string | null;
-}
-
-/**
- * The organization command a drop that was just written needs, the same one
- * the task's menu sends: its tasks moved into an organization's group at their
- * new place among its members (all of them, open or not), or out of the one
- * they left. Null when no organization group is involved.
- */
-function organizationGroupAction(
-  view: OrganizationView,
-  stripItemId: string,
-  groups: DroppedGroups,
-): OrganizationCommandAction | null {
-  const state = useTabsStore.getState();
-  const taskIdsOf = (item: StripItem): ReadonlyArray<string> =>
-    flattenStripItemRefs(item).flatMap((ref) => {
-      const epicId =
-        ref.kind === "epic"
-          ? useEpicCanvasStore.getState().tabsById[ref.id]?.epicId
-          : undefined;
-      return epicId === undefined ? [] : [epicId];
-    });
-  const moved = state.items.find((item) => item.id === stripItemId);
-  const taskIds = moved === undefined ? [] : taskIdsOf(moved);
-  if (taskIds.length === 0) return null;
-  const { to } = groups;
-  if (!isOrganizationGroup(to)) {
-    return groups.leavesOrganization
-      ? {
-          kind: "groups",
-          operations: taskIds.map((taskId) => ({
-            operation: "removeTask",
-            taskId,
-          })),
-        }
-      : null;
-  }
-  const members = view.groups.memberships
-    .filter((m) => m.groupId === to && !taskIds.includes(m.taskId))
-    .sort((a, b) => a.position - b.position)
-    .map((m) => m.taskId);
-  // Beside the nearest member drawn before it, else before the nearest after it.
-  const drawn = state.items.filter(
-    (item) => stripItemGroupId(item, state.customizations) === to,
-  );
-  const at = drawn.findIndex((item) => item.id === stripItemId);
-  const before = drawn
-    .slice(0, at)
-    .flatMap(taskIdsOf)
-    .findLast((id) => members.includes(id));
-  const after = drawn
-    .slice(at + 1)
-    .flatMap(taskIdsOf)
-    .find((id) => members.includes(id));
-  let index = members.length;
-  if (before !== undefined) index = members.indexOf(before) + 1;
-  else if (after !== undefined) index = members.indexOf(after);
-  const order = [
-    ...members.slice(0, index),
-    ...taskIds,
-    ...members.slice(index),
-  ];
-  return {
-    kind: "groups",
-    operations: [
-      ...taskIds.map((taskId) => ({
-        operation: "moveTask" as const,
-        taskId,
-        groupId: to,
-        position: order.indexOf(taskId),
-      })),
-      { operation: "reorderMembers", groupId: to, taskIds: order },
-    ],
-  };
 }
 
 /**
@@ -1522,7 +1313,6 @@ function commitOrdinaryDrop(input: {
   readonly navigate: UseNavigateResult<string>;
   readonly navigateNested: NavigateNestedFocus;
   readonly resolvedDrop: ResolvedEpicCanvasDrop | null;
-  readonly organization: OrganizationContextValue | null;
 }): boolean {
   const dndStore = useEpicDndStore.getState();
   const headerStripIndex = dndStore.headerStripDropIndex;
@@ -1533,7 +1323,6 @@ function commitOrdinaryDrop(input: {
       navigate: input.navigate,
       geometry: activeHeaderStripSession?.geometry ?? null,
       dragState: headerDragState,
-      organization: input.organization,
     });
     return false;
   }
@@ -1575,7 +1364,6 @@ interface RootDndProviderProps {
 export function RootDndProvider(props: RootDndProviderProps) {
   const navigate = useNavigate();
   const navigateNested = useEpicNestedFocusNavigation();
-  const organization = useOrganization();
   // No detach hook here, deliberately. `useTabOpenInNewWindowFlow` reaches
   // `useRouterState`, which THROWS without a router where `useNavigate` above
   // only warns - calling it from this provider made the whole provider
@@ -1928,12 +1716,11 @@ export function RootDndProvider(props: RootDndProviderProps) {
         navigate,
         navigateNested,
         resolvedDrop: lastResolvedDropRef.current,
-        organization,
       });
       if (!committed) restorePromotedPreview();
       endGesture();
     },
-    [endGesture, navigate, navigateNested, organization, updateDropPreview],
+    [endGesture, navigate, navigateNested, updateDropPreview],
   );
 
   const handleDragCancel = useCallback(

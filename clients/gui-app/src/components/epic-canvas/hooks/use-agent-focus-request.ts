@@ -300,6 +300,12 @@ export function useRouteFocusRequest(input: {
   readonly focusedAt: number | undefined;
   readonly activeArtifactId: string | null;
   readonly activeArtifactRef: EpicCanvasTileRef | null;
+  /**
+   * The host a bound optional request's chat must be on (a review decision's
+   * terminal sender), or `null`. A same-id tile of another host, or one that
+   * is not a chat, then does not answer it.
+   */
+  readonly boundHostId: string | null;
 }): RouteFocusRequest {
   const agentFocus = useAgentFocusRequest({
     epicId: input.epicId,
@@ -319,6 +325,7 @@ function describeRouteFocusRequest(
     readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
     readonly activeArtifactRef: EpicCanvasTileRef | null;
+    readonly boundHostId: string | null;
   },
   agentFocus: AgentFocusRequest,
 ): RouteFocusRequest {
@@ -340,11 +347,33 @@ function describeRouteFocusRequest(
     activeSatisfiesRequest:
       requestedArtifactId !== undefined &&
       input.activeArtifactId === requestedArtifactId &&
-      (agentTarget === null ||
-        input.activeArtifactRef?.hostId === agentTarget.hostId),
+      activeTileOnRequestedHost(
+        input.activeArtifactRef,
+        agentTarget?.hostId ?? null,
+        input.boundHostId,
+      ),
     asking: agentFocus.kind === "pending" && agentFocus.asking,
     holdsLanding,
   };
+}
+
+/**
+ * Whether the active tile is on the host the request names: an agent's answer
+ * names the address's host; a bound optional request names its chat's host,
+ * which only a chat tile there answers. Neither: any host.
+ */
+function activeTileOnRequestedHost(
+  activeRef: EpicCanvasTileRef | null,
+  answeredHostId: string | null,
+  boundHostId: string | null,
+): boolean {
+  if (answeredHostId !== null && activeRef?.hostId !== answeredHostId) {
+    return false;
+  }
+  return (
+    boundHostId === null ||
+    (activeRef?.type === "chat" && activeRef.hostId === boundHostId)
+  );
 }
 
 type Verdict =

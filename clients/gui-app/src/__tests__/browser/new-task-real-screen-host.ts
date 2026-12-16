@@ -124,6 +124,8 @@ export function installNewTaskRealScreen(input: {
   readonly userId: string;
   readonly snapshotArtifact: boolean;
   readonly priorDraft: string | null;
+  /** The draft chose no folder: the chat's snapshot reports none too. */
+  readonly noFolder: boolean;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
@@ -386,25 +388,27 @@ export function installNewTaskRealScreen(input: {
           pendingApprovals: [],
           pendingInterviews: [],
           pendingRequests: [],
-          // The folder the Start Page sent the task with.
+          // The folder choice the Start Page sent the task with, none included.
           worktreeBinding: {
-            entries: [
-              {
-                workspacePath: "/home/fixture/project",
-                mode: "local",
-                worktreePath: null,
-                repoIdentifier: null,
-                branch: null,
-                isPrimary: true,
-                isImported: false,
-                setupState: "not_required",
-                setupTerminalSessionId: null,
-                setupExitCode: null,
-                setupFailedAt: null,
-                createdAt: 1,
-                ownedSubmodules: [],
-              },
-            ],
+            entries: input.noFolder
+              ? []
+              : [
+                  {
+                    workspacePath: "/home/fixture/project",
+                    mode: "local",
+                    worktreePath: null,
+                    repoIdentifier: null,
+                    branch: null,
+                    isPrimary: true,
+                    isImported: false,
+                    setupState: "not_required",
+                    setupTerminalSessionId: null,
+                    setupExitCode: null,
+                    setupFailedAt: null,
+                    createdAt: 1,
+                    ownedSubmodules: [],
+                  },
+                ],
           },
           missingWorktreePaths: [],
           pendingFileEditApprovals: [],

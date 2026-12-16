@@ -31,6 +31,8 @@ interface FrameRecord {
   /** The header tab of the draft, as of the first frame. */
   draftTabNameAtFirstFrame: string | null;
   draftSurfaceVisibleAtFirstFrame: boolean | null;
+  /** Per frame, aria-pressed of the Detailed view eye in the task's chat tile. */
+  readonly detailedViewPressed: Array<string | null>;
   stopped: boolean;
 }
 
@@ -103,6 +105,7 @@ async function watchFramesFromEnter(
       },
       draftTabNameAtFirstFrame: null,
       draftSurfaceVisibleAtFirstFrame: null,
+      detailedViewPressed: [],
       stopped: false,
     };
     window.__sendFrames = record;
@@ -127,6 +130,13 @@ async function watchFramesFromEnter(
               part.replacedFrames.push(record.frames);
             }
           }
+          record.detailedViewPressed.push(
+            document
+              .querySelector(
+                '[data-chat-pane] [data-testid="courier-detailed-view-toggle"]',
+              )
+              ?.getAttribute("aria-pressed") ?? null,
+          );
           if (record.frames === 1) {
             const reservation = window.__instantTaskSend?.reservation() ?? null;
             if (reservation !== null) {
@@ -235,6 +245,13 @@ test("Send shows the real task screen from the frame after Enter, and every part
     .poll(() => page.evaluate(() => window.__instantTaskSend?.uploads() ?? 0))
     .toBeGreaterThan(0);
 
+  const eye = page.locator(
+    '[data-visible="true"] [data-testid="courier-detailed-view-toggle"]',
+  );
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+  await eye.click();
+  await expect(eye).toHaveAttribute("aria-pressed", "true");
+
   await watchFramesFromEnter(page, PARTS);
   await editor.click();
   await page.keyboard.press("Enter");
@@ -294,6 +311,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
   await nextFrames(page, 2);
 
   const record = await stopRecording(page);
+  expect(new Set(record.detailedViewPressed)).toEqual(new Set(["true"]));
   expect(record.draftTabNameAtFirstFrame).toBe("Untitled task");
   expect(record.draftSurfaceVisibleAtFirstFrame).toBe(false);
   for (const name of Object.keys(PARTS) as PartName[]) {
