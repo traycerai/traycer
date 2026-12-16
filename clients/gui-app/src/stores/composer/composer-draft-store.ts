@@ -1005,10 +1005,14 @@ function withProjectedMetadata(
   complete: boolean,
   remapped: boolean,
 ): DraftState {
-  // A normal, complete projection still carries the saved selection.
-  // Remapping and stripping can both discard it.
+  // Remapping drops the caret. A later saved selection on the full
+  // document can still move it, even under the same authorship stamp.
+  const moved =
+    incoming.selection !== null &&
+    !jsonValuesEqual(incoming.selection, retained.selection);
   const editor =
-    complete && !remapped && retained[pendingComposerStamp] === undefined
+    complete &&
+    (moved || (!remapped && retained[pendingComposerStamp] === undefined))
       ? incoming
       : retained;
   return {

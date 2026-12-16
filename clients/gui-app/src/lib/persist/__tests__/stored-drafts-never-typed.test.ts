@@ -570,6 +570,26 @@ it.each(["text", "pending image"])(
     expect(
       await readFile(join(main.directory, COMPOSER_FILE), "utf8"),
     ).not.toContain("pending-image");
+    if (kind === "text") {
+      const later = { from: 4, to: 4 };
+      sibling.composer.useComposerDraftStore
+        .getState()
+        .setSelection(address, later, identity.hostId);
+      await main.flush();
+      sibling.composer.setAuthoredComposerSnapshot(
+        { ...address, chatId: "other" },
+        identity.hostId,
+        typedDocument("another edit"),
+        { from: 1, to: 1 },
+      );
+      await main.flush();
+      store.setComposerDraftTitles(address, "Retitled", "Epic");
+      await main.flush();
+      const reopened = await harness.openRenderer(main, ledger, "w4");
+      expect(
+        reopened.composer.readComposerDraftSnapshot(address).selection,
+      ).toEqual(later);
+    }
   },
 );
 
@@ -1061,6 +1081,8 @@ it("mirrors a restored edit admitted before the composer binds its host", async 
   );
   await host.subscribed;
   await host.session.refresh();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  harness.cleanup.push(() => vi.useRealTimers());
   const content = typedDocument("confirmed");
   editor.composer.setAuthoredComposerSnapshot(
     address,
@@ -1072,8 +1094,16 @@ it("mirrors a restored edit admitted before the composer binds its host", async 
   harness.cleanup.push(() =>
     editor.mirror.unbindComposerDraftHost(address, identity.hostId),
   );
+  // A debounce collects asynchronously before its dispatch guards. No
+  // additional synchronous preflight is needed just to start collection.
+  const calls = vi.spyOn(editor.landingSends, "call");
+  vi.advanceTimersByTime(0);
+  expect(calls.mock.calls.map(([request]) => request.kind)).not.toContain(
+    "check-draft",
+  );
+  vi.useRealTimers();
   await main.flush();
-  await act(() => host.session.flush(null));
+  await host.session.drainWrites(["successor"]);
   expect(host.upserts).toMatchObject([
     { draftId: "successor", portable: { content } },
   ]);

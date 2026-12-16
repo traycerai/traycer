@@ -892,7 +892,8 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      if (!this.canFlush(entry.draftId)) return;
+      // The timer sends no flush frame. sendUpsert checks retirement
+      // after collection and runUpsert checks again at dispatch.
       entry.firstScheduledAt = this.now();
       void this.upsertDirty([entry.draftId], signal);
     }, wait);
