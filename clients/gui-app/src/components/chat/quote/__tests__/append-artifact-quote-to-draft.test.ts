@@ -79,6 +79,20 @@ describe("buildArtifactQuoteBlocks", () => {
     });
   });
 
+  it("keeps a slide comment linked to the artifact instead of a workspace file", () => {
+    const [, citation] = buildArtifactQuoteBlocks({
+      ...QUOTE,
+      artifactKind: "file",
+    });
+    expect(
+      mentionAttachmentFromAttrs(citation.content?.[0]?.attrs),
+    ).toMatchObject({
+      contextType: "file-artifact",
+      path: "file-artifact:epic-1/artifact-9",
+      artifactType: "file",
+    });
+  });
+
   it("is a node the composer's own schema keeps", () => {
     // Tiptap silently DROPS unknown node types on `setContent`. Without
     // `sourcedQuote` registered, loading this draft would strip the quote's

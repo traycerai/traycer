@@ -1,31 +1,10 @@
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useMutation } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import {
-  sendOnPress,
-  useWritePress,
-  type WritePress,
-} from "@/hooks/use-write-press";
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
-import { toastFromHostError } from "@/lib/host-error-toast";
-import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
-import {
-  useId,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import {
-  Copy,
-  Group,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Copy, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import type {
   LabelDefinition,
   TaskLabel,
@@ -43,12 +22,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TabColorPicker } from "@/components/layout/tabs/tab-appearance-menu";
-import { TAB_COLORS } from "@/stores/tabs/tab-groups";
+import { LABEL_COLORS } from "./label-colors";
 import {
   useOrganization,
   useOrganizationTasks,
   useOrganizationView,
-  useTaskOrganization,
   type OrganizationCommandAction,
 } from "@/hooks/organization/organization-context";
 import { OrganizationDot, OrganizationSyncNote } from "./organization-metadata";
@@ -64,12 +42,21 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
-import { useServedByCloud } from "@/lib/host/serving-decision";
+import {
+  refusesSystemLabelName,
+  sendLabelCommandOnPress,
+  SYSTEM_LABEL_NAME_REFUSAL,
+} from "./label-editing";
+import {
+  TaskLabelsSheet,
+  type TaskLabelsSheetRequest,
+} from "./task-labels-sheet";
 
 export type OrganizationDialog =
-  | { kind: "labels"; taskId: string; canEdit: boolean; poolFallback?: boolean }
-  | { kind: "new-group"; taskId: string }
-  | { kind: "manage-labels" };
+  | { kind: "labels"; taskId: string; canEdit: boolean }
+  | { kind: "manage-labels" }
+  | { kind: "copy-label"; taskId: string; label: TaskLabel }
+  | ({ kind: "task-labels-sheet" } & TaskLabelsSheetRequest);
 
 export function OrganizationDialogHost(props: {
   readonly dialog: OrganizationDialog | null;
@@ -79,6 +66,14 @@ export function OrganizationDialogHost(props: {
   const { dialog, onClose } = props;
   const openerRef = useRef<HTMLElement | null>(null);
   if (dialog === null) return null;
+  if (dialog.kind === "task-labels-sheet")
+    return (
+      <TaskLabelsSheet
+        request={dialog}
+        onClose={onClose}
+        returnFocusTo={props.returnFocusTo ?? null}
+      />
+    );
   return (
     <Dialog
       open
@@ -111,19 +106,11 @@ function OrganizationDialogBody({
   dialog,
   onClose,
 }: {
-  readonly dialog: OrganizationDialog;
+  readonly dialog: Exclude<OrganizationDialog, { kind: "task-labels-sheet" }>;
   readonly onClose: () => void;
 }) {
   switch (dialog.kind) {
     case "labels":
-      if (dialog.poolFallback)
-        return (
-          <TabLabelsEditor
-            key={dialog.taskId}
-            taskId={dialog.taskId}
-            canEdit={dialog.canEdit}
-          />
-        );
       return (
         <TaskLabelsEditor
           key={dialog.taskId}
@@ -131,16 +118,17 @@ function OrganizationDialogBody({
           canEdit={dialog.canEdit}
         />
       );
-    case "new-group":
+    case "manage-labels":
+      return <ManageLabels />;
+    case "copy-label":
       return (
-        <NewGroupEditor
-          key={dialog.taskId}
-          taskId={dialog.taskId}
+        <LabelEditor
+          key={`${dialog.label.ownerId}:${dialog.label.labelId}`}
+          editor={{ kind: "copy", label: dialog.label, taskId: dialog.taskId }}
+          applyTaskId={dialog.taskId}
           onClose={onClose}
         />
       );
-    case "manage-labels":
-      return <ManageLabels />;
   }
 }
 
@@ -198,76 +186,6 @@ function SaveButton(props: {
   );
 }
 
-function NewGroupEditor(props: {
-  readonly taskId: string;
-  readonly onClose: () => void;
-}) {
-  const organization = useOrganizationTasks([props.taskId]);
-  const [name, setName] = useState("");
-  const [color, setColor] = useState<string>(TAB_COLORS[1].value);
-  const createGroup = useMutation({
-    mutationKey: organizationKeys.workflow("create-group"),
-    mutationFn: async () => {
-      if (organization === null) return;
-      const groupId = crypto.randomUUID();
-      await organization.command({
-        kind: "groups",
-        operations: [
-          {
-            operation: "create",
-            groupId,
-            name: name.trim(),
-            color,
-            position: organization.readView()?.groups.groups.length ?? 0,
-          },
-          {
-            operation: "moveTask",
-            groupId,
-            taskId: props.taskId,
-            position: 0,
-          },
-        ],
-      });
-      props.onClose();
-    },
-  });
-  const pending = createGroup.isPending;
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!name.trim() || organization === null || pending) return;
-        createGroup.mutate();
-      }}
-    >
-      <DialogHeader>
-        <DialogTitle>New group</DialogTitle>
-        <DialogDescription>
-          Keep related tasks together in your own group.
-        </DialogDescription>
-      </DialogHeader>
-      <NameColorFields
-        name={name}
-        color={color}
-        onName={setName}
-        onColor={setColor}
-      />
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={props.onClose}>
-          Cancel
-        </Button>
-        <SaveButton
-          pending={pending}
-          disabled={!name.trim() || organization?.supported !== true}
-        >
-          Create group
-        </SaveButton>
-      </DialogFooter>
-    </form>
-  );
-}
-
 type LabelEditorState =
   | { kind: "create" }
   | { kind: "edit"; label: LabelDefinition }
@@ -296,7 +214,7 @@ function LabelEditor(props: {
   const organization = useOrganization();
   const source = props.editor.kind === "create" ? null : props.editor.label;
   const [name, setName] = useState(source?.name ?? "");
-  const [color, setColor] = useState(source?.color ?? TAB_COLORS[1].value);
+  const [color, setColor] = useState(source?.color ?? LABEL_COLORS[1].value);
   const normalized = name.trim().toLocaleLowerCase();
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
   const collision = catalog?.find(
@@ -305,7 +223,10 @@ function LabelEditor(props: {
       (props.editor.kind !== "edit" ||
         l.labelId !== props.editor.label.labelId),
   );
-  const reserved = normalized === "imported" || normalized === "automation";
+  const reserved = refusesSystemLabelName(
+    name,
+    props.editor.kind === "edit" ? props.editor.label.name : null,
+  );
   const capturePress = useWritePress();
   const saveLabel = usePressCapturedMutation<void, Error, boolean, WritePress>(
     capturePress,
@@ -313,19 +234,8 @@ function LabelEditor(props: {
       mutationKey: organizationKeys.workflow("save-label"),
       mutationFn: async (reuse, write) => {
         if (organization === null) return;
-        // A new label is attached once it exists: both go out only on the
-        // sign-in the person saved on.
-        const command = (action: OrganizationCommandAction): Promise<void> => {
-          let started = false;
-          return sendOnPress(write, "organization.command", null, () => {
-            started = true;
-            return organization.command(action);
-          }).catch((error: unknown) => {
-            if (!started && error instanceof SettingsSaveSignInEndedError)
-              toastFromHostError(error, "Couldn't save organization changes.");
-            throw error;
-          });
-        };
+        const command = (action: OrganizationCommandAction): Promise<void> =>
+          sendLabelCommandOnPress(organization, write, action);
         const editor = props.editor;
         let labelId: string = crypto.randomUUID();
         if (editor.kind === "edit") labelId = editor.label.labelId;
@@ -406,7 +316,7 @@ function LabelEditor(props: {
       />
       {reserved ? (
         <p className="text-ui-xs text-destructive">
-          This name belongs to a system label. Choose another name.
+          {SYSTEM_LABEL_NAME_REFUSAL}
         </p>
       ) : null}
       {/* A pending create may already be present in the optimistic catalog. */}
@@ -450,26 +360,6 @@ function LabelEditor(props: {
   );
 }
 
-function TabLabelsEditor(props: {
-  readonly taskId: string;
-  readonly canEdit: boolean;
-}) {
-  const servedByCloud = useServedByCloud();
-  const hasLabels = useOrganizationView(
-    (view) => view?.taskLabels[props.taskId] !== undefined,
-    Object.is,
-  );
-  // The pool checks this task's grant before returning label state; the server
-  // uses the same permission to read and change its organization.
-  const poolCanEdit = servedByCloud && hasLabels;
-  return (
-    <TaskLabelsEditor
-      taskId={props.taskId}
-      canEdit={props.canEdit || poolCanEdit}
-    />
-  );
-}
-
 function TaskLabelsEditor(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
@@ -495,7 +385,6 @@ function TaskLabelsEditor(props: {
             : "You can inspect labels and copy them to your catalog."}
         </DialogDescription>
       </DialogHeader>
-      <TaskGroupDetails taskId={props.taskId} />
       <LabelCatalogList
         task={{
           taskId: props.taskId,
@@ -511,25 +400,6 @@ function TaskLabelsEditor(props: {
         }
       />
     </>
-  );
-}
-
-function TaskGroupDetails({ taskId }: { readonly taskId: string }) {
-  const group = useTaskOrganization(taskId, undefined)?.group;
-  if (!group) return null;
-  return (
-    <section aria-label="Group" className="space-y-1.5">
-      <h3 className="text-ui-xs font-medium text-muted-foreground">Group</h3>
-      <div
-        className="flex min-w-0 items-center gap-2 rounded-md px-2 py-2 bg-[color-mix(in_srgb,var(--organization-color)_28%,transparent)]"
-        style={{ "--organization-color": group.color } as CSSProperties}
-      >
-        <Group className="size-4 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 break-words text-ui-sm font-medium">
-          {group.name}
-        </span>
-      </div>
-    </section>
   );
 }
 

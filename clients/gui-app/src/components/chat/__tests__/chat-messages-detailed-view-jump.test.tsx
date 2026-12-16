@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { makeMessageAt } from "./chat-message-fixtures";
@@ -15,10 +15,6 @@ import {
   userRow,
 } from "./chat-messages-old-history-helpers";
 import { setLegendListScrollContainerScrollHeightOverride } from "./legend-list-test-environment";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 beforeEach(installOldHistoryEnvironment);
 

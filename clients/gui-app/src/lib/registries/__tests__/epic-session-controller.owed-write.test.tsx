@@ -32,7 +32,6 @@ beforeEach(() => {
     hosts: [
       { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
     ],
-    savedPick: "host-a",
     readyComputers: ["host-a"],
     pool: "disabled",
   });

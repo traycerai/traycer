@@ -470,7 +470,6 @@ beforeEach(() => {
     );
   mountTestSelectionAuthority({
     hosts: [{ hostId: HOST, kind: "remote", teamOwned: false, route: "relay" }],
-    savedPick: HOST,
     readyComputers: [HOST],
     pool: "disabled",
   });
@@ -601,6 +600,7 @@ export async function mountHiddenTile(input: {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange() {},
       requestResnapshot() {},
+      heldRecordsLine: () => null,
       close() {},
     };
   });

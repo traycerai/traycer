@@ -11,27 +11,37 @@ function payloadWith(appearance: unknown): unknown {
 }
 
 describe("readHeaderTabDragGhost", () => {
-  it("keeps a coloured tab's colour and icon through the drag payload", () => {
+  it("keeps a labelled tab's colours, in order, through the drag payload", () => {
     // Typed as the real type: this is what catches the guard drifting from it.
-    const appearance: HeaderTabAppearance = { color: "#12ab34", icon: "🚀" };
+    const appearance: HeaderTabAppearance = {
+      colors: ["#12ab34", "#34ab12"],
+    };
 
     expect(readHeaderTabDragGhost(payloadWith(appearance))?.appearance).toEqual(
       appearance,
     );
   });
 
-  it("preserves an uncoloured, icon-less appearance instead of collapsing it to null", () => {
-    const appearance: HeaderTabAppearance = { color: null, icon: null };
+  it("preserves a colourless appearance instead of collapsing it to null", () => {
+    const appearance: HeaderTabAppearance = { colors: [] };
 
     expect(readHeaderTabDragGhost(payloadWith(appearance))?.appearance).toEqual(
       appearance,
     );
   });
 
-  it("degrades a malformed appearance to null but still returns the ghost", () => {
-    const ghost = readHeaderTabDragGhost(
-      payloadWith({ color: 42, icon: null }),
-    );
+  it.each([
+    ["a colour that is not a string", { colors: [42] }],
+    ["colours that are not a list", { colors: "#12ab34" }],
+    [
+      "the single colour and icon an older build carried",
+      {
+        color: "#12ab34",
+        icon: null,
+      },
+    ],
+  ])("degrades %s to null but still returns the ghost", (_name, appearance) => {
+    const ghost = readHeaderTabDragGhost(payloadWith(appearance));
 
     expect(ghost).not.toBeNull();
     expect(ghost?.appearance).toBeNull();

@@ -8,6 +8,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +24,7 @@ import java.security.cert.Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
@@ -250,7 +253,7 @@ public class PushBindingKeystoreTest {
     }
 
     private PushInstallationSecret.Item confirmedItem() throws Exception {
-        PushInstallationSecret.Item item = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        PushInstallationSecret.Item item = secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false);
         assertTrue(secrets.confirm(ORIGIN, INSTALLATION_ID, item.hash(), item.hash()));
         return item;
     }
@@ -260,16 +263,18 @@ public class PushBindingKeystoreTest {
         return false;
     }
 
+    /** Modern Android: the item's key is genuinely gone while the Keystore still reads the signing key. */
     @Test
+    @Config(sdk = 36)
     public void aMissingItemKeyIsReplacedWhenTheSameKeystoreStillReadsTheSigningKey() throws Exception {
         PushInstallationSecret.Item original = confirmedItem();
         holdTheSigningKey();
         String oldAlias = itemAlias();
         String oldId = itemId();
         byte[] oldPointer = disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
-        store.answersNull.add(oldAlias);
+        store.keys.remove(oldAlias);
 
-        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false);
 
         assertFalse(replacement.confirmed);
         assertFalse(original.header().equals(replacement.header()));
@@ -281,30 +286,35 @@ public class PushBindingKeystoreTest {
     }
 
     /**
-     * The accepted Android 8-11 limit: a readable control between two item-key
-     * nulls cannot tell a failed lookup from a gone key, so the item is replaced.
+     * Android 8-11 cannot tell a failed lookup from a gone key: a readable
+     * control between two item-key nulls fails the attempt and keeps everything.
      */
     @Test
-    public void twoItemKeyNullsAroundAReadableControlReplaceTheItem() throws Exception {
+    public void twoItemKeyNullsAroundAReadableControlFailRetryablyAndKeepTheItem() throws Exception {
         PushInstallationSecret.Item original = confirmedItem();
         holdTheSigningKey();
-        String oldAlias = itemAlias();
-        String oldId = itemId();
-        store.nullsRemaining.put(oldAlias, 2);
+        String alias = itemAlias();
+        byte[] pointerBefore = disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
+        byte[] ciphertextBefore = disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes.clone();
+        store.nullsRemaining.put(alias, 2);
         store.reads.clear();
 
-        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        assertThrows(PushBindingStore.AmbiguousKeyException.class,
+            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false));
 
-        assertFalse(replacement.confirmed);
-        assertFalse(original.hash().equals(replacement.hash()));
-        assertTrue(store.deleted.contains(oldAlias));
-        assertNull(disks.byScope.get(disks.scope(ORIGIN, INSTALLATION_ID) + "-" + oldId));
-        assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
-        assertEquals(replacement.hash(), secrets.read(ORIGIN, INSTALLATION_ID).hash());
-        assertEquals(Integer.valueOf(0), store.nullsRemaining.get(oldAlias));
         List<String> touched = new ArrayList<>();
-        for (String[] read : store.reads) if (read[1].equals(oldAlias) || read[1].equals(controlAlias())) touched.add(read[1]);
-        assertEquals(Arrays.asList(oldAlias, controlAlias(), oldAlias), touched);
+        for (String[] read : store.reads) if (read[1].equals(alias) || read[1].equals(controlAlias())) touched.add(read[1]);
+        assertEquals(Arrays.asList(alias, controlAlias(), alias), touched);
+        assertTrue(store.deleted.isEmpty());
+        assertTrue(store.keys.containsKey(alias));
+        assertTrue(Arrays.equals(pointerBefore, disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes));
+        assertTrue(Arrays.equals(ciphertextBefore, disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes));
+        assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
+
+        // Both nulls are spent: the next read opens the same confirmed item.
+        PushInstallationSecret.Item later = secrets.read(ORIGIN, INSTALLATION_ID);
+        assertEquals(original.hash(), later.hash());
+        assertTrue(later.confirmed);
     }
 
     @Test
@@ -317,7 +327,7 @@ public class PushBindingKeystoreTest {
         store.reads.clear();
         store.loads = 0;
 
-        assertThrows(PushBindingStore.UnusableSecretException.class,
+        assertThrows(PushBindingStore.AmbiguousKeyException.class,
             () -> keys.openInstallation(INSTALLATION_ID, scope, sealed));
 
         // Target, control, then the target once more, all on the one instance.
@@ -341,9 +351,10 @@ public class PushBindingKeystoreTest {
         store.reads.clear();
 
         Exception failure = assertThrows(PushBindingStore.BindingException.class,
-            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID));
+            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false));
 
         assertFalse(failure instanceof PushBindingStore.UnusableSecretException);
+        assertFalse(failure instanceof PushBindingStore.AmbiguousKeyException);
         int itemReads = 0;
         for (String[] read : store.reads) if (read[1].equals(alias)) itemReads++;
         // An unproven control ends the attempt: the item key is not asked again.
@@ -390,20 +401,67 @@ public class PushBindingKeystoreTest {
         );
     }
 
-    @Test
-    public void anUnrecoverableItemKeyFailsTheAttemptWithoutReadingTheControl() throws Exception {
+    /** The item key's failure is classified exactly as `expected`, never reads the control, and keeps everything. */
+    private void assertAnItemKeyFailureIsClassifiedAs(Class<? extends PushBindingStore.BindingException> expected, Exception failure)
+        throws Exception {
         confirmedItem();
         holdTheSigningKey();
-        store.failures.put(itemAlias(), new UnrecoverableKeyException("synthetic"));
+        store.failures.put(itemAlias(), failure);
         store.reads.clear();
 
-        Exception failure = assertThrows(PushBindingStore.BindingException.class,
-            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID));
+        Exception thrown = assertThrows(PushBindingStore.BindingException.class,
+            () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false));
 
-        assertFalse(failure instanceof PushBindingStore.UnusableSecretException);
+        assertEquals(expected, thrown.getClass());
         assertFalse(readControl());
         assertTrue(store.deleted.isEmpty());
         assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
+    }
+
+    private static UnrecoverableKeyException unrecoverableBecauseOf(Throwable cause) {
+        UnrecoverableKeyException error = new UnrecoverableKeyException("synthetic");
+        error.initCause(cause);
+        return error;
+    }
+
+    @Test
+    public void aBareUnrecoverableItemKeyIsDefinitive() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.DefinitiveKeyException.class,
+            new UnrecoverableKeyException("synthetic"));
+    }
+
+    @Test
+    public void anUnrecoverableItemKeyCausedByAnInvalidationIsDefinitive() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.DefinitiveKeyException.class,
+            unrecoverableBecauseOf(new KeyPermanentlyInvalidatedException()));
+    }
+
+    @Test
+    public void anUnrecoverableItemKeyCausedByATimeoutStaysTransient() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.BindingException.class,
+            unrecoverableBecauseOf(new IOException("synthetic keystore timeout")));
+    }
+
+    @Test
+    public void aKeystoreServiceFailureOnTheItemKeyStaysTransient() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.BindingException.class,
+            new IllegalStateException("synthetic keystore daemon outage"));
+    }
+
+    @Test
+    public void aChangedCiphertextFailingTheGcmTagIsDefinitiveWhileMalformedEncodingStaysUnusable() throws Exception {
+        confirmedItem();
+        String scope = itemScope();
+        String sealed = new String(disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes, StandardCharsets.UTF_8);
+        int colon = sealed.indexOf(':');
+        byte[] ciphertext = Base64.getDecoder().decode(sealed.substring(colon + 1));
+        ciphertext[ciphertext.length - 1] ^= 1;
+        String flipped = sealed.substring(0, colon + 1) + Base64.getEncoder().encodeToString(ciphertext);
+
+        assertThrows(PushBindingStore.DefinitiveKeyException.class, () -> keys.openInstallation(INSTALLATION_ID, scope, flipped));
+        assertThrows(PushBindingStore.UnusableSecretException.class,
+            () -> keys.openInstallation(INSTALLATION_ID, scope, sealed.substring(0, colon + 1) + "***"));
+        assertTrue(store.deleted.isEmpty());
     }
 
     @Test
@@ -411,7 +469,7 @@ public class PushBindingKeystoreTest {
         assertNull(secrets.read(ORIGIN, INSTALLATION_ID));
         assertEquals(0, store.loads);
 
-        PushInstallationSecret.Item created = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        PushInstallationSecret.Item created = secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false);
 
         assertNotNull(created);
         assertFalse(created.confirmed);
@@ -425,7 +483,7 @@ public class PushBindingKeystoreTest {
         disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes = null;
         store.reads.clear();
 
-        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false);
 
         assertFalse(replacement.confirmed);
         assertFalse(original.header().equals(replacement.header()));
@@ -442,7 +500,7 @@ public class PushBindingKeystoreTest {
         store.answersNullOnce.add(alias);
         store.reads.clear();
 
-        PushInstallationSecret.Item kept = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+        PushInstallationSecret.Item kept = secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false);
 
         assertTrue(original.header().equals(kept.header()));
         assertTrue(kept.confirmed);

@@ -38,6 +38,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ComponentProps,
   type ReactElement,
   type ReactNode,
@@ -69,6 +70,7 @@ import {
   type TileFindContextValue,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
+import { CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS } from "@/components/chat/chat-navigation-highlight";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { ScrollToTopRequestEvent } from "@/lib/dom/scroll-to-top-request";
 import { holdTranscriptRow } from "@/lib/sandbox/overlay-owner";
@@ -126,6 +128,7 @@ import type {
   MessageSegment,
 } from "@/stores/composer/chat-store";
 import type { InterviewSegment } from "@/stores/composer/chat-store";
+import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -261,23 +264,15 @@ vi.mock("@/components/chat/chat-message", async () => {
   };
 });
 
-// A thin, behavior-preserving
-// pass-through around the REAL `LegendList` component - re-exports everything
-// unchanged, wraps only the component itself to tee its ref into a
-// module-scope holder. The real component renders and behaves identically;
-// this is not the mocked-primitive trap - it exists purely so this file's
-// tests can drive `setItemSize` directly (the only way to fire a genuine,
-// no-scroll `onItemSizeChanged` in this jsdom harness: the ResizeObserver is
-// globally a no-op, and there is no other way to simulate a row's real
-// measured size changing). Zero production delta - `chat-messages.tsx` and
-// `chat-timeline.tsx` are untouched; `ChatMessages` still never exposes its
-// internal `chatTimelineRef`.
+// Expose the real list ref for setItemSize (jsdom has no ResizeObserver).
+// Only the delayed unmount case holds the previous data across a commit.
 const legendListRefHolder = vi.hoisted(() => ({
   current: null as import("@legendapp/list/react").LegendListRef | null,
   onMount: null as
     | ((list: import("@legendapp/list/react").LegendListRef) => void)
     | null,
   onData: null as ((data: readonly unknown[]) => void) | null,
+  keepInitialRowsMounted: false,
 }));
 
 // Every scroll command the list's ref has returned and not yet settled. The
@@ -292,6 +287,10 @@ vi.mock("@legendapp/list/react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@legendapp/list/react")>();
   const TeedLegendList: typeof actual.LegendList = (props) => {
     const { ref, onItemSizeChanged, ...rest } = props;
+    // Model a virtualizer retiring a mounted row later than the slice commit.
+    const [held] = useState(() =>
+      legendListRefHolder.keepInitialRowsMounted ? props.data : undefined,
+    );
     const installedViewabilityCallback = useRef(props.onViewableItemsChanged);
     const teeRef = useCallback(
       (instance: import("@legendapp/list/react").LegendListRef | null) => {
@@ -347,6 +346,7 @@ vi.mock("@legendapp/list/react", async (importOriginal) => {
     return (
       <actual.LegendList
         {...rest}
+        {...(held === undefined ? {} : { data: held })}
         onItemSizeChanged={(info) => {
           legendListItemSizeChanges.count += 1;
           onItemSizeChanged?.(info);
@@ -3934,7 +3934,7 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
-    it("routes row-only external jumps through navigation and highlights for three seconds", async () => {
+    it("routes row-only external jumps through navigation and highlights for 2.2 seconds", async () => {
       const messages = makeCompletedTranscript(6);
       const target = messages[2];
       const { rerenderWith } = renderChatMessages({
@@ -3967,7 +3967,7 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().dataset.scrollMode).toBe("following-end");
 
       act(() => {
-        vi.advanceTimersByTime(2_999);
+        vi.advanceTimersByTime(2_199);
       });
       expect(targetRow?.dataset.navigationHighlighted).toBe("true");
 
@@ -4099,6 +4099,132 @@ describe("ChatMessages scroll policy", () => {
       expect(activityGroupOpenIds.setOpenCalls.length).toBe(callsAfterFirst);
       // Dedup: scroll position not re-driven by a second navigateToMessage.
       expect(getScrollNode().scrollTop).toBe(scrollAfterFirst);
+    });
+
+    function blockJumpRows(): ChatMessageModel[] {
+      const rows = makeCompletedTranscript(6);
+      rows[3] = {
+        ...rows[3],
+        segments: [assistantTextSegment("jump-block", "A reply")],
+      };
+      return rows;
+    }
+
+    it("releases the rendered messages after landing a block with no later navigation", async () => {
+      const settled = vi.fn();
+      const view = renderChatMessages({
+        messages: makeCompletedTranscript(6),
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+      const land = async (): Promise<WeakRef<ChatMessageModel[]>> => {
+        const messages = blockJumpRows();
+        view.rerenderWith({
+          messages,
+          scrollRequest: {
+            kind: "message",
+            messageId: messages[3].id,
+            blockId: "jump-block",
+            requestId: 701,
+          },
+        });
+        await waitFor(() =>
+          expect(settled).toHaveBeenCalledWith(701, "landed"),
+        );
+        return new WeakRef(messages);
+      };
+      const replaced = await land();
+      // Retire both React trees and let the WeakRef's creating job end.
+      for (const count of [7, 8, 9]) {
+        view.rerenderWith({
+          messages: makeCompletedTranscript(count),
+          scrollRequest: null,
+        });
+        await settleLegendList();
+      }
+      const v8 = await import("node:v8");
+      const vm = await import("node:vm");
+      const exposed = vm.runInNewContext("typeof gc") === "function";
+      if (!exposed) v8.setFlagsFromString("--expose_gc");
+      const context = vm.createContext({});
+      if (!exposed) v8.setFlagsFromString("--no-expose_gc");
+      for (let pass = 0; pass < 6; pass++) vm.runInContext("gc()", context);
+      expect(replaced.deref() === undefined).toBe(true);
+    });
+
+    it("rejects a clamped block whose mounted row has left the slice", async () => {
+      const messages = blockJumpRows();
+      const target = messages[3];
+      const settled = vi.fn();
+      legendListRefHolder.keepInitialRowsMounted = true;
+      onTestFinished(() => {
+        legendListRefHolder.keepInitialRowsMounted = false;
+        legendListRefHolder.onData = null;
+      });
+      const view = renderChatMessages({
+        messages,
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+      const scroller = getScrollNode();
+      const row = scroller.querySelector<HTMLElement>(
+        `[data-row-key="${target.id}"]`,
+      );
+      const block = row?.querySelector<HTMLElement>(
+        '[data-block-id="jump-block"]',
+      );
+      if (!row || !block) throw new Error("Expected a mounted block");
+      const viewport = vi
+        .spyOn(scroller, "getBoundingClientRect")
+        .mockReturnValue(
+          new DOMRect(0, 0, VIEWPORT_WIDTH_PX, VIEWPORT_HEIGHT_PX),
+        );
+      const bounds = vi
+        .spyOn(row, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(40, 200, 660, 90));
+      const reveal = vi.spyOn(block, "scrollIntoView");
+      const commands = holdListCommands();
+      const writes = vi
+        .spyOn(requireList(), "scrollToOffset")
+        .mockImplementation(commands.hold);
+      try {
+        view.rerenderWith({
+          scrollRequest: {
+            kind: "message",
+            messageId: target.id,
+            blockId: "jump-block",
+            requestId: 702,
+          },
+        });
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(block.dataset.navigationHighlighted).toBe("true");
+        // The initial ring expires while the first command is still held.
+        await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
+        expect(block.dataset.navigationHighlighted).toBeUndefined();
+        const published = vi.fn<(rows: readonly unknown[]) => void>();
+        legendListRefHolder.onData = published;
+        view.rerenderMessages(messages.filter((message) => message !== target));
+        expect(published).toHaveBeenLastCalledWith(
+          expect.not.arrayContaining([
+            expect.objectContaining({ key: target.id }),
+          ]),
+        );
+        expect(scroller.contains(row)).toBe(true);
+        expect(settled).not.toHaveBeenCalled();
+        act(() => commands.settleAll());
+        await waitFor(() => expect(settled).toHaveBeenCalled());
+        await settleLegendList();
+        expect(scroller.contains(block)).toBe(true);
+        expect.soft(settled.mock.calls).toEqual([[702, "exhausted"]]);
+        expect.soft(block.dataset.navigationHighlighted).toBeUndefined();
+        expect(reveal).not.toHaveBeenCalled();
+      } finally {
+        commands.settleAll();
+        writes.mockRestore();
+        reveal.mockRestore();
+        bounds.mockRestore();
+        viewport.mockRestore();
+      }
     });
 
     it("highlights the named block instead of the whole assistant row", async () => {
@@ -7729,6 +7855,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -8887,6 +9014,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -8975,6 +9103,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9066,6 +9195,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9181,6 +9311,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9459,6 +9590,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9599,6 +9731,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9781,6 +9914,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10110,6 +10244,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10218,6 +10353,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -10370,6 +10506,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10478,6 +10615,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10597,6 +10735,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -11058,6 +11197,176 @@ describe("ChatMessages scroll policy", () => {
       expect(pendingHydrationRestore(identity)).toBeNull();
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       view.unmount();
+    });
+
+    describe("a saved place the finished index never names, read through a session", () => {
+      // Hydrating the tail below a view parked at the end moves the end away
+      // from it, and a passive follow replay waits for a view at the strict
+      // bottom. So a restore that gave up into that replay stopped short of
+      // the end, and the restore itself owns the end once the tail is proven.
+      const rows = makeCompletedTranscript(24);
+      const tailOrdinal = rows.length - 1;
+      const tailRow = rows[tailOrdinal];
+      const hostId = "never-named-host";
+      const coldWindow = completeWindow(rows);
+      const tailServedWindow: TranscriptWindow = {
+        ...coldWindow,
+        spans: [
+          {
+            fromOrdinal: tailOrdinal,
+            rowIds: [tailRow.id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          },
+        ],
+      };
+
+      function openNeverNamedSession(
+        instanceId: string,
+        savedPlace: { anchorMessageId: string; anchorRowKey: string },
+        transcriptWindow: TranscriptWindow,
+      ) {
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          ...savedPlace,
+          anchorIndex: 21,
+          offset: 24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        const handle = openRestoreProofSession(
+          identity,
+          transcriptWindow,
+          () => undefined,
+        );
+        const requestProof = vi.spyOn(
+          handle.store.getState(),
+          "requestPassiveFollowBodyProof",
+        );
+        onTestFinished(() => {
+          handle.dispose();
+          hostClient.mockRestore();
+        });
+        // Ordinary hydration reads the viewport on its own, so only the proof
+        // the restore asks for under its own reader id says what it waits on.
+        const restoreProofOrdinals = (): ReadonlySet<number> =>
+          new Set(
+            requestProof.mock.calls.flatMap(([ordinal, readerId]) =>
+              readerId === `${instanceId}:parked-restore` ? [ordinal] : [],
+            ),
+          );
+        return { identity, handle, restoreProofOrdinals };
+      }
+
+      it("waits for the tail proof, then follows the end", async () => {
+        const instanceId = "never-named-follows-end";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        const view = renderChatMessages({
+          messages: [],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals()).toEqual(new Set([tailOrdinal]));
+
+        act(() =>
+          handle.store.setState({ transcriptWindow: tailServedWindow }),
+        );
+        view.rerenderWith({
+          messages: [tailRow],
+          transcriptWindow: tailServedWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        view.unmount();
+      });
+
+      it("retires at once, asking for no proof, when a send the host has not stored ends the list", async () => {
+        const instanceId = "never-named-unstored-send";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        const unstoredSend: ChatMessageModel = {
+          ...makeMessageAt(rows.length, "user", 5_000),
+          statusLabel: WAITING_STATUS_LABEL,
+        };
+        const view = renderChatMessages({
+          messages: [unstoredSend],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(restoreProofOrdinals().size).toBe(0);
+        view.unmount();
+      });
+
+      it("waits through a held stream, then asks for the tail proof and follows the end once it opens again", async () => {
+        const instanceId = "never-named-held-stream";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        handle.store.setState({ connectionStatus: "reconnecting" });
+        const view = renderChatMessages({
+          messages: [],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals().size).toBe(0);
+
+        act(() => handle.store.setState({ connectionStatus: "open" }));
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals()).toEqual(new Set([tailOrdinal]));
+
+        act(() =>
+          handle.store.setState({ transcriptWindow: tailServedWindow }),
+        );
+        view.rerenderWith({
+          messages: [tailRow],
+          transcriptWindow: tailServedWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        view.unmount();
+      });
     });
 
     it("waits on the cold slices of a split turn, then reopens at the saved part once they hydrate", async () => {

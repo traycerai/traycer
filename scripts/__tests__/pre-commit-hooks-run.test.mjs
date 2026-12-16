@@ -173,7 +173,16 @@ describe("every pre-commit hook runs in a pre-commit.yml job that can execute it
     expect(fallbackInstallStep.if).toBe(
       "steps.ci_tool_1.outputs.hooks == 'fallback'",
     );
-    expect(fallbackInstallStep.run).toBe("pip install pre-commit==4.7.0");
+    expect(fallbackInstallStep.run).toBe(
+      "python -m pip install --require-hashes --only-binary=:all: -r .github/pre-commit-requirements.txt",
+    );
+    const requirements = readFileSync(
+      join(REPO_ROOT, ".github", "pre-commit-requirements.txt"),
+      "utf8",
+    );
+    expect(requirements).toMatch(
+      /^pre-commit==4\.7\.0 --hash=sha256:[a-f0-9]{64}$/m,
+    );
     expect(hookJob.steps.indexOf(fallbackInstallStep)).toBeLessThan(
       hookJob.steps.indexOf(hookRunStep),
     );

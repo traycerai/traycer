@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
+import type { EpicRouteSessionBodyProps } from "@/components/epic-canvas/epic-route-session-body";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -37,11 +38,21 @@ const pipMountState = vi.hoisted(() => ({
   nextId: 1,
 }));
 
-// No epic route match anywhere in this suite: that is the phone cold-restore
-// state, where the layout has restored the tab but the router is still on the
-// landing route it booted at.
+// A missing match is the phone cold restore, before the route catches up.
+interface EpicMatch {
+  readonly params: { readonly epicId: string; readonly tabId: string };
+  readonly search: {
+    readonly focusedAt: number;
+    readonly focusArtifactId: string;
+    readonly focusTileInstanceId: string;
+  };
+}
+let route: EpicMatch | null = null;
+const renderBody = vi.fn<(props: EpicRouteSessionBodyProps) => void>();
+
 vi.mock("@tanstack/react-router", () => ({
-  useMatch: () => undefined,
+  useMatch: (options: { readonly select: (match: EpicMatch) => unknown }) =>
+    route === null ? undefined : options.select(route),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -151,9 +162,10 @@ vi.mock(
 );
 
 vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
-  EpicRouteSessionBody: (props: { readonly tabId: string }) => (
-    <div data-testid={`epic-canvas-body-${props.tabId}`} />
-  ),
+  EpicRouteSessionBody: (props: EpicRouteSessionBodyProps) => {
+    renderBody(props);
+    return <div data-testid={`epic-canvas-body-${props.tabId}`} />;
+  },
 }));
 
 vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
@@ -246,6 +258,8 @@ describe("<EpicSurface />", () => {
 
   afterEach(() => {
     cleanup();
+    route = null;
+    renderBody.mockClear();
     openEpicHandleState.handle = null;
     readySessionsState.items = [];
     viewport.mobile = false;
@@ -278,6 +292,53 @@ describe("<EpicSurface />", () => {
     ]);
     expect(screen.getByTestId("epic-canvas-body-tab-a")).not.toBeNull();
     expect(screen.getByTestId("epic-canvas-body-tab-b")).not.toBeNull();
+  });
+
+  it("forwards repeated focus requests only to the matching task and tab", () => {
+    const pane = (focused: boolean) => (
+      <TabSurfaceActivityProvider activity={{ visible: true, focused }}>
+        <EpicSurface epicId="epic-a" tabId="tab-a" />
+      </TabSurfaceActivityProvider>
+    );
+    const search = {
+      focusedAt: 1,
+      focusArtifactId: "artifact-a",
+      focusTileInstanceId: "tile-a",
+    };
+    const inactive = {
+      active: false,
+      focusedAt: undefined,
+      focusArtifactId: undefined,
+      focusTileInstanceId: undefined,
+    };
+    route = { params: { epicId: "epic-b", tabId: "tab-a" }, search };
+    const { rerender } = render(pane(true));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining(inactive),
+    );
+
+    route = { params: { epicId: "epic-a", tabId: "tab-b" }, search };
+    rerender(pane(true));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining(inactive),
+    );
+
+    const params = { epicId: "epic-a", tabId: "tab-a" };
+    route = { params, search };
+    rerender(pane(true));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining({ active: true, ...search }),
+    );
+
+    route = { params, search: { ...search, focusedAt: 2 } };
+    rerender(pane(true));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining({ active: true, ...search, focusedAt: 2 }),
+    );
+    rerender(pane(false));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining({ active: false, focusedAt: 2 }),
+    );
   });
 
   it("cold-starts browser sessions with a null open-epic handle, then mounts the ready provider when the handle resolves", () => {

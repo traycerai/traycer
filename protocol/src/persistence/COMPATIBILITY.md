@@ -705,9 +705,9 @@ no permission to send. A reader or repair never submits feedback itself.
 `chat.subscribe` 1.45 interprets both additions. Released lines through 1.44
 keep their frozen assistant and tool-block leaves; outbound projection removes
 both additions across full snapshots, tails and ranges. The previous 1.42
-feedback stamp stays available to 1.42–1.44 task-card readers. `bot.subscribe`
-contains no transcript bodies and does not change. Raw replica/history pipes
-preserve bytes and rely on the chat-sync envelope for interpretation.
+feedback stamp stays available to 1.42–1.44 task-card readers. Raw
+replica/history pipes preserve bytes and rely on the chat-sync envelope for
+interpretation.
 
 The legacy epic record is unchanged. A host producer must not write these
 fields through legacy regeneration by stripping them: it must refuse an
@@ -882,3 +882,19 @@ id, reason and dismissal state. An older reader preserves the raw block and
 re-emits it, so this field adds no reader floor. `chat.subscribe` 1.58 carries
 the stamp on transcript rows and tool completions. Earlier streams omit the
 stamp while retaining the other fields on the block and event.
+
+### Reply next steps (chat-sync 1.24)
+
+A tool block for a send to the person may carry an optional `nextSteps`: the
+messages the send offers the person to send back with one click, in the order
+a reader draws them. The host stamps it from an accepted `traycer_reply`, and
+never writes an empty list; its absence means the send offers none. The wire
+puts no bound on the list or its entries, so a later writer's limits need no
+reader floor.
+
+`chat.subscribe` 1.59 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.58 keeps its frozen
+tool-block and completed-event leaves, and outbound projection removes the key
+for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.

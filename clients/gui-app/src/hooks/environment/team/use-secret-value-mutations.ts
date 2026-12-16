@@ -9,6 +9,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   useSecretsEnvironment,
@@ -49,6 +50,7 @@ export function useEnvironmentSecretsCreateMutation(
 > {
   const { environmentId } = useSecretsEnvironment(client);
   const queryClient = useQueryClient();
+  const mayWriteNow = useSecretsMayWriteNow();
   return useSecretsOperationMutation<
     AuthnSecretsCreateResponse,
     void,
@@ -56,11 +58,15 @@ export function useEnvironmentSecretsCreateMutation(
   >({
     mutationKey: settingsDetailsMutationKeys.secretCreate(),
     failedText: "Couldn't save this secret.",
-    mutationFn: (_variables, send) =>
-      send("environment.secrets.create", {
+    mutationFn: async (_variables, send) => {
+      if (!mayWriteNow(environmentId)) {
+        throw new Error("Couldn't save this secret.");
+      }
+      return send("environment.secrets.create", {
         ...readRequest(),
         environmentId,
-      }),
+      });
+    },
     onMutate: () => ({ hostId: null }),
     onSuccess: (outcome) => {
       if (outcome.outcome !== "refused") {
@@ -82,17 +88,20 @@ export function useEnvironmentSecretsVerifyCandidateMutation(
   void
 > {
   const { environmentId } = useSecretsEnvironment(client);
+  const mayWriteNow = useSecretsMayWriteNow();
   return useSecretsOperationMutation<
     ResponseOfMethod<HostRpcRegistry, "environment.secrets.verify">,
     void
   >({
     mutationKey: settingsDetailsMutationKeys.secretVerifyCandidate(),
     failedText: "Couldn't check.",
-    mutationFn: (_variables, send) =>
-      send("environment.secrets.verify", {
+    mutationFn: async (_variables, send) => {
+      if (!mayWriteNow(environmentId)) throw new Error("Couldn't check.");
+      return send("environment.secrets.verify", {
         ...readRequest(),
         environmentId,
-      }),
+      });
+    },
   });
 }
 
@@ -113,6 +122,7 @@ export function useEnvironmentSecretsReplaceValueMutation(
 > {
   const { environmentId } = useSecretsEnvironment(client);
   const queryClient = useQueryClient();
+  const mayWriteNow = useSecretsMayWriteNow();
   return useSecretsOperationMutation<
     AuthnSecretsReplaceValueResponse,
     SecretReplaceTarget,
@@ -120,12 +130,16 @@ export function useEnvironmentSecretsReplaceValueMutation(
   >({
     mutationKey: settingsDetailsMutationKeys.secretReplaceValue(),
     failedText: "Couldn't replace the value.",
-    mutationFn: (target, send) =>
-      send("environment.secrets.replaceValue", {
+    mutationFn: async (target, send) => {
+      if (!mayWriteNow(environmentId)) {
+        throw new Error("Couldn't replace the value.");
+      }
+      return send("environment.secrets.replaceValue", {
         ...target,
         value: readValue(),
         environmentId,
-      }),
+      });
+    },
     onMutate: () => ({ hostId: null }),
     onSuccess: (answer) => {
       // Accepted, or changed elsewhere: either way the list moved.

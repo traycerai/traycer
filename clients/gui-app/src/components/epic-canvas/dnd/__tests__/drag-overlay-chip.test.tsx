@@ -509,7 +509,7 @@ describe("<EpicRootDragOverlayContent />", () => {
       ).toBeNull();
     });
 
-    it("carries the captured manual appearance and notification snapshot into the split preview", () => {
+    it("carries the captured colour and notification snapshot into the split preview", () => {
       seedSplitGroup("left", { kind: "tab" });
       useEpicDndStore.getState().headerTabDragStarted(
         {
@@ -522,7 +522,7 @@ describe("<EpicRootDragOverlayContent />", () => {
         { width: 480, height: 36 },
         "x",
         {
-          appearance: { color: "#654321", icon: "🚀" },
+          appearance: { colors: ["#654321"] },
           indicatorState: {
             unreadFailure: false,
             unreadNonTerminalFailure: false,
@@ -537,7 +537,6 @@ describe("<EpicRootDragOverlayContent />", () => {
       renderOverlay();
 
       const overlay = screen.getByTestId("header-tab-drag-overlay");
-      expect(within(overlay).getByText("🚀")).toBeTruthy();
       // The custom property, not a computed border colour - see the note in
       // `tab-strip-drag-overlay.test.tsx`.
       expect(

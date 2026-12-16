@@ -160,6 +160,27 @@ describe("a bot's send to the person in the courier transcript", () => {
     expect(courierSegmentQuote(bubbles[0])).toBeNull();
   });
 
+  it("carries the send's next steps onto its bubble, and none for a send that offers none", () => {
+    const [withSteps] = bubblesOf(
+      renderedRows({
+        ...personSend({ status: "completed", error: null }),
+        nextSteps: ["Go ahead", "Hold off"],
+      }),
+    );
+    const [withoutSteps] = bubblesOf(
+      renderedRows({
+        ...personSend({ status: "completed", error: null }),
+        nextSteps: [],
+      }),
+    );
+
+    expect(withSteps).toMatchObject({
+      kind: "text",
+      nextSteps: ["Go ahead", "Hold off"],
+    });
+    expect(Object.hasOwn(withoutSteps, "nextSteps")).toBe(false);
+  });
+
   it("draws no bubble, so no quote, for a send that errored", () => {
     const rows = renderedRows({
       ...personSend({ status: "errored", error: "send refused" }),

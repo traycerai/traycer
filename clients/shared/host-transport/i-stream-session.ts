@@ -8,6 +8,7 @@ export {
   type ServerFrameHandler,
   type StatusChangeHandler,
   type StreamCloseReason,
+  type StreamDialCapture,
   type StreamConnectionStatus,
   type StreamContinuity,
   type StreamFrameEnvelope,

@@ -1,4 +1,5 @@
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
@@ -45,18 +46,6 @@ import {
   projectLandingLayout,
   retainLandingPlacements,
 } from "./landing-layout";
-
-const ORGANIZATION_LAYOUT_FIELDS = ["groups", "customizations"] as const;
-
-function layoutRows(value: JsonValue | undefined): [string, JsonValue][] {
-  return isRecord(value) ? Object.entries<JsonValue>(value) : [];
-}
-
-function organizationOwner(row: unknown): string | null {
-  return isRecord(row) && typeof row.organizationOwnerId === "string"
-    ? row.organizationOwnerId
-    : null;
-}
 
 const DESKTOP_STATE_VERSION = 2;
 /** A failed write is tried again after these delays; the last one repeats. */
@@ -116,6 +105,9 @@ export interface LandingRecoveryReceiptCandidate {
   readonly fingerprint: string;
   readonly upgrade?: true;
 }
+
+/** A confirmation may prove absence across an unrelated save. Recovery waits for the file. */
+export type LandingReturnFile = "settled-file" | "busy-file";
 
 export type PendingLandingReturnLookup =
   | { readonly kind: "held" }
@@ -254,10 +246,8 @@ export function resolveDesktopStateFilePath(): string {
  */
 export class DesktopStateStore {
   private readonly filePath: string;
-  private readonly retiredOrganizations = new Set<string>();
+  private readonly retiredAccounts = new Set<string>();
   private accountEvidenceReady = (): boolean => true;
-  private organizationLayoutRevision = 0;
-  private organizationLayoutProjected = false;
   private readonly logger: DesktopStateStoreLogger;
   private payload: DesktopStatePayload = {
     version: DESKTOP_STATE_VERSION,
@@ -272,7 +262,11 @@ export class DesktopStateStore {
   private pendingLandingClaims: PendingLandingClaim[] = [];
   private landingClaimOwner: (() => string | null) | null = null;
   private durableLandingSections: DesktopStatePayload["landingByAccount"] = {};
-  private writingLandingSections: DesktopStatePayload["landingByAccount"] = {};
+  /** The landing sections and Clear generation captured for the write in progress. */
+  private writingLanding: {
+    readonly sections: DesktopStatePayload["landingByAccount"];
+    readonly clearGeneration: number;
+  } | null = null;
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private durableText: string | null = null;
@@ -536,61 +530,8 @@ export class DesktopStateStore {
     this.accountEvidenceReady = ready;
   }
 
-  accountRetirementEvidenceChanged(): boolean {
-    if (!this.organizationLayoutProjected) return false;
-    this.organizationLayoutRevision += 1;
-    return true;
-  }
-
-  projectOrganizationLayout(snapshot: PerWindowSnapshot): PerWindowSnapshot {
-    this.organizationLayoutProjected = true;
-    const projected = this.accountEvidenceReady()
-      ? this.withoutRetiredOrganizations(snapshot)
-      : this.filterOrganizationOwners(snapshot, () => true);
-    return this.organizationLayoutRevision === 0
-      ? projected
-      : {
-          ...projected,
-          organizationLayoutRevision: this.organizationLayoutRevision,
-        };
-  }
-
-  admitOrganizationLayout(
-    proposed: JsonValue | null,
-    current: PerWindowSnapshot,
-    revision: number,
-  ): JsonValue | null | undefined {
-    if (
-      this.accountEvidenceReady() &&
-      revision === this.organizationLayoutRevision
-    )
-      return proposed;
-    // A queued layout can still update tabs, but cannot replace the account
-    // fields the document had not reconciled when it authored the layout.
-    if (!isRecord(proposed)) return current.tabStripLayout;
-    const saved = current.tabStripLayout;
-    const next = { ...proposed };
-    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
-      const offered = proposed[field];
-      const prior = isRecord(saved) ? saved[field] : undefined;
-      const priorOrganizations = layoutRows(prior).filter(
-        ([, row]) => organizationOwner(row) !== null,
-      );
-      if (!isRecord(offered) && priorOrganizations.length === 0) continue;
-      next[field] = Object.fromEntries([
-        ...layoutRows(offered).filter(
-          ([, row]) => organizationOwner(row) === null,
-        ),
-        ...priorOrganizations,
-      ]);
-    }
-    return next;
-  }
-
   async retireAccount(hash: string): Promise<void> {
-    if (!this.retiredOrganizations.has(hash))
-      this.organizationLayoutRevision += 1;
-    this.retiredOrganizations.add(hash);
+    this.retiredAccounts.add(hash);
     let changed = false;
     if (this.landingOwner === hash) {
       this.sealLandingAccount();
@@ -609,19 +550,9 @@ export class DesktopStateStore {
       this.pendingLandingClaims = pending;
       changed = true;
     }
-    const windows = Object.fromEntries(
-      Object.entries(this.payload.windows).map(([id, snapshot]) => {
-        const next = this.withoutRetiredOrganizations(snapshot);
-        if (next !== snapshot) {
-          this.unread?.windows.set(id, next);
-          changed = true;
-        }
-        return [id, next];
-      }),
-    );
-    if (changed) this.payload = { ...this.payload, windows };
     if (changed || this.unread !== null) {
-      // A late read is filtered before its snapshot is written or served.
+      // A late read drops retired accounts' landing sections before they are
+      // written or served.
       this.dirty = true;
       this.changes += 1;
     }
@@ -685,58 +616,17 @@ export class DesktopStateStore {
       const payload = recoverWindowArchive(raw);
       const landingByAccount = Object.fromEntries(
         Object.entries(payload.landingByAccount ?? {}).filter(
-          ([hash]) => !this.retiredOrganizations.has(hash),
+          ([hash]) => !this.retiredAccounts.has(hash),
         ),
       );
-      const windows = Object.fromEntries(
-        Object.entries(payload.windows).map(([id, snapshot]) => [
-          id,
-          this.withoutRetiredOrganizations(snapshot),
-        ]),
-      );
-      const text = JSON.stringify(
-        { ...payload, windows, landingByAccount },
-        null,
-        2,
-      );
+      const text = JSON.stringify({ ...payload, landingByAccount }, null, 2);
       if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
   }
 
   resumeAccount(hash: string): void {
-    this.retiredOrganizations.delete(hash);
-  }
-
-  withoutRetiredOrganizations(snapshot: PerWindowSnapshot): PerWindowSnapshot {
-    if (this.retiredOrganizations.size === 0) return snapshot;
-    return this.filterOrganizationOwners(snapshot, (owner) =>
-      this.retiredOrganizations.has(credentialAccountHash(owner)),
-    );
-  }
-
-  private filterOrganizationOwners(
-    snapshot: PerWindowSnapshot,
-    remove: (owner: string) => boolean,
-  ): PerWindowSnapshot {
-    const layout = snapshot.tabStripLayout;
-    if (!isRecord(layout)) return snapshot;
-    let next = layout;
-    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
-      const rows = layoutRows(layout[field]);
-      const kept = rows.filter(([, row]) => {
-        const owner = organizationOwner(row);
-        return owner === null || !remove(owner);
-      });
-      if (rows.length !== kept.length)
-        next = { ...next, [field]: Object.fromEntries(kept) };
-    }
-    return next === layout
-      ? snapshot
-      : {
-          ...snapshot,
-          tabStripLayout: next,
-        };
+    this.retiredAccounts.delete(hash);
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
@@ -1031,7 +921,7 @@ export class DesktopStateStore {
       this.heldLanding !== null ||
       !this.accountEvidenceReady() ||
       this.clearFence?.clearFence() === null ||
-      this.retiredOrganizations.has(hash) ||
+      this.retiredAccounts.has(hash) ||
       (!Object.values(this.unclaimedLanding).some(hasLandingRows) &&
         Object.keys(this.unclaimedLineage).length === 0)
     )
@@ -1086,7 +976,7 @@ export class DesktopStateStore {
       : this.heldLanding !== null;
     if (
       (!this.authoritative && !quarantined) ||
-      this.retiredOrganizations.has(hash) ||
+      this.retiredAccounts.has(hash) ||
       !readyToMount()
     )
       throw new Error("Landing drafts are not ready for account admission");
@@ -1160,7 +1050,7 @@ export class DesktopStateStore {
       [...(this.heldLanding?.windows.values() ?? [])],
       this.payload.landingByAccount,
       this.durableLandingSections,
-      this.writingLandingSections,
+      this.writingLanding?.sections,
     ];
   }
 
@@ -1273,11 +1163,35 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
   ): PendingLandingReturnLookup {
+    return this.lookupLandingReturn(accountId, draftId, "settled-file");
+  }
+
+  /**
+   * The same lookup for a retired staged source that an active retirement or
+   * confirmation proves. While an unrelated window write is queued or
+   * running, the source is absent only if no state the file holds or can
+   * reach has it; anything else waits for the file to settle.
+   */
+  lookupRetiredLandingSource(
+    accountId: string,
+    draftId: string,
+  ): PendingLandingReturnLookup {
+    return this.lookupLandingReturn(accountId, draftId, "busy-file");
+  }
+
+  private lookupLandingReturn(
+    accountId: string,
+    draftId: string,
+    file: LandingReturnFile,
+  ): PendingLandingReturnLookup {
     const owner = credentialAccountHash(accountId);
     const mounted = this.durableWindowSnapshots();
     const fence = this.clearFence?.clearFence();
     if (
-      mounted === null ||
+      (mounted === null &&
+        (file === "settled-file" ||
+          fence == null ||
+          !this.busyFileKnown(fence.generation))) ||
       !this.landingSweepReady() ||
       !this.accountEvidenceReady() ||
       this.landingOwner !== owner ||
@@ -1301,6 +1215,10 @@ export class DesktopStateStore {
       return { kind: "held" };
 
     const saved = locateLandingDraft(section?.windows ?? {}, draftId);
+    if (mounted === null)
+      return saved === null && this.absentFromBusyFile(owner, draftId)
+        ? { kind: "absent" }
+        : { kind: "held" };
     const live = locateLandingDraft(mounted, draftId);
     if (saved === null && live === null) return { kind: "absent" };
     if (
@@ -1317,6 +1235,49 @@ export class DesktopStateStore {
       saved: saved.draft,
       live: live.draft,
     };
+  }
+
+  /**
+   * While a window write is queued or running, the file holds the saved rows
+   * or the captured batch in flight, and each later batch is built from the
+   * live rows. A failed or unsynced write, a Clear in motion or a claim
+   * leaves the file's next state open.
+   */
+  private busyFileKnown(clearGeneration: number): boolean {
+    return (
+      this.landingIsolated &&
+      this.retryAttempt === 0 &&
+      this.renamedText === null &&
+      this.unreadable === null &&
+      this.pendingLandingClaims.length === 0 &&
+      this.durableLandingGeneration === clearGeneration &&
+      (this.payload.landingClearGeneration ?? 0) === clearGeneration &&
+      (this.inFlight === null ||
+        this.writingLanding?.clearGeneration === clearGeneration)
+    );
+  }
+
+  /**
+   * Whether no live row, no row in the batch in flight and no pending row or
+   * lineage write names `draftId`, and that batch saves it retired.
+   */
+  private absentFromBusyFile(owner: string, draftId: string): boolean {
+    const writing = this.writingLanding?.sections?.[owner];
+    return (
+      locateLandingDraft(this.payload.windows, draftId) === null &&
+      !Object.hasOwn(
+        this.durableLandingSections?.[owner]?.pendingLineageWrites ?? {},
+        draftId,
+      ) &&
+      (this.inFlight === null ||
+        writing?.lineage[draftId]?.status === "retired") &&
+      [this.payload.landingByAccount?.[owner], writing].every(
+        (section) =>
+          locateLandingDraft(section?.windows ?? {}, draftId) === null &&
+          !Object.hasOwn(section?.pendingLandingWrites ?? {}, draftId) &&
+          !Object.hasOwn(section?.pendingLineageWrites ?? {}, draftId),
+      )
+    );
   }
 
   bindLandingRecoveryWrites(
@@ -1409,10 +1370,7 @@ export class DesktopStateStore {
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
     return Object.entries(this.restorableWindowSnapshots())
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([windowId, snapshot]) => ({
-        windowId,
-        snapshot: this.projectOrganizationLayout(snapshot),
-      }));
+      .map(([windowId, snapshot]) => ({ windowId, snapshot }));
   }
 
   /**
@@ -1631,7 +1589,6 @@ export class DesktopStateStore {
     windowId: string,
     snapshot: PerWindowSnapshot,
   ): Promise<void> {
-    snapshot = this.withoutRetiredOrganizations(snapshot);
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, [windowId]: snapshot },
@@ -1645,12 +1602,6 @@ export class DesktopStateStore {
     lineageEdits: readonly LandingDraftLineageEdit[],
     publication: WindowSnapshotPublication | null,
   ): Promise<void> {
-    entries = Object.fromEntries(
-      Object.entries(entries).map(([id, snapshot]) => [
-        id,
-        this.withoutRetiredOrganizations(snapshot),
-      ]),
-    );
     const indexUnread = this.indexUnread();
     const judgmentHeld =
       this.heldLanding !== null || this.landingOwnerIndexHeld;
@@ -2024,14 +1975,17 @@ export class DesktopStateStore {
       await ledger.savePendingIndexWrite(this.indexWriteId);
       this.savedIndexWriteIds.add(this.indexWriteId);
     }
-    this.writingLandingSections = written.landingByAccount;
+    this.writingLanding = {
+      sections: written.landingByAccount,
+      clearGeneration: written.landingClearGeneration ?? 0,
+    };
     try {
       await this.writeWindowFile(
         this.filePath,
         JSON.stringify(written, null, 2),
       );
     } finally {
-      this.writingLandingSections = {};
+      this.writingLanding = null;
     }
     const previousSections = this.durableLandingSections;
     const previousGeneration = this.durableLandingGeneration;
@@ -2262,7 +2216,7 @@ export class DesktopStateStore {
         const inDiskSection = Object.entries(disk.landingByAccount ?? {}).some(
           ([owner, section]) =>
             owner !== this.landingOwner &&
-            !this.retiredOrganizations.has(owner) &&
+            !this.retiredAccounts.has(owner) &&
             hasStoredLandingWindow(section.windows[windowId]),
         );
         if (
@@ -2341,7 +2295,7 @@ export class DesktopStateStore {
           : { pendingLineageWrites }),
       };
     }
-    for (const hash of this.retiredOrganizations) delete sections[hash];
+    for (const hash of this.retiredAccounts) delete sections[hash];
     const { pendingLandingWrites: diskPending, ...diskWithoutPending } = disk;
     const pendingLandingWrites = {
       ...diskPending,
@@ -2364,12 +2318,7 @@ export class DesktopStateStore {
           ? {}
           : { pendingLandingWrites }
         : { landingClearGeneration: currentFence.generation }),
-      windows: Object.fromEntries(
-        Object.entries(windows).map(([id, snapshot]) => [
-          id,
-          this.withoutRetiredOrganizations(snapshot),
-        ]),
-      ),
+      windows,
       ownership,
       landingByAccount: sections,
       landingRecoveryWrites: [
@@ -3672,9 +3621,26 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     landingDrafts,
     activeLandingDraftId,
     ...(Array.isArray(placements) ? { landingPlacements: placements } : {}),
-    tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
+    tabStripLayout: withoutRetiredLayoutFields(
+      parseJsonValue(obj.tabStripLayout) ?? null,
+    ),
     activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
   };
+}
+
+/**
+ * A saved tab layout without the personal groups and per-tab group choices
+ * older builds kept in it. Nothing reads them any more, and they name the
+ * account that saved them, so they are dropped as a snapshot loads - before
+ * any renderer, or the next account, can see them - and leave the file at the
+ * next save.
+ */
+function withoutRetiredLayoutFields(
+  layout: JsonValue | null,
+): JsonValue | null {
+  if (!isRecord(layout)) return layout;
+  const { groups: _groups, customizations: _customizations, ...rest } = layout;
+  return rest;
 }
 
 function emptyPerWindowSnapshot(): PerWindowSnapshot {
@@ -3735,16 +3701,19 @@ function repairDuplicateTabsAcrossWindows(
         );
         return [
           windowId,
-          {
-            ...snapshot,
-            epicTabs,
-            activeTabId:
-              snapshot.activeTabId !== null &&
-              openTabIds.has(snapshot.activeTabId)
-                ? snapshot.activeTabId
-                : null,
-            canvasByTabId,
-          },
+          reconcileTaskTabLayout(
+            {
+              ...snapshot,
+              epicTabs,
+              activeTabId:
+                snapshot.activeTabId !== null &&
+                openTabIds.has(snapshot.activeTabId)
+                  ? snapshot.activeTabId
+                  : null,
+              canvasByTabId,
+            },
+            openTabIds,
+          ),
         ];
       }),
   );

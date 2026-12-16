@@ -13,10 +13,6 @@ import {
   workspaceGitCommitMentionSuggestionsResponseSchema,
   workspaceGitMentionSuggestionsRequestSchema,
   workspaceGitRootMentionSuggestionsResponseSchema,
-  workspaceListDirectoryRequestSchema,
-  workspaceListDirectoryResponseSchema,
-  workspaceListFileTreeRequestSchema,
-  workspaceListFileTreeResponseSchema,
   workspacePathMentionSuggestionsRequestSchema,
   workspacePrepareFoldersRequestSchemaV11,
   workspacePrepareFoldersRequestSchemaV12,
@@ -125,29 +121,6 @@ export const workspaceResolvePathsByRepoIdentifiersV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: workspaceResolvePathsByRepoIdentifiersRequestSchema,
   responseSchema: workspaceResolvePathsByRepoIdentifiersResponseSchema,
-});
-
-/**
- * @deprecated Legacy "ship the whole tree" snapshot (flat list of up to 50k
- * paths + workspace-wide git status), superseded by the live single-level
- * stream `workspace.subscribeFileList` (file explorer) and the host-ranked
- * `workspace.searchPaths` (path search). It CANNOT be removed - the method has
- * shipped, so hosts must keep serving already-shipped clients -
- * but its only remaining first-party caller is the file tree's fallback for
- * hosts that predate `workspace.subscribeFileList`. Do not add new consumers.
- */
-export const workspaceListFileTreeV10 = defineRpcContract({
-  method: "workspace.listFileTree",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: workspaceListFileTreeRequestSchema,
-  responseSchema: workspaceListFileTreeResponseSchema,
-});
-
-export const workspaceListDirectoryV10 = defineRpcContract({
-  method: "workspace.listDirectory",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: workspaceListDirectoryRequestSchema,
-  responseSchema: workspaceListDirectoryResponseSchema,
 });
 
 export const workspaceBrowseFoldersV10 = defineRpcContract({

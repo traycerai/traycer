@@ -1,4 +1,4 @@
-import { use, useEffect, useRef } from "react";
+import { use, useEffect, useLayoutEffect, useRef } from "react";
 import { KeyboardOwnerContext } from "@/hooks/use-primary-action-shortcut";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import {
@@ -29,6 +29,8 @@ interface PickerLeaderScopeInput {
   /** While true, the picker owns ⌘ (rail), ⌥ (model settings), and
    *  ⌘⇧ (profile dropdown, while it is drawn for the active provider). */
   readonly open: boolean;
+  /** The sandbox prompt still owns the digits, but exposes no model actions. */
+  readonly controlsHidden: boolean;
   /** Ordered visible rail entries, mirroring what the rail renders. */
   readonly railEntries: ReadonlyArray<RailEntry>;
   readonly onEntryChange: (providerId: ProviderId) => void;
@@ -72,64 +74,24 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
   // A picker left open in a surface kept mounted while not shown holds no
   // leader keys.
   const open = use(KeyboardOwnerContext) && input.open;
-  const {
-    railEntries,
-    onEntryChange,
-    reasoning,
-    reasoningActionable,
-    serviceTier,
-    activeProviderId,
-    activeProviderProfiles,
-    activeProviderProfileAdmission,
-    profileEnablementPending,
-    onProfileChange,
-  } = input;
   const eligibleProfileCount = eligibleProfilesForShortcut(
-    activeProviderProfiles,
-    profileEnablementPending,
+    input.activeProviderProfiles,
+    input.profileEnablementPending,
   ).length;
-  const stateRef = useRef({
-    railEntries,
-    onEntryChange,
-    reasoning,
-    reasoningActionable,
-    serviceTier,
-    activeProviderId,
-    activeProviderProfiles,
-    activeProviderProfileAdmission,
-    profileEnablementPending,
-    onProfileChange,
-  });
-  useEffect(() => {
-    stateRef.current = {
-      railEntries,
-      onEntryChange,
-      reasoning,
-      reasoningActionable,
-      serviceTier,
-      activeProviderId,
-      activeProviderProfiles,
-      activeProviderProfileAdmission,
-      profileEnablementPending,
-      onProfileChange,
-    };
-  }, [
-    railEntries,
-    onEntryChange,
-    reasoning,
-    reasoningActionable,
-    serviceTier,
-    activeProviderId,
-    activeProviderProfiles,
-    activeProviderProfileAdmission,
-    profileEnablementPending,
-    onProfileChange,
-  ]);
+  const stateRef = useRef(input);
+  useLayoutEffect(() => {
+    stateRef.current = input;
+  }, [input]);
 
   useEffect(() => {
     if (!open) return;
     notifyLeaderScopesChanged();
-  }, [open, reasoningActionable, eligibleProfileCount]);
+  }, [
+    open,
+    input.controlsHidden,
+    input.reasoningActionable,
+    eligibleProfileCount,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -140,6 +102,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
           actionId: "model.provider.byDigit",
           isActive: () => true,
           dispatch: (digit) => {
+            if (stateRef.current.controlsHidden) return false;
             const list = stateRef.current.railEntries;
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= list.length) return false;
@@ -163,6 +126,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
           // digit cannot switch a tab behind the picker. Zero steps the speed tier.
           isActive: () => true,
           dispatch: (digit) => {
+            if (stateRef.current.controlsHidden) return false;
             if (digit === 0) {
               return stepServiceTier(stateRef.current.serviceTier);
             }
@@ -190,18 +154,19 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
         },
         {
           actionId: "model.profile.byDigit",
-          // Active while the dropdown is drawn with a row to pick
-          // (`profileDropdownMinimumRows`) - otherwise there is nothing to
-          // hint or dispatch to.
+          // Reserve the profile chord during the prompt as well, so it
+          // cannot switch a tab behind the picker.
           isActive: () =>
+            stateRef.current.controlsHidden ||
             eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,
             ).length >=
-            profileDropdownMinimumRows(
-              guiHarnessIdToProviderId(stateRef.current.activeProviderId),
-            ),
+              profileDropdownMinimumRows(
+                guiHarnessIdToProviderId(stateRef.current.activeProviderId),
+              ),
           dispatch: (digit) => {
+            if (stateRef.current.controlsHidden) return false;
             const profiles = eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,

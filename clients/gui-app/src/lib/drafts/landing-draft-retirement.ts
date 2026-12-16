@@ -4,6 +4,7 @@ import {
   retireDesktopLandingDraft,
   importDesktopLandingDraftRetirement,
   desktopLandingDraftAdmission,
+  desktopAllowedDraftIds,
   desktopLandingDraftPresentation,
   useLandingDraftRetirements,
   type LandingDraftAdmission,
@@ -145,6 +146,20 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
   )
     ? "retired"
     : "unavailable";
+}
+
+/** Only batch plain reads. A legacy receipt may import a retirement
+ * into main, so that listing must retain the individual operations. */
+export function listedDraftsAllowedToRestore(
+  ids: string[],
+): ReadonlySet<string> | null {
+  if (
+    !desktopLandingSends() ||
+    ids.length < 2 ||
+    ids.some((id) => readRetirement(id) !== undefined)
+  )
+    return null;
+  return desktopAllowedDraftIds(ids);
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {

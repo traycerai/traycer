@@ -87,9 +87,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "../host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -99,11 +97,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SelectionAuthorityClient } from "../host-selection/selection-authority-contract";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
-import type {
-  HostDoctorIssue as MaintenanceDoctorIssue,
-  HostGetInstallationInfoResponse,
-  HostUpdateCheckResponseV11,
-} from "@traycer/protocol/host/maintenance/index";
 import type {
   HostUpdateAttemptContinuation,
   HostUpdateAttemptError,
@@ -712,8 +705,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<SandboxAutomationOpenFetchResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
-   * sandbox host holds, and the answer to an agent's grant request. See
-   * `host-client/sandbox-secrets.ts`.
+   * sandbox host holds. See `host-client/sandbox-secrets.ts`.
    */
   getSandboxGrants(
     bearerToken: string,
@@ -736,12 +728,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   openExternalLink(url: string): Promise<void>;
 
   /**
@@ -1074,14 +1060,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Tells the selection authority that registered-host MEMBERSHIP changed, so
    * it re-reads the registry (P1.2 cold review F6).
    *
-   * The authority refreshes its fleet on identity change, local-host change
-   * and startup; it deliberately does NOT poll, because duplicated 60s
-   * registry pollers are one of the things this redesign deletes. That leaves
-   * one gap, and it is a real one: remote membership is mutated from the
-   * RENDERER (a deregistration, a fresh registration), which the authority has
-   * no way to observe. Without this edge, deregistering the preferred remote
-   * left it standing as a live candidate, and Activate refused a host
-   * registered a moment earlier with `unknown-host`.
+   * The authority refreshes its fleet on startup, identity change and local
+   * host change. It needs this signal to observe registrations and removals
+   * made by the renderer between those refreshes.
    *
    * Idempotent and unscoped by design: it asserts nothing about membership -
    * only that the authority's copy is stale - so a duplicate or late call
@@ -3349,57 +3330,6 @@ export type DoctorRepairDispatch =
   | { readonly kind: "dispatched"; readonly outcome: MutationOutcome<null> };
 
 /**
- * What an atomic maintenance install submission answers.
- *
- * `lane-busy` is main's verdict that the exclusive mutation lane was already
- * occupied at submission time, so NOTHING was enqueued — the compatibility
- * lane maps it to the protocol's `already-updating`. Every other arm is the
- * controller's own per-intent outcome, unchanged and mapped as before.
- */
-export type MaintenanceInstallDispatch =
-  | {
-      readonly kind: "lane-busy";
-      /**
-       * Whether the lane is occupied by UPDATE work (an install or an apply)
-       * as opposed to anything else that takes the same exclusive lane — a
-       * service registration, a restart, a removal, a free-port repair, or
-       * the pending login-item refresh.
-       *
-       * The distinction is not cosmetic. The compatibility lane maps a busy
-       * lane to the protocol's `already-updating`, and that answer arms the
-       * caller's accepted-update latch to wait on `host.status.updateProgress`
-       * — a field these pre-1.2.0 hosts do not publish, and which an unrelated
-       * service cycle would never populate even if they did. Reporting a
-       * service registration as "already updating" therefore both lies and
-       * hangs the surface on progress that cannot arrive.
-       */
-      readonly updateInFlight: boolean;
-      /** Main's rendered reason, for the surfaces that show one. */
-      readonly message: string;
-    }
-  | {
-      readonly kind: "dispatched";
-      readonly outcome: MutationOutcome<InstallVersionOk>;
-    };
-
-/**
- * `host.doctor` as the desktop lane can honestly answer it: the CLI's issue
- * list (validated against the protocol issue schema) or the shared CLI-shell
- * failure taxonomy — but WITHOUT `triviallyGreenIssueCodes`. That field is a
- * statement about the transport the report travelled over, which the desktop
- * main process cannot see; the consumer that knows its vantage supplies the
- * set (see `doctorTriviallyGreenIssueCodesForVantage` in the protocol).
- */
-export type MaintenanceDoctorProjection =
-  | {
-      readonly status: "ok";
-      readonly issues: readonly MaintenanceDoctorIssue[];
-    }
-  | { readonly status: "cli-unavailable" }
-  | { readonly status: "cli-failed" }
-  | { readonly status: "invalid-output" };
-
-/**
  * Renderer-facing host management surface. Each method either resolves
  * with the CLI's final NDJSON `result.data` payload (query commands), or -
  * for long-running operations - accepts an `onProgress` callback that fires
@@ -3477,8 +3407,7 @@ export interface IHostManagement {
   /**
    * This machine's host log.
    *
-   * Carries `expectedHostId` for the same reason the maintenance block below
-   * does, and it is the one READ in that set: the log is host-scoped content
+   * Carries `expectedHostId` because the log is host-scoped content
    * rendered under a named host, so when local host A is replaced by B while
    * A's Doctor report is still on screen, an unfenced read puts B's log —
    * paths, ports, workspace names — under A's name. Main compares against the
@@ -3550,57 +3479,6 @@ export interface IHostManagement {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ) => Promise<DoctorRepairDispatch>;
   readonly cliManifest: () => Promise<CliInstallManifestSnapshot | null>;
-  // The four `maintenance*` members below serve ONE consumer: the GUI's
-  // local-maintenance fallback, which answers the v1.2.0 `host.*` maintenance
-  // RPCs over this bridge for a LOCAL host too old to have them (≤ 1.1.11 —
-  // a frozen population; delete these when the supported fleet floor reaches
-  // the maintenance-RPC host version). Unlike the query members above, they
-  // return PROTOCOL response shapes: the desktop main process projects the
-  // same CLI JSON / on-disk records the host's own resolvers project, and it
-  // classifies CLI failures into the wire taxonomy there because an Electron
-  // invoke rejection loses its error shape crossing the boundary — the
-  // renderer could no longer tell "no CLI" from "CLI crashed".
-  //
-  // EVERY member below carries `expectedHostId`: the host the caller believes
-  // is local. These operate on "this machine's host" implicitly, so without it
-  // a request aimed at host A silently lands on its replacement B — the local
-  // identity can change under a scope that froze A's id, and an id nothing
-  // checks is worse than no id at all. Main compares against the live local
-  // identity and refuses a mismatch.
-  /** `host.update.check`'s answer from this machine's bundled CLI. */
-  readonly maintenanceUpdateCheck: (
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ) => Promise<HostUpdateCheckResponseV11>;
-  /** `host.doctor`'s answer, minus the caller-owned transport vantage. */
-  readonly maintenanceDoctor: (input: {
-    readonly expectedHostId: string;
-  }) => Promise<MaintenanceDoctorProjection>;
-  /** `host.getInstallationInfo`'s answer from the shared on-disk records. */
-  readonly maintenanceInstallationInfo: (input: {
-    readonly expectedHostId: string;
-  }) => Promise<HostGetInstallationInfoResponse>;
-  /**
-   * `host.update.install`'s dispatch, refused when the mutation lane is
-   * already occupied.
-   *
-   * Distinct from {@link installVersion} because the REFUSAL has to be atomic
-   * with the submission. The lane is exclusive but it does not reject a
-   * distinct intent — it QUEUES it — so a renderer that reads
-   * `getHostControllerStatus` and then submits has a window in which the
-   * banner, the tray or the background reconciler can take the lane, and its
-   * install lands right after that one finishes (retargeting, possibly
-   * downgrading, a host nobody asked to move). Main tests the lane and
-   * submits in one synchronous stretch, which is what closes it.
-   *
-   * `installVersion` keeps its queueing semantics for the surfaces that want
-   * them; only the compatibility lane, whose caller has no other way to see
-   * the refusal, takes this one.
-   */
-  readonly maintenanceInstallVersion: (input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }) => Promise<MaintenanceInstallDispatch>;
   /**
    * Respawn the local host, REFUSED (not queued) when the desktop's exclusive
    * mutation lane already owns an intent.

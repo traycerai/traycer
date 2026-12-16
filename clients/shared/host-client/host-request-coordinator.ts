@@ -61,6 +61,11 @@ export type HostCallerContract =
     })
   | { readonly requiredHostMethodVersion: RequiredHostMethodVersion };
 
+interface HostRequestLifetimes {
+  readonly context: AbortSignal;
+  readonly dispatch: AbortSignal | undefined;
+}
+
 export interface HostRequestSubmission<
   Registry extends VersionedRpcRegistry,
   Method extends keyof Registry & string,
@@ -73,6 +78,7 @@ export interface HostRequestSubmission<
   readonly copyReadRetryId?: string | undefined;
   readonly authority: HostRequestAuthority;
   readonly authorityDomain: HostRequestAuthorityDomain;
+  readonly lifetimes?: HostRequestLifetimes;
   readonly signal: AbortSignal | undefined;
   readonly execute: (
     authority: HostRequestAuthority,
@@ -94,6 +100,7 @@ interface HostRequestJob {
   readonly requestKey: string;
   readonly authority: HostRequestAuthority;
   readonly authorityDomain: HostRequestAuthorityDomain;
+  readonly lifetimes: HostRequestLifetimes | undefined;
   readonly controller: AbortController;
   readonly execute: (authority: HostRequestAuthority) => Promise<unknown>;
   readonly waiters: Set<HostRequestWaiter<never>>;
@@ -424,6 +431,7 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       requestKey,
       authority: submission.authority,
       authorityDomain: submission.authorityDomain,
+      lifetimes: submission.lifetimes,
       controller: new AbortController(),
       execute: submission.execute,
       waiters: new Set(),
@@ -486,35 +494,51 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     }
     queue.active = job;
     job.started = true;
-    const combined = combineAbortSignals([
-      job.authority.abortSignal,
-      this.disposalController.signal,
-      job.controller.signal,
-    ]);
+    // Only a dispatched job needs listeners. Joined and discarded submissions
+    // never attach, and the job's finally releases even long-lived sources.
+    const combined = combineAbortSignals(
+      [
+        job.authority.abortSignal,
+        job.lifetimes?.context,
+        this.disposalController.signal,
+        job.controller.signal,
+      ],
+      job.lifetimes?.dispatch,
+    );
     const authority: HostRequestAuthority = {
       ...job.authority,
       abortSignal: combined.signal,
     };
-    void job
-      .execute(authority)
+    const fail = (error: unknown): void => {
+      for (const waiter of job.waiters) {
+        this.settleWaiterError(waiter, error);
+      }
+    };
+    const finish = (): void => {
+      combined.dispose();
+      job.waiters.clear();
+      if (queue.active === job) {
+        queue.active = null;
+        this.drain(key, queue);
+      }
+    };
+    let execution: Promise<unknown>;
+    try {
+      execution = job.execute(authority);
+    } catch (error) {
+      // A dispatch guard can throw before there is a promise to observe.
+      fail(error);
+      finish();
+      return;
+    }
+    void execution
       .then((value) => {
         for (const waiter of job.waiters) {
           this.settleWaiterSuccess(waiter, value as never);
         }
       })
-      .catch((error: unknown) => {
-        for (const waiter of job.waiters) {
-          this.settleWaiterError(waiter, error);
-        }
-      })
-      .finally(() => {
-        combined.dispose();
-        job.waiters.clear();
-        if (queue.active === job) {
-          queue.active = null;
-          this.drain(key, queue);
-        }
-      });
+      .catch(fail)
+      .finally(finish);
   }
 
   private settleJobControlFlow(
@@ -702,25 +726,43 @@ function removeFromArray<Value>(values: Value[], value: Value): void {
   }
 }
 
-function combineAbortSignals(signals: readonly AbortSignal[]): {
+function combineAbortSignals(
+  signals: readonly (AbortSignal | undefined)[],
+  dispatch: AbortSignal | undefined,
+): {
   readonly signal: AbortSignal;
   dispose(): void;
 } {
   const controller = new AbortController();
-  const abort = (): void => controller.abort();
+  // A cancelled transport may stay pending until its deadline. Once a
+  // source wins, the others no longer need to retain this job's listeners.
+  function dispose(): void {
+    dispatch?.removeEventListener("abort", abortDispatch);
+    for (const signal of signals) {
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+  function abort(): void {
+    controller.abort();
+    dispose();
+  }
+  // Only dispatch cancellation carries the caller's reason. Authority and
+  // job cancellation use AbortError and win if both were already aborted.
+  function abortDispatch(): void {
+    controller.abort(dispatch?.reason);
+    dispose();
+  }
   for (const signal of signals) {
+    if (signal === undefined) continue;
     if (signal.aborted) {
-      controller.abort();
+      abort();
       break;
     }
     signal.addEventListener("abort", abort, { once: true });
   }
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      for (const signal of signals) {
-        signal.removeEventListener("abort", abort);
-      }
-    },
-  };
+  if (dispatch !== undefined && !controller.signal.aborted) {
+    if (dispatch.aborted) abortDispatch();
+    else dispatch.addEventListener("abort", abortDispatch, { once: true });
+  }
+  return { signal: controller.signal, dispose };
 }

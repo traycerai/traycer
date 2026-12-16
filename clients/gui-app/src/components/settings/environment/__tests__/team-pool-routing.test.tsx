@@ -414,27 +414,24 @@ describe("team pages on a build with a server pool", () => {
       "environment.binding.read",
       "environment.readNow",
     ]);
-    const authority = mountTestSelectionAuthority({
+    mountTestSelectionAuthority({
       hosts: [
         {
-          hostId: physicalHostId,
-          kind: "local",
+          hostId: effectiveHostId,
+          kind: "remote",
           teamOwned: false,
           route: "direct",
         },
         {
-          hostId: effectiveHostId,
+          hostId: physicalHostId,
           kind: "remote",
           teamOwned: false,
           route: "relay",
         },
       ],
-      localHostId: physicalHostId,
-      savedPick: effectiveHostId,
-      readyComputers: [physicalHostId, effectiveHostId],
+      localHostId: null,
+      readyComputers: [effectiveHostId],
     });
-    authority.connectComputer(effectiveHostId);
-    expect(await authority.activate(effectiveHostId)).toEqual({ ok: true });
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     const physicalOwnerRegistry: HostListResponse = {
       hosts: [
@@ -768,14 +765,11 @@ describe("team pages on a build with a server pool", () => {
     const hostId = mockLocalHostEntry.hostId;
     hostScopeState.hostId = hostId;
     physicalHostState.hostId = hostId;
-    const authority = mountTestSelectionAuthority({
+    mountTestSelectionAuthority({
       hosts: [{ hostId, kind: "local", teamOwned: false, route: "direct" }],
       localHostId: hostId,
-      savedPick: hostId,
       readyComputers: [hostId],
     });
-    authority.connectComputer(hostId);
-    expect(await authority.activate(hostId)).toEqual({ ok: true });
     recordNegotiatedHostMethods(hostId, [
       "environment.status",
       "autoJudge.get",

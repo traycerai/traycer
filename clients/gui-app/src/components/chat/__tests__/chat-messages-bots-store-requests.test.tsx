@@ -36,10 +36,6 @@ import {
   settle,
 } from "./chat-messages-old-history-helpers";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
   isEpicCanvasTileInstanceLive: () => true,
 }));
@@ -261,6 +257,7 @@ function openStore(): Opened {
           requests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

@@ -76,6 +76,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   landingDraftOpen,
   watchLandingDraftOpen,
@@ -85,6 +86,7 @@ import {
   holdHandoffOwner,
   onHandoffOwnerGone,
   markStagedSandboxInUse,
+  preparingDraft,
   trackStagedCreate,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
@@ -462,19 +464,48 @@ function stagedWakeGesture(stage: StagedSandbox): SandboxVerbGesture {
   return stage.openTerminal ? "open-terminal" : "send";
 }
 
-/** Reports a wake only for the current run, preserving its original action. */
-async function wakeCurrentStage(
-  surfaceKey: string,
-  clientRequestId: string,
+/** The run a wake belongs to. */
+type StageWakeRun = Pick<StagedRun, "surfaceKey" | "clientRequestId">;
+
+/**
+ * Holds the wake's observation boundary, then publishes the booting step and
+ * an existing target's IDs. Resume treats those as evidence of a wake, so a
+ * held observation leaves the stage ready for its first wake.
+ */
+function beginStageWake(
+  run: StageWakeRun,
   hostId: string,
   deps: StagedSandboxRunDeps,
-): Promise<boolean> {
+  existingSandboxId: string | null,
+): { readonly stage: StagedSandbox; readonly boundary: number } | null {
+  const { surfaceKey, clientRequestId } = run;
   const stage = readStagedSandbox(surfaceKey);
-  if (stage === null || !stillCurrent(surfaceKey, clientRequestId))
-    return false;
-  report(surfaceKey, "booting", deps.now());
+  if (stage === null || !stillCurrent(surfaceKey, clientRequestId)) return null;
   const boundary = holdPendingSandboxStageObservation(surfaceKey);
-  if (boundary === null) return false;
+  if (boundary === null || !stillCurrent(surfaceKey, clientRequestId))
+    return null;
+  if (existingSandboxId === null) report(surfaceKey, "booting", deps.now());
+  else
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      createdSandboxId: existingSandboxId,
+      createdHostId: hostId,
+      step: "booting",
+      stepAt: deps.now(),
+    });
+  return stillCurrent(surfaceKey, clientRequestId) ? { stage, boundary } : null;
+}
+
+/** Reports a wake only for the current run, preserving its original action. */
+async function wakeCurrentStage(
+  run: StageWakeRun,
+  hostId: string,
+  deps: StagedSandboxRunDeps,
+  existingSandboxId: string | null,
+): Promise<boolean> {
+  const begun = beginStageWake(run, hostId, deps, existingSandboxId);
+  if (begun === null) return false;
+  const { surfaceKey, clientRequestId } = run;
+  const { stage, boundary } = begun;
   const listBoundary = sandboxListReadBoundary();
   const answered = await deps.wake(hostId, stagedWakeGesture(stage));
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
@@ -631,12 +662,7 @@ async function startStagedRun(
   if (
     stage.failure?.kind === "failed" &&
     stage.failure.code === "wake" &&
-    !(await wakeCurrentStage(
-      run.surfaceKey,
-      run.clientRequestId,
-      made.hostId,
-      deps,
-    ))
+    !(await wakeCurrentStage(run, made.hostId, deps, null))
   ) {
     return null;
   }
@@ -664,20 +690,7 @@ async function startTarget(
 ): Promise<StartedSandbox | null> {
   const { surfaceKey, clientRequestId, taskId, environmentId } = run;
   if (target.kind === "existing") {
-    useStagedSandboxStore.getState().report(surfaceKey, {
-      createdSandboxId: target.sandboxId,
-      createdHostId: target.hostId,
-      step: "booting",
-      stepAt: deps.now(),
-    });
-    if (
-      !(await wakeCurrentStage(
-        surfaceKey,
-        clientRequestId,
-        target.hostId,
-        deps,
-      ))
-    ) {
+    if (!(await wakeCurrentStage(run, target.hostId, deps, target.sandboxId))) {
       return null;
     }
     return {
@@ -1015,7 +1028,7 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
 ): Promise<"waiting" | "finished"> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
+  const { surfaceKey, started, deps } = input;
   if (row !== undefined) {
     useStagedSandboxStore
       .getState()
@@ -1032,12 +1045,7 @@ async function settleRow(
       fail(surfaceKey, { kind: "rested" });
       return "finished";
     }
-    const awake = await wakeCurrentStage(
-      surfaceKey,
-      clientRequestId,
-      started.hostId,
-      deps,
-    );
+    const awake = await wakeCurrentStage(input, started.hostId, deps, null);
     return awake ? "waiting" : "finished";
   }
   const verdict = row === undefined ? null : settleVerdict(row);
@@ -1195,6 +1203,7 @@ export function settleVerdict(
 /**
  * The surface is pinned to the new host and the stage moves to `handoff`;
  * its pending driver delivers there, or its composer resubmits there. A
+ * draft start prepares the workspace there without resubmitting. Any other
  * stage with no send to resubmit ends here, its terminal asked of the landing
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
@@ -1207,6 +1216,20 @@ function handOff(
   windowSurfaceKey: string,
   lifetime: AccountWriteLifetime,
 ): void {
+  const pending = readStagedSandbox(surfaceKey);
+  if (pending !== null && preparingDraft(pending)) {
+    // A background create must not replace the computer of a newer draft.
+    // Retain its request key so this draft can explicitly resume it.
+    const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+    const active = useLandingDraftStore.getState().activeDraftId;
+    if (
+      !handoffOwnerLive(surfaceKey, pending.ownerId) ||
+      (draftId !== null && active !== null && draftId !== active)
+    ) {
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+      return;
+    }
+  }
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
   applyAccountWrite(lifetime, () => {
@@ -1215,7 +1238,8 @@ function handOff(
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
-    (!stage.sendTaken || !handoffOwnerLive(surfaceKey, stage.ownerId))
+    ((!stage.sendTaken && !preparingDraft(stage)) ||
+      !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {
       useLandingPanelStore.getState().requestTerminal(pinKey, hostId);

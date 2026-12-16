@@ -104,7 +104,12 @@ import {
   readHostPidMetadata,
 } from "../host/pid-metadata";
 import { resolveHostAuth, type HostAuth } from "./host-auth";
-import { cliError, CLI_ERROR_CODES, CliError } from "../runner/errors";
+import {
+  cliError,
+  CLI_ERROR_CODES,
+  CliError,
+  type CliErrorCode,
+} from "../runner/errors";
 import {
   clientCompatibilityRecoveryHint,
   compatRecoveryHint,
@@ -1623,6 +1628,16 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
  *     keeps the raw stack out of the NDJSON envelope; the host's own message
  *     is preserved so the user still sees what went wrong.
  */
+/** `host.factory.metrics.publish` refusals, by the host's typed code. */
+const FACTORY_METRIC_REFUSALS: ReadonlyMap<string, CliErrorCode> = new Map([
+  ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+  ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+  [
+    "E_FACTORY_METRICS_NOT_OFFERED",
+    CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+  ],
+]);
+
 function mapHostRpcError(err: HostRpcError): CliError {
   const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
@@ -1880,6 +1895,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
   ) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const metricRefusal = FACTORY_METRIC_REFUSALS.get(err.code);
+  if (metricRefusal !== undefined) {
+    return cliError({
+      code: metricRefusal,
       message: `traycer: ${err.message}`,
       details: null,
       exitCode: 1,

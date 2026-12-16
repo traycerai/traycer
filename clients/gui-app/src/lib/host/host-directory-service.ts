@@ -133,16 +133,9 @@ export type HostDirectoryListener = (
  * the shared stubbed `fetchRemoteHosts` so the merged directory has a
  * stable shape regardless of remote discovery progress.
  *
- * Selection is not decided here, and since redesign P4.2 it is not HELD here
- * either. The per-app selection authority owns `preferredHostId` and derives
- * `effectiveHostId`; the renderer bridge parks that verdict in the authority
- * store, and every consumer resolves it into a client through a pinned
- * requester at read time. This class used to mirror that verdict - a bound
- * row, a pointer to re-resolve it from, and a listener fan-out into
- * `HostClient.bind()` - and all three died with the active slot. What it owns
- * is RESOLUTION and nothing else: which directory row an id currently names. There is no default promotion, no
- * persisted restore, and no auto-failover here any more - the fields and
- * machinery for all three are deleted, not shadowed.
+ * The selection authority chooses the serving peer from fleet and lease
+ * evidence. This directory resolves a host ID to its current entry, including
+ * pinned destinations that differ from the serving peer.
  *
  * `refresh()` only ever replaces `remoteEntries` on a genuine `hosts` or
  * `signed-out` fetcher outcome; a `failed` outcome retains the last-known
@@ -1311,24 +1304,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.concludedAsFailure =
       this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
     const observedChanged = observedBefore !== this.hasObservedRemoteListing;
-    // A host registered late - from the CLI, or from another machine - reaches
-    // this directory through its own poll, while the selection authority's
-    // fleet (desktop main) stays stale. Activate on it then refuses
-    // `unknown-host`: the user is told a machine they just registered is "no
-    // longer registered to this account".
-    //
-    // REMOVED ids too, for the same staleness the other way round. A sandbox
-    // leaves the registry well after anything in this client asked it to: a
-    // destroy answers `202` with the row still `destroying`, and the server
-    // destroys on its own (the day-30 freeze, a lost machine). Nothing else
-    // tells the fleet, so a gone sandbox would stay the selection's target. A
-    // removal this client did announce itself (a deregister) costs one more
-    // refetch, which is the price of not needing to know which.
-    //
-    // A first fetch that finds hosts fires once, which is correct rather than
-    // noise - main's fleet can be exactly as stale at cold start as at any
-    // other moment.
-    //
+    // A directory poll can be the first evidence of a new registration or
+    // removal, including a sandbox whose destruction finished asynchronously.
+    // The authority needs both changes to keep its fleet current.
     await this.takeFleetStep(era, fleetStep);
     // The conclusion flag crosses on its own schedule, and the snapshot compare
     // cannot see it. Two empty listings either side of an account switch are
@@ -1823,20 +1801,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    * prevent. So the holders migrate with the id: "this machine" follows the
    * machine.
    *
-   * Enumerated holders, migrated here: the Settings viewing scope. There
-   * used to be two more - the live selection and the pointer the authority's
-   * verdict was resolved through - and both died with the active slot
-   * (redesign P4.2). This directory no longer holds a selection to migrate;
-   * the app-wide host is the authority's `effectiveHostId`, resolved through
-   * a pinned requester at each read, so a re-enrollment is picked up by the
-   * next resolution rather than by rewriting a stored row. Deliberately NOT
-   * migrated: tab bindings (bound to a
-   * hostId for life by design - cross-host is clone-not-migrate) and
-   * notification origin ids (ephemeral, scoped to a delivered notification).
-   * The durable INTENT is no longer one of them - it is the authority's
-   * `preferredHostId`, which is fleet-validated at its own layer (F14): a
-   * preferred id this machine has re-enrolled away from is simply not in the
-   * fleet any more, and derivation falls back rather than stranding.
+   * The Settings viewing scope follows this computer across re-enrollment.
+   * Existing tiles retain their original host IDs, as do notification origins.
+   * The selection authority derives the serving peer from the updated fleet.
    *
    * Migration only fires when the PREVIOUS id is known and matches: with no
    * previous id there is no evidence the remembered selection meant "this

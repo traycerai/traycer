@@ -366,7 +366,6 @@ function pointWindowAt(
   // the provider resolving ∅ and every case asserting against no host at all.
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },

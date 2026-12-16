@@ -256,10 +256,6 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
-    decideSecretRequest: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
     tokenStore: ((): ITokenStore => {
       let stored: StoredCredentials | null = null;
       return {
@@ -1007,18 +1003,6 @@ function buildFakeBridge(
         outcome: { kind: "ok", value: null },
       }),
       cliManifest: async () => null,
-      maintenanceUpdateCheck: async () => {
-        throw new Error("maintenanceUpdateCheck not used in test");
-      },
-      maintenanceDoctor: async () => {
-        throw new Error("maintenanceDoctor not used in test");
-      },
-      maintenanceInstallationInfo: async () => {
-        throw new Error("maintenanceInstallationInfo not used in test");
-      },
-      maintenanceInstallVersion: async () => {
-        throw new Error("maintenanceInstallVersion not used in test");
-      },
       restartHostIfIdle: async () => {
         throw new Error("restartHostIfIdle not used in test");
       },
@@ -1433,81 +1417,6 @@ describe("DesktopRunnerHost.getEnvironmentProviders", () => {
       "bearer-1",
       "env-acme",
     );
-  });
-});
-
-describe("DesktopRunnerHost.decideSecretRequest", () => {
-  it("hands the preload bridge the bearer, the request and the decision, and returns its answer", async () => {
-    const decideSecretRequest = vi.fn<
-      DesktopPreloadBridge["decideSecretRequest"]
-    >(async () => ({
-      kind: "ok",
-      status: "approved_default",
-      decidedBy: "Ana",
-    }));
-    const host = new DesktopRunnerHost({
-      bridge: { ...buildFakeBridge(null).bridge, decideSecretRequest },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-
-    await expect(
-      host.decideSecretRequest("bearer-1", "env-1", "req-1", "approve_default"),
-    ).resolves.toEqual({
-      kind: "ok",
-      status: "approved_default",
-      decidedBy: "Ana",
-    });
-
-    expect(decideSecretRequest).toHaveBeenCalledTimes(1);
-    expect(decideSecretRequest).toHaveBeenCalledWith(
-      "bearer-1",
-      "env-1",
-      "req-1",
-      "approve_default",
-    );
-  });
-
-  it("passes a null environment through to the bridge", async () => {
-    const decideSecretRequest = vi.fn<
-      DesktopPreloadBridge["decideSecretRequest"]
-    >(async () => ({ kind: "not-found" }));
-    const host = new DesktopRunnerHost({
-      bridge: { ...buildFakeBridge(null).bridge, decideSecretRequest },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-
-    await host.decideSecretRequest("bearer-1", null, "req-1", "approve");
-
-    expect(decideSecretRequest).toHaveBeenCalledWith(
-      "bearer-1",
-      null,
-      "req-1",
-      "approve",
-    );
-  });
-
-  it("returns a conflict the bridge reports unchanged", async () => {
-    const decideSecretRequest = vi.fn<
-      DesktopPreloadBridge["decideSecretRequest"]
-    >(async () => ({
-      kind: "conflict",
-      status: "pending",
-      code: "secret_required",
-      decidedBy: null,
-    }));
-    const host = new DesktopRunnerHost({
-      bridge: { ...buildFakeBridge(null).bridge, decideSecretRequest },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-
-    await expect(
-      host.decideSecretRequest("bearer-1", "env-1", "req-1", "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "pending",
-      code: "secret_required",
-      decidedBy: null,
-    });
   });
 });
 

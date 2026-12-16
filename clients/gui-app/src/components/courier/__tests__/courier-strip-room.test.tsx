@@ -19,7 +19,9 @@ import { CourierReactionPicker } from "@/components/courier/courier-reaction-mar
 import {
   COURIER_STRIP_MOST_BUTTONS,
   COURIER_STRIP_ROOM,
-  courierStripWidthPx,
+  courierCapsuleFoldPx,
+  courierCapsuleGapPx,
+  courierCapsuleRowRoomPx,
 } from "@/components/courier/courier-strip-room";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -72,7 +74,7 @@ function renderedButtonLabels(): string[] {
 }
 
 describe("courier strip room", () => {
-  it("fits every button a bot bubble's strip can offer", () => {
+  it("fits every button a bot bubble's capsule can offer", () => {
     renderActions(
       <CourierBubbleActions
         scope={SCOPE}
@@ -82,6 +84,7 @@ describe("courier strip room", () => {
         react={
           <CourierReactionPicker blockId="seg-1" current={null} onPick={NOOP} />
         }
+        edit={null}
         details={<CourierMessageDetailsButton details={DETAILS} />}
         more={[{ kind: "copy-text", copied: false, onCopy: NOOP }]}
       />,
@@ -98,50 +101,48 @@ describe("courier strip room", () => {
     expect(labels.length).toBeLessThanOrEqual(COURIER_STRIP_MOST_BUTTONS);
   });
 
-  it("fits every button a person bubble's strip can offer, Edit included", () => {
+  it("fits every button a person bubble's capsule can offer, Edit second", () => {
     renderActions(
-      <>
-        <CourierBubbleActions
-          scope={SCOPE}
-          author="You"
-          anchor={{
-            messageId: "user-1",
-            at: 1_000,
-            text: "Check the release notes.",
-          }}
-          quoted={{ kind: "message", messageId: "user-1" }}
-          react={null}
-          details={<CourierMessageDetailsButton details={DETAILS} />}
-          more={[{ kind: "copy-text", copied: false, onCopy: NOOP }]}
-        />
-        <BubbleActionButton label="Edit" onClick={NOOP}>
-          <span aria-hidden />
-        </BubbleActionButton>
-      </>,
+      <CourierBubbleActions
+        scope={SCOPE}
+        author="You"
+        anchor={{
+          messageId: "user-1",
+          at: 1_000,
+          text: "Check the release notes.",
+        }}
+        quoted={{ kind: "message", messageId: "user-1" }}
+        react={null}
+        edit={
+          <BubbleActionButton label="Edit" onClick={NOOP}>
+            <span aria-hidden />
+          </BubbleActionButton>
+        }
+        details={<CourierMessageDetailsButton details={DETAILS} />}
+        more={[{ kind: "copy-text", copied: false, onCopy: NOOP }]}
+      />,
     );
 
     const labels = renderedButtonLabels();
     expect(labels).toEqual([
       "Reply",
+      "Edit",
       "Create thread",
       "Message details",
       "Copy text",
-      "Edit",
     ]);
     expect(labels.length).toBeLessThanOrEqual(COURIER_STRIP_MOST_BUTTONS);
   });
 
-  it("keeps as much room in CSS as the widest strip measures, at a 16px rem", () => {
-    const measured = courierStripWidthPx(16, COURIER_STRIP_MOST_BUTTONS, true);
-    expect(measured).toBe(157);
+  it("keeps as much room in CSS as the widest one-row capsule measures, at a 16px rem", () => {
+    const measured = courierCapsuleRowRoomPx(16, COURIER_STRIP_MOST_BUTTONS);
+    expect(measured).toBe(156);
+    expect(courierCapsuleRowRoomPx(16, 4)).toBe(128);
+    expect(courierCapsuleFoldPx(16)).toEqual({ width: 100, height: 64 });
+    expect(courierCapsuleGapPx(16)).toBe(8);
 
-    const match = /^calc\(([\d.]+)rem \+ ([\d.]+)px\)$/.exec(
-      COURIER_STRIP_ROOM,
-    );
-    if (match === null) {
-      throw new Error(`unexpected strip room: ${COURIER_STRIP_ROOM}`);
-    }
-    const cssPx = Number(match[1]) * 16 + Number(match[2]);
-    expect(cssPx).toBe(measured);
+    expect(COURIER_STRIP_ROOM).toBe("calc(9.75rem + 1px)");
+    const reservedAt16px = 9.75 * 16 + 1;
+    expect(reservedAt16px).toBe(measured + 1);
   });
 });

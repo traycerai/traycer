@@ -27,17 +27,6 @@ export const RAIL_BADGE_TONE: Readonly<Record<RailBadgeKind, IndicatorTone>> = {
 };
 
 /**
- * Approval and reply are one tier (both are waiting on the user); reply breaks
- * the tie, the order `tabWaitingReason` uses for a single task.
- */
-const RAIL_BADGE_RANK: Readonly<Record<RailBadgeKind, number>> = {
-  reply: 0,
-  approval: 1,
-  failed: 2,
-  unread: 3,
-};
-
-/**
  * The one badge a task shows: waiting (as approval or reply), then failed,
  * then unread-done. The indicator already carries a warm session's waiting
  * reason (`withWaitingIndicator`). When both a question and an approval are
@@ -52,18 +41,4 @@ export function railBadgeOf(
   if (indicator.unreadFailure) return "failed";
   if (indicator.unreadDone) return "unread";
   return null;
-}
-
-/** The strongest badge among several, as a collapsed group shows it. */
-export function worstRailBadge(
-  badges: ReadonlyArray<RailBadgeKind | null>,
-): RailBadgeKind | null {
-  let worst: RailBadgeKind | null = null;
-  for (const badge of badges) {
-    if (badge === null) continue;
-    if (worst === null || RAIL_BADGE_RANK[badge] < RAIL_BADGE_RANK[worst]) {
-      worst = badge;
-    }
-  }
-  return worst;
 }

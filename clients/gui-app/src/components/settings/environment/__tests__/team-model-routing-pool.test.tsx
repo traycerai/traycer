@@ -75,17 +75,14 @@ it("requires a fresh binding from the new answering peer before preview", async 
     "environment.status": { major: 1, minor: 1 },
     "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
   });
-  const authority = mountTestSelectionAuthority({
+  mountTestSelectionAuthority({
     hosts: [
-      { hostId: local, kind: "local", teamOwned: false, route: "direct" },
-      { hostId: remote, kind: "remote", teamOwned: false, route: "relay" },
+      { hostId: remote, kind: "remote", teamOwned: false, route: "direct" },
+      { hostId: local, kind: "remote", teamOwned: false, route: "relay" },
     ],
-    localHostId: local,
-    savedPick: remote,
-    readyComputers: [local, remote],
+    localHostId: null,
+    readyComputers: [remote],
   });
-  authority.connectComputer(remote);
-  expect(await authority.activate(remote)).toEqual({ ok: true });
   const matched: EnvironmentHostBinding = {
     hostId: local,
     environment: {

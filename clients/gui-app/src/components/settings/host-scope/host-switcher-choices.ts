@@ -81,7 +81,9 @@ interface SwitcherRow {
   readonly choice: HostChoice;
 }
 
-function choiceMode(scope: SwitcherScope): "stage" | "fork" | "view" | "wake" {
+function choiceMode(
+  scope: SwitcherScope,
+): "stage" | "transfer" | "view" | "wake" {
   if (scope.composer !== null) return scope.composer.pickMode ?? "stage";
   return scope.intent === "view" ? "view" : "wake";
 }
@@ -128,7 +130,7 @@ function switcherRow(
     mode,
     stageWakeHint: scope.composer?.stageWakeHint,
     immediate:
-      mode === "fork" || (mode === "wake" && isSleepingSandboxPick(host)),
+      mode === "transfer" || (mode === "wake" && isSleepingSandboxPick(host)),
     consequence: disabled ? null : hostChoiceConsequence(host, mode),
   });
   const reason = surfaceDetail(choice, host, surfaceState, scope.intent);

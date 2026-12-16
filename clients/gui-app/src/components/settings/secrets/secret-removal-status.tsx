@@ -18,14 +18,20 @@ export function SecretRemovalStatus(props: {
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
+  const nameOf = (target: RemovalTarget) =>
+    target.hostName ??
+    (target.hostId === null ? null : props.hostName(target.hostId)) ??
+    "your host";
+  const failed = failedHostsText(props.removal, nameOf);
+  const retry = props.removal.outcome !== "destroyed";
   return (
     <p
       role="status"
       className="text-ui-xs text-muted-foreground"
       data-testid="secret-removal-status"
     >
-      {removalRowLine(props.removal, props.hostName)}
-      {props.removal.outcome === "destroyed" ? null : (
+      {removalRowLine(props.removal, nameOf, failed)}
+      {retry ? (
         <>
           {" · "}
           <Button
@@ -46,20 +52,18 @@ export function SecretRemovalStatus(props: {
             ) : null}
           </Button>
         </>
-      )}
+      ) : null}
     </p>
   );
 }
 
+type RemovalTarget = EnvironmentSecretRemovalV12["targets"][number];
+
 function removalRowLine(
   removal: EnvironmentSecretRemovalV12,
-  hostName: (hostId: string) => string,
+  nameOf: (target: RemovalTarget) => string,
+  failed: string | null,
 ): string {
-  const nameOf = (target: EnvironmentSecretRemovalV12["targets"][number]) =>
-    target.hostName ??
-    (target.hostId === null ? null : hostName(target.hostId)) ??
-    "your host";
-  const failed = failedHostsText(removal, nameOf);
   if (failed !== null) return `Removing · no longer usable · ${failed}`;
   const waiting = removal.targets.filter(
     (target) => target.target === "host" && target.state === "requested",

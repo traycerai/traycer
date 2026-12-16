@@ -179,8 +179,6 @@ describe("phone-shell", () => {
       activeItemId: idA,
       stripOrder: [refA, refB],
       systemTabs: { history: null, settings: null },
-      groups: {},
-      customizations: {},
     });
     useMobileNavStore.setState({ open: true });
 

@@ -3,7 +3,8 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
+  HostNotificationsCloudFeedRowV112,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -279,7 +280,7 @@ describe("cloud notification indicator derivation", () => {
     const opened = (
       chatId: string,
       requestKind: "input" | "permission",
-    ): HostNotificationsCloudFeedRowV110 => ({
+    ): HostNotificationsCloudFeedRowV111 => ({
       entryId: `request-${chatId}`,
       originHostId: "host-b",
       coalesceKey: `request.opened:${chatId}`,
@@ -322,6 +323,79 @@ describe("cloud notification indicator derivation", () => {
       pendingApproval: true,
       pendingInterview: false,
     });
+  });
+
+  it("keeps an unread review decision out of task and chat indicators and counts", () => {
+    const decided: HostNotificationsCloudFeedRowV111 = {
+      entryId: "review-decided-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review:review-1",
+      entry: {
+        id: "review-decided-1",
+        updatedAt: 1,
+        readAt: null,
+        kind: "a2a.review.decided",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "approved",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-1",
+          surface: "chat",
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+
+    const result = selectCloudNotificationIndicators(
+      { [decided.entryId]: decided },
+      ["epic-1"],
+      ["chat-1"],
+    );
+
+    expect(result.chats).toEqual({});
+    expect(result.epics).toEqual({});
+  });
+
+  it("keeps an unread waiting review count out of task and chat indicators", () => {
+    const pending: HostNotificationsCloudFeedRowV112 = {
+      entryId: "review-pending-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review-queue:env-1",
+      entry: {
+        id: "review-pending-1",
+        updatedAt: 1,
+        readAt: null,
+        kind: "a2a.review.pending",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: null,
+        chatId: null,
+        payload: {
+          kind: "a2a_review_pending",
+          environmentId: "env-1",
+          pendingCount: 2,
+          revision: 1,
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+
+    const result = selectCloudNotificationIndicators(
+      { [pending.entryId]: pending },
+      ["epic-1"],
+      ["chat-1"],
+    );
+
+    expect(result.chats).toEqual({});
+    expect(result.epics).toEqual({});
   });
 
   it("keeps a feedback draft out of task and chat indicators", () => {
@@ -401,7 +475,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("excludes unread collab.invited cloud rows from epic unread counts and approval glyphs", () => {
-    const inviteRow: HostNotificationsCloudFeedRowV110 = {
+    const inviteRow: HostNotificationsCloudFeedRowV111 = {
       entryId: "collab-invite-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "collab:access:epic-1",
@@ -423,7 +497,7 @@ describe("cloud notification indicator derivation", () => {
       },
       presentation: { epicTitle: "Roadmap", chatTitle: null },
     };
-    const countedRow: HostNotificationsCloudFeedRowV110 = {
+    const countedRow: HostNotificationsCloudFeedRowV111 = {
       entryId: "browser-2",
       originHostId: "host-b",
       coalesceKey: "browser.human.needed:chat-2",

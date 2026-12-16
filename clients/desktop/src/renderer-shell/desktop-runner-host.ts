@@ -72,8 +72,6 @@ import type {
   HostRestartRequestResult,
   HostServiceRestartResult,
   InstallVersionOk,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepair,
   QueuedDoctorRepairResult,
@@ -123,10 +121,6 @@ import type {
   TraycerShellProbeResult,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
-import type {
-  HostGetInstallationInfoResponse,
-  HostUpdateCheckResponseV11,
-} from "../ipc-contracts/host-management-types";
 import type {
   AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
@@ -217,9 +211,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -420,12 +412,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   // Credentials-file token store (tech plan §3): an IPC client of the main
   // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
@@ -632,20 +618,6 @@ export interface DesktopHostManagementBridge {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ): Promise<DoctorRepairDispatch>;
   cliManifest(): Promise<CliInstallManifestSnapshot | null>;
-  maintenanceUpdateCheck(
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ): Promise<HostUpdateCheckResponseV11>;
-  maintenanceDoctor(input: {
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceDoctorProjection>;
-  maintenanceInstallationInfo(input: {
-    readonly expectedHostId: string;
-  }): Promise<HostGetInstallationInfoResponse>;
-  maintenanceInstallVersion(input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceInstallDispatch>;
   restartHostIfIdle(input: {
     readonly expectedHostId: string;
   }): Promise<HostRestartRequestResult>;
@@ -1690,20 +1662,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getEnvironmentProviders(bearerToken, environmentId);
   }
 
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return this.bridge.decideSecretRequest(
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
-    );
-  }
-
   beginAuthAttempt(): void {
     this.bridge.beginAuthAttempt();
   }
@@ -1896,13 +1854,6 @@ function buildDesktopHostManagement(
     freePortAndRestartIfIdle: (input) =>
       managementBridge.freePortAndRestartIfIdle(input),
     cliManifest: () => managementBridge.cliManifest(),
-    maintenanceUpdateCheck: (input) =>
-      managementBridge.maintenanceUpdateCheck(input),
-    maintenanceDoctor: (input) => managementBridge.maintenanceDoctor(input),
-    maintenanceInstallationInfo: (input) =>
-      managementBridge.maintenanceInstallationInfo(input),
-    maintenanceInstallVersion: (input) =>
-      managementBridge.maintenanceInstallVersion(input),
     restartHostIfIdle: (input) => managementBridge.restartHostIfIdle(input),
     restartHostServiceIfHostIdle: (input) =>
       managementBridge.restartHostServiceIfHostIdle(input),

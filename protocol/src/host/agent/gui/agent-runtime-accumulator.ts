@@ -18,6 +18,7 @@ import type {
   TodoItem,
   ToolCallQuotedPersonMessage,
   ToolCallPersonReaction,
+  ToolCallNextSteps,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -229,6 +230,13 @@ function withQuotedPersonMessage(
   quote: ToolCallQuotedPersonMessage | undefined,
 ): { quotedPersonMessage?: ToolCallQuotedPersonMessage } {
   return quote === undefined ? {} : { quotedPersonMessage: quote };
+}
+
+/** The block's `nextSteps` key: present only when there are some. */
+function withNextSteps(steps: ToolCallNextSteps | undefined): {
+  nextSteps?: ToolCallNextSteps;
+} {
+  return steps === undefined ? {} : { nextSteps: steps };
 }
 
 // THE single rule for how a turn's terminal outcome maps to the status its
@@ -478,7 +486,7 @@ function toolInputDisplay(
 
 // A Codex command approval is named, in its input and its description alike,
 // by the shell Codex runs it under; the card shows the command its model typed.
-function approvalDisplay(
+export function approvalDisplay(
   toolName: string,
   description: string,
   input: unknown,
@@ -1130,6 +1138,7 @@ export function accumulateEvent(
           ...withPersonReaction(
             event.personReaction ?? existing.personReaction,
           ),
+          ...withNextSteps(event.nextSteps ?? existing.nextSteps),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1182,6 +1191,7 @@ export function accumulateEvent(
           request: null,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
+          ...withNextSteps(event.nextSteps),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),

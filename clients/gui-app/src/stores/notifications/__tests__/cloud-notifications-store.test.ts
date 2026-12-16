@@ -16,7 +16,8 @@ import {
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
+  HostNotificationsCloudFeedRowV112,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -96,6 +97,35 @@ function cloudFailureRow(
       ...row.entry,
       severity: "failure",
     },
+  };
+}
+
+/** A team's waiting review count: ended only by the cloud, never by a client. */
+function cloudReviewPendingRow(
+  entryId: string,
+): HostNotificationsCloudFeedRowV112 {
+  return {
+    entryId,
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: "a2a-review-queue:env-1",
+    entry: {
+      id: entryId,
+      updatedAt: 11,
+      readAt: null,
+      kind: "a2a.review.pending",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "a2a_review_pending",
+        environmentId: "env-1",
+        pendingCount: 2,
+        revision: 11,
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
   };
 }
 
@@ -716,6 +746,246 @@ describe("cloud notifications store", () => {
       summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
     });
     expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    close();
+  });
+
+  it("keeps a V111 snapshot's review decision row without reconnecting", () => {
+    const client = new ControlledWsStreamClient();
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      null,
+    );
+    const decided: HostNotificationsCloudFeedRowV111 = {
+      entryId: "review-decided-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review:review-1",
+      entry: {
+        id: "review-decided-1",
+        updatedAt: 4,
+        readAt: null,
+        kind: "a2a.review.decided",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "approved",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-1",
+          surface: "chat",
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+
+    client.sessions[0].emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 4,
+      rows: [decided],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+    });
+
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      connectionState: "connected",
+      rows: { [cloudNotificationFeedId("review-decided-1")]: decided },
+    });
+    expect(client.sessions).toHaveLength(1);
+    close();
+  });
+
+  describe("a team's waiting review count under an optimistic read", () => {
+    function seed(rows: HostNotificationsCloudFeedRowV112[]): number {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows,
+        summary: {
+          totalCount: rows.length,
+          unreadCount: rows.length,
+          attentionCount: rows.length,
+        },
+        version: 10,
+      });
+      return useCloudNotificationsStore.getState().overlayEpoch;
+    }
+
+    function readAtOf(entryId: string): number | null | undefined {
+      return useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId(entryId)
+      ]?.entry.readAt;
+    }
+
+    function beginRead(
+      entryId: string,
+      token: string,
+      overlayEpoch: number,
+    ): void {
+      const store = useCloudNotificationsStore.getState();
+      store.markReadLocally(entryId, 100);
+      store.beginEntryReadOverlay({
+        entryId,
+        readAt: 100,
+        token,
+        accountId: null,
+        overlayEpoch,
+      });
+    }
+
+    function dropRead(
+      entryId: string,
+      token: string,
+      overlayEpoch: number,
+    ): void {
+      useCloudNotificationsStore.getState().dropEntryReadOverlay({
+        entryId,
+        token,
+        accountId: null,
+        overlayEpoch,
+      });
+    }
+
+    it("is left unread by markAllReadLocally, with the summary unchanged", () => {
+      seed([cloudReviewPendingRow("review-pending")]);
+
+      useCloudNotificationsStore.getState().markAllReadLocally(100);
+
+      expect(readAtOf("review-pending")).toBeNull();
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+    });
+
+    it("counts only itself as unread after markAllReadLocally reads the ordinary rows", () => {
+      seed([cloudFailureRow("entry-a", 10), cloudReviewPendingRow("pending")]);
+
+      useCloudNotificationsStore.getState().markAllReadLocally(100);
+
+      expect(readAtOf("entry-a")).toBe(100);
+      expect(readAtOf("pending")).toBeNull();
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 2,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+    });
+
+    it("comes back unread, with the bell, the moment its own read fails, keeping a newer change to another row", () => {
+      const overlayEpoch = seed([
+        cloudFailureRow("entry-a", 10),
+        cloudReviewPendingRow("pending"),
+      ]);
+      beginRead("pending", "req-pending", overlayEpoch);
+      beginRead("entry-a", "req-a", overlayEpoch);
+      expect(readAtOf("pending")).toBe(100);
+      expect(useCloudNotificationsStore.getState().summary).toMatchObject({
+        unreadCount: 0,
+        attentionCount: 0,
+      });
+
+      dropRead("pending", "req-pending", overlayEpoch);
+
+      expect(readAtOf("pending")).toBeNull();
+      expect(readAtOf("entry-a")).toBe(100);
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 2,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+    });
+
+    it("leaves an ordinary row read when its own read fails, as before", () => {
+      const overlayEpoch = seed([cloudFailureRow("entry-a", 10)]);
+      beginRead("entry-a", "req-a", overlayEpoch);
+
+      dropRead("entry-a", "req-a", overlayEpoch);
+
+      expect(readAtOf("entry-a")).toBe(100);
+    });
+  });
+
+  it("shows only the newest count of a team's review queue, and drops it once the group leaves the snapshot", () => {
+    const client = new ControlledWsStreamClient();
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      null,
+    );
+    const pending = (
+      entryId: string,
+      pendingCount: number,
+      updatedAt: number,
+    ): HostNotificationsCloudFeedRowV112 => ({
+      entryId,
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review-queue:env-1",
+      entry: {
+        id: entryId,
+        updatedAt,
+        readAt: null,
+        kind: "a2a.review.pending",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: null,
+        chatId: null,
+        payload: {
+          kind: "a2a_review_pending",
+          environmentId: "env-1",
+          pendingCount,
+          revision: updatedAt,
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+    const first = pending("review-pending-1", 2, 4);
+    const newer = pending("review-pending-2", 5, 5);
+    const session = client.sessions[0];
+
+    session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 4,
+      rows: [first],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("review-pending-1")]: first,
+    });
+
+    session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 5,
+      rows: [newer],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("review-pending-2")]: newer,
+    });
+
+    session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 6,
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    expect(client.sessions).toHaveLength(1);
     close();
   });
 
@@ -1532,6 +1802,59 @@ describe("cloud notifications store", () => {
       ).toBe(15);
     });
 
+    it("keeps a team's waiting review count in rows and counts through a confirmed clear-all, while ordinary rows are hidden", () => {
+      const store = useCloudNotificationsStore.getState();
+      const rowA = cloudFailureRow("entry-a", 10);
+      const reviewPending: HostNotificationsCloudFeedRowV112 = {
+        entryId: "review-pending-1",
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: "a2a-review-queue:env-1",
+        entry: {
+          id: "review-pending-1",
+          updatedAt: 11,
+          readAt: null,
+          kind: "a2a.review.pending",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: "completed",
+          epicId: null,
+          chatId: null,
+          payload: {
+            kind: "a2a_review_pending",
+            environmentId: "env-1",
+            pendingCount: 2,
+            revision: 11,
+          },
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      };
+      store.applySnapshot({
+        rows: [rowA, reviewPending],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 10,
+      });
+      const overlayEpoch = useCloudNotificationsStore.getState().overlayEpoch;
+      const scope = captureCloudBulkClearScope(
+        useCloudNotificationsStore.getState(),
+      );
+
+      store.confirmBulkClearOverlay({
+        scope,
+        version: 12,
+        accountId: null,
+        overlayEpoch,
+      });
+
+      expect(useCloudNotificationsStore.getState().rows).toEqual({
+        [cloudNotificationFeedId("review-pending-1")]: reviewPending,
+      });
+      expect(useCloudNotificationsStore.getState().summary).toEqual({
+        totalCount: 1,
+        unreadCount: 1,
+        attentionCount: 1,
+      });
+    });
+
     it("handles Object.prototype property names like constructor and __proto__ in entry overlays", () => {
       const store = useCloudNotificationsStore.getState();
       const constructorRow = cloudFailureRow("constructor", 10);
@@ -1676,7 +1999,7 @@ describe("cloud notifications store", () => {
       });
     });
 
-    const collabInviteRow = (): HostNotificationsCloudFeedRowV110 => ({
+    const collabInviteRow = (): HostNotificationsCloudFeedRowV111 => ({
       entryId: "entry-invite",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "collab:access:epic-1",

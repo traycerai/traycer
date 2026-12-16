@@ -373,6 +373,7 @@ function mountPage(
       hostId={client.getActiveHostId()}
       emptyText={SECRETS_EMPTY_TEXT}
       hostName={(hostId) => hostId}
+      onHeaderActionChange={() => undefined}
     />
   );
   render(

@@ -4,10 +4,6 @@ import {
   workspaceFileMentionSuggestionsResponseSchema,
   workspaceGitBranchMentionSuggestionsResponseSchema,
   workspaceGitMentionSuggestionsRequestSchema,
-  workspaceListDirectoryRequestSchema,
-  workspaceListDirectoryResponseSchema,
-  workspaceListFileTreeRequestSchema,
-  workspaceListFileTreeResponseSchema,
   workspacePathMentionSuggestionsRequestSchema,
   workspaceReadFileRequestSchema,
   workspaceReadFileResponseSchema,
@@ -87,51 +83,6 @@ describe("workspace mention host schemas", () => {
     ).toBe(true);
   });
 
-  it("accepts file tree paths and Trees-compatible git status entries", () => {
-    expect(
-      workspaceListFileTreeRequestSchema.safeParse({
-        workspacePath: "/repo",
-        maxFiles: 10_000,
-        includeIgnored: false,
-      }).success,
-    ).toBe(true);
-
-    expect(
-      workspaceListFileTreeResponseSchema.safeParse({
-        workspacePath: "/repo",
-        files: [
-          { path: "package.json", name: "package.json" },
-          { path: "src/app.tsx", name: "app.tsx" },
-        ],
-        gitStatus: [
-          { path: "src/app.tsx", status: "modified" },
-          { path: "README.md", status: "untracked" },
-        ],
-        truncated: false,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("accepts lazy directory entries for file tree expansion", () => {
-    expect(
-      workspaceListDirectoryRequestSchema.safeParse({
-        workspacePath: "/repo",
-        directoryPath: "src",
-      }).success,
-    ).toBe(true);
-
-    expect(
-      workspaceListDirectoryResponseSchema.safeParse({
-        workspacePath: "/repo",
-        directoryPath: "src",
-        entries: [
-          { path: "src/components/", name: "components", kind: "directory" },
-          { path: "src/app.tsx", name: "app.tsx", kind: "file" },
-        ],
-      }).success,
-    ).toBe(true);
-  });
-
   it("accepts bounded workspace file reads", () => {
     expect(
       workspaceReadFileRequestSchema.safeParse({
@@ -198,14 +149,6 @@ describe("workspace mention host schemas", () => {
   });
 
   it("registers single-purpose workspace mention methods at v1.0", () => {
-    expect(
-      hostRpcRegistry["workspace.listFileTree"][1].versions[0].contract
-        .schemaVersion,
-    ).toEqual({ major: 1, minor: 0 });
-    expect(
-      hostRpcRegistry["workspace.listDirectory"][1].versions[0].contract
-        .schemaVersion,
-    ).toEqual({ major: 1, minor: 0 });
     expect(
       hostRpcRegistry["workspace.readFile"][1].versions[0].contract
         .schemaVersion,

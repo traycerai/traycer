@@ -77,14 +77,12 @@ export function courierBubbleTabIndex(touch: boolean): 0 | -1 {
 }
 
 /**
- * On a touch screen: the selected message's ring, and a focus ring on a
- * bubble a key focused (a touch bubble is marked `data-space-activates`; the
- * person's is focused on its frame, around the bubble). Drawn inside the
- * edge, because a list row paints only inside its own box and a bubble can
- * start at its row's top.
+ * On a touch screen: a focus ring on a bubble a key focused (a touch bubble
+ * is marked `data-space-activates`; the person's is focused on its frame,
+ * around the bubble). Drawn inside the edge, because a list row paints only
+ * inside its own box and a bubble can start at its row's top.
  */
 export const COURIER_TAP_RING = cn(
-  "group-data-[courier-selected]/courier-bubble:ring-2 group-data-[courier-selected]/courier-bubble:ring-inset group-data-[courier-selected]/courier-bubble:ring-info-foreground/80",
   "data-[space-activates]:focus-visible:ring-2 data-[space-activates]:focus-visible:ring-inset data-[space-activates]:focus-visible:ring-ring",
   "in-[[data-space-activates]:focus-visible]:ring-2 in-[[data-space-activates]:focus-visible]:ring-inset in-[[data-space-activates]:focus-visible]:ring-ring",
 );

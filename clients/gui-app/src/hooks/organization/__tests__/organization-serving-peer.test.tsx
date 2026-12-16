@@ -164,20 +164,17 @@ function OrganizationCommandProbe() {
         type="button"
         onClick={() =>
           void organization?.command({
-            kind: "groups",
-            operations: [
-              {
-                operation: "create",
-                groupId: "group-new",
-                name: "New group",
-                color: "#4488cc",
-                position: 0,
-              },
-            ],
+            kind: "catalog",
+            command: {
+              operation: "create",
+              labelId: "label-new",
+              name: "New label",
+              color: "#4488cc",
+            },
           })
         }
       >
-        Create group
+        Create label
       </button>
       <button type="button" onClick={() => void organization?.refresh()}>
         Refresh organization
@@ -186,15 +183,15 @@ function OrganizationCommandProbe() {
   );
 }
 
-function OrganizationGroupsProbe() {
+function OrganizationLabelsProbe() {
   const organization = useOrganization();
-  const groupNames = useOrganizationView(
-    (view) => view?.groups.groups.map((group) => group.name).join(",") ?? "",
+  const labelNames = useOrganizationView(
+    (view) => view?.catalog.map((label) => label.name).join(",") ?? "",
     Object.is,
   );
   return (
     <>
-      <output data-testid="organization-groups">{groupNames}</output>
+      <output data-testid="organization-labels">{labelNames}</output>
       <button type="button" onClick={() => void organization?.refresh()}>
         Refresh organization
       </button>
@@ -345,7 +342,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
           ),
         ).toHaveLength(2);
       });
-      fireEvent.click(screen.getByRole("button", { name: "Create group" }));
+      fireEvent.click(screen.getByRole("button", { name: "Create label" }));
       await waitFor(() => {
         expect(
           messenger.calls.filter(
@@ -407,19 +404,18 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     act(() => servingDecision.publish(serving));
 
     const personalView: OrganizationView = {
-      catalog: [],
-      groups: {
-        version: "personal-refresh",
-        groups: [
-          {
-            groupId: "personal-group",
-            name: "Personal group",
-            color: "#4488cc",
-            position: 0,
-          },
-        ],
-        memberships: [],
-      },
+      catalog: [
+        {
+          ownerId: "viewer-1",
+          labelId: "personal-label",
+          kind: "custom",
+          systemKey: null,
+          name: "Personal label",
+          color: "#4488cc",
+          version: "personal-refresh",
+        },
+      ],
+      groups: { version: "0", groups: [], memberships: [] },
       appearances: [],
       taskLabels: {},
       ready: true,
@@ -473,7 +469,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     const view = render(
       <QueryClientProvider client={queryClient}>
         <OrganizationProvider>
-          <OrganizationGroupsProbe />
+          <OrganizationLabelsProbe />
         </OrganizationProvider>
       </QueryClientProvider>,
     );
@@ -485,8 +481,8 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
             (call) => call.method === "organization.refresh",
           ),
         ).toHaveLength(1);
-        expect(screen.getByTestId("organization-groups").textContent).toBe(
-          "Personal group",
+        expect(screen.getByTestId("organization-labels").textContent).toBe(
+          "Personal label",
         );
       });
       fireEvent.click(
@@ -553,7 +549,6 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     };
     const stream = {
       subscribe: vi.fn(() => subscription),
-      subscribeAvailabilityRecovered: () => () => undefined,
     };
     routedStream.client = stream;
     const queryClient = new QueryClient({
@@ -610,7 +605,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
     const view = render(
       <QueryClientProvider client={queryClient}>
         <OrganizationProvider>
-          <OrganizationGroupsProbe />
+          <OrganizationLabelsProbe />
         </OrganizationProvider>
       </QueryClientProvider>,
     );
@@ -646,19 +641,18 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
           kind: "snapshot",
           hasBinaryPayload: false,
           view: {
-            catalog: [],
-            groups: {
-              version: "1",
-              groups: [
-                {
-                  groupId: "moved-frame",
-                  name: "Moved frame",
-                  color: "#4488cc",
-                  position: 0,
-                },
-              ],
-              memberships: [],
-            },
+            catalog: [
+              {
+                ownerId: "viewer-1",
+                labelId: "moved-frame",
+                kind: "custom",
+                systemKey: null,
+                name: "Moved frame",
+                color: "#4488cc",
+                version: "1",
+              },
+            ],
+            groups: { version: "0", groups: [], memberships: [] },
             appearances: [],
             taskLabels: {},
             ready: true,
@@ -669,7 +663,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
         });
       });
       await waitFor(() =>
-        expect(screen.getByTestId("organization-groups").textContent).toBe(
+        expect(screen.getByTestId("organization-labels").textContent).toBe(
           "Moved frame",
         ),
       );

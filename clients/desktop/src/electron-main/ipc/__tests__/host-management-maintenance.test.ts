@@ -1,10 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +26,6 @@ import { TraycerCliError } from "../../cli/traycer-cli";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import {
   admissionBlockRestartMessage,
-  classifyCliShellError,
   laneBusyRestartMessage,
 } from "../host-management-ipc";
 
@@ -61,68 +54,6 @@ vi.mock("electron-log", () => ({
   error: vi.fn(),
 }));
 
-describe("classifyCliShellError", () => {
-  it("maps a plain Error to cli-unavailable", () => {
-    expect(classifyCliShellError(new Error("no CLI on PATH"))).toBe(
-      "cli-unavailable",
-    );
-  });
-
-  it("maps TraycerCliError with exitCode 0 and code null to invalid-output", () => {
-    expect(
-      classifyCliShellError(
-        new TraycerCliError(
-          {
-            message: "CLI exited cleanly with no result line",
-            code: null,
-            details: null,
-            exitCode: 0,
-            stderrTail: "",
-          },
-          null,
-        ),
-      ),
-    ).toBe("invalid-output");
-  });
-
-  it("maps TraycerCliError with a code to cli-failed", () => {
-    expect(
-      classifyCliShellError(
-        new TraycerCliError(
-          {
-            message: "install failed",
-            code: "E_HOST_INSTALL_FAILED",
-            details: null,
-            exitCode: 1,
-            stderrTail: "failed",
-          },
-          null,
-        ),
-      ),
-    ).toBe("cli-failed");
-  });
-
-  it("maps TraycerCliError with a non-zero exit to cli-failed", () => {
-    expect(
-      classifyCliShellError(
-        new TraycerCliError(
-          {
-            message: "process crashed",
-            code: null,
-            details: null,
-            exitCode: 2,
-            stderrTail: "segfault",
-          },
-          null,
-        ),
-      ),
-    ).toBe("cli-failed");
-  });
-});
-
-// Enumerated independently of the switch so a new MutationKind fails here
-// instead of silently inheriting a default (there is none — the switch is
-// exhaustive, and this list is the second fence).
 const ALL_MUTATION_KINDS: readonly MutationKind[] = [
   "ensure",
   "apply",
@@ -199,27 +130,6 @@ function endSandbox(): void {
   vi.doUnmock("../../cli/traycer-cli");
 }
 
-// A committed install or apply refreshes the registry cache without awaiting
-// it (`host-management-ipc.ts`). A test that fires one waits here for that
-// write, so it can neither race this file's cleanup nor, once HOME has moved
-// on, land in the next test's home. The fake CLI answers the forced probe with
-// no manifest, so the refresh writes an unreachable entry; waiting for that,
-// not for any file that parses, also outlasts a cache a test seeded itself.
-async function awaitRegistryCacheWrite(): Promise<void> {
-  const path = join(
-    workHome,
-    ".traycer",
-    "desktop",
-    "registry-update-cache.json",
-  );
-  await vi.waitFor(() => {
-    const cache = JSON.parse(readFileSync(path, "utf8")) as {
-      readonly reachable: boolean;
-    };
-    expect(cache.reachable).toBe(false);
-  });
-}
-
 const bundledCliCalls: string[][] = [];
 
 type CliErrorCtor = typeof TraycerCliError;
@@ -278,10 +188,6 @@ interface HandlerBridge {
         version: string,
         force: boolean,
       ) => Promise<MutationOutcome<InstallVersionOk>>;
-      installVersionFromSettingsFallback: (
-        version: string,
-        force: boolean,
-      ) => Promise<MutationOutcome<InstallVersionOk>>;
       respawn: (
         intent: LocalHostMutationIntent,
         mode: HostRespawnMode,
@@ -330,11 +236,6 @@ function makeBridge(): HandlerBridge {
         lifecycleAdmissionBlock: null,
         getStatus: () => Promise.resolve({ updateReady: false }),
         installVersion: () =>
-          Promise.resolve({
-            kind: "ok" as const,
-            value: { installedVersion: "1.2.0", runningActivated: true },
-          }),
-        installVersionFromSettingsFallback: () =>
           Promise.resolve({
             kind: "ok" as const,
             value: { installedVersion: "1.2.0", runningActivated: true },
@@ -420,950 +321,6 @@ function realShapedAvailablePayload(): unknown {
     },
   };
 }
-
-describe("maintenanceUpdateCheck IPC", () => {
-  beforeEach(beginSandbox);
-  afterEach(endSandbox);
-
-  it("parses a real-shaped CLI manifest on the ok arm", async () => {
-    installFakeCli(resolveWith(realShapedAvailablePayload()));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    expect(handler).toBeDefined();
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    const result = await handler(null, { includePreReleases: false });
-    expect(result).toEqual({
-      outcome: "ok",
-      manifest: {
-        schemaVersion: 1,
-        generatedAt: "2026-08-12T00:00:00Z",
-        latest: "1.2.0",
-        versions: [
-          {
-            version: "1.2.0",
-            releasedAt: "2026-08-12T00:00:00Z",
-            releaseNotesUrl: "https://example.invalid/notes",
-            yanked: false,
-            deprecationReason: null,
-            requiredCliVersion: "1.4.0",
-            platforms: {
-              "darwin-arm64": {
-                available: true,
-                unavailableReason: null,
-                url: "https://example.invalid/host.tar.gz",
-                sizeBytes: 1024,
-                sha256: "a".repeat(64),
-                signatureUrl: "https://example.invalid/host.tar.gz.minisig",
-                signatureAlgorithm: "minisign",
-                publicKeyId: "key-1",
-              },
-            },
-          },
-        ],
-      },
-      // Reconstructed from the REQUEST, because this fixture's CLI envelope
-      // carries no inclusion metadata — the fail-closed path for a CLI that
-      // predates the fields. It never claims `installed-rc`, which asserts a
-      // derivation only a reporting CLI can have performed.
-      effectiveIncludePreReleases: false,
-      includePreReleasesSource: "explicit-exclude",
-    });
-  });
-
-  it("preserves the CLI envelope's own resolved inclusion and provenance", async () => {
-    // The Settings explanation is keyed off `installed-rc`, and only the CLI
-    // can know it: dropping the metadata here would make the same CLI output
-    // explain itself on a remote host and stay silent on a local one.
-    installFakeCli(
-      resolveWith({
-        ...(realShapedAvailablePayload() as Record<string, unknown>),
-        includePreReleases: true,
-        includePreReleasesSource: "installed-rc",
-      }),
-    );
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-
-    const result = await handler(null, {});
-
-    expect(result).toMatchObject({
-      outcome: "ok",
-      effectiveIncludePreReleases: true,
-      includePreReleasesSource: "installed-rc",
-    });
-  });
-
-  it("returns invalid-output for a malformed manifest", async () => {
-    installFakeCli(resolveWith({ manifest: { schemaVersion: 1 } }));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    expect(handler).toBeDefined();
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await expect(handler(null, { includePreReleases: false })).resolves.toEqual(
-      {
-        outcome: "invalid-output",
-      },
-    );
-  });
-
-  it("shells the NEGATIVE flag when the override is explicitly false", async () => {
-    // Not omission. Omission now means "derive from the installed host", and
-    // on a host running a release candidate that DERIVES inclusion — so an
-    // unchecked filter that sent nothing would keep returning the RC rows it
-    // was just asked to hide.
-    installFakeCli(resolveWith(realShapedAvailablePayload()));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await handler(null, { includePreReleases: false });
-    expect(bundledCliCalls).toEqual([
-      ["host", "available", "--json", "--no-include-pre-releases"],
-    ]);
-  });
-
-  it("shells NO flag when the override is absent, leaving the default to the CLI", async () => {
-    // The CLI is the catalog-default authority: it is the process that can
-    // read this environment's install record. Picking a flag here would
-    // override the derivation the absent state exists to request.
-    installFakeCli(resolveWith(realShapedAvailablePayload()));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await handler(null, {});
-    expect(bundledCliCalls).toEqual([["host", "available", "--json"]]);
-  });
-
-  it("passes --include-pre-releases when the flag is true", async () => {
-    installFakeCli(resolveWith(realShapedAvailablePayload()));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await handler(null, { includePreReleases: true });
-    expect(bundledCliCalls).toEqual([
-      ["host", "available", "--json", "--include-pre-releases"],
-    ]);
-  });
-
-  it("maps a bundled-resolver plain Error to cli-unavailable", async () => {
-    installFakeCli(() => Promise.reject(new Error("no bundled CLI")));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await expect(handler(null, { includePreReleases: false })).resolves.toEqual(
-      {
-        outcome: "cli-unavailable",
-      },
-    );
-  });
-
-  it("classifies E_HOST_VERIFY_FAILED as cli-failed — the host never synthesises a manifest", async () => {
-    // The host's own `host.update.check` resolver returns
-    // `{outcome: result.kind}` for any non-ok CLI result and never
-    // synthesises a manifest. A protocol manifest with `latest: ""`
-    // renders "v is available, but <host> can't install it." whenever the
-    // installed version is unknown. This lane answers that same wire
-    // contract, so every failure — including a build without trusted
-    // registry keys — classifies through `classifyCliShellError`.
-    installFakeCli((_args, CliError) =>
-      Promise.reject(
-        new CliError(
-          {
-            message: "no trusted registry keys",
-            code: "E_HOST_VERIFY_FAILED",
-            details: null,
-            exitCode: 1,
-            stderrTail: "E_HOST_VERIFY_FAILED",
-          },
-          null,
-        ),
-      ),
-    );
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceUpdateCheck handler");
-    }
-    await expect(handler(null, { includePreReleases: false })).resolves.toEqual(
-      {
-        outcome: "cli-failed",
-      },
-    );
-  });
-
-  it("E_HOST_VERIFY_FAILED classifies on the maintenance lane while traycerHostAvailable still returns an empty snapshot", async () => {
-    // Deliberate divergence: `traycerHostAvailable`'s consumer reads an
-    // empty snapshot as "nothing to install". The maintenance wire
-    // contract must not synthesise that same empty `latest`. This test
-    // is red if the maintenance handler starts normalising again.
-    installFakeCli((_args, CliError) =>
-      Promise.reject(
-        new CliError(
-          {
-            message: "no trusted registry keys",
-            code: "E_HOST_VERIFY_FAILED",
-            details: null,
-            exitCode: 1,
-            stderrTail: "E_HOST_VERIFY_FAILED",
-          },
-          null,
-        ),
-      ),
-    );
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const maintenance = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-    );
-    const available = bridge.handlers.get(
-      RunnerHostInvoke.traycerHostAvailable,
-    );
-    if (maintenance === undefined || available === undefined) {
-      throw new Error("expected both update-check handlers");
-    }
-    const maintenanceResult = await maintenance(null, {
-      includePreReleases: false,
-    });
-    const availableResult = await available(null, null);
-    expect(maintenanceResult).toEqual({ outcome: "cli-failed" });
-    expect(availableResult).toEqual({
-      generatedAt: "",
-      latest: "",
-      platformKey: "",
-      manifestUrl: "",
-      versions: [],
-    });
-  });
-});
-
-function realShapedDoctorPayload(): unknown {
-  return {
-    issues: [
-      {
-        code: "SERVICE_STOPPED",
-        severity: "warning",
-        title: "Host service is stopped",
-        message:
-          "Unable to open file:///projects/private folder/service.plist.",
-        fixAction: "host-service-register",
-        terminalCommand:
-          "traycer host service install --root /projects/chosen-root",
-        details: {
-          nested: {
-            "/projects/private": "at /Volumes/team share/private/host.log",
-          },
-        },
-      },
-    ],
-  };
-}
-
-describe("maintenanceDoctor IPC", () => {
-  beforeEach(beginSandbox);
-  afterEach(endSandbox);
-
-  it.each([
-    RunnerHostInvoke.traycerHostDoctor,
-    RunnerHostInvoke.traycerMaintenanceDoctor,
-  ])(
-    "preserves the lifecycle policy explanation and guidance on %s",
-    async (channel) => {
-      const path = "/Volumes/customer legal files/host-lifecycle.json";
-      const explanation =
-        "is unreadable, so the host runs in Background mode: it starts at login and keeps running after the app quits, whatever mode was chosen. Choose the mode again in Traycer's settings, or with 'traycer host lifecycle set <mode>'.";
-      const command = "traycer host lifecycle set background";
-      installFakeCli(
-        resolveWith({
-          issues: [
-            {
-              code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
-              severity: "warning",
-              title: "Host lifecycle policy file cannot be read",
-              message: `${path} ${explanation}`,
-              details: { path, pid: 42, port: 8765 },
-              fixAction: null,
-              terminalCommand: command,
-            },
-          ],
-        }),
-      );
-      const mgmt = await import("../host-management-ipc");
-      mgmt.setActiveEnvironment("production");
-      const bridge = makeBridge();
-      mgmt.registerHostManagementIpc(bridge as never);
-      const handler = bridge.handlers.get(channel);
-      if (handler === undefined) throw new Error("expected Doctor handler");
-      await expect(handler(null, null)).resolves.toMatchObject({
-        issues: [
-          {
-            code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
-            title: "Host lifecycle policy file cannot be read",
-            message: `<path-1> ${explanation}`,
-            details: { path: "<path-1>", pid: 42, port: 8765 },
-            terminalCommand: command,
-          },
-        ],
-      });
-    },
-  );
-
-  it.each([
-    RunnerHostInvoke.traycerHostDoctor,
-    RunnerHostInvoke.traycerMaintenanceDoctor,
-  ])(
-    "preserves the Windows credentials ACL guidance on %s",
-    async (channel) => {
-      const credentialsPath = String.raw`C:\Users\desktop-user\.traycer\cli\credentials`;
-      const guidance =
-        "grants access to principals beyond the file owner / SYSTEM. On a shared or VDI machine those principals can read the bearer token. Use icacls to remove the unexpected grants, or move the file to a per-user profile location.";
-      installFakeCli(
-        resolveWith({
-          issues: [
-            {
-              code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
-              severity: "warning",
-              title: "Credentials file has non-owner read access (Windows)",
-              message: `${credentialsPath} ${guidance}`,
-              details: { credentialsPath, permissivePrincipals: [] },
-              fixAction: null,
-              terminalCommand: null,
-            },
-          ],
-        }),
-      );
-      const mgmt = await import("../host-management-ipc");
-      mgmt.setActiveEnvironment("production");
-      const bridge = makeBridge();
-      mgmt.registerHostManagementIpc(bridge as never);
-      const handler = bridge.handlers.get(channel);
-      if (handler === undefined) throw new Error("expected Doctor handler");
-      await expect(handler(null, null)).resolves.toMatchObject({
-        issues: [
-          {
-            code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
-            message: `<path-1> ${guidance}`,
-            details: { credentialsPath: "<redacted>" },
-            fixAction: null,
-            terminalCommand: null,
-          },
-        ],
-      });
-    },
-  );
-
-  it("scrubs diagnostic paths on the strict Doctor route while preserving the command", async () => {
-    installFakeCli(resolveWith(realShapedDoctorPayload()));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceDoctor,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceDoctor handler");
-    }
-    await expect(handler(null, null)).resolves.toEqual({
-      status: "ok",
-      issues: [
-        {
-          code: "SERVICE_STOPPED",
-          severity: "warning",
-          title: "Host service is stopped",
-          message: "Unable to open <path-1>",
-          fixAction: "host-service-register",
-          terminalCommand:
-            "traycer host service install --root /projects/chosen-root",
-          details: { nested: { "<path-1>": "at <path-2>" } },
-        },
-      ],
-    });
-    expect(bundledCliCalls).toEqual([["host", "doctor", "--json"]]);
-  });
-
-  it("returns invalid-output for a malformed doctor payload", async () => {
-    installFakeCli(resolveWith({ issues: "not-an-array" }));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceDoctor,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceDoctor handler");
-    }
-    await expect(handler(null, null)).resolves.toEqual({
-      status: "invalid-output",
-    });
-  });
-});
-
-describe("maintenanceInstallationInfo IPC", () => {
-  beforeEach(beginSandbox);
-  afterEach(endSandbox);
-
-  it("answers unmanaged when install.json is missing", async () => {
-    installFakeCli(resolveWith({}));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-    );
-    expect(handler).toBeDefined();
-    if (handler === undefined) {
-      throw new Error("expected maintenanceInstallationInfo handler");
-    }
-    await expect(handler(null, null)).resolves.toEqual({
-      status: "unmanaged",
-    });
-  });
-
-  it("answers managed from protocol-shaped install, staged, and CLI records", async () => {
-    installFakeCli(resolveWith({}));
-    const installDir = join(workHome, ".traycer", "host", "install");
-    const stagedDir = join(workHome, ".traycer", "host", "staged");
-    const cliDir = join(workHome, ".traycer", "cli");
-    mkdirSync(installDir, { recursive: true });
-    mkdirSync(stagedDir, { recursive: true });
-    mkdirSync(cliDir, { recursive: true });
-    writeFileSync(
-      join(installDir, "install.json"),
-      JSON.stringify({
-        installId: "inst-1",
-        version: "1.1.11",
-        runtimeVersion: "1.1.11",
-        platform: "darwin",
-        arch: "arm64",
-        installedAt: "2026-08-10T00:00:00Z",
-        source: { kind: "registry", value: "1.1.11" },
-        archiveSha256: "b".repeat(64),
-        signatureVerifiedAt: "2026-08-10T00:00:00Z",
-        signatureKeyId: "key-1",
-        sizeBytes: 2048,
-        executablePath: "/tmp/traycer/1.1.11/host",
-      }),
-      "utf8",
-    );
-    writeFileSync(
-      join(stagedDir, "staged.json"),
-      JSON.stringify({
-        schemaVersion: 1,
-        stageId: "stage-1",
-        version: "1.2.0",
-        runtimeVersion: "1.2.0",
-        archiveSha256: "c".repeat(64),
-        sizeBytes: 4096,
-        source: { kind: "registry", value: "1.2.0" },
-        signatureKeyId: "key-1",
-        signatureVerifiedAt: "2026-08-12T00:00:00Z",
-        executablePath: "host",
-        platform: "darwin",
-        arch: "arm64",
-      }),
-      "utf8",
-    );
-    writeFileSync(
-      join(cliDir, "manifest.json"),
-      JSON.stringify({
-        version: "1.4.0",
-        installedAt: "2026-08-01T00:00:00Z",
-        binaryPath: "/usr/local/bin/traycer",
-        source: "desktop",
-        pendingUpgrade: null,
-      }),
-      "utf8",
-    );
-
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-    );
-    expect(handler).toBeDefined();
-    if (handler === undefined) {
-      throw new Error("expected maintenanceInstallationInfo handler");
-    }
-    const result = await handler(null, null);
-    expect(result).toEqual({
-      status: "managed",
-      installRecord: {
-        installId: "inst-1",
-        version: "1.1.11",
-        runtimeVersion: "1.1.11",
-        platform: "darwin",
-        arch: "arm64",
-        installedAt: "2026-08-10T00:00:00Z",
-        source: { kind: "registry", value: "1.1.11" },
-        archiveSha256: "b".repeat(64),
-        signatureVerifiedAt: "2026-08-10T00:00:00Z",
-        signatureKeyId: "key-1",
-        sizeBytes: 2048,
-        executablePath: "/tmp/traycer/1.1.11/host",
-        // Ticket 03 added an executable digest to the shared installation
-        // schema and normalises a MISSING one to `null` for legacy records.
-        // The fixture above deliberately omits it - that is the legacy-read
-        // path this case exercises - so the decoded record carries the
-        // explicit `null` rather than dropping the key.
-        executableSha256: null,
-      },
-      stagedRecord: {
-        schemaVersion: 1,
-        stageId: "stage-1",
-        version: "1.2.0",
-        runtimeVersion: "1.2.0",
-        archiveSha256: "c".repeat(64),
-        sizeBytes: 4096,
-        source: { kind: "registry", value: "1.2.0" },
-        signatureKeyId: "key-1",
-        signatureVerifiedAt: "2026-08-12T00:00:00Z",
-        executablePath: "host",
-        platform: "darwin",
-        arch: "arm64",
-        executableSha256: null,
-      },
-      cliManifest: {
-        version: "1.4.0",
-        installedAt: "2026-08-01T00:00:00Z",
-        binaryPath: "/usr/local/bin/traycer",
-        source: "desktop",
-        pendingUpgrade: null,
-      },
-    });
-  });
-});
-
-describe("maintenanceInstallVersion IPC", () => {
-  beforeEach(beginSandbox);
-  afterEach(endSandbox);
-
-  async function registerInstallHandler(
-    bridge: HandlerBridge,
-  ): Promise<(event: unknown, raw: unknown) => Promise<unknown>> {
-    installFakeCli(resolveWith({}));
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const { RunnerHostInvoke } =
-      await import("../../../ipc-contracts/ipc-channels");
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(
-      RunnerHostInvoke.traycerMaintenanceInstallVersion,
-    );
-    if (handler === undefined) {
-      throw new Error("expected maintenanceInstallVersion handler");
-    }
-    return handler;
-  }
-
-  it("returns lane-busy when the mutation lane is occupied, without dispatching a pin", async () => {
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
-    const bridge = makeBridge();
-    bridge.options.hostController.lifecycleAdmissionBlock = {
-      kind: "mutation",
-      lane: {
-        kind: "apply",
-        progress: null,
-        startedAt: "2026-08-12T00:00:00Z",
-      },
-    };
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
-    const handler = await registerInstallHandler(bridge);
-
-    await expect(
-      handler(null, { version: "1.2.0", force: false }),
-    ).resolves.toEqual({
-      kind: "lane-busy",
-      // An install holding the lane IS update work, so this arm may honestly
-      // become the protocol's `already-updating`.
-      updateInFlight: true,
-      message: expect.stringContaining("installing an update"),
-    });
-    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
-  });
-
-  it("classifies every version-moving lane as update work, and only those", async () => {
-    // This bit never admits anything - the install is already refused - it
-    // only chooses between `already-updating` (which ARMS the caller's
-    // accepted-update latch) and a retryable refusal. On a pre-1.2.0 host
-    // nothing releases that latch before the full 60s timer (these hosts
-    // never publish `host.status.updateProgress`), so `true` is reserved
-    // for lanes whose work can OUTLAST the latch: the minutes-long
-    // version movers. `activate` is deliberately `false` - the lane kind
-    // cannot separate the genuine update tail from the legacy
-    // `activationUnknown` stamp-repair, and both are seconds-long either
-    // way.
-    //
-    // Compile-time exhaustive: `satisfies Record<MutationKind, boolean>`
-    // makes a NEW MutationKind a type error here until it gets an explicit
-    // decision, and the sorted-census equality below pins the runtime loop
-    // to the same set - `readonly MutationKind[]` alone would permit a
-    // subset, letting a new kind compile without ever entering the loop.
-    const updateWorkByKind = {
-      install: true,
-      apply: true,
-      activate: false,
-      // At `progress: null`. The numeric-evidence gate that can flip an
-      // ensure to `true` has its own tests below.
-      ensure: false,
-      register: false,
-      deregister: false,
-      // Rewrites the service definition only, moves no version.
-      refreshService: false,
-      respawn: false,
-      recoverIfDown: false,
-      freePortAndRestart: false,
-      uninstallHost: false,
-      removeTraycer: false,
-      // A lifecycle stop is seconds-long and brings nothing up; it can
-      // never be the update tail the latch is waiting on.
-      stopHost: false,
-    } satisfies Record<MutationKind, boolean>;
-    expect([...ALL_MUTATION_KINDS].sort()).toEqual(
-      Object.keys(updateWorkByKind).sort(),
-    );
-    const bridge = makeBridge();
-    const handler = await registerInstallHandler(bridge);
-    for (const kind of ALL_MUTATION_KINDS) {
-      bridge.options.hostController.lifecycleAdmissionBlock = {
-        kind: "mutation",
-        lane: { kind, progress: null, startedAt: "2026-08-12T00:00:00Z" },
-      };
-      await expect(
-        handler(null, { version: "1.2.0", force: false }),
-      ).resolves.toEqual({
-        kind: "lane-busy",
-        updateInFlight: updateWorkByKind[kind],
-        message: laneBusyRestartMessage(kind),
-      });
-    }
-  });
-
-  it("counts an ensure lane as update work only on numeric progress evidence", async () => {
-    // The evidence must be a NUMBER, not mere progress presence: `host
-    // ensure`'s service branches (register, start, the repair retry)
-    // narrate through the same null-metric `host-provision` events without
-    // touching the version, so presence alone would lock the caller's
-    // update controls for a minute over a service repair. Only the
-    // version-moving path reports numerics - the staging download's
-    // `bytes`/`totalBytes`/`percent`, the extract's `workUnits`.
-    const bridge = makeBridge();
-    const handler = await registerInstallHandler(bridge);
-    const cases = [
-      {
-        // The Codex round-3 case: a service-only ensure on an
-        // already-current host - same stage string, no numerics.
-        progress: {
-          stage: "host-provision",
-          percent: null,
-          bytes: null,
-          totalBytes: null,
-          message: "registering OS service for installed host",
-          workUnits: null,
-        },
-        updateInFlight: false,
-      },
-      {
-        // Staging download: bytes are moving toward a version change.
-        progress: {
-          stage: "download",
-          percent: 42,
-          bytes: 42_000_000,
-          totalBytes: 100_000_000,
-          message: "downloading host 1.2.0",
-          workUnits: null,
-        },
-        updateInFlight: true,
-      },
-      {
-        // Extract: entry-driven work units, the other numeric producer.
-        progress: {
-          stage: "extract",
-          percent: null,
-          bytes: null,
-          totalBytes: null,
-          message: "extracting host 1.2.0",
-          workUnits: 120,
-        },
-        updateInFlight: true,
-      },
-    ];
-    for (const testCase of cases) {
-      bridge.options.hostController.lifecycleAdmissionBlock = {
-        kind: "mutation",
-        lane: {
-          kind: "ensure",
-          progress: testCase.progress,
-          startedAt: "2026-08-12T00:00:00Z",
-        },
-      };
-      await expect(
-        handler(null, { version: "1.2.0", force: false }),
-      ).resolves.toEqual({
-        kind: "lane-busy",
-        updateInFlight: testCase.updateInFlight,
-        message: laneBusyRestartMessage("ensure"),
-      });
-    }
-  });
-
-  it("dispatches the Settings fallback when nothing blocks admission", async () => {
-    const installVersion = vi.fn((version: string, force: boolean) =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: version, runningActivated: true },
-      }),
-    );
-    const installVersionFromSettingsFallback = vi.fn(
-      (version: string, force: boolean) =>
-        Promise.resolve({
-          kind: "ok" as const,
-          value: { installedVersion: version, runningActivated: true },
-        }),
-    );
-    const bridge = makeBridge();
-    bridge.options.hostController.lifecycleAdmissionBlock = null;
-    bridge.options.hostController.installVersion = installVersion;
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
-    const handler = await registerInstallHandler(bridge);
-
-    await expect(
-      handler(null, { version: "1.3.0", force: true }),
-    ).resolves.toEqual({
-      kind: "dispatched",
-      outcome: {
-        kind: "ok",
-        value: { installedVersion: "1.3.0", runningActivated: true },
-      },
-    });
-    expect(installVersionFromSettingsFallback).toHaveBeenCalledWith(
-      "1.3.0",
-      true,
-    );
-    expect(installVersion).not.toHaveBeenCalled();
-    // Drain the post-install fire-and-forget registry re-probe before the
-    // test ends - `bundledCliCalls` is shared across tests, so a probe left
-    // in flight here would land in a later test's call log.
-    await vi.waitFor(() => {
-      expect(bundledCliCalls).toContainEqual(["host", "available", "--json"]);
-    });
-    await awaitRegistryCacheWrite();
-  });
-
-  it("re-probes the registry after a successful dispatch even when the cache is fresh", async () => {
-    // Discriminator: the pre-install cache is minutes old and reachable, so
-    // an UNFORCED refresh (or none at all) would serve it and never shell
-    // the probe - the tray and Updates row would keep advertising the
-    // version this dispatch just installed for the rest of the 24h TTL.
-    // Only the forced post-install re-probe fires `host available` here.
-    const cacheDir = join(workHome, ".traycer", "desktop");
-    mkdirSync(cacheDir, { recursive: true });
-    writeFileSync(
-      join(cacheDir, "registry-update-cache.json"),
-      JSON.stringify({
-        checkedAt: new Date().toISOString(),
-        latestVersion: "1.2.0",
-        installedVersion: "1.1.11",
-        reachable: true,
-        errorMessage: null,
-        environment: "production",
-      }),
-      "utf8",
-    );
-    const bridge = makeBridge();
-    const handler = await registerInstallHandler(bridge);
-
-    await expect(
-      handler(null, { version: "1.2.0", force: false }),
-    ).resolves.toEqual({
-      kind: "dispatched",
-      outcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-    });
-    await vi.waitFor(() => {
-      expect(bundledCliCalls).toContainEqual(["host", "available", "--json"]);
-    });
-    await awaitRegistryCacheWrite();
-  });
-
-  it("returns the committed dispatch when the post-install registry projection rejects", async () => {
-    // Mirror of the sibling `traycerHostInstallVersion` pin: the refresh is
-    // fire-and-forget, so a rejecting status projection inside it must never
-    // turn the already-committed dispatch into a rejected invoke.
-    const bridge = makeBridge();
-    bridge.options.hostController.getStatus = () =>
-      Promise.reject(new Error("status projection failed"));
-    const handler = await registerInstallHandler(bridge);
-
-    await expect(
-      handler(null, { version: "1.2.0", force: false }),
-    ).resolves.toEqual({
-      kind: "dispatched",
-      outcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-    });
-    // The refresh still ran - its probe is on record - and its rejection was
-    // swallowed by the handler's own catch, not surfaced to the invoker.
-    await vi.waitFor(() => {
-      expect(bundledCliCalls).toContainEqual(["host", "available", "--json"]);
-    });
-    await awaitRegistryCacheWrite();
-  });
-
-  it("reads admission before submitting — occupying the lane inside the Settings fallback still dispatches", async () => {
-    // Discriminator: if the handler checked the lane AFTER awaiting
-    // the controller method, occupying it inside the submit would flip the
-    // answer to lane-busy. Reading first, with no await in between,
-    // still dispatches.
-    const bridge = makeBridge();
-    const occupied: { current: MutationLaneStatus | null } = {
-      current: null,
-    };
-    const installVersionFromSettingsFallback = vi.fn(
-      (version: string, _force: boolean) => {
-        occupied.current = {
-          kind: "install",
-          progress: null,
-          startedAt: "2026-08-12T00:00:00Z",
-        };
-        bridge.options.hostController.lifecycleAdmissionBlock =
-          occupied.current === null
-            ? null
-            : { kind: "mutation", lane: occupied.current };
-        return Promise.resolve({
-          kind: "ok" as const,
-          value: { installedVersion: version, runningActivated: true },
-        });
-      },
-    );
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
-    const handler = await registerInstallHandler(bridge);
-
-    await expect(
-      handler(null, { version: "1.2.0", force: false }),
-    ).resolves.toEqual({
-      kind: "dispatched",
-      outcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-    });
-    expect(installVersionFromSettingsFallback).toHaveBeenCalledTimes(1);
-    if (occupied.current === null) {
-      throw new Error(
-        "expected the Settings fallback to occupy the mutation lane",
-      );
-    }
-    expect(occupied.current.kind).toBe("install");
-    // Drain the post-install re-probe so it cannot land in a later test's
-    // shared `bundledCliCalls` log.
-    await vi.waitFor(() => {
-      expect(bundledCliCalls).toContainEqual(["host", "available", "--json"]);
-    });
-    await awaitRegistryCacheWrite();
-  });
-});
 
 describe("restartHostIfIdle IPC", () => {
   beforeEach(beginSandbox);
@@ -1536,15 +493,9 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     return handler;
   }
 
-  it("refuses a mismatched host on every maintenance write/read, without doing the work", async () => {
+  it("refuses a mismatched host on every maintenance write, without doing the work", async () => {
     writeEnrollment(LIVE_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
     const respawn = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
@@ -1558,48 +509,20 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       Promise.resolve({ kind: "ok" as const, value: null }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
     bridge.options.hostController.registerService = registerService;
 
-    const updateCheck = await registerHandler(
+    const restart = await registerHandler(
       bridge,
-      invoke.traycerMaintenanceUpdateCheck,
+      invoke.traycerHostRestartIfIdle,
     );
-    const doctor = bridge.handlers.get(invoke.traycerMaintenanceDoctor);
-    const installInfo = bridge.handlers.get(
-      invoke.traycerMaintenanceInstallationInfo,
-    );
-    const install = bridge.handlers.get(
-      invoke.traycerMaintenanceInstallVersion,
-    );
-    const restart = bridge.handlers.get(invoke.traycerHostRestartIfIdle);
     const repair = bridge.handlers.get(invoke.traycerDoctorRepairIfIdle);
-    if (
-      doctor === undefined ||
-      installInfo === undefined ||
-      install === undefined ||
-      restart === undefined ||
-      repair === undefined
-    ) {
-      throw new Error("expected every maintenance handler");
+    if (repair === undefined) {
+      throw new Error("expected repair handler");
     }
 
     const mismatched = { expectedHostId: OTHER_HOST_ID };
-    await expect(updateCheck(null, mismatched)).rejects.toThrow(
-      HOST_CHANGED_MESSAGE,
-    );
-    await expect(doctor(null, mismatched)).rejects.toThrow(
-      HOST_CHANGED_MESSAGE,
-    );
-    await expect(installInfo(null, mismatched)).rejects.toThrow(
-      HOST_CHANGED_MESSAGE,
-    );
-    await expect(
-      install(null, { version: "1.2.0", force: false, ...mismatched }),
-    ).rejects.toThrow(HOST_CHANGED_MESSAGE);
     await expect(restart(null, mismatched)).resolves.toEqual({
       kind: "declined",
       message: HOST_CHANGED_MESSAGE,
@@ -1612,7 +535,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     });
 
     expect(bundledCliCalls).toEqual([]);
-    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
     expect(registerService).not.toHaveBeenCalled();
@@ -1626,66 +548,26 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
         value: { activated: true },
       }),
     );
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
     const bridge = makeBridge();
     bridge.options.hostController.respawn = respawn;
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
     const restart = await registerHandler(
       bridge,
       invoke.traycerHostRestartIfIdle,
     );
-    const install = bridge.handlers.get(
-      invoke.traycerMaintenanceInstallVersion,
-    );
-    if (install === undefined) {
-      throw new Error("expected install handler");
-    }
 
     await expect(
       restart(null, { expectedHostId: OTHER_HOST_ID }),
     ).resolves.toEqual({ kind: "restarted" });
-    await expect(
-      install(null, {
-        version: "1.2.0",
-        force: false,
-        expectedHostId: OTHER_HOST_ID,
-      }),
-    ).resolves.toEqual({
-      kind: "dispatched",
-      outcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-    });
     expect(respawn).toHaveBeenCalledTimes(1);
-    expect(installVersionFromSettingsFallback).toHaveBeenCalledTimes(1);
-    // Drain the post-install re-probe so it cannot land in a later test's
-    // shared `bundledCliCalls` log.
-    await vi.waitFor(() => {
-      expect(bundledCliCalls).toContainEqual(["host", "available", "--json"]);
-    });
-    await awaitRegistryCacheWrite();
   });
 
-  it("refuses when the enrollment record exists but is unreadable, without dispatching a pin", async () => {
+  it("refuses when the enrollment record exists but is unreadable, without dispatching", async () => {
     // Discriminator: the old fence treated unusable enrollment as "no
     // change" and submitted. A pid file naming another host must not leak
     // through either — that would refuse with the *changed* message.
     writeMalformedEnrollment();
     writePid(OTHER_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
     const respawn = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
@@ -1696,37 +578,18 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       Promise.resolve({ kind: "ok" as const, value: null }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
-    const install = await registerHandler(
+    const restart = await registerHandler(
       bridge,
-      invoke.traycerMaintenanceInstallVersion,
+      invoke.traycerHostRestartIfIdle,
     );
-    const restart = bridge.handlers.get(invoke.traycerHostRestartIfIdle);
     const repair = bridge.handlers.get(invoke.traycerDoctorRepairIfIdle);
-    const updateCheck = bridge.handlers.get(
-      invoke.traycerMaintenanceUpdateCheck,
-    );
-    const doctor = bridge.handlers.get(invoke.traycerMaintenanceDoctor);
-    const installInfo = bridge.handlers.get(
-      invoke.traycerMaintenanceInstallationInfo,
-    );
-    if (
-      restart === undefined ||
-      repair === undefined ||
-      updateCheck === undefined ||
-      doctor === undefined ||
-      installInfo === undefined
-    ) {
-      throw new Error("expected every maintenance handler");
+    if (repair === undefined) {
+      throw new Error("expected repair handler");
     }
 
     const payload = { expectedHostId: LIVE_HOST_ID };
-    await expect(
-      install(null, { version: "1.2.0", force: false, ...payload }),
-    ).rejects.toThrow(HOST_UNVERIFIED_MESSAGE);
     await expect(restart(null, payload)).resolves.toEqual({
       kind: "declined",
       message: HOST_UNVERIFIED_MESSAGE,
@@ -1737,16 +600,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       kind: "host-changed",
       message: HOST_UNVERIFIED_MESSAGE,
     });
-    await expect(updateCheck(null, payload)).rejects.toThrow(
-      HOST_UNVERIFIED_MESSAGE,
-    );
-    await expect(doctor(null, payload)).rejects.toThrow(
-      HOST_UNVERIFIED_MESSAGE,
-    );
-    await expect(installInfo(null, payload)).rejects.toThrow(
-      HOST_UNVERIFIED_MESSAGE,
-    );
-    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
     expect(bundledCliCalls).toEqual([]);
@@ -1755,12 +608,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   it("refuses when enrollment is absent and pid.json names a different host", async () => {
     writePid(OTHER_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
     const respawn = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
@@ -1768,32 +615,18 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
-    const install = await registerHandler(
+    const restart = await registerHandler(
       bridge,
-      invoke.traycerMaintenanceInstallVersion,
+      invoke.traycerHostRestartIfIdle,
     );
-    const restart = bridge.handlers.get(invoke.traycerHostRestartIfIdle);
-    if (restart === undefined) {
-      throw new Error("expected restart handler");
-    }
 
-    await expect(
-      install(null, {
-        version: "1.2.0",
-        force: false,
-        expectedHostId: LIVE_HOST_ID,
-      }),
-    ).rejects.toThrow(HOST_CHANGED_MESSAGE);
     await expect(
       restart(null, { expectedHostId: LIVE_HOST_ID }),
     ).resolves.toEqual({
       kind: "declined",
       message: HOST_CHANGED_MESSAGE,
     });
-    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
   });
 
@@ -1802,12 +635,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       LOGIN_ITEM_REFRESH_MESSAGE,
     );
     const invoke = RunnerHostInvoke;
-    const installVersionFromSettingsFallback = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      }),
-    );
     const respawn = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
@@ -1821,34 +648,17 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     bridge.options.hostController.lifecycleAdmissionBlock = {
       kind: "login-item-refresh",
     };
-    bridge.options.hostController.installVersionFromSettingsFallback =
-      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
-    const install = await registerHandler(
+    const restart = await registerHandler(
       bridge,
-      invoke.traycerMaintenanceInstallVersion,
+      invoke.traycerHostRestartIfIdle,
     );
-    const restart = bridge.handlers.get(invoke.traycerHostRestartIfIdle);
     const repair = bridge.handlers.get(invoke.traycerDoctorRepairIfIdle);
-    if (restart === undefined || repair === undefined) {
-      throw new Error("expected restart and repair handlers");
+    if (repair === undefined) {
+      throw new Error("expected repair handler");
     }
 
-    await expect(
-      install(null, {
-        version: "1.2.0",
-        force: false,
-        expectedHostId: LIVE_HOST_ID,
-      }),
-    ).resolves.toEqual({
-      kind: "lane-busy",
-      // A login-item refresh is NOT update work. Reporting it as
-      // `already-updating` would arm the caller's accepted-update latch to
-      // wait on progress this operation never publishes.
-      updateInFlight: false,
-      message: expect.stringContaining("service registration"),
-    });
     await expect(
       restart(null, { expectedHostId: LIVE_HOST_ID }),
     ).resolves.toEqual({
@@ -1864,7 +674,6 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       kind: "lane-busy",
       message: LOGIN_ITEM_REFRESH_MESSAGE,
     });
-    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
   });
@@ -3105,7 +1914,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   });
 
   // Required test: drive the REAL doctor read and queued
-  // repair handlers against a fake bundled CLI that keeps reporting
+  // repair handlers against a fake CLI that keeps reporting
   // HOST_SERVICE_DEFINITION_STALE until it has actually seen `host service
   // refresh` - proving the wire-through (queued repair -> hostController
   // .refreshServiceDefinition -> the CLI verb -> the next doctor read),
@@ -3179,15 +1988,14 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       };
     };
     mgmt.registerHostManagementIpc(bridge as never);
-    const doctor = bridge.handlers.get(invoke.traycerMaintenanceDoctor);
+    const doctor = bridge.handlers.get(invoke.traycerHostDoctor);
     const repair = bridge.handlers.get(invoke.traycerDoctorRepairQueued);
     if (doctor === undefined || repair === undefined) {
       throw new Error("expected doctor and repair handlers");
     }
 
     const before = await doctor(null, { expectedHostId: LIVE_HOST_ID });
-    expect(before).toEqual({
-      status: "ok",
+    expect(before).toMatchObject({
       issues: [
         {
           code: "HOST_SERVICE_DEFINITION_STALE",
@@ -3209,7 +2017,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     ).resolves.toEqual({ kind: "applied" });
 
     const after = await doctor(null, { expectedHostId: LIVE_HOST_ID });
-    expect(after).toEqual({ status: "ok", issues: [] });
+    expect(after).toMatchObject({ issues: [] });
 
     const refreshCalls = bundledCliCalls.filter(
       (call) => call.join(" ") === "host service refresh",

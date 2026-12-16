@@ -281,7 +281,7 @@ describe("<SessionImportDialog />", () => {
     expect(lastScanCall()).toBe(true);
   });
 
-  it("starts the fixed scope on initialHostId when it names a host other than the active one", () => {
+  it("uses initialHostId for the fixed scope when another computer serves the app", () => {
     hostsMock.hosts = [
       { hostId: "host-a", connectable: true },
       { hostId: "host-b", connectable: true },
@@ -300,8 +300,7 @@ describe("<SessionImportDialog />", () => {
       { hostId: "host-b", connectable: true },
     ];
     hostsMock.activeHostId = "host-a";
-    // The ambient/scoped stream never catches up to host-a either, matching a
-    // dialog that opened following the active host with no transport of its own.
+    // The stream for the dialog's fixed host B has yet to open.
     streamOnHostMock.hostId = null;
 
     renderDialog({ initialHostId: "host-b", onClose: undefined });

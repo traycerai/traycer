@@ -1539,7 +1539,7 @@ describe("destroy", () => {
     });
   });
 
-  describe("onDestroyed (an unenrolled row returns Settings to the active host)", () => {
+  describe("onDestroyed returns Settings to its default after removing an unenrolled sandbox", () => {
     async function confirmDestroy(): Promise<void> {
       openDestroy();
       await screen.findByTestId("confirm-destructive-dialog");
@@ -1711,6 +1711,34 @@ describe("inline secrets readiness", () => {
     expect(
       screen.getByTestId("sandbox-card-grant-route").textContent,
     ).not.toContain("ready");
+  });
+
+  it("lists an environment key with no routes by name and mode, with no route line or reserved name", () => {
+    mocks.grantsData = {
+      version: 3,
+      grants: [
+        {
+          secretName: "API_KEY",
+          kind: "api_key",
+          protocol: "https",
+          source: "default",
+          connectorName: null,
+          rotation: null,
+          routes: [],
+        },
+      ],
+      github: null,
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const grant = screen.getByTestId("sandbox-card-grant");
+    expect(grant.textContent).toContain("API_KEY");
+    expect(grant.textContent).toContain("https · brokered");
+    expect(grant.textContent).toContain("granted to every sandbox");
+    expect(screen.queryByTestId("sandbox-card-grant-route")).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "environment.sandbox.local",
+    );
   });
 });
 

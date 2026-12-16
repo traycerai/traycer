@@ -694,7 +694,6 @@ export async function openProofScenario(
       teamOwned: false,
       route: "relay" as const,
     })),
-    savedPick: computers.at(0) ?? null,
     readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
     authenticatedSessions: true,
   });

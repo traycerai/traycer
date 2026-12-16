@@ -5,7 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
@@ -30,10 +30,6 @@ import {
   userRow,
 } from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 beforeEach(installOldHistoryEnvironment);
 

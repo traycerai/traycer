@@ -150,7 +150,7 @@ describe("file-change undo button - permission-mode independence", () => {
         cleanup();
       });
 
-      it("disables the undo button when the active host does not match the capturing host", () => {
+      it("disables undo when the chat's host differs from the host that captured the checkpoint", () => {
         renderSegment({
           manifest: UNDOABLE_MANIFEST,
           accessRole: "owner",

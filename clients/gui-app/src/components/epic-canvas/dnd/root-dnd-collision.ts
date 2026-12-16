@@ -37,8 +37,8 @@ import {
 import { TOP_LEVEL_FILLABLE_TARGET } from "@/components/layout/tabs/top-level-tab-dnd";
 
 /**
- * The mention-only payload of the drag in flight (a task panel's bot or
- * thread row), under its active id (which embeds the row's occurrence).
+ * The payload of a task panel bot or thread row's drag in flight
+ * (`chatRow`), under its active id (which embeds the row's occurrence).
  * Written only by the root provider at drag start, and cleared by it at drag
  * end, at drag cancel and when it unmounts, so a later drag never reads an
  * earlier one's payload.
@@ -65,7 +65,7 @@ export function clearKeptMentionOnlyDragSource(): void {
  * registry (resolved by the sensor at pointer-down); every other source
  * attaches its payload directly.
  *
- * A mention-only row's payload is the one kept at drag start, for the whole
+ * A task panel chat row's payload is the one kept at drag start, for the whole
  * gesture: a task panel row can unmount during its own drag (archiving it
  * moves it to another list), when dnd-kit answers with empty default data.
  */
@@ -130,6 +130,11 @@ function targetKindsForSource(
   if (sourceKind === null) return [];
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly) {
     return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
+  }
+  // A task panel chat row opens where an artifact row opens, but has no
+  // parent in the artifact tree to change, so no reparent targets.
+  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
+    return [...CANVAS_TARGET_KINDS, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
   if (sourceKind === HEADER_TAB_DND_TYPE) {
     return [HEADER_TAB_SLOT_DND_TYPE, TOP_LEVEL_FILLABLE_TARGET];

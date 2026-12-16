@@ -1,3 +1,4 @@
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ import {
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
   HOST_ID,
+  LANDING_SURFACE,
   TYPED,
   WORK_PROFILE,
   composerPlacedHostId,
@@ -33,7 +35,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
-const { host } = sharedComposerMocks();
+const { host, createEpic } = sharedComposerMocks();
 
 const MAC_ID = "studio-mac";
 const SANDBOX_HOST_ID = "new-sandbox-host";
@@ -103,7 +105,6 @@ beforeEach(() => {
   setComposerPlacementFollowsEffective(true);
   useAddHostDialogStore.getState().closeDialog();
   host.useRealSend = true;
-  host.activate.mockResolvedValue("saved");
   host.poolControlsEnabled = true;
   host.poolUser = userWith(
     userSubscription({
@@ -169,10 +170,6 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
         },
       });
     });
-    host.activate.mockImplementation(async (option) => {
-      await authority.activate(option.hostId);
-      return "saved";
-    });
     mountFromDrafts("mac-reopened-sandbox");
 
     fireEvent.click(screen.getByRole("button", { name: "Reopen from Drafts" }));
@@ -184,12 +181,10 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
     ).toBeTruthy();
     await userEvent.click(start);
 
-    await waitFor(() =>
-      expect(authority.snapshot().effectiveHostId).toBe(SANDBOX_HOST_ID),
-    );
     await waitFor(() => expect(namedHostOf("mac-reopened-sandbox")).toBeNull());
     await waitForSendEnabled();
     expect(composerPlacedHostId()).toBe(SANDBOX_HOST_ID);
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
     expect(host.poolCreateSandbox).toHaveBeenCalledOnce();
   });
 
@@ -252,7 +247,7 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
       null,
     );
     authority.connectComputer(HOST_ID);
-    await authority.activate(HOST_ID);
+    authority.succeedDial(HOST_ID);
     expect(authority.snapshot().effectiveHostId).toBe(HOST_ID);
 
     await waitForSendEnabled();
@@ -263,5 +258,75 @@ describe("a draft named for an away Mac on Traycer cloud", () => {
     expect(
       screen.queryByRole("button", { name: "Connect a computer" }),
     ).toBeNull();
+  });
+
+  it("pins the Team chooser sandbox and sends the real landing task to its ready host", async () => {
+    host.poolGetTeamEnvironment.mockResolvedValue({
+      kind: "ok",
+      environmentId: "team-env",
+    });
+    const authority = mountTestSelectionAuthority({ hosts: [] });
+    host.poolCreateSandbox.mockImplementation(() => {
+      host.poolDirectoryEntry = sandboxHostEntry("team-host", {
+        id: "team-sandbox",
+        name: "Acme",
+      });
+      authority.publishFleet(
+        [
+          {
+            hostId: "team-host",
+            kind: "sandbox",
+            teamOwned: true,
+            route: "relay" as const,
+          },
+        ],
+        null,
+      );
+      authority.connectComputer("team-host");
+      for (const listener of host.poolDirectoryListeners) listener();
+      return Promise.resolve({
+        kind: "ok",
+        accepted: {
+          sandboxId: "team-sandbox",
+          hostId: "team-host",
+          sandbox: sandboxSummaryFixture({
+            id: "team-sandbox",
+            hostId: "team-host",
+            state: "creating",
+            wakeBudgetMs: 60_000,
+            environmentId: "team-env",
+          }),
+        },
+      });
+    });
+    mountFromDrafts("mac-team-sandbox");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen from Drafts" }));
+    const trigger = await screen.findByRole("button", {
+      name: "Host: none selected",
+    });
+    fireEvent.pointerDown(trigger, { button: 0 });
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /New acme sandbox/i }),
+    );
+
+    await waitFor(() =>
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[LANDING_SURFACE],
+      ).toBe("team-host"),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy(),
+    );
+    expect(host.poolCreateSandbox).toHaveBeenCalledOnce();
+    expect(host.poolCreateSandbox.mock.calls[0]?.[0].environmentId).toBe(
+      "team-env",
+    );
+    await waitForSendEnabled();
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(host.sendDisabledHint).toBeNull();
+    createEpic.mockResolvedValue({});
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createEpic).toHaveBeenCalledOnce());
+    expect(host.createDispatchHostIds).toEqual(["team-host"]);
   });
 });

@@ -35,21 +35,10 @@
  *   passed it is outside it: reversing has to come back through its near
  *   quarter and middle before it reaches the quarter that passes it back.
  *
- * In a strip with tab groups the neighbours the zones are read against are the
- * ones the drag draws (`strip-group-layout.ts`): a group's header and block
- * padding are laid out where the provisional order puts them, not carried in a
- * slot's `advance`. The layout depends on the group the dragged tab is in, and
- * that on the index, so each frame settles the two against each other from the
- * previous frame's group. A split is drawn in that same layout, so showing or
- * dropping it moves nothing.
+ * A split is drawn in the same provisional order as the reorder it sits on, so
+ * showing or dropping it moves nothing.
  *
- * A reorder also decides group membership, by position: the group whose block
- * (or chip and members) the dragged centre is inside, when that group is one of
- * the insertion point's neighbours, or the group both neighbours share. A group
- * with no tabs drawn (collapsed) has no neighbours to be one of, so the centre
- * inside its header is enough.
- *
- * Both zones and the membership are resolved against the DRAGGED TAB'S CENTRE
+ * The zones are resolved against the DRAGGED TAB'S CENTRE
  * (`pointer - grabOffset + extent/2`), never against the raw pointer - the same
  * reference Chrome uses for its swap rule. The user watches the tab in their
  * hand, not the invisible pointer, and the two can disagree by up to a full
@@ -61,12 +50,6 @@
  * pointer, so monotonicity and no flicker are unaffected by the choice; what
  * changes is that every boundary sits where the visible tab says it is.
  */
-import {
-  chromeLayoutFor,
-  laneGroupsOf,
-  type StripLayout,
-} from "@/components/epic-canvas/dnd/strip-group-layout";
-
 export interface StripSlot {
   readonly itemId: string;
   readonly extent: number;
@@ -93,31 +76,6 @@ export interface StripSlot {
    * splits with a slot of any lane.
    */
   readonly lane: string | null;
-  /** The tab group the item is in, `null` for an ungrouped item. */
-  readonly groupId: string | null;
-}
-
-/**
- * Where a tab group is drawn, in the strip's CONTENT box like a slot's start:
- * its block in the sidebar, its chip (margins included) and tabs in the top
- * bar. A group drawn in several runs (the Activity view's sections) has an
- * extent per run, each in its own lane.
- */
-export interface StripGroupExtent {
-  readonly groupId: string;
-  readonly start: number;
-  readonly end: number;
-  /** The section the extent is drawn in; `null` for a strip with none. */
-  readonly lane: string | null;
-  /** The gap between the group's own tabs. */
-  readonly rowGap: number;
-  /**
-   * Whether the group's membership is not this drag's to change, because the
-   * dragged tab's menu does not offer the group either (an organization's group
-   * for a tab the organization does not keep, or the other way round): the
-   * dragged tab does not join it and, when in it, does not leave it.
-   */
-  readonly locked: boolean;
 }
 
 export interface StripDragGeometry {
@@ -128,9 +86,6 @@ export interface StripDragGeometry {
    * strip with no lanes.
    */
   readonly otherLaneSlots: ReadonlyArray<StripSlot>;
-  readonly groups: ReadonlyArray<StripGroupExtent>;
-  /** The gap between neighbouring items or groups of the strip. */
-  readonly runGap: number;
   readonly sourceIndex: number;
   /**
    * Press position minus the source's start edge, held for the life of the
@@ -164,16 +119,11 @@ export type StripDragState =
   | {
       readonly kind: "reorder";
       readonly targetIndex: number;
-      /** The group the drop lands in; `null` outside every group. */
-      readonly groupId: string | null;
-      /** Whether that is a group the dragged item is not in now. */
-      readonly joinsGroup: boolean;
     }
   | {
       readonly kind: "merge";
       /** Where the strip is drawn while the split shows: the move it sits on. */
       readonly targetIndex: number;
-      readonly groupId: string | null;
       readonly targetItemId: string;
       readonly targetSide: MergeSide;
     };
@@ -315,22 +265,6 @@ export function stripOffsetsFor(
 }
 
 /**
- * The strip laid out with the dragged slot moved to `targetIndex` and put in
- * `groupId` (`null` for none): every slot's displacement, and where each group's
- * chrome is. A strip with no groups to lay out around is displaced by the
- * slots' own advance, as it always was, and moves no group.
- */
-export function stripLayoutFor(
-  geometry: StripDragGeometry,
-  targetIndex: number,
-  groupId: string | null,
-): StripLayout {
-  return laneGroupsOf(geometry).length === 0
-    ? { offsets: stripOffsetsFor(geometry, targetIndex), groups: [] }
-    : chromeLayoutFor(geometry, targetIndex, groupId);
-}
-
-/**
  * Offsets for a strip the dragged item is being INSERTED into from another
  * group: it has no slot here, so everything from `insertIndex` onwards opens a
  * gap of `insertExtent`.
@@ -373,35 +307,21 @@ interface LaidOutSlot {
 }
 
 /**
- * Lay the measured extents out in the provisional order, with the dragged tab
- * in `groupId`, and return each item's viewport centre. Deliberately NOT read
- * from live DOM rects: those are mid spring animation, and feeding an animating
- * rect back into the decision that drives the animation is the feedback loop
- * this model exists to remove. In a strip with groups the centres are the ones
- * the drag draws, which place each group's chrome where it now is.
+ * Lay the measured extents out in the provisional order and return each item's
+ * viewport centre. Deliberately NOT read from live DOM rects: those are mid
+ * spring animation, and feeding an animating rect back into the decision that
+ * drives the animation is the feedback loop this model exists to remove.
  */
 function layOutProvisional(
   geometry: StripDragGeometry,
   contentOrigin: number,
-  placement: { readonly targetIndex: number; readonly groupId: string | null },
+  targetIndex: number,
 ): ReadonlyArray<LaidOutSlot> {
-  const { targetIndex, groupId } = placement;
   const ordered = provisionalStripOrder(
     geometry.slots,
     geometry.sourceIndex,
     targetIndex,
   );
-  if (laneGroupsOf(geometry).length > 0) {
-    const { offsets } = chromeLayoutFor(geometry, targetIndex, groupId);
-    return ordered.map((slot) => ({
-      slot,
-      centre:
-        contentOrigin +
-        slot.contentStart +
-        (offsets.get(slot.itemId) ?? 0) +
-        slot.extent / 2,
-    }));
-  }
   const originOffset = geometry.slots[0]?.contentStart ?? 0;
   const laidOut: LaidOutSlot[] = [];
   let cursor = contentOrigin + originOffset;
@@ -419,96 +339,30 @@ function previousTargetIndex(
   return previous === null ? geometry.sourceIndex : previous.targetIndex;
 }
 
-/** The groups whose membership the drag does not change. */
-function lockedGroupIds(geometry: StripDragGeometry): ReadonlySet<string> {
-  return new Set(
-    geometry.groups.filter((group) => group.locked).map((g) => g.groupId),
-  );
-}
-
-/** What a frame reads its neighbours with: the dragged centre, and the groups it cannot join. */
+/** What a frame reads its neighbours with: the dragged centre, and whether it may split. */
 interface Pass {
-  readonly locked: ReadonlySet<string>;
   readonly centre: number;
   readonly canSplit: boolean;
 }
 
 /**
- * How many slots passing the neighbour on `step`'s side takes: one, once the
- * centre reaches the neighbour's far quarter (its centre, for a neighbour with
- * no middle to split on), or the whole run of a locked group the dragged tab is
- * not in, which is passed as one unit at the run's own centre, so the dragged
- * tab is never left inside it. 0 when the centre has not passed.
+ * Whether the centre has passed the neighbour on `step`'s side: reached its far
+ * quarter, or its centre for a neighbour with no middle to split on.
  */
-function slotsCrossed(
+function passesNeighbour(
   laidOut: ReadonlyArray<LaidOutSlot>,
   index: number,
   step: 1 | -1,
   pass: Pass,
-): number {
-  const { locked, centre } = pass;
-  if (index + step < 0 || index + step >= laidOut.length) return 0;
-  const first = laidOut[index + step];
-  const groupId = first.slot.groupId;
-  const run =
-    groupId !== null &&
-    locked.has(groupId) &&
-    groupId !== laidOut[index].slot.groupId
-      ? runLength(laidOut, index + step, step, groupId)
-      : 1;
+): boolean {
+  if (index + step < 0 || index + step >= laidOut.length) return false;
+  const neighbour = laidOut[index + step];
   const middle =
-    run === 1 && pass.canSplit && first.slot.isMergeTarget
-      ? first.slot.extent * SPLIT_ZONE_RADIUS
+    pass.canSplit && neighbour.slot.isMergeTarget
+      ? neighbour.slot.extent * SPLIT_ZONE_RADIUS
       : 0;
-  const threshold =
-    (run === 1
-      ? first.centre
-      : centreOfRun(first, laidOut[index + step * run])) +
-    step * middle;
-  const passed = step === 1 ? centre > threshold : centre < threshold;
-  return passed ? run : 0;
-}
-
-/** The centre of the span from one laid-out slot to another, either order. */
-function centreOfRun(first: LaidOutSlot, last: LaidOutSlot): number {
-  const edges = [first, last].flatMap((entry) => [
-    entry.centre - entry.slot.extent / 2,
-    entry.centre + entry.slot.extent / 2,
-  ]);
-  return (Math.min(...edges) + Math.max(...edges)) / 2;
-}
-
-/** The slots from `from` going `step` that share `groupId`. */
-function runLength(
-  laidOut: ReadonlyArray<LaidOutSlot>,
-  from: number,
-  step: 1 | -1,
-  groupId: string,
-): number {
-  let count = 0;
-  while (laidOut[from + step * count]?.slot.groupId === groupId) count += 1;
-  return count;
-}
-
-/**
- * The indices the dragged tab can settle at: all of them, or a locked group's
- * own run when it is one of that group's tabs, which reorders within the group
- * and never leaves it.
- */
-function movableRange(
-  geometry: StripDragGeometry,
-  locked: ReadonlySet<string>,
-): { readonly low: number; readonly high: number } {
-  const { slots, sourceIndex } = geometry;
-  const groupId = slots[sourceIndex]?.groupId ?? null;
-  if (groupId === null || !locked.has(groupId)) {
-    return { low: 0, high: Math.max(slots.length - 1, 0) };
-  }
-  let low = sourceIndex;
-  while (slots[low - 1]?.groupId === groupId) low -= 1;
-  let high = sourceIndex;
-  while (slots[high + 1]?.groupId === groupId) high += 1;
-  return { low, high };
+  const threshold = neighbour.centre + step * middle;
+  return step === 1 ? pass.centre > threshold : pass.centre < threshold;
 }
 
 /**
@@ -521,36 +375,22 @@ function settleTargetIndex(
   geometry: StripDragGeometry,
   contentOrigin: number,
   startIndex: number,
-  dragged: {
-    readonly centre: number;
-    readonly groupId: string | null;
-    readonly canSplit: boolean;
-  },
+  pass: Pass,
 ): number {
-  const { groupId } = dragged;
-  const locked = lockedGroupIds(geometry);
-  const pass: Pass = {
-    locked,
-    centre: dragged.centre,
-    canSplit: dragged.canSplit,
-  };
-  const { low, high } = movableRange(geometry, locked);
-  let index = Math.min(Math.max(startIndex, low), high);
-  // Bounded by the slot count: each iteration moves the index at least one step
-  // and the thresholds are monotone, so this cannot cycle.
+  let index = Math.min(
+    Math.max(startIndex, 0),
+    Math.max(geometry.slots.length - 1, 0),
+  );
+  // Bounded by the slot count: each iteration moves the index one step and the
+  // thresholds are monotone, so this cannot cycle.
   for (let guard = 0; guard <= geometry.slots.length; guard += 1) {
-    const laidOut = layOutProvisional(geometry, contentOrigin, {
-      targetIndex: index,
-      groupId,
-    });
-    const forward = slotsCrossed(laidOut, index, 1, pass);
-    if (forward > 0 && index + forward <= high) {
-      index += forward;
+    const laidOut = layOutProvisional(geometry, contentOrigin, index);
+    if (passesNeighbour(laidOut, index, 1, pass)) {
+      index += 1;
       continue;
     }
-    const back = slotsCrossed(laidOut, index, -1, pass);
-    if (back > 0 && index - back >= low) {
-      index -= back;
+    if (passesNeighbour(laidOut, index, -1, pass)) {
+      index -= 1;
       continue;
     }
     return index;
@@ -633,113 +473,6 @@ function otherLaneSplitCandidate(
 }
 
 /**
- * The group whose block, or chip and tabs, the dragged centre is inside: what
- * is drawn on screen, which does not move as the tabs slide. Only the dragged
- * tab's own section counts: the tab leaves it to split, never to be placed.
- */
-function groupAt(
-  geometry: StripDragGeometry,
-  contentOrigin: number,
-  centre: number,
-): string | null {
-  return (
-    laneGroupsOf(geometry).find(
-      (group) =>
-        centre >= contentOrigin + group.start &&
-        centre < contentOrigin + group.end,
-    )?.groupId ?? null
-  );
-}
-
-/**
- * The group a drop at `targetIndex` lands in, `inside` being the group the
- * dragged centre is inside. Position decides: between two tabs of one group it
- * is that group; at the edge of a group it is `inside` when that group is a
- * neighbour of the drop, so the side of the boundary the centre is on decides.
- * A collapsed group draws no tab to be a neighbour of, so its header takes the
- * drop alone. A locked group is the exception to all of it: its tab keeps its
- * group wherever it is dropped, and nothing else joins it.
- */
-function dropGroupId(
-  geometry: StripDragGeometry,
-  laidOut: ReadonlyArray<LaidOutSlot>,
-  targetIndex: number,
-  inside: string | null,
-): string | null {
-  const locked = lockedGroupIds(geometry);
-  const sourceGroupId = geometry.slots[geometry.sourceIndex]?.groupId ?? null;
-  if (sourceGroupId !== null && locked.has(sourceGroupId)) return sourceGroupId;
-  const before = laidOut[targetIndex - 1]?.slot.groupId ?? null;
-  const after = laidOut[targetIndex + 1]?.slot.groupId ?? null;
-  let groupId: string | null = null;
-  if (before !== null && before === after) groupId = before;
-  else if (inside === before || inside === after) groupId = inside;
-  else if (!geometry.slots.some((slot) => slot.groupId === inside)) {
-    groupId = inside;
-  }
-  return groupId !== null && locked.has(groupId) ? null : groupId;
-}
-
-/** How often a frame settles the index and the dragged tab's group against each other. */
-const SETTLE_PASSES = 3;
-
-/**
- * The insertion index and the group the drop lands in, and the strip laid out
- * for them. Each depends on the other - the group the dragged tab is in moves
- * the neighbours it swaps with, and the index decides which group is beside it -
- * so the group of the previous frame (the source's own to begin with) starts the
- * index settling, the group is read off the result, and the two repeat until
- * they agree. Passing a neighbour needs the dragged centre past where that
- * neighbour is drawn, and a group's chrome only ever moves it away from the
- * centre that has just passed, so the pass settles in a step or two.
- */
-function settleDrop(input: {
-  readonly geometry: StripDragGeometry;
-  readonly contentOrigin: number;
-  readonly previous: StripDragState | null;
-  readonly centre: number;
-  readonly canSplit: boolean;
-}): {
-  readonly targetIndex: number;
-  readonly groupId: string | null;
-  readonly laidOut: ReadonlyArray<LaidOutSlot>;
-} {
-  const { geometry, contentOrigin, previous, centre } = input;
-  let groupId =
-    previous === null
-      ? (geometry.slots[geometry.sourceIndex]?.groupId ?? null)
-      : previous.groupId;
-  let targetIndex = previousTargetIndex(geometry, previous);
-  for (let pass = 0; pass < SETTLE_PASSES; pass += 1) {
-    targetIndex = settleTargetIndex(geometry, contentOrigin, targetIndex, {
-      centre,
-      groupId,
-      canSplit: input.canSplit,
-    });
-    const laidOut = layOutProvisional(geometry, contentOrigin, {
-      targetIndex,
-      groupId,
-    });
-    const settled = dropGroupId(
-      geometry,
-      laidOut,
-      targetIndex,
-      groupAt(geometry, contentOrigin, centre),
-    );
-    if (settled === groupId) return { targetIndex, groupId, laidOut };
-    groupId = settled;
-  }
-  return {
-    targetIndex,
-    groupId,
-    laidOut: layOutProvisional(geometry, contentOrigin, {
-      targetIndex,
-      groupId,
-    }),
-  };
-}
-
-/**
  * The whole gesture in one pure step. Same inputs always give the same output,
  * which is what makes the monotonicity and no-flicker properties testable
  * without a browser.
@@ -748,26 +481,19 @@ export function resolveStripDragState(
   input: ResolveStripDragInput,
 ): StripDragState {
   const { geometry, contentOrigin, pointer, previous, canSplit } = input;
-  if (geometry.slots.length === 0) {
-    return {
-      kind: "reorder",
-      targetIndex: 0,
-      groupId: null,
-      joinsGroup: false,
-    };
-  }
+  if (geometry.slots.length === 0) return { kind: "reorder", targetIndex: 0 };
   // The overlay's centre: where the user sees the tab, offset from the pointer
   // by the constant grab offset. See the module doc for why zones must follow
   // this and not the raw pointer.
   const draggedCentre =
     pointer - geometry.grabOffset + geometry.sourceExtent / 2;
-  const { targetIndex, groupId, laidOut } = settleDrop({
+  const targetIndex = settleTargetIndex(
     geometry,
     contentOrigin,
-    previous,
-    centre: draggedCentre,
-    canSplit,
-  });
+    previousTargetIndex(geometry, previous),
+    { centre: draggedCentre, canSplit },
+  );
+  const laidOut = layOutProvisional(geometry, contentOrigin, targetIndex);
   const candidate = canSplit
     ? (splitCandidate(laidOut, targetIndex, draggedCentre) ??
       otherLaneSplitCandidate(geometry, contentOrigin, draggedCentre))
@@ -776,20 +502,13 @@ export function resolveStripDragState(
     return {
       kind: "merge",
       targetIndex,
-      groupId,
       targetItemId: candidate.slot.itemId,
       targetSide: candidate.side,
     };
   }
   // Off every mergeable middle: a plain reorder at this very pointer position,
   // drawn the same as the split it may have just left, so nothing jumps.
-  const sourceGroupId = geometry.slots[geometry.sourceIndex]?.groupId ?? null;
-  return {
-    kind: "reorder",
-    targetIndex,
-    groupId,
-    joinsGroup: groupId !== null && groupId !== sourceGroupId,
-  };
+  return { kind: "reorder", targetIndex };
 }
 
 /**
@@ -878,7 +597,6 @@ export function laneBoundsOf(
 export function remapGeometryToSlots(
   geometry: StripDragGeometry,
   slots: ReadonlyArray<StripSlot>,
-  groups: ReadonlyArray<StripGroupExtent>,
 ): StripDragGeometry | null {
   if (
     geometry.sourceIndex < 0 ||
@@ -896,7 +614,6 @@ export function remapGeometryToSlots(
     ...geometry,
     slots: laneSlots,
     otherLaneSlots: otherLaneSlotsOf(slots, sourceItemId),
-    groups,
     sourceIndex,
   };
 }

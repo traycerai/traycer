@@ -34,8 +34,6 @@ import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-st
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -149,14 +147,6 @@ const host = vi.hoisted(() => ({
     }
   >(),
   createDispatchHostIds: [] as Array<string | null>,
-  activate:
-    vi.fn<
-      (
-        option: HostScopeOption,
-        report: (show: () => void) => void,
-        current: () => boolean,
-      ) => Promise<ActivationOutcome>
-    >(),
 }));
 
 export function updateProvidersQuery(update: {
@@ -671,11 +661,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
     typeof import("@/hooks/sandboxes/use-sandbox-defaults")
   >()),
   useSandboxDefaultsLookup: () => () => null,
-}));
-vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
-  useMakeActiveHost: () => ({
-    makeActiveWithWakeNotice: host.activate,
-  }),
 }));
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => host.poolOpenTransport,
@@ -1248,7 +1233,6 @@ export function setupComposerHarness(): void {
   host.poolCreateSandbox.mockReset();
   host.poolGetTeamEnvironment.mockReset();
   host.poolOpenTransport.mockReset();
-  host.activate.mockReset();
   host.createDispatchHostIds = [];
   releaseCreate = () => undefined;
   createEpic.mockReset();

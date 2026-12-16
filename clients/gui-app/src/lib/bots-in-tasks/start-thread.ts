@@ -5,6 +5,7 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -13,6 +14,12 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -228,19 +235,54 @@ export function createBotThread(
   botChatId: string,
   anchor: BotThreadAnchor | null,
 ): void {
+  startBotThread(taskId, botChatId, anchor, null);
+}
+
+/**
+ * `createBotThread`, with `draft` put into the message box of a thread this
+ * call CREATES, as a quote the person can edit or clear before sending
+ * (Cross Question's question). The box is filled when the host answers that
+ * it made the thread, and only while it is still empty: a thread whose row
+ * opened first, and in whose box the person has already written, keeps what
+ * they wrote. A create that is refused or lost writes nothing. A thread that
+ * already exists at `anchor` opens with its box as it is.
+ */
+export function createBotThreadWithDraft(
+  taskId: string,
+  botChatId: string,
+  anchor: BotThreadAnchor | null,
+  draft: JsonContent,
+): void {
+  startBotThread(taskId, botChatId, anchor, draft);
+}
+
+/** Opens the viewer's thread of the bot at the anchor, if it has one. */
+function openedExistingThread(
+  taskId: string,
+  chats: OpenEpicState["chats"]["byId"],
+  botChatId: string,
+  anchorMessageId: string | null,
+): boolean {
+  if (anchorMessageId === null) return false;
+  const existing = viewersThreadAt(chats, botChatId, anchorMessageId);
+  if (existing === null) return false;
+  openThread(taskId, existing.id);
+  return true;
+}
+
+function startBotThread(
+  taskId: string,
+  botChatId: string,
+  anchor: BotThreadAnchor | null,
+  draft: JsonContent | null,
+): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
   const state = handle.store.getState();
   const chats = state.chats.byId;
   if (!Object.hasOwn(chats, botChatId)) return;
   const anchorMessageId = anchor === null ? null : anchor.messageId;
-  if (anchorMessageId !== null) {
-    const existing = viewersThreadAt(chats, botChatId, anchorMessageId);
-    if (existing !== null) {
-      openThread(taskId, existing.id);
-      return;
-    }
-  }
+  if (openedExistingThread(taskId, chats, botChatId, anchorMessageId)) return;
   const census = taskChatCensus(state);
   if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;
   const key = creationKey(taskId, botChatId, anchorMessageId);
@@ -286,6 +328,7 @@ export function createBotThread(
     failure: "Couldn't create the thread.",
     failed: () => undefined,
     created: (ownerUserId) => {
+      if (draft !== null) fillEmptyBox({ epicId: taskId, chatId }, draft);
       openCreatedThread({
         taskId,
         chatId,
@@ -296,6 +339,25 @@ export function createBotThread(
       });
     },
   });
+}
+
+/**
+ * Puts `quote` and an empty line under it in the message box at `address`,
+ * when the box holds nothing: no text, no image or file, no browser note. A
+ * box the person has written in, or holding a queued message being edited,
+ * is left as it is.
+ */
+function fillEmptyBox(address: ChatDraftAddress, quote: JsonContent): void {
+  const box = readComposerDraftSnapshot(address);
+  if (contentIsSubmittable(box.content) || box.browserAnnotations.length > 0)
+    return;
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(
+      address,
+      { type: "doc", content: [quote, { type: "paragraph" }] },
+      null,
+    );
 }
 
 /**

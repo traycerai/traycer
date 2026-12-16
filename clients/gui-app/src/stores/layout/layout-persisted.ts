@@ -78,11 +78,13 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  * - 10: this shape; upgrades v7–v9 records whose persisted `usageProviders`
  *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
  *   preserving genuine custom provider orders.
- * - 11: current shape, whose rail has Bots and Threads. A record from
- *   any earlier version whose rail is still one an earlier build shipped
+ * - 11: current shape, whose rail has Bots. A record from any earlier version
+ *   whose rail is still one an earlier build shipped
  *   (`FORMER_SHIPPED_STORED_RAILS`) moves to today's shipped rail; a rail the person
  *   arranged keeps every position, stack and divider, and gains the new panels
- *   where `normalizeRail` puts them.
+ *   where `normalizeRail` puts them. A later change to the shipped rail at
+ *   this same version is tracked by `railDefaultRevision`
+ *   ({@link railDefaultDue}), not by a new version.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -218,6 +220,85 @@ function isFormerShippedStoredRail(stored: Record<string, unknown>): boolean {
 }
 
 /**
+ * The rail a new install got before `railDefaultRevision` existed, frozen:
+ * Bots with Artifacts, Terminals with Browsers and Simulators, and Git Diff
+ * with Pull Requests. Earlier version-11 builds also listed the Workers,
+ * Threads and Skills panels alone; reading a stored rail drops them, so such a
+ * copy compares equal.
+ */
+const VERSION_11_RAIL: ReadonlyArray<StoredRailEntry> = [
+  { kind: "panel", id: "railBots" },
+  { kind: "stack", id: "stack:railBots+railArtifacts" },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+  { kind: "panel", id: "railBrowsers" },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
+
+/**
+ * A version-11 rail read as this build reads it. Unlike
+ * {@link comparableStoredRail}, Workers does not stand in as Bots: a
+ * version-11 record can name both, and Workers is simply dropped.
+ */
+function readVersion11Rail(
+  rail: ReadonlyArray<unknown>,
+): ReadonlyArray<RailEntry> {
+  return normalizeRail(readRailEntries(rail));
+}
+
+const VERSION_11_COMPARABLE_RAIL = readVersion11Rail(VERSION_11_RAIL);
+
+/**
+ * The shipped rail's revision a record has been read against, stored beside
+ * the record's arrangement rather than as a new record version.
+ *
+ * - absent: the record was written before the shipped rail stacked Browsers
+ *   with Simulators (or by such a build since);
+ * - 1: Terminals alone, Browsers stacked on Simulators.
+ *
+ * Why a field and not version 12: a build that writes version 11 treats any
+ * higher version as unknown and resets the whole layout to its defaults, and on
+ * the web two tabs on different builds share one record. A field the older
+ * build does not know is ignored by its reader and dropped by its next write,
+ * which leaves the record one that build reads as it is.
+ */
+export const RAIL_DEFAULT_REVISION = 1;
+
+/** A record's own `railDefaultRevision`, or 0 for one that has none. */
+export function storedRailDefaultRevision(
+  stored: Record<string, unknown>,
+): number {
+  const revision = stored.railDefaultRevision;
+  return typeof revision === "number" && Number.isFinite(revision)
+    ? revision
+    : 0;
+}
+
+/**
+ * Whether a record's rail is drawn as today's shipped rail instead of as it
+ * is stored: a record not yet read against {@link RAIL_DEFAULT_REVISION}
+ * whose rail is still the earlier shipped one ({@link VERSION_11_RAIL}).
+ * Nobody chose that one. Any other rail is the person's and is kept. A record
+ * that already carries the revision is never moved again, so a person who
+ * rebuilds the old stack on purpose keeps it.
+ */
+export function railDefaultDue(stored: Record<string, unknown>): boolean {
+  if (storedRailDefaultRevision(stored) >= RAIL_DEFAULT_REVISION) return false;
+  const rail = recordOrEmpty(stored.arrangement).rail;
+  return (
+    Array.isArray(rail) &&
+    areRailsEqual(readVersion11Rail(rail), VERSION_11_COMPARABLE_RAIL)
+  );
+}
+
+/**
  * The fields whose shipped default changed after a release wrote records, as
  * every build before the change shipped them: what an install from one of
  * those builds was looking at wherever its record says nothing. A record at
@@ -309,9 +390,9 @@ export function migrateLayoutPersistedState(
 }
 
 /**
- * What the rail Bots and Threads joined becomes for an install: one
+ * What an earlier record's rail becomes for an install: one
  * whose rail is still one an earlier build shipped gets today's shipped rail
- * (Bots with Artifacts, Terminals with Browsers and Simulators), since nobody
+ * (Bots with Artifacts, Browsers with Simulators, Terminals alone), since nobody
  * chose the old one; a rail the person arranged is theirs, and keeps every
  * stack and divider with the new panels added beside it. Only the rail moves:
  * which panels are hidden are values, and stay as they were.

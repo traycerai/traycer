@@ -35,10 +35,6 @@ import {
   setLegendListMessageRowHeightOverrides,
 } from "./legend-list-test-environment";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
   isEpicCanvasTileInstanceLive: () => true,
 }));
@@ -92,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -458,6 +455,28 @@ async function scrollToLiveListEnd(
     await advanceLegendListTime(100);
   });
 }
+
+it("persists a settled following-end mirror on unmount without reading scroll geometry", async () => {
+  mount(scene(null, ROWS));
+  await letTheRestoreRun();
+  const node = scroller();
+  await scrollToLiveListEnd(node, "message-30");
+  await settle();
+  expect(node.dataset.scrollMode).toBe("following-end");
+
+  let geometryReads = 0;
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+    function (this: HTMLElement): number {
+      if (this === node) geometryReads += 1;
+      return 500;
+    },
+  );
+  cleanup();
+  expect(geometryReads).toBe(0);
+  expect(peekSavedChatTabState(sceneIdentity(HOST))?.mode).toBe(
+    "following-end",
+  );
+});
 
 it.each(["refresh", "direct rebase with a tool tail"])(
   "keeps a visible bot reader above a cold reply during a %s",

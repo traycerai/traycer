@@ -33,7 +33,9 @@ function resolveRecord(
 ): AutoOpenTarget | null {
   const landing = resolveAutoOpenTarget(
     records,
-    focusArtifactId,
+    focusArtifactId === null
+      ? null
+      : { artifactId: focusArtifactId, boundHostId: null },
     persistedFocus,
     recencyByNodeId === null ? null : { recencyByNodeId, cloudChat: null },
   );
@@ -217,6 +219,58 @@ describe("resolveAutoOpenTarget", () => {
     const target = resolveRecord(records, null, "spec-1", null);
 
     expect(target?.id).toBe("spec-1");
+  });
+
+  describe("a request bound to a host", () => {
+    const resolveBound = (
+      records: ReadonlyArray<AutoOpenRecord>,
+      requestedHostId: string | null,
+    ) =>
+      resolveAutoOpenTarget(
+        records,
+        { artifactId: "chat-1", boundHostId: requestedHostId },
+        null,
+        null,
+      );
+
+    it("is not answered by a same-id record on another host", () => {
+      const records = [
+        record({ id: "chat-1", type: "chat", hostId: "host-1" }),
+      ];
+
+      expect(resolveBound(records, "host-B")).toBeNull();
+    });
+
+    it("is not answered by a same-id record that is not a chat", () => {
+      const records = [
+        record({ id: "chat-1", type: "spec", hostId: "host-B" }),
+      ];
+
+      expect(resolveBound(records, "host-B")).toBeNull();
+    });
+
+    it("is answered by the chat of that id on that host, past a same-id record elsewhere", () => {
+      const records = [
+        record({ id: "chat-1", type: "chat", hostId: "host-1" }),
+        record({ id: "chat-1", type: "chat", hostId: "host-B" }),
+      ];
+
+      expect(resolveBound(records, "host-B")).toEqual({
+        kind: "record",
+        record: { id: "chat-1", type: "chat", name: "Node", hostId: "host-B" },
+      });
+    });
+
+    it("is answered by any same-id record when no host is named", () => {
+      const records = [
+        record({ id: "chat-1", type: "spec", hostId: "host-1" }),
+      ];
+
+      expect(resolveBound(records, null)).toMatchObject({
+        kind: "record",
+        record: { id: "chat-1", hostId: "host-1" },
+      });
+    });
   });
 
   describe("with a cloud chat only the cloud lists", () => {

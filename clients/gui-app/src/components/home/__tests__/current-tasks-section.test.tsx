@@ -380,7 +380,6 @@ function renderSectionWithOrganization(view: OrganizationView) {
     ...organizationViewSource(view),
     register: registerOrganizationTasks,
     command: () => Promise.resolve(undefined),
-    editAppearance: () => Promise.resolve(undefined),
     refresh: () => Promise.resolve(undefined),
     openDialog: openOrganizationDialog,
   };
@@ -473,7 +472,7 @@ describe("<CurrentTasksSection />", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
 
-  it("routes a local-home pool-listed Current Tasks pin to the serving computer", async () => {
+  it("routes a local-home pool-listed Current Tasks pin to the serving computer", () => {
     const selection = mountTestSelectionAuthority({
       hosts: [
         {
@@ -486,9 +485,6 @@ describe("<CurrentTasksSection />", () => {
       localHostId: mockLocalHostEntry.hostId,
       readyComputers: [mockLocalHostEntry.hostId],
       pool: "ready",
-    });
-    expect(await selection.activate(mockLocalHostEntry.hostId)).toEqual({
-      ok: true,
     });
     expect(selection.snapshot().servingPeer).toEqual({
       kind: "computer",
@@ -701,7 +697,7 @@ describe("<CurrentTasksSection />", () => {
   });
 
   describe("task organization", () => {
-    it("shows a task's group, labels and custom icon on its row", () => {
+    it("shows a task's labels on its row, and nothing of a personal group or appearance an older host still sends", () => {
       setGroups({ open: [task("a", {}), task("b", {})] });
       renderSectionWithOrganization(
         organizationView({
@@ -720,7 +716,7 @@ describe("<CurrentTasksSection />", () => {
             ],
           },
           appearances: [
-            { taskId: "epic-a", version: "0", color: null, icon: "★" },
+            { taskId: "epic-a", version: "0", color: "#fdd663", icon: "★" },
           ],
           taskLabels: {
             "epic-a": { labels: [taskLabel("Urgent")], removed: [] },
@@ -730,12 +726,13 @@ describe("<CurrentTasksSection />", () => {
 
       expect(
         within(rowItem("a")).getByRole("button", {
-          name: "Task organization: Group: Backend; Label: Urgent",
+          name: "Task organization: Label: Urgent",
         }),
       ).not.toBeNull();
       expect(
-        within(rowItem("a")).getByLabelText("Custom icon: ★"),
-      ).not.toBeNull();
+        within(rowItem("a")).queryByLabelText("Custom icon: ★"),
+      ).toBeNull();
+      expect(within(rowItem("a")).queryByText("★")).toBeNull();
       expect(
         within(rowItem("b")).queryByRole("button", {
           name: /^Task organization/,
@@ -792,15 +789,12 @@ describe("<CurrentTasksSection />", () => {
       expect(
         screen
           .getByRole("menuitemcheckbox", { name: "Mine" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
-      fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-      expect(openOrganizationDialog).toHaveBeenCalledWith({
-        kind: "labels",
-        taskId: "epic-a",
-        canEdit: false,
-        poolFallback: false,
-      });
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
     });
   });
 
@@ -868,7 +862,7 @@ describe("<CurrentTasksSection />", () => {
     const rowCard = (id: string) =>
       within(rowItem(id)).getByTestId("epics-list-row-card");
 
-    it("offers the organization actions and both open actions", async () => {
+    it("offers the organization actions and both open actions, and no Task appearance", async () => {
       testState.isNewWindowAvailable = true;
       setGroups({ open: [task("a", {})] });
       renderSectionWithOrganization(organizationView({}));
@@ -879,11 +873,8 @@ describe("<CurrentTasksSection />", () => {
         await screen.findByRole("menuitem", { name: "Labels" }),
       ).not.toBeNull();
       expect(
-        screen.getByRole("menuitem", { name: "Task appearance" }),
-      ).not.toBeNull();
-      expect(
-        screen.getByRole("menuitem", { name: "Add to group" }),
-      ).not.toBeNull();
+        screen.queryByRole("menuitem", { name: "Task appearance" }),
+      ).toBeNull();
       expect(
         screen.getByRole("menuitem", { name: "Open in Background" }),
       ).not.toBeNull();

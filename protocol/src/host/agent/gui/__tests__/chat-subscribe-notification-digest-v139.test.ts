@@ -142,8 +142,8 @@ const SURFACES = [
 ] as const;
 
 describe("chat.subscribe@1.39 registration", () => {
-  it("binds chatSubscribeV139 under the 1.58 head, frozen below the live frame schema", () => {
-    expect(line.latestMinor).toBe(58);
+  it("binds chatSubscribeV139 under the 1.60 head, frozen below the live frame schema", () => {
+    expect(line.latestMinor).toBe(60);
     expect(line.versions[39].contract).toBe(chatSubscribeV139);
     expect(chatSubscribeV139.schemaVersion).toEqual({ major: 1, minor: 39 });
     expect(chatSubscribeV139.serverFrameSchema).not.toBe(
@@ -281,117 +281,5 @@ describe("a notification-digest item is host-authored and shaped", () => {
         queueChangedFrame([{ ...digestItem, ...override }]),
       ).success,
     ).toBe(false);
-  });
-});
-
-describe("bot.subscribe@1.2 notificationSubscriptions", () => {
-  const subscribeLine = hostStreamRpcRegistry["bot.subscribe"][1];
-  const v11 = subscribeLine.versions[1].contract;
-  const v12 = subscribeLine.versions[2].contract;
-
-  const BOT = {
-    botId: "bot_01HZX5Y8K3M2N4P6Q7R8S9T0V1",
-    environmentId: "env-1",
-    createdByUserId: "owner-1",
-    title: "Tracy",
-    harness: "claude",
-    model: "claude-opus-5-5",
-    effort: null,
-    profile: null,
-    trunkChatId: "trunk-1",
-    boundHostId: "host-1",
-    hostEpoch: 0,
-    createdAt: 1_760_000_000_000,
-    archivedAt: null,
-    directive: null,
-    appConversationChatId: null,
-    replyMode: "thread",
-  };
-
-  const subscriptions = [
-    { target: { kind: "trunk" }, attentionOnly: true, everySeconds: null },
-    {
-      target: { kind: "thread", threadId: "thread-1" },
-      attentionOnly: false,
-      everySeconds: 600,
-    },
-  ];
-
-  function snapshot(extra: Record<string, unknown>): Record<string, unknown> {
-    return {
-      kind: "snapshot",
-      bot: BOT,
-      tasks: [],
-      openRequestCount: 0,
-      conversationsRevision: 0,
-      boundHost: { hostId: "host-1", epoch: 0, isThisHost: true },
-      activity: null,
-      hasBinaryPayload: false,
-      ...extra,
-    };
-  }
-
-  // The line's head is asserted with the minor that heads it (1.3, in
-  // `bot-task-entry-schema.test.ts`).
-  it("registers 1.2, with 1.1 frozen on its own frame schema", () => {
-    expect(v12.schemaVersion).toEqual({ major: 1, minor: 2 });
-    expect(v11.serverFrameSchema).not.toBe(v12.serverFrameSchema);
-  });
-
-  it("carries the subscriptions on a 1.2 snapshot", () => {
-    const parsed = asRecord(
-      v12.serverFrameSchema.parse(
-        snapshot({ notificationSubscriptions: subscriptions }),
-      ),
-      "frame",
-    );
-    expect(parsed.notificationSubscriptions).toEqual(subscriptions);
-  });
-
-  it("reads a snapshot without the key, as a host that predates it sends, as null", () => {
-    const parsed = asRecord(v12.serverFrameSchema.parse(snapshot({})), "frame");
-    expect(parsed.notificationSubscriptions).toBeNull();
-  });
-
-  it.each([
-    ["a zero interval", { everySeconds: 0 }],
-    ["a fractional interval", { everySeconds: 1.5 }],
-    ["a thread target with no thread id", { target: { kind: "thread" } }],
-  ])("refuses %s", (_label, override) => {
-    expect(
-      v12.serverFrameSchema.safeParse(
-        snapshot({
-          notificationSubscriptions: [{ ...subscriptions[0], ...override }],
-        }),
-      ).success,
-    ).toBe(false);
-  });
-
-  it("strips the key from a 1.1 subscriber's snapshot", () => {
-    const parsed = asRecord(
-      v11.serverFrameSchema.parse(
-        snapshot({ notificationSubscriptions: subscriptions }),
-      ),
-      "frame",
-    );
-    expect(parsed).not.toHaveProperty("notificationSubscriptions");
-    expect(parsed.bot).toEqual(BOT);
-  });
-
-  it("parses the frames that did not change at 1.2 identically on both lines", () => {
-    for (const frame of [
-      {
-        kind: "activity",
-        target: { kind: "trunk" },
-        entry: null,
-        hasBinaryPayload: false,
-      },
-      { kind: "deleted", hasBinaryPayload: false },
-      { kind: "pong", hasBinaryPayload: false },
-    ]) {
-      expect(v11.serverFrameSchema.parse(frame)).toEqual(
-        v12.serverFrameSchema.parse(frame),
-      );
-    }
   });
 });

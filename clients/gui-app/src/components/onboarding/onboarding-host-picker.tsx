@@ -63,7 +63,6 @@ export function OnboardingHostPickerBar(props: {
               hosts.find((host) => host.hostId === scope.hostId) ?? null
             }
             readHostAtDispatch={scope.readHostAtDispatch}
-            activeHostId={scope.activeHostId}
             onSelect={props.picker.onSelectHost}
             recentIds={props.picker.recentIds}
             // Setup configures providers and imports sessions on the chosen host.

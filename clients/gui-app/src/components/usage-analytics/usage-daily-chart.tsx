@@ -25,10 +25,19 @@ export interface UsageDailyChartProps {
    * `key={groupBy}` when it can change, so the legend's hidden-series set
    * (keyed by the OLD dimension's keys) resets with the series it filtered.
    */
-  readonly groupBy: UsageChartGroupBy | "sandbox";
+  readonly groupBy: UsageChartSeries;
   readonly formatValue?: (value: number, metric: UsageMetric) => string;
   readonly missingAsGap?: boolean;
 }
+
+/**
+ * What the series are, for the data table's caption: a usage grouping,
+ * sandbox charges, or a caller's own series named by `caption`.
+ */
+export type UsageChartSeries =
+  | UsageChartGroupBy
+  | "sandbox"
+  | { readonly caption: string };
 
 /**
  * Per-day stacked AREA chart, one point per calendar day, one band per
@@ -100,7 +109,7 @@ export function UsageDailyChart(props: UsageDailyChartProps): ReactNode {
         scale={scale}
         metric={metric}
         hiddenSeries={hiddenSeries}
-        groupBy={groupBy}
+        caption={usageChartCaption(groupBy)}
         formatValue={props.formatValue}
         missingAsGap={props.missingAsGap === true}
       />
@@ -141,17 +150,17 @@ function UsageDailyChartDataTable(props: {
   readonly scale: UsageSeriesScale;
   readonly metric: UsageMetric;
   readonly hiddenSeries: ReadonlySet<string>;
-  readonly groupBy: UsageChartGroupBy | "sandbox";
+  readonly caption: string;
   readonly missingAsGap: boolean;
   readonly formatValue:
     | ((value: number, metric: UsageMetric) => string)
     | undefined;
 }): ReactNode {
-  const { columns, scale, metric, hiddenSeries, groupBy } = props;
+  const { columns, scale, metric, hiddenSeries } = props;
   const visibleKeys = scale.order.filter((key) => !hiddenSeries.has(key));
   return (
     <table className="sr-only" data-testid="usage-daily-chart-data-table">
-      <caption>{usageChartCaption(groupBy)}</caption>
+      <caption>{props.caption}</caption>
       <thead>
         <tr>
           <th scope="col">Day</th>
@@ -188,7 +197,8 @@ function UsageDailyChartDataTable(props: {
   );
 }
 
-function usageChartCaption(groupBy: UsageChartGroupBy | "sandbox"): string {
+function usageChartCaption(groupBy: UsageChartSeries): string {
+  if (typeof groupBy === "object") return groupBy.caption;
   if (groupBy === "sandbox") return "Settled sandbox charges";
   return groupBy === "harness"
     ? "Daily usage by harness"

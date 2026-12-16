@@ -54,24 +54,27 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
 /** A bot row of a group chat. */
 const BOT_COLUMN = '[data-courier-author="bot"]';
 const ACTIONS = '[data-testid="courier-bubble-actions"]';
-const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
+const FOCUS_MENU = '[data-testid="courier-focus-menu"]';
 
 /** Opens a bubble's action line: by pointing at it, or by a tap where there is no hover. */
 async function openActions(row: Locator, touch: boolean): Promise<void> {
   const bubble = row.locator(PERSON_BUBBLE);
   // On the bubble's last line of text, clear of a reply's quote strip above it.
   if (touch) {
+    const page = row.page();
+    if ((await page.locator(FOCUS_MENU).count()) > 0) {
+      await page.keyboard.press("Escape");
+      await expect(page.locator(FOCUS_MENU)).toHaveCount(0);
+    }
     const box = await bubble.boundingBox();
     if (box === null) throw new Error("the bubble has no layout box");
     await bubble.tap({ position: { x: 24, y: box.height - 28 } });
   } else await bubble.hover();
 }
 
-/** A row's actions: in the row beside a mouse, in the conversation's layer for a tap. */
+/** A row's actions: in the row beside a mouse, in the focus menu for a tap. */
 function actionsOf(row: Locator, touch: boolean): Locator {
-  return touch
-    ? row.page().locator(TOUCH_LAYER).locator(ACTIONS)
-    : row.locator(ACTIONS);
+  return touch ? row.page().locator(FOCUS_MENU) : row.locator(ACTIONS);
 }
 
 async function edges(
@@ -139,6 +142,7 @@ for (const layout of LAYOUTS) {
       await openActions(teammate, layout.touch);
       const teammateActions = actionsOf(teammate, layout.touch);
       const teammateBubble = teammate.locator(PERSON_BUBBLE);
+      const actionRole = layout.touch ? "menuitem" : "button";
       for (const name of [
         "Reply",
         "Create thread",
@@ -146,11 +150,11 @@ for (const layout of LAYOUTS) {
         "Copy text",
       ]) {
         await expect(
-          teammateActions.getByRole("button", { name }),
+          teammateActions.getByRole(actionRole, { name }),
         ).toBeVisible();
       }
       await expect(
-        teammateActions.getByRole("button", { name: "Edit" }),
+        teammateActions.getByRole(actionRole, { name: "Edit" }),
       ).toHaveCount(0);
       // Beside a mouse the buttons stand off their bubble's side as the bot's
       // do, and the viewer's mirror them. On a phone the strip is docked over
@@ -187,20 +191,42 @@ for (const layout of LAYOUTS) {
           "viewer against teammate",
         ).toBeLessThanOrEqual(1);
       } else {
+        await nextFrames(page, 12);
+        expect(
+          Math.abs(
+            (await edges(teammateActions)).left -
+              (await edges(teammateBubble)).left,
+          ),
+          "teammate menu left edge",
+        ).toBeLessThanOrEqual(1);
+
         await openActions(viewer, layout.touch);
+        const viewerActions = actionsOf(viewer, layout.touch);
         await expect(
-          actionsOf(viewer, layout.touch).getByRole("button", { name: "Edit" }),
+          viewerActions.getByRole("menuitem", { name: "Edit" }),
         ).toBeVisible();
+        await nextFrames(page, 12);
+        expect(
+          Math.abs(
+            (await edges(viewerActions)).right -
+              (await edges(viewer.locator(PERSON_BUBBLE))).right,
+          ),
+          "viewer menu right edge",
+        ).toBeLessThanOrEqual(1);
       }
 
       // The viewer's earlier message has the teammate's below it.
       const earlier = page.locator(`${SCROLLER} [data-message-id="message-5"]`);
       await openActions(earlier, layout.touch);
       await expect(
-        actionsOf(earlier, layout.touch).getByRole("button", { name: "Reply" }),
+        actionsOf(earlier, layout.touch).getByRole(actionRole, {
+          name: "Reply",
+        }),
       ).toBeVisible();
       await expect(
-        actionsOf(earlier, layout.touch).getByRole("button", { name: "Edit" }),
+        actionsOf(earlier, layout.touch).getByRole(actionRole, {
+          name: "Edit",
+        }),
       ).toHaveCount(0);
     });
 

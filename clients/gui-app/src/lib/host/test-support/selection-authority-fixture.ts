@@ -2,7 +2,6 @@ import { onTestFinished } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
-  type ActivateResult,
   type HostFleetEntry,
   type LocalHostEnsurePort,
   type LocalHostOutageSignal,
@@ -24,8 +23,8 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 
 interface SelectionAuthorityFixtureOptions {
   readonly hosts: ReadonlyArray<HostFleetEntry>;
+  readonly accountId?: string;
   readonly localHostId?: string | null;
-  readonly savedPick?: string | null;
   readonly readyComputers?: ReadonlyArray<string>;
   readonly authenticatedSessions?: boolean;
   readonly pool?: "ready" | "offline" | "disabled";
@@ -44,6 +43,9 @@ export interface SelectionAuthorityFixture {
     hosts: ReadonlyArray<HostFleetEntry>,
     localHostId: string | null,
   ) => SelectionAuthoritySnapshot;
+  readonly publishRegistry: (
+    registryHostIds: readonly string[] | null,
+  ) => SelectionAuthoritySnapshot;
   readonly openPool: () => SelectionAuthoritySnapshot;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
   readonly loseSession: (hostId: string) => SelectionAuthoritySnapshot;
@@ -57,7 +59,6 @@ export interface SelectionAuthorityFixture {
   readonly goCold: (hostId: string) => SelectionAuthoritySnapshot;
   readonly advance: (ms: number) => SelectionAuthoritySnapshot;
   readonly finishReturnDamping: () => SelectionAuthoritySnapshot;
-  readonly activate: (hostId: string) => Promise<ActivateResult>;
 }
 
 function requireComputerId(hostId: string): void {
@@ -86,12 +87,14 @@ export function publishTestSelectionAuthority(
   const snapshot = engine.snapshot();
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: snapshot.preferredHostId,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
     leases: snapshot.leases,
+    ...(snapshot.fleetMembership === undefined
+      ? {}
+      : { fleetMembership: snapshot.fleetMembership }),
     ...(snapshot.returnWatchHostIds === undefined
       ? {}
       : { returnWatchHostIds: snapshot.returnWatchHostIds }),
@@ -105,7 +108,6 @@ export function mountTestSelectionAuthority(
   options: SelectionAuthorityFixtureOptions,
 ): SelectionAuthorityFixture {
   const localHostId = options.localHostId ?? null;
-  const savedPick = options.savedPick ?? null;
   validateFleet(options.hosts, localHostId);
   if (
     options.discovery === "pending" &&
@@ -115,7 +117,6 @@ export function mountTestSelectionAuthority(
       "Pending discovery requires an empty fleet and no local host",
     );
   }
-  if (savedPick !== null) requireComputerId(savedPick);
   for (const hostId of options.readyComputers ?? []) requireComputerId(hostId);
 
   const clock = createFakeAuthorityClock(0);
@@ -126,9 +127,8 @@ export function mountTestSelectionAuthority(
       localHostId,
       hosts: options.hosts,
     },
-    initialIdentityKey: "selection-fixture",
+    initialIdentityKey: options.accountId ?? "selection-fixture",
     clock,
-    seedPreferred: savedPick,
     poolConfigured: pool !== "disabled",
     ...(options.localHostEnsure === undefined
       ? {}
@@ -256,6 +256,11 @@ export function mountTestSelectionAuthority(
       }
       return publish();
     },
+    publishRegistry: (registryHostIds) => {
+      const { localHostId, hosts } = fleet.snapshot();
+      fleet.publishRegistry(0, localHostId, hosts, registryHostIds);
+      return publish();
+    },
     openPool: () => {
       if (pool === "disabled") throw new Error("The pool is not configured");
       return connect(POOL_HOST_ID);
@@ -317,12 +322,6 @@ export function mountTestSelectionAuthority(
     },
     advance,
     finishReturnDamping: () => advance(FAILOVER_CANDIDATE_STABILITY_MS),
-    activate: (hostId) => {
-      requireComputerId(hostId);
-      const result = engine.activate(reporter, incarnationId, hostId);
-      publish();
-      return result;
-    },
   };
 }
 

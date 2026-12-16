@@ -1,5 +1,8 @@
 import { useMemo } from "react";
-import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
+import type {
+  PrBaseCoordinates,
+  PrLightItem,
+} from "@traycer/protocol/host/pr-schemas";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { WorktreePrReference } from "@/components/worktree/worktree-pr-metadata-model";
 import { ownerPrReferences } from "@/components/worktree/worktree-pr-metadata-model";
@@ -88,19 +91,30 @@ function useOwnerHostPrList(args: OwnerPrListArgs): {
   return { subscription, methodSupport };
 }
 
+export type OwnerPrItem = PrLightItem & {
+  readonly prUrl: string;
+  readonly base: PrBaseCoordinates;
+};
+
 /**
- * The full rows of the PRs one owner opened, from the same stream as
+ * The full rows of the PRs associated with one owner, from the same stream as
  * {@link useOwnerListPrReferences}: one row per PR URL, base coordinates
- * known, in the stream's order.
+ * known, in the stream's order. Null while the first list is pending.
  */
 export function useOwnerPrItems(
   args: OwnerPrListArgs,
-): ReadonlyArray<PrLightItem> {
-  const { subscription } = useOwnerHostPrList(args);
-  const items = subscription.data?.items;
+): ReadonlyArray<OwnerPrItem> | null {
+  const { subscription, methodSupport } = useOwnerHostPrList(args);
+  const pending =
+    args.enabled &&
+    methodSupport !== "unsupported" &&
+    subscription.data === null &&
+    subscription.error?.isFatal !== true;
+  const items = args.enabled ? subscription.data?.items : undefined;
   return useMemo(() => {
+    if (pending) return null;
     const seenUrls = new Set<string>();
-    return (items ?? []).filter((item) => {
+    return (items ?? []).filter((item): item is OwnerPrItem => {
       if (item.base === null || item.prUrl === null) return false;
       if (seenUrls.has(item.prUrl)) return false;
       const owned = item.owners.some(
@@ -110,5 +124,5 @@ export function useOwnerPrItems(
       if (owned) seenUrls.add(item.prUrl);
       return owned;
     });
-  }, [items, args.ownerId, args.ownerKind]);
+  }, [items, pending, args.ownerId, args.ownerKind]);
 }
