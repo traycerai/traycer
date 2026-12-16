@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
+import {
+  ComposerStagedSurfaceKeyContext,
+  DraftSandboxPickerContext,
+} from "@/components/composer/composer-staged-surface-key";
 
 /**
  * Names the key a sandbox may be staged under for everything this composer
@@ -8,11 +11,14 @@ import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-
  */
 export function ComposerStagedSurfaceKeyProvider(props: {
   readonly surfaceKey: string | null;
+  readonly sandboxPicker?: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <ComposerStagedSurfaceKeyContext.Provider value={props.surfaceKey}>
-      {props.children}
+      <DraftSandboxPickerContext value={props.sandboxPicker ?? null}>
+        {props.children}
+      </DraftSandboxPickerContext>
     </ComposerStagedSurfaceKeyContext.Provider>
   );
 }

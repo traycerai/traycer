@@ -107,6 +107,7 @@ const EMPTY_STEP_ENTRIES: MentionStepEntries = {
 const EMPTY_RECENT_PICKS: ReadonlyMap<string, number> = new Map();
 
 export interface UseMentionItemsParams {
+  readonly sandboxPending?: boolean;
   readonly pickerStore: ComposerPickerStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -630,9 +631,12 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 
   // A source counts only when it was actually asked for rows: an idle query's
   // flags say nothing about a step that never requested it.
+  // Keep the live query while the sandbox connects. Cached matches can
+  // already be shown, but an empty result isn't final yet.
   const loading =
     active &&
     anySourcePending({
+      sandboxPending: Boolean(params.sandboxPending),
       workspaceRequested: workspaceRequests.length > 0,
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
@@ -643,6 +647,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const fetching =
     active &&
     anySourcePending({
+      sandboxPending: false,
       workspaceRequested: workspaceRequests.length > 0,
       workspacePending: workspaceFetching,
       epicRequested: epicRequests.length > 0,
@@ -780,6 +785,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 }
 
 interface SourcePendingInput {
+  readonly sandboxPending: boolean;
   readonly workspaceRequested: boolean;
   readonly workspacePending: boolean;
   readonly epicRequested: boolean;
@@ -789,6 +795,7 @@ interface SourcePendingInput {
 
 function anySourcePending(input: SourcePendingInput): boolean {
   return (
+    input.sandboxPending ||
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && input.epicPending) ||
     input.githubPending

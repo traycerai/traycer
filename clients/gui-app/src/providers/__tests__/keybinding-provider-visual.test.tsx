@@ -236,6 +236,7 @@ function ProviderPickerBadgeProbe(
   };
   usePickerLeaderScope({
     open: true,
+    controlsHidden: false,
     railEntries: [],
     onEntryChange: () => undefined,
     reasoning,

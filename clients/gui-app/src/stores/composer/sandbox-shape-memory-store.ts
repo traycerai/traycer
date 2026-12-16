@@ -6,12 +6,14 @@ import type { StageShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
- * The shape a person last chose behind a New row's gear, per configuration:
- * their own preference, never the configuration's shared defaults. Bucketed
- * by the composer's host, as every composer memory is; a `null` host drops
- * the write.
+ * Local sandbox choices. Shapes belong to the composer's host and
+ * configuration. Automatic startup belongs to the signed-in person and
+ * must also work before a host is connected.
  */
 interface SandboxShapeMemoryState {
+  /** Personal sandbox consent is local to this device and signed-in person. */
+  readonly autoStartByUser: Readonly<Record<string, boolean>>;
+  readonly setAutoStart: (userId: string, enabled: boolean) => void;
   /** hostId -> configuration key (`personal` or a team id) -> shape. */
   readonly byHost: Readonly<
     Record<string, Readonly<Record<string, StageShape>>>
@@ -35,6 +37,11 @@ interface SandboxShapeMemoryState {
 export const useSandboxShapeMemoryStore = create<SandboxShapeMemoryState>()(
   persistRouted(
     (set) => ({
+      autoStartByUser: {},
+      setAutoStart: (userId, enabled) =>
+        set((state) => ({
+          autoStartByUser: { ...state.autoStartByUser, [userId]: enabled },
+        })),
       byHost: {},
       lastConfigurationByHost: {},
       remember: (hostId, configurationKey, shape) => {
@@ -63,6 +70,7 @@ export const useSandboxShapeMemoryStore = create<SandboxShapeMemoryState>()(
       ...basePersistOptions(persistKey(STORE_KEYS.sandboxShapeMemory)),
       storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
+        autoStartByUser: state.autoStartByUser,
         byHost: state.byHost,
         lastConfigurationByHost: state.lastConfigurationByHost,
       }),
