@@ -29,6 +29,7 @@ import {
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -173,16 +174,6 @@ export type VersionAnswer = {
   readonly gone: boolean;
   readonly places: readonly Place[];
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
-  /** Absent when the server offers no widening. An empty list offers none either. */
-  readonly wider?: readonly (
-    | {
-        readonly kind: "factory";
-        readonly taskId: string;
-        readonly name: string;
-      }
-    | { readonly kind: "environment" }
-    | { readonly kind: "all_users" }
-  )[];
 };
 
 export const ENVIRONMENT_ID = "env-a";
@@ -518,6 +509,11 @@ export class SkillStoreShell {
       const kindFilter = PLACE_KIND_OF_FILTER.get(String(body.kind));
       if (kindFilter !== undefined && kindFilter !== row.kind) return false;
       if (
+        typeof body.environmentId === "string" &&
+        row.environment.environmentId !== body.environmentId
+      )
+        return false;
+      if (
         body.taskId !== null &&
         (row.kind === "environment" || row.taskId !== body.taskId)
       )
@@ -711,8 +707,8 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    ...handlers,
     "environment.list": () => environmentListFor(role),
+    ...handlers,
   });
   shell.environmentId = source.environmentId;
   useSkillsPickStore.setState({
@@ -938,6 +934,7 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
+  useJustAddedSkillStore.setState({ skillId: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });

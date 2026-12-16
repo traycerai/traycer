@@ -50,7 +50,11 @@ import { SkillDialog } from "./skill-dialog";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import { skillsPickKey, type SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickKey,
+  type SkillsPick,
+  type SkillsPickEnvironment,
+} from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   ListedSkill,
@@ -189,7 +193,7 @@ export function SkillsForPick(props: {
       />
       {list.data === undefined || list.data === null ? null : (
         <OpenedBuiltIn
-          environmentId={environmentId}
+          environment={props.pick.environment}
           list={list.data}
           listing={listing}
           open={open}
@@ -256,7 +260,7 @@ export function SkillsForPick(props: {
  * the copy that supplies it changes, and closes when its row goes.
  */
 function OpenedBuiltIn(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   readonly listing: PickListing;
   readonly open: OpenOverList | null;
@@ -302,9 +306,10 @@ function OpenedBuiltIn(props: {
   return (
     <BuiltInFollowingDialog
       key={chosen.builtIn.id}
-      environmentId={props.environmentId}
+      environment={props.environment}
       builtInId={chosen.builtIn.id}
       name={chosen.name}
+      places={chosen.places}
       description={chosen.descriptionLine}
       skill={skill}
       reviewer={props.list.reviewer}

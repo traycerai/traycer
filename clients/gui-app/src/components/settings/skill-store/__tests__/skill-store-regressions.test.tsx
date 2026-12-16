@@ -98,7 +98,7 @@ function notesHistory(): SkillStoreShell {
   shell.onWrite = (operation) =>
     operation.kind === "freeze"
       ? answered({ outcome: "frozen", held: [] })
-      : answered({ outcome: "live" });
+      : answered({ outcome: "live", skillId: "notes", version: "v3" });
   return shell;
 }
 

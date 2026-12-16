@@ -117,7 +117,7 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
     : { version: version.version, sha256: file.sha256 };
 }
 
-/** The version changes where the skill applies and no file, as a widening does. */
+/** The version changes where the skill applies and no file, as "Applies to" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
 }
