@@ -1,7 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SkillsSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import {
   mountTeamPage,
   poolSource,
@@ -13,8 +13,11 @@ import {
   teamEnvironments,
 } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
+  ACME_PLACE,
   SIGNED_IN_USER,
   SkillStoreShell,
   findListRow,
@@ -66,11 +69,12 @@ describe("the Skills page as Settings mounts it", () => {
       },
       contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
     });
+    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
     const { Wrapper } = harness;
 
     render(
       <Wrapper>
-        <SkillsSettingsPanel />
+        <SkillsSettingsPage />
       </Wrapper>,
     );
     await findListRow("notes");

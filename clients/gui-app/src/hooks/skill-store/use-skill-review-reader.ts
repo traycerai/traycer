@@ -167,6 +167,8 @@ export function useSkillReviewReader(): void {
 interface ReviewConfiguration {
   readonly configurationId: ConfigurationId;
   readonly environmentId: string;
+  /** "Personal", or the team's name. */
+  readonly environmentName: string;
 }
 
 /**
@@ -209,6 +211,7 @@ function useReviewConfigurations(
             ? PERSONAL_CONFIGURATION_ID
             : environment.environmentId,
         environmentId: environment.environmentId,
+        environmentName: environment.label,
       })) ?? [],
     [directory.data],
   );
@@ -246,6 +249,7 @@ function reviewRequests(
           byChange.set(key, {
             configurationId: configuration.configurationId,
             environmentId: configuration.environmentId,
+            environmentName: configuration.environmentName,
             skill,
             change,
           });

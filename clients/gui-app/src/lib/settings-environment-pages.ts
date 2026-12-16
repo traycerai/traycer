@@ -9,7 +9,6 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 export type EnvironmentPageId =
   | "providers"
   | "mcp-servers"
-  | "skills"
   | "permissions"
   | "agents"
   | "model-routing"
@@ -94,7 +93,6 @@ export function environmentPickValue(pick: EnvironmentPick): string {
 const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   providers: "providers",
   "mcp-servers": "mcp-servers",
-  skills: "skills",
   permissions: "permissions",
   agents: "agents",
   "model-routing": "fallback",

@@ -154,12 +154,6 @@ describe("LocalMovePageOr", () => {
       "Move Old laptop to Personal to add and use them here.",
     ],
     [
-      "skills",
-      "Skills",
-      "Add a skill once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
-      "Move Old laptop to Personal to add and use them here.",
-    ],
-    [
       "sandboxes",
       "Sandboxes",
       "You can start a sandbox from any task now.",
@@ -198,7 +192,7 @@ describe("LocalMovePageOr", () => {
 
   it("shows move progress in place of the offer while a move runs", async () => {
     renderPage(
-      "skills",
+      "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
         items: [
@@ -254,7 +248,7 @@ describe("LocalMovePageOr", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <LocalMovePageOr section="skills">
+        <LocalMovePageOr section="mcp-servers">
           <p data-testid="normal-settings-panel">Real section panel</p>
         </LocalMovePageOr>
       </QueryClientProvider>,
@@ -272,6 +266,20 @@ describe("LocalMovePageOr", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByTestId("normal-settings-panel")).toBeTruthy();
+  });
+
+  it("keeps Skills as the page on a Local pick, with no offer to move the computer", () => {
+    renderPage(
+      "skills",
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "awaiting_consent" },
+      }),
+    );
+
+    expect(screen.getByTestId("normal-settings-panel")).toBeTruthy();
+    expect(screen.queryByTestId("local-move-page")).toBeNull();
   });
 
   it.each([
@@ -307,13 +315,13 @@ describe("LocalMovePageOr", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <EnvironmentPickUpkeep />
-          <LocalMovePageOr section="skills">
-            <p data-testid="real-skills-panel">Skills settings panel</p>
+          <LocalMovePageOr section="mcp-servers">
+            <p data-testid="real-mcp-servers-panel">MCP servers panel</p>
           </LocalMovePageOr>
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByTestId("real-skills-panel")).toBeTruthy();
+      expect(await screen.findByTestId("real-mcp-servers-panel")).toBeTruthy();
       expect(screen.queryByTestId("local-move-page")).toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         PERSONAL_PICK,

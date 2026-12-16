@@ -1,27 +1,15 @@
 import "../../../../../__tests__/test-browser-apis";
-import { useState, type ReactNode } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Toaster } from "sonner";
 import {
-  ConfigurationSourceContext,
-  type ConfigurationSource,
-} from "@/components/settings/environment/configuration-source";
-import { SkillsSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import {
-  mountTeamPage,
-  personalPoolSource,
-  poolSource,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  SIGNED_IN_USER,
+  ACME_PLACE,
+  PERSONAL_PLACE,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
   deletedSkill,
+  environmentRow,
   findListRow,
   historyVersion,
   levelPill,
@@ -29,6 +17,7 @@ import {
   minutesAgo,
   mountSkillsPage,
   noticeIsShown,
+  pickInPicker,
   searchBoxText,
   unmountSkillsPage,
   waitingChange,
@@ -488,41 +477,11 @@ describe("the search and the level", () => {
     ]);
   });
 
-  it("clears both when the configuration changes", async () => {
+  it("clears both when the page moves to another environment", async () => {
     const shell = twoSkills();
-    const harness = mountTeamPage(poolSource("admin"), {
-      "environment.list": () => teamEnvironments,
-    });
-    vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: SIGNED_IN_USER,
-        userName: "Me",
-        email: "me@example.test",
-      },
-      contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
-    });
-    function Page(): ReactNode {
-      const [source, setSource] = useState<ConfigurationSource>(
-        poolSource("admin"),
-      );
-      return (
-        <ConfigurationSourceContext.Provider value={source}>
-          <button type="button" onClick={() => setSource(personalPoolSource())}>
-            Switch configuration
-          </button>
-          <SkillsSettingsPanel />
-        </ConfigurationSourceContext.Provider>
-      );
-    }
-    const { Wrapper } = harness;
-    render(
-      <Wrapper>
-        <Page />
-        <Toaster />
-      </Wrapper>,
-    );
+    shell.places = [environmentRow(PERSONAL_PLACE), environmentRow(ACME_PLACE)];
+    mountSkillsPage(shell, "team", "admin");
+    shell.environmentId = null;
     const user = userEvent.setup();
     await findListRow("notes");
     await user.type(
@@ -532,9 +491,7 @@ describe("the search and the level", () => {
     await user.click(levelPill("Bots", 1));
     expect(screen.getByText("No skills match.")).toBeTruthy();
 
-    await user.click(
-      screen.getByRole("button", { name: "Switch configuration" }),
-    );
+    await pickInPicker(user, "Acme", "Personal");
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("");

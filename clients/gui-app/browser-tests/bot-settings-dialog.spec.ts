@@ -3,9 +3,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot has no memory and its model is changed below the composer, so its
-// settings carry four fields: Name, Description, Mascot and its Channels, which
-// hold who can message it. They sit one under the other with the form's own
-// gap between them, in the dialog on a desktop and in the sheet on a phone.
+// settings carry five fields: Name, Description, Mascot, Skills and its
+// Channels, which hold who can message it. They sit one under the other with
+// the form's own gap between them, in the dialog on a desktop and in the sheet
+// on a phone.
 
 const BOT_ID = "bot-row-idle";
 const FIELD_GAP_PX = 16;
@@ -13,6 +14,7 @@ const HEADINGS = [
   "Name",
   "Description",
   "Mascot",
+  "Skills",
   "Channels",
   "Who can message",
 ];
@@ -54,7 +56,7 @@ for (const viewport of [
   test.describe(`${viewport.name} at ${String(viewport.width)} px`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    test("holds Name, Description, Mascot and Channels with who can message, in order, with no Memory", async ({
+    test("holds Name, Description, Mascot, Skills and Channels with who can message, in order, with no Memory", async ({
       page,
     }) => {
       const dialog = await openSettings(page);
@@ -180,10 +182,10 @@ for (const viewport of [
       const fields = dialog.locator(
         "div.flex.flex-col.gap-1\\.5:not(section[aria-labelledby] *):has(> label[data-slot='label']), div.flex.flex-col.gap-1\\.5:not(section[aria-labelledby] *):has(> span[id].font-medium), section[aria-labelledby]",
       );
-      await expect(fields).toHaveCount(4);
+      await expect(fields).toHaveCount(5);
 
       const boxes = [];
-      for (let at = 0; at < 4; at += 1) {
+      for (let at = 0; at < 5; at += 1) {
         const box = await fields.nth(at).boundingBox();
         if (box === null) throw new Error("a field has no layout box");
         boxes.push(box);

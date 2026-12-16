@@ -148,6 +148,24 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
   },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Search environments, tasks and bots",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-picker.tsx",
+    text: "Environments",
+    closedBy:
+      "the owner ruled that the Skills picker searches environments, tasks and bots at once, with a filter named Environments (2026-12-16, 0e87ce10)",
+  },
+  {
+    file: "gui-app/src/components/settings/skill-store/skills-sidebar-count.tsx",
+    text: "Changes waiting for you to decide, in every environment.",
+    closedBy:
+      "the owner approved the Skills page with this tooltip on the sidebar entry's count (2026-12-16, 3b87f2c3)",
+  },
 ];
 
 interface Hit {

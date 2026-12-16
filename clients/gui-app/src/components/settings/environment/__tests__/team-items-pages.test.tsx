@@ -199,46 +199,12 @@ describe("Environment page subtitles", () => {
   );
 
   it("Skills says what skills are in a mark beside its title, and has no subtitle", async () => {
-    const teamHarness = mountTeamPage(poolSource("editor"), handlers);
-    render(<SkillsSettingsPage environmentId="env-a" />, {
-      wrapper: teamHarness.Wrapper,
-    });
-    await expectTitleMarkOnly();
-    cleanup();
-    resetTeamPageHarness();
     const harness = mountTeamPage(personalPoolSource(), handlers);
-    render(<SkillsSettingsPage environmentId="env-personal" />, {
-      wrapper: harness.Wrapper,
-    });
+    render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
     await expectTitleMarkOnly();
   });
 
   it.each([
-    {
-      pageTitle: "Skills",
-      section: "skills",
-      page: <SkillsSettingsPage key="skills" environmentId="env-a" />,
-      source: poolSource("editor"),
-      pick: { kind: "team", environmentId: "env-a" },
-      environmentName: "Acme",
-      sentence: null,
-      split: false,
-    },
-    {
-      pageTitle: "Skills",
-      section: "skills",
-      page: (
-        <SkillsSettingsPage
-          key="skills-personal"
-          environmentId="env-personal"
-        />
-      ),
-      source: personalPoolSource(),
-      pick: { kind: "personal" },
-      environmentName: "Personal",
-      sentence: null,
-      split: false,
-    },
     {
       pageTitle: "Permissions",
       section: "permissions",
@@ -293,9 +259,7 @@ describe("Environment page subtitles", () => {
       const scopeLine = await screen.findByTestId("settings-phone-scope-line");
       await waitFor(() => {
         expect(scopeLine.textContent).toBe(environmentName);
-        // Skills has no subtitle: its sentence is in the title's mark.
-        if (sentence === null) expect(headerDescription()).toBeNull();
-        else expect(pageDescription().textContent).toBe(sentence);
+        expect(pageDescription().textContent).toBe(sentence);
       });
       if (split) {
         const nameNode = within(pageDescription()).getByText(environmentName);
