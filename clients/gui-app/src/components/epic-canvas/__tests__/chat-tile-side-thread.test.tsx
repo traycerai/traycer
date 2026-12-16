@@ -162,10 +162,13 @@ describe("/btw that is not a thread", () => {
   });
 });
 
-it("keeps both send callbacks across timestamp updates but reads a new title", async () => {
-  // Hold the mutation steady so only the chat snapshot changes.
-  createChatMutationTestState.mutateAsync = vi.fn();
-  await mountSideChatTile("bot", 6, true);
+it("keeps send callbacks across timestamp updates and forks /btw with the latest title and owner", async () => {
+  const createChat = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = createChat;
+  await mountSideChatTile("bot", 5, true);
   const session = __getChatSessionRegistryForTests().peek(
     EPIC_ID,
     CHAT_ARTIFACT.id,
@@ -183,9 +186,21 @@ it("keeps both send callbacks across timestamp updates but reads a new title", a
   expect(submitCapture.onSubmitMessage).toBe(onSubmitMessage);
   expect(submitCapture.onSideChat).toBe(onSideChat);
 
-  act(() => session.store.setState({ chat: { ...updated, title: "Renamed" } }));
+  const renamed = { ...updated, title: "Renamed" };
+  act(() => session.store.setState({ chat: renamed }));
   expect(submitCapture.onSubmitMessage).not.toBe(onSubmitMessage);
   expect(submitCapture.onSideChat).not.toBe(onSideChat);
+
+  act(() =>
+    session.store.setState({ chat: { ...renamed, userId: "owner-2" } }),
+  );
+  mountComposer(doc(COMMAND)).submit();
+
+  expect(createChat).toHaveBeenCalledOnce();
+  expect(createChat.mock.calls[0][0]).toMatchObject({
+    title: "BTW - Renamed",
+    forkSource: { sourceOwnerUserId: "owner-2" },
+  });
 });
 
 it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
