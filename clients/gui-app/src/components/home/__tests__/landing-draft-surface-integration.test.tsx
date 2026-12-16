@@ -89,7 +89,7 @@ const noPaneFocusIntent: PaneActivationFocusIntent = {
 
 beforeEach(() => {
   surfaceMocks.tabActivity = { visible: true, focused: true };
-  surfaceMocks.delayComposerRegistration = false;
+  surfaceMocks.useRegistrationDelay.setState(false);
   surfaceMocks.systemModalOpen = false;
   surfaceMocks.composerCommits.length = 0;
   surfaceMocks.nextInstanceId = 0;
@@ -135,6 +135,23 @@ afterEach(() => {
 });
 
 describe("the surface's composer, as the draft is bound and unbound", () => {
+  it("skips an equivalent parent render but reaches the same composer on activity change", () => {
+    const { rerender } = render(<BoundLandingSurface />);
+    const initialCommits = commitSnapshots().length;
+    const instanceId = commitSnapshots().at(-1)?.instanceId;
+
+    rerender(<BoundLandingSurface />);
+    expect(commitSnapshots()).toHaveLength(initialCommits);
+
+    surfaceMocks.tabActivity = { visible: false, focused: false };
+    rerender(<BoundLandingSurface />);
+    expect(commitSnapshots()).toHaveLength(initialCommits + 1);
+    expect(commitSnapshots().at(-1)?.instanceId).toBe(instanceId);
+    expect(screen.getByTestId("landing-composer").dataset.activityEnabled).toBe(
+      "false",
+    );
+  });
+
   it("keeps same-tick composer snapshots on one draft tab", () => {
     render(<BoundLandingSurface />);
 
@@ -340,7 +357,7 @@ describe("where focus goes as the surface comes and goes", () => {
   it("does not focus a retained inactive composer while the focused editor registers asynchronously", async () => {
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);
     useLandingDraftStore.getState().setActiveDraft("draft-a");
-    surfaceMocks.delayComposerRegistration = true;
+    surfaceMocks.useRegistrationDelay.setState(true);
     const inactiveComposer = document.createElement("button");
     inactiveComposer.type = "button";
     document.body.append(inactiveComposer);
@@ -356,12 +373,13 @@ describe("where focus goes as the surface comes and goes", () => {
       () => true,
     );
 
-    const { tree, view } = renderLandingFocusHarness(noPaneFocusIntent);
+    renderLandingFocusHarness(noPaneFocusIntent);
 
     expect(document.activeElement).not.toBe(inactiveComposer);
 
-    surfaceMocks.delayComposerRegistration = false;
-    view.rerender(tree());
+    act(() => {
+      surfaceMocks.useRegistrationDelay.setState(false);
+    });
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByTestId("landing-submit"));
     });

@@ -1,5 +1,12 @@
 import { PendingTaskFrame } from "./pending-task-surface";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
 import {
@@ -47,6 +54,10 @@ import { ComposerRowLead } from "@/components/home/composer/composer-workspace-m
 import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
+
+// The tab host can render again while settling a new draft. The composer
+// reads focus through SurfaceActivityProvider and owns its draft subscription.
+const DraftComposer = memo(LandingComposer);
 
 /**
  * Route-independent landing body. Its exact draft runtime remains the
@@ -238,7 +249,7 @@ export function LandingDraftSurface() {
           >
             <div className="shrink-0">
               <SurfaceActivityProvider active={surfaceEffectivelyFocused}>
-                <LandingComposer
+                <DraftComposer
                   key={composerKey}
                   draftId={draftId}
                   pendingCreateId={draftId === null ? pendingDraftId : null}

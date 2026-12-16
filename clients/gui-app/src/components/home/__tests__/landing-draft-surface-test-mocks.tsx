@@ -6,6 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { vi } from "vitest";
+import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -38,7 +39,7 @@ export const surfaceMocks = {
   composerCommits: [] as ComposerCommit[],
   nextInstanceId: 0,
   tabActivity: { visible: true, focused: true },
-  delayComposerRegistration: false,
+  useRegistrationDelay: create(() => false),
   /** The wallpaper layer's mount lifecycle, which is all that is observable of it. */
   appearanceEvents: [] as Array<"mount" | "unmount">,
 };
@@ -95,7 +96,7 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
     const activityEnabled = useSurfaceActivity();
     const paneActivationFocusIntent = usePaneActivationFocusIntent();
     const composerRef = useRef<HTMLButtonElement | null>(null);
-    const delayComposerRegistration = surfaceMocks.delayComposerRegistration;
+    const delayComposerRegistration = surfaceMocks.useRegistrationDelay();
     const draftId = props.draftId;
     const pendingCreateId = props.pendingCreateId;
     const effectiveKey = draftId ?? pendingCreateId;
