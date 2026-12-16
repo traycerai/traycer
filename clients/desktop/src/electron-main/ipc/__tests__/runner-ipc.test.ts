@@ -1068,6 +1068,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.backgroundRenderingSet,
           RunnerHostInvoke.perWindowStateGet,
           RunnerHostInvoke.perWindowStateCapabilities,
+          RunnerHostInvoke.perWindowStateRequestWrite,
           RunnerHostInvoke.perWindowStateUpdate,
           RunnerHostInvoke.perWindowStateClear,
           RunnerHostInvoke.authSessionGet,
@@ -9363,8 +9364,11 @@ exit 1
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
+    const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
     const perWindowState = new DeferredPerWindowState();
+    const requestWrite = vi.spyOn(perWindowState, "requestWrite");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -9381,24 +9385,47 @@ exit 1
     });
     bridge.install();
     windowA.sentMessages.length = 0;
+    windowB.sentMessages.length = 0;
 
     const updateHandler = ipcMainState.handlers.get(
       RunnerHostInvoke.perWindowStateUpdate,
     );
-    if (updateHandler === undefined) {
-      throw new Error("perWindowStateUpdate handler missing");
-    }
+    const requestWriteHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.perWindowStateRequestWrite,
+    );
+    if (updateHandler === undefined || requestWriteHandler === undefined)
+      throw new Error("per-window state IPC handlers missing");
 
     const first = Promise.resolve(
-      updateHandler(sender(101), { activeTabId: "tab-a" }),
+      updateHandler(sender(101), { activeTabId: "tab-a" }, "projection"),
     );
+    const sibling = Promise.resolve(
+      updateHandler(sender(202), { activeRoute: "/settings" }),
+    );
+    requestWriteHandler(sender(101));
+    const stillWaiting = requestWrite.mock.calls[0]?.[0];
+    if (stillWaiting === undefined)
+      throw new Error("requestWrite wait predicate missing");
+    expect(stillWaiting()).toBe(true);
     const second = Promise.resolve(
       updateHandler(sender(101), { activeTabId: "tab-b" }),
     );
     perWindowState.settleNext();
     await first;
+    expect(stillWaiting()).toBe(false);
+    // A delayed hint cannot claim the independent update either.
+    requestWriteHandler(sender(101));
+    expect(requestWrite).toHaveBeenCalledTimes(1);
+    perWindowState.settleNext();
+    await sibling;
     perWindowState.settleNext();
     await second;
+
+    expect(
+      windowB.sentMessages.filter(
+        (message) => message.channel === RunnerHostEvent.perWindowStateChange,
+      ),
+    ).toEqual([]);
 
     expect(
       windowA.sentMessages.filter(
@@ -9406,8 +9433,7 @@ exit 1
       ),
     ).toEqual([]);
 
-    // Once nothing is in flight, a main-initiated change still reaches the
-    // window - the counter must reach zero, not latch on.
+    // Once the last receipt arrives, main can publish changes again.
     perWindowState.emitChange("window-a");
     expect(
       windowA.sentMessages.filter(

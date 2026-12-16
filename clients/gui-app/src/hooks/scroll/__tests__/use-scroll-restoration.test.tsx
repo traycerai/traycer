@@ -1,5 +1,15 @@
-import { renderHook } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SPEC_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { useScrollRestoration } from "@/hooks/scroll/use-scroll-restoration";
 import type {
   ApplyAnchorResult,
@@ -10,6 +20,7 @@ import {
   activateReadingPositionAccount,
   flushPendingReadingPositionWrites,
   readReadingPosition,
+  readingPositionIdentityForTileInstance,
   resetReadingPositionServiceForTests,
   saveReadingPosition,
   type ReadingPositionIdentity,
@@ -93,6 +104,49 @@ function makeMockAdapter(): MockAdapter {
   return state;
 }
 
+function exactViewStorageEvent(target: ReadingPositionIdentity): StorageEvent {
+  const exactKey = Object.keys(window.localStorage).find((key) =>
+    key.includes(encodeURIComponent(target.viewKey)),
+  );
+  if (exactKey === undefined) throw new Error("Expected exact-view key");
+  return new StorageEvent("storage", {
+    key: exactKey,
+    newValue: window.localStorage.getItem(exactKey),
+    storageArea: window.localStorage,
+  });
+}
+
+function NativeScroller(props: { readonly contentReady: boolean }) {
+  const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
+    SPEC_A.instanceId,
+    props.contentReady,
+  );
+  return (
+    <div data-testid="scroller" ref={scrollContainerRef} onScroll={onScroll} />
+  );
+}
+
+function mountNativeScroller(contentReady: boolean) {
+  const tile = (visible: boolean, ready: boolean) => (
+    <PaneVisibilityContext.Provider value={visible}>
+      <NativeScroller contentReady={ready} />
+    </PaneVisibilityContext.Provider>
+  );
+  const { rerender } = render(tile(true, contentReady));
+  const scroller = screen.getByTestId("scroller");
+  Object.defineProperty(scroller, "clientHeight", { value: 320 });
+  Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+  return {
+    scroller,
+    update: (visible: boolean, ready: boolean) =>
+      rerender(tile(visible, ready)),
+    scrollTo(top: number) {
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+    },
+  };
+}
+
 interface QueuedRaf {
   readonly id: number;
   readonly callback: FrameRequestCallback;
@@ -130,6 +184,8 @@ describe("useScrollRestoration", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     vi.unstubAllGlobals();
   });
 
@@ -277,27 +333,10 @@ describe("useScrollRestoration", () => {
 
     saveReadingPosition(target, "native", ANCHOR);
     flushPendingReadingPositionWrites();
-    const exactKey = Object.keys(window.localStorage).find((key) =>
-      key.includes(encodeURIComponent(target.viewKey)),
-    );
-    expect(exactKey).toBeDefined();
-    if (exactKey === undefined) throw new Error("Expected exact-view key");
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    window.dispatchEvent(exactViewStorageEvent(target));
 
     expect(mock.applied).toEqual([ANCHOR]);
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    window.dispatchEvent(exactViewStorageEvent(target));
     expect(mock.applied).toEqual([ANCHOR]);
   });
 
@@ -309,19 +348,54 @@ describe("useScrollRestoration", () => {
 
     saveReadingPosition(target, "native", ANCHOR);
     flushPendingReadingPositionWrites();
-    const exactKey = Object.keys(window.localStorage).find((key) =>
-      key.includes(encodeURIComponent(target.viewKey)),
-    );
-    expect(exactKey).toBeDefined();
-    if (exactKey === undefined) throw new Error("Expected exact-view key");
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    window.dispatchEvent(exactViewStorageEvent(target));
 
     expect(mock.applied).toHaveLength(0);
+  });
+
+  it.each(["before", "after"])(
+    "keeps 40px when a source window event arrives %s the local scroll during a retry",
+    (order) => {
+      activateReadingPositionAccount("account-1");
+      const canvas = useEpicCanvasStore.getState();
+      const tab = canvas.openEpicTab("epic-1", "Task");
+      canvas.openTileInTab(tab, SPEC_A);
+      const target = readingPositionIdentityForTileInstance(SPEC_A.instanceId);
+      saveReadingPosition(target, "native", { ...ANCHOR, scrollTop: 160 });
+      flushPendingReadingPositionWrites();
+      const arrived = exactViewStorageEvent(target);
+      // The first layout effect runs with jsdom's zero height.
+      const tile = mountNativeScroller(true);
+      expect(tile.scroller.scrollTop).toBe(0);
+
+      if (order === "before") window.dispatchEvent(arrived);
+      tile.scrollTo(40);
+      if (order === "after") window.dispatchEvent(arrived);
+      flushRaf();
+
+      expect(tile.scroller.scrollTop).toBe(40);
+    },
+  );
+
+  it("restores when content becomes ready after a scroll with no pending retry", () => {
+    const tile = mountNativeScroller(false);
+    tile.scrollTo(40);
+    tile.scroller.scrollTop = 0;
+
+    tile.update(true, true);
+
+    expect(tile.scroller.scrollTop).toBe(40);
+  });
+
+  it("restores a local scroll when a kept-alive tile is hidden and shown again", () => {
+    const tile = mountNativeScroller(true);
+    tile.scrollTo(40);
+
+    tile.update(false, true);
+    // A concealed container reads 0 and fires no scroll the tile acts on.
+    tile.scroller.scrollTop = 0;
+    tile.update(true, true);
+
+    expect(tile.scroller.scrollTop).toBe(40);
   });
 });
