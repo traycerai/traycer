@@ -11,6 +11,7 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
+import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -1087,10 +1088,17 @@ vi.mock("@/lib/links/open-link", () => ({
 // The isolated fixtures read the host's settings as ready; a settings hold is
 // exercised by its own test, not by every send.
 vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({
+  useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
     // A failed item keeps the host's settings unready, as the real read does.
     ready: mocks.settingsStatus === undefined,
     data: mocks.settingsStatus,
+    failure:
+      row?.guestConfigured === false || mocks.settingsStatus !== undefined
+        ? sandboxSettingsEvidence(
+            mocks.settingsStatus?.items ?? [],
+            row?.guestConfigured ?? null,
+          )
+        : null,
   }),
 }));
 

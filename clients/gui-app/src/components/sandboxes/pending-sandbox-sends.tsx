@@ -33,9 +33,8 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
   sandboxSettingsFailureLine,
-  sandboxSettingsFailed,
-  sandboxSettingsEvidence,
   sandboxSettingsStepsLine,
+  type SandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import {
   use,
@@ -3608,7 +3607,7 @@ function PendingDispatchItem(props: {
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
   else if (line === "settings")
-    title = pendingSettingsTitle(row.row, settings.data);
+    title = pendingSettingsTitle(row.row, settings.data, settings.failure);
   else
     title = (
       <PendingDispatchLine
@@ -3638,8 +3637,8 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {line === "settings" ? (
-          <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
+        {line === "settings" && settings.failure ? (
+          <PendingDispatchSettingsDetail steps={settings.failure} />
         ) : null}
         {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
@@ -3702,13 +3701,9 @@ function usePendingCaptureNeedsHostUpdate(input: {
 function pendingSettingsTitle(
   row: SandboxSummary | null,
   status: EnvironmentStatusResponseV11 | undefined,
+  failedSteps: SandboxSettingsSteps | null,
 ): string {
-  if (row === null) return "Applying settings…";
-  if (
-    !sandboxSettingsFailed(status?.items ?? []) &&
-    row.guestConfigured !== false
-  )
-    return "Applying settings…";
+  if (row === null || !failedSteps) return "Applying settings…";
   return sandboxSettingsFailureLine(
     row.displayName,
     status?.principal?.kind === "team" ? status.principal.teamName : "Personal",
@@ -3717,25 +3712,12 @@ function pendingSettingsTitle(
 }
 
 function PendingDispatchSettingsDetail(props: {
-  readonly row: SandboxSummary | null;
-  readonly status: EnvironmentStatusResponseV11 | undefined;
+  readonly steps: SandboxSettingsSteps;
 }): ReactNode {
-  if (
-    !sandboxSettingsFailed(props.status?.items ?? []) &&
-    props.row?.guestConfigured !== false
-  )
-    return null;
   return (
     <div className="flex w-full flex-col gap-1">
       <p>Compute is charged while it is awake.</p>
-      <p>
-        {sandboxSettingsStepsLine(
-          sandboxSettingsEvidence(
-            props.status?.items ?? [],
-            props.row?.guestConfigured ?? null,
-          ),
-        )}
-      </p>
+      <p>{sandboxSettingsStepsLine(props.steps)}</p>
       <p>Your message waits until they apply.</p>
     </div>
   );

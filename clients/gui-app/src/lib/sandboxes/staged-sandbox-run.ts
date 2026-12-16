@@ -6,7 +6,10 @@ import {
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
-import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
+import {
+  sandboxReadinessContext,
+  sandboxSettingsReadiness,
+} from "@/lib/sandboxes/sandbox-readiness";
 import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
@@ -64,11 +67,6 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
-import {
-  sandboxSettingsFailed,
-  sandboxSettingsReady,
-  sandboxSettingsSteps,
-} from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   landingDraftIdOfOwnSurfaceKey,
@@ -1182,22 +1180,14 @@ async function settleSettings(
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
   if (settings === null) return "waiting";
-  if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
-    fail(surfaceKey, {
-      kind: "settings",
-      code: "SBX-0520",
-      steps: sandboxSettingsSteps(settings.items),
-    });
-    return "finished";
+  if (settings !== "unsupported") {
+    const { ready, failure } = sandboxSettingsReadiness(settings);
+    if (failure !== null) {
+      fail(surfaceKey, { kind: "settings", code: "SBX-0520", steps: failure });
+      return "finished";
+    }
+    if (!ready) return "waiting";
   }
-  if (
-    settings !== "unsupported" &&
-    (settings.principal === null ||
-      settings.receivedRevision === null ||
-      settings.sandboxSettingsOperationId === null ||
-      !sandboxSettingsReady(settings.items))
-  )
-    return "waiting";
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";

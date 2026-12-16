@@ -7,7 +7,8 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { sandboxSettingsReady } from "@traycer/protocol/host/sandbox-settings";
+import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
+import { sandboxSettingsReadiness } from "@/lib/sandboxes/sandbox-readiness";
 
 /** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
 export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
@@ -33,15 +34,15 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     },
   });
   const legacyReady = supported === false && capability.data !== undefined;
-  const ready =
-    legacyReady ||
-    (supported === true &&
-      query.data !== undefined &&
-      query.data.sandboxSettingsOperationId !== null &&
-      query.data.principal !== null &&
-      query.data.receivedRevision !== null &&
-      sandboxSettingsReady(query.data.items));
-  return { ...query, ready };
+  const readiness =
+    supported === true && query.data !== undefined
+      ? sandboxSettingsReadiness(query.data)
+      : { ready: legacyReady, failure: null };
+  const failure =
+    sandbox?.guestConfigured === false
+      ? sandboxSettingsEvidence(query.data?.items ?? [], false)
+      : readiness.failure;
+  return { ...query, ready: readiness.ready, failure };
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */
