@@ -106,16 +106,15 @@ export function useScrollRestoration(
       surfaceKind,
       isTileScrollAnchor,
     );
-    if (resolvedAnchor === null) {
-      restoredRef.current = true;
-      return;
-    }
-    const result = adapterRef.current.applyAnchor(resolvedAnchor);
-    if (result === "retry" || result === "defend") {
-      scheduleRestoreRetry(adapterRef, retryRef, restoredRef, resolvedAnchor);
-      return;
+    if (resolvedAnchor !== null) {
+      const result = adapterRef.current.applyAnchor(resolvedAnchor);
+      if (result === "retry" || result === "defend") {
+        scheduleRestoreRetry(adapterRef, retryRef, restoredRef, resolvedAnchor);
+        return;
+      }
     }
     restoredRef.current = true;
+    adapterRef.current.onRestoreSettled?.();
   }, [identity, surfaceKind]);
 
   useLayoutEffect(() => {
@@ -201,5 +200,6 @@ function scheduleRestoreRetry(
     }
     restoredRef.current = true;
     retryRef.current.frame = 0;
+    adapterRef.current.onRestoreSettled?.();
   });
 }

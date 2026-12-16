@@ -1,4 +1,10 @@
-import { act, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createContext, use, useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +12,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { isTileScrollAnchor } from "@/hooks/scroll/scroll-anchor-types";
+import {
+  readReadingPosition,
+  readingPositionIdentityForTileInstance,
+  resetReadingPositionServiceForTests,
+} from "@/lib/reading-position";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
@@ -81,12 +93,6 @@ vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
-}));
-vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
-  useNativeDivScrollRestoration: () => ({
-    scrollContainerRef: () => undefined,
-    onScroll: () => undefined,
-  }),
 }));
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
@@ -231,6 +237,7 @@ describe("focus in a collaborative document tile", () => {
   useWaitRigHooks();
 
   beforeEach(() => {
+    resetReadingPositionServiceForTests();
     projection.commentsUnavailable = false;
     projection.children = [];
     projection.viewer = false;
@@ -277,15 +284,103 @@ describe("focus in a collaborative document tile", () => {
     expectCaret();
   });
 
-  it("keeps the caret through the canvas fallback and into the next writable view", async () => {
-    const { update } = await mountTile("focus-fallback");
-    const oldEditor = placeCaret();
-    update(true);
-    expect(oldEditor.isConnected).toBe(false);
+  describe("reading position across a canvas fallback", () => {
+    const SAVED_SCROLL_TOP = 160;
 
-    update(false);
-    await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
-    expectCaret();
+    async function mountScrolledThenFallBack() {
+      const clientHeight = vi
+        .spyOn(Element.prototype, "clientHeight", "get")
+        .mockReturnValue(320);
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
+      const mounted = await mountTile("focus-fallback");
+      const oldEditor = placeCaret();
+      const scroller = screen.getByTestId("focus-tile");
+      scroller.scrollTop = SAVED_SCROLL_TOP;
+      fireEvent.scroll(scroller);
+      expect(readSavedScrollTop()).toBe(SAVED_SCROLL_TOP);
+      mounted.update(true);
+      expect(oldEditor.isConnected).toBe(false);
+      return {
+        clientHeight,
+        async remount() {
+          mounted.update(false);
+          await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
+          expectCaret();
+          return screen.getByTestId("focus-tile");
+        },
+      };
+    }
+
+    function readSavedScrollTop(): number | undefined {
+      const anchor = readReadingPosition(
+        readingPositionIdentityForTileInstance("test-tile-instance"),
+        "native",
+        isTileScrollAnchor,
+      );
+      return anchor?.kind === "native" ? anchor.scrollTop : undefined;
+    }
+
+    async function remountBeforeLayout() {
+      const fallback = await mountScrolledThenFallBack();
+      vi.useFakeTimers({
+        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      fallback.clientHeight.mockReturnValue(0);
+      const replacement = await fallback.remount();
+      expect(replacement.scrollTop).toBe(0);
+      return {
+        replacement,
+        layOut: () => {
+          fallback.clientHeight.mockReturnValue(320);
+        },
+      };
+    }
+
+    function runFrame(): void {
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+    }
+
+    it("restores the position and keeps the caret with no input", async () => {
+      const fallback = await mountScrolledThenFallBack();
+      const replacement = await fallback.remount();
+      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
+    });
+
+    it("waits for layout when the reader has not scrolled", async () => {
+      const { replacement, layOut } = await remountBeforeLayout();
+      layOut();
+      runFrame();
+      expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
+    });
+
+    it("leaves the position at 0 after a wheel outside the tile during the fallback", async () => {
+      const fallback = await mountScrolledThenFallBack();
+      fireEvent.wheel(screen.getByTestId("outside"));
+      const replacement = await fallback.remount();
+      expect(replacement.scrollTop).toBe(0);
+    });
+
+    it("leaves the position at 0 after a wheel outside the tile while the replacement has no height", async () => {
+      const { replacement, layOut } = await remountBeforeLayout();
+      fireEvent.wheel(screen.getByTestId("outside"));
+      layOut();
+      runFrame();
+      expect(replacement.scrollTop).toBe(0);
+    });
+
+    it("keeps a new scroll of the replacement made before the retry", async () => {
+      const { replacement, layOut } = await remountBeforeLayout();
+      layOut();
+      fireEvent.wheel(replacement, { deltaY: 40 });
+      // jsdom does not move the scroll box on a wheel event.
+      replacement.scrollTop = 40;
+      fireEvent.scroll(replacement);
+      expect(readSavedScrollTop()).toBe(40);
+      runFrame();
+      expect(replacement.scrollTop).toBe(40);
+    });
   });
 
   it("keeps the displayed document focused and editable while the server changes", async () => {

@@ -43,4 +43,6 @@ export interface ScrollRestorationAdapter {
    * later frame; `"gave-up"` abandons restoration for this anchor.
    */
   readonly applyAnchor: (anchor: TileScrollAnchor) => ApplyAnchorResult;
+  /** Release input tracking after the last attempt, including a missing anchor. */
+  readonly onRestoreSettled?: () => void;
 }
