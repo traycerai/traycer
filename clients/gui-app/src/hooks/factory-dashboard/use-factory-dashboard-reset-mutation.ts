@@ -16,29 +16,34 @@ export function useFactoryDashboardResetMutation(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const queryClient = useQueryClient();
-  const refetchDashboard = (): void => {
-    void queryClient.invalidateQueries({
-      predicate: (query) =>
-        hostQueryKeys.matchesMethodOnAnyHost(
-          query.queryKey,
-          "host.factory.dashboard.get",
-        ),
-    });
-  };
-  return useHostMutation<HostRpcRegistry, "host.factory.dashboard.reset">({
+  return useHostMutation<
+    HostRpcRegistry,
+    "host.factory.dashboard.reset",
+    { hostId: string | null }
+  >({
     client,
     method: "host.factory.dashboard.reset",
     mapVariables: (variables) => variables,
     options: {
+      onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (response) => {
-        refetchDashboard();
         if (response.outcome === "stale") {
           toast("This dashboard changed. Review it, then restore again.");
         }
       },
       onError: (error) => {
-        refetchDashboard();
         toastFromHostError(error, "Couldn't restore the default dashboard.");
+      },
+      onSettled: (_data, _error, variables, context) => {
+        if (context === undefined) return;
+        return queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<
+            HostRpcRegistry,
+            "host.factory.dashboard.get"
+          >(context.hostId, "host.factory.dashboard.get", {
+            epicId: variables.epicId,
+          }),
+        });
       },
     },
   });

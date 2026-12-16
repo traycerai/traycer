@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { FACTORY_WORK_LABEL_FILTER_MAX } from "@traycer/protocol/host/factory-dashboard";
 import type {
   FactoryDashboardConfig,
   FactoryMetricResult,
@@ -95,8 +96,14 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
   const failed = metrics.some((query) => query.error !== null);
   const usageWidget = primaryUsageWidget(widgets);
   const addLabel = (label: FactoryWorkLabel): void => {
-    if (labelFilter.some((entry) => sameWorkLabel(entry, label))) return;
-    setLabelFilter([...labelFilter, label]);
+    setLabelFilter((current) => {
+      if (
+        current.length >= FACTORY_WORK_LABEL_FILTER_MAX ||
+        current.some((entry) => sameWorkLabel(entry, label))
+      )
+        return current;
+      return [...current, label];
+    });
   };
   const retry = (): void => {
     if (showHostUpdateNeededForGesture(props.hostId)) return;
@@ -118,6 +125,7 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
       </div>
       {props.attentionSupported ? (
         <FactoryAttentionQueue
+          key={JSON.stringify([props.hostId, props.epicId, labelFilter])}
           epicId={props.epicId}
           client={props.client}
           open={props.open}
@@ -140,7 +148,11 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
             metricsWindow={answered.window}
             metricsFailed={failed}
             labelFilter={labelFilter}
-            onAddLabel={addLabel}
+            onAddLabel={
+              labelFilter.length >= FACTORY_WORK_LABEL_FILTER_MAX
+                ? null
+                : addLabel
+            }
           />
         ))}
       </div>
@@ -185,7 +197,7 @@ function DashboardWidget(
     readonly metricsWindow: MetricsWindow | null;
     readonly metricsFailed: boolean;
     readonly labelFilter: readonly FactoryWorkLabel[];
-    readonly onAddLabel: (label: FactoryWorkLabel) => void;
+    readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
   },
 ): ReactNode {
   const { widget, plan } = props;

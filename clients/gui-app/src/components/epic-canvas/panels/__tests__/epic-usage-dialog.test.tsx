@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -506,6 +507,28 @@ function renderDialog(
     client,
     rerender: () => view.rerender(dialog()),
   };
+}
+
+function startInteractionClock(): void {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
+function submitWebFilter(): void {
+  const input = screen.getByLabelText("Filter work by label");
+  fireEvent.change(input, { target: { value: "area=web" } });
+  const form = input.closest("form");
+  if (form === null) throw new Error("Missing label filter form");
+  fireEvent.submit(form);
+}
+
+// Let delayed dispatch run without crossing the shortest regular poll (one minute).
+async function flushInteraction(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(59_999);
+  });
 }
 
 describe("<EpicUsageDialog />", () => {
@@ -2052,7 +2075,6 @@ describe("<EpicUsageDialog />", () => {
   });
 
   it("switches the daily chart between cost, tokens and turns without re-requesting or changing scope", async () => {
-    const user = userEvent.setup();
     const handler = vi.fn((_request: UsageSummaryRequest) => {
       const base = usageSummaryResponseWithTwoBuckets();
       const [claude, codex] = base.summary.buckets;
@@ -2124,15 +2146,17 @@ describe("<EpicUsageDialog />", () => {
     expect(handler.mock.calls[0]?.[0]).toMatchObject({ epicId: "epic-1" });
     const callsBefore = handler.mock.calls.length;
 
-    await user.click(screen.getByTestId("usage-metric-tokens"));
+    startInteractionClock();
+    fireEvent.mouseDown(screen.getByTestId("usage-metric-tokens"));
     expect(plottedAug9()).toEqual(["570", "15"]);
 
-    await user.click(screen.getByTestId("usage-metric-turns"));
+    fireEvent.mouseDown(screen.getByTestId("usage-metric-turns"));
     expect(plottedAug9()).toEqual(["3", "2"]);
     expect(screen.getByTestId("usage-cost-footnote").textContent).toContain(
       "2 turns not counted",
     );
 
+    await flushInteraction();
     expect(handler).toHaveBeenCalledTimes(callsBefore);
   });
 
@@ -3165,7 +3189,6 @@ describe("<EpicUsageDialog />", () => {
       });
 
       it("sends no new attention request when the period changes", async () => {
-        const user = userEvent.setup();
         const { attention: handler, metrics } = serveLedger({
           attention: attentionServer(FIVE_ROWS, FIVE_COUNTS),
           read: null,
@@ -3175,10 +3198,12 @@ describe("<EpicUsageDialog />", () => {
         await waitFor(() => expect(metrics).toHaveBeenCalledTimes(1));
         const attentionCalls = handler.mock.calls.length;
 
-        await user.click(screen.getByTestId("usage-window-30"));
+        startInteractionClock();
+        fireEvent.mouseDown(screen.getByTestId("usage-window-30"));
 
         // The metrics are read for the period; the queue is not.
-        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+        await flushInteraction();
+        expect(metrics).toHaveBeenCalledTimes(2);
         expect(handler).toHaveBeenCalledTimes(attentionCalls);
       });
 
@@ -3189,15 +3214,14 @@ describe("<EpicUsageDialog />", () => {
           read: null,
           recent: [],
         });
-        const attention = await renderQueue();
+        await renderQueue();
         const input = screen.getByLabelText("Filter work by label");
 
         await user.type(input, "area=alerts{Enter}");
 
         await waitFor(() => {
           expect(
-            within(attention).getByTestId("factory-attention-scope")
-              .textContent,
+            screen.getByTestId("factory-attention-scope").textContent,
           ).toBe("Across all dates. Only items labelled area=alerts.");
         });
         await waitFor(() => {
@@ -3210,8 +3234,7 @@ describe("<EpicUsageDialog />", () => {
 
         await waitFor(() => {
           expect(
-            within(attention).getByTestId("factory-attention-scope")
-              .textContent,
+            screen.getByTestId("factory-attention-scope").textContent,
           ).toBe(
             "Across all dates. Only items labelled area=alerts and team=core.",
           );
@@ -3645,7 +3668,6 @@ describe("<EpicUsageDialog />", () => {
       });
 
       it("states its scope and last observation, and ignores the work label filter", async () => {
-        const user = userEvent.setup();
         const { custom, metrics } = serveCustom(customServer(12.5));
         renderDialog(usageSummaryResponse, undefined);
         const stat = await screen.findByTestId("factory-widget-ticketsStat");
@@ -3665,12 +3687,11 @@ describe("<EpicUsageDialog />", () => {
         await waitFor(() => expect(custom).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(metrics).toHaveBeenCalledTimes(1));
 
-        await user.type(
-          screen.getByLabelText("Filter work by label"),
-          "area=web{Enter}",
-        );
+        startInteractionClock();
+        submitWebFilter();
 
-        await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+        await flushInteraction();
+        expect(metrics).toHaveBeenCalledTimes(2);
         expect(
           within(stat).getByText(
             "Work label filters don't apply to custom metrics.",
@@ -3774,7 +3795,6 @@ describe("<EpicUsageDialog />", () => {
     });
 
     it("switches the messages widget to internal without a new metrics request", async () => {
-      const user = userEvent.setup();
       const { metrics } = serveFactory(() => DEFAULT_CONFIG);
       renderDialog(usageSummaryResponse, undefined);
 
@@ -3796,7 +3816,8 @@ describe("<EpicUsageDialog />", () => {
         within(messages).queryByTestId("factory-bar-a2a_internal"),
       ).toBeNull();
 
-      await user.click(
+      startInteractionClock();
+      fireEvent.mouseDown(
         screen.getByTestId("factory-widget-messages-traffic-internal"),
       );
 
@@ -3811,11 +3832,11 @@ describe("<EpicUsageDialog />", () => {
           name: "Internal messages by source",
         }),
       ).toBeDefined();
+      await flushInteraction();
       expect(metrics).toHaveBeenCalledTimes(1);
     });
 
     it("narrows work by a label filter, leaving the usage request alone and saying so", async () => {
-      const user = userEvent.setup();
       const usage = vi.fn(usageSummaryResponse);
       const { metrics, items } = serveFactory(() => DEFAULT_CONFIG);
       renderDialog(usage, undefined);
@@ -3832,18 +3853,17 @@ describe("<EpicUsageDialog />", () => {
         labelsOf(firstArgAt(metrics.mock.calls, 0), "work.firstDeliveries"),
       ).toBeNull();
 
-      await user.type(
-        screen.getByLabelText("Filter work by label"),
-        "area=web{Enter}",
-      );
+      startInteractionClock();
+      submitWebFilter();
 
-      await waitFor(() => expect(metrics).toHaveBeenCalledTimes(2));
+      await flushInteraction();
+      expect(metrics).toHaveBeenCalledTimes(2);
       const filtered = firstArgAt(metrics.mock.calls, 1);
       expect(labelsOf(filtered, "work.firstDeliveries")).toEqual([
         { key: "area", value: "web" },
       ]);
       expect(labelsOf(filtered, "messages.received")).toBeNull();
-      await waitFor(() => expect(items).toHaveBeenCalledTimes(2));
+      expect(items).toHaveBeenCalledTimes(2);
       expect(items.mock.calls[1]?.[0]).toMatchObject({
         labels: [{ key: "area", value: "web" }],
       });

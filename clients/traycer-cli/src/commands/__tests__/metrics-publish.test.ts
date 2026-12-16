@@ -226,7 +226,7 @@ describe("metrics publish with flags", () => {
       ["a --label with no '='", { labels: ["area"] }],
       ["a --label with no key", { labels: ["=x"] }],
       ["a --label with no value", { labels: ["x="] }],
-      ["an unreadable --occurred-at", { occurredAt: "yesterday" }],
+      ["an ambiguous --occurred-at", { occurredAt: "01/02/2026" }],
     ] as const)("for %s", async (_label, over) => {
       await expectInvalid(publishFlags(over));
     });

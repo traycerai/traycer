@@ -50,7 +50,7 @@ export function FactoryRecentWork(props: {
   /** The host reads item history: rows open into it. */
   readonly readSupported: boolean;
   readonly labelFilter: readonly FactoryWorkLabel[];
-  readonly onAddLabel: (label: FactoryWorkLabel) => void;
+  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   const { widget } = props;
   const [limit, setLimit] = useState(widget.query.limit);
@@ -115,7 +115,7 @@ function RecentWorkState(props: {
   readonly query: SingleHostQueryResult<HostWorkItemsListResponse>;
   readonly canShowMore: boolean;
   readonly onShowMore: () => void;
-  readonly onAddLabel: (label: FactoryWorkLabel) => void;
+  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   const { query } = props;
   if (!props.supported) {
@@ -176,7 +176,7 @@ function RecentWorkTable(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly readSupported: boolean;
   readonly items: readonly WorkItemSummary[];
-  readonly onAddLabel: (label: FactoryWorkLabel) => void;
+  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   return (
     <div className="max-h-80 overflow-auto">
@@ -227,7 +227,7 @@ function RecentWorkRow(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly readSupported: boolean;
   readonly item: WorkItemSummary;
-  readonly onAddLabel: (label: FactoryWorkLabel) => void;
+  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   const { item } = props;
   const regionId = useId();
@@ -314,7 +314,7 @@ function RecentWorkItemCell(props: {
 
 function RecentWorkLabels(props: {
   readonly labels: readonly FactoryWorkLabel[];
-  readonly onAddLabel: (label: FactoryWorkLabel) => void;
+  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   return (
     <div className="flex flex-wrap gap-1">
@@ -330,7 +330,8 @@ function RecentWorkLabels(props: {
             type="button"
             variant="outline"
             size="pill"
-            onClick={() => props.onAddLabel(label)}
+            disabled={props.onAddLabel === null}
+            onClick={() => props.onAddLabel?.(label)}
           >
             {workLabelDisplay(label)}
           </Button>

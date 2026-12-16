@@ -95,11 +95,21 @@ function factoryWidgetFields() {
 
 export const factoryWidgetSchema = lazySchema(() =>
   z.discriminatedUnion("source", [
-    z.object({
-      ...factoryWidgetFields(),
-      source: z.literal("work"),
-      query: factoryMetricQueryBodySchema,
-    }),
+    z
+      .object({
+        ...factoryWidgetFields(),
+        source: z.literal("work"),
+        query: factoryMetricQueryBodySchema,
+      })
+      .refine(
+        (widget) =>
+          widget.visualization !== "timeseries" ||
+          widget.query.bucket === "day",
+        {
+          message: "a work time series needs bucket day",
+          path: ["query", "bucket"],
+        },
+      ),
     z.object({
       ...factoryWidgetFields(),
       source: z.literal("usage"),

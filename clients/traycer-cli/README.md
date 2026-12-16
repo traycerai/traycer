@@ -121,7 +121,7 @@ traycer metrics publish --metric open.bugs --metric-version 1 --key "open-bugs/$
 echo '[{"name":"tickets.triaged","version":1,"key":"PAY-123/triage","value":1,"occurredAt":"2026-12-15T09:12:00Z"}]' | traycer metrics publish --stdin
 ```
 
-The same key for the same metric version counts once, so a script can safely publish it again with the same value and time.
+The same key for the same metric version counts once, so a script can safely publish it again with the entire observation unchanged, including its time, labels and any denominator.
 
 `traycer agent list` takes two flags that shorten its output:
 

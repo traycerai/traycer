@@ -106,7 +106,7 @@ export function FactoryBarsBody(props: {
   readonly empty: string;
 }): ReactNode {
   const longest = Math.max(0, ...props.rows.map((row) => row.magnitude));
-  if (props.rows.length === 0 || longest === 0) {
+  if (props.rows.length === 0) {
     return <p className="text-ui-sm text-muted-foreground">{props.empty}</p>;
   }
   return (
@@ -128,7 +128,7 @@ export function FactoryBarsBody(props: {
               className="block h-full rounded-full bg-[var(--swatch)]"
               style={
                 {
-                  width: `${String((row.magnitude / longest) * 100)}%`,
+                  width: `${String(longest === 0 ? 0 : (row.magnitude / longest) * 100)}%`,
                   "--swatch": row.secondary
                     ? "var(--usage-series-2)"
                     : "var(--usage-series-1)",

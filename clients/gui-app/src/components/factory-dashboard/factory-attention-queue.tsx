@@ -54,19 +54,25 @@ const FIRST_PAGE: readonly (string | null)[] = [null];
 export function FactoryAttentionQueue(props: AttentionQueueProps): ReactNode {
   const headingId = useId();
   const [reason, setReason] = useState<WorkItemAttentionReason | null>(null);
-  // The counts ignore `reasons`, so they come from the unnarrowed first page:
-  // the default list's own request, and still there while a narrowed list
-  // loads, so a pressed count keeps its place and focus.
-  const summary = useWorkItemsAttentionQueries({
+  const [cursors, setCursors] =
+    useState<readonly (string | null)[]>(FIRST_PAGE);
+  // Counts ignore the reason. Keep the controls mounted while a new filter loads.
+  const [previous, setPrevious] = useState<HostWorkItemsAttentionResponse>();
+  const pages = useWorkItemsAttentionQueries({
     client: props.client,
     epicId: props.epicId,
     labels: props.labelFilter,
-    reason: null,
-    cursors: FIRST_PAGE,
+    reason,
+    cursors,
     enabled: props.open,
-  }).at(0)?.data;
-  // Another task or filter starts the list again from its first page.
-  const scopeKey = JSON.stringify([props.epicId, reason, props.labelFilter]);
+  });
+  const summary = pages.at(0)?.data ?? previous;
+  const changeReason = (next: WorkItemAttentionReason | null): void => {
+    setPrevious(summary);
+    setReason(next);
+    setCursors(FIRST_PAGE);
+  };
+  const showMore = (cursor: string): void => setCursors([...cursors, cursor]);
   return (
     <section
       aria-labelledby={headingId}
@@ -78,33 +84,19 @@ export function FactoryAttentionQueue(props: AttentionQueueProps): ReactNode {
         summary={summary}
         labelFilter={props.labelFilter}
         reason={reason}
-        onReasonChange={setReason}
+        onReasonChange={changeReason}
       />
-      <AttentionPages key={scopeKey} {...props} reason={reason} />
+      <AttentionState
+        {...props}
+        reason={reason}
+        pages={pages}
+        onShowMore={showMore}
+      />
     </section>
   );
 }
 
 type AttentionPage = HostQueryResult<HostWorkItemsAttentionResponse>;
-
-function AttentionPages(
-  props: AttentionQueueProps & {
-    readonly reason: WorkItemAttentionReason | null;
-  },
-): ReactNode {
-  const [cursors, setCursors] =
-    useState<readonly (string | null)[]>(FIRST_PAGE);
-  const pages = useWorkItemsAttentionQueries({
-    client: props.client,
-    epicId: props.epicId,
-    labels: props.labelFilter,
-    reason: props.reason,
-    cursors,
-    enabled: props.open,
-  });
-  const showMore = (cursor: string): void => setCursors([...cursors, cursor]);
-  return <AttentionState {...props} pages={pages} onShowMore={showMore} />;
-}
 
 function AttentionHeader(props: {
   readonly headingId: string;

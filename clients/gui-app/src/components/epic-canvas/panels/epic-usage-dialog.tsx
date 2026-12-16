@@ -383,16 +383,20 @@ function EpicUsageContentBody(
   },
 ): ReactNode {
   const id = props.selectedSandboxId;
+  const sandboxOverview = (
+    <SandboxUsageOverview
+      epicId={props.epicId}
+      summary={props.summary}
+      loading={props.reportLoading}
+      model={props.query.isError ? null : (props.query.data ?? null)}
+      canSelect={props.onOverview !== null}
+      {...taskSandboxOverviewRows(props.taskData)}
+    />
+  );
+  const standaloneSandbox = props.work?.usageWidget === null;
   const usagePanel = (
     <div className="space-y-4">
-      <SandboxUsageOverview
-        epicId={props.epicId}
-        summary={props.summary}
-        loading={props.reportLoading}
-        model={props.query.isError ? null : (props.query.data ?? null)}
-        canSelect={props.onOverview !== null}
-        {...taskSandboxOverviewRows(props.taskData)}
-      />
+      {standaloneSandbox ? null : sandboxOverview}
       <EpicUsageDialogBody
         epicId={props.epicId}
         hostId={props.hostId}
@@ -418,7 +422,10 @@ function EpicUsageContentBody(
         />
       )}
       {id === null ? (
-        <EpicUsageOverview {...props} usagePanel={usagePanel} />
+        <>
+          {standaloneSandbox ? sandboxOverview : null}
+          <EpicUsageOverview {...props} usagePanel={usagePanel} />
+        </>
       ) : (
         <SandboxUsageDetail
           key={id}

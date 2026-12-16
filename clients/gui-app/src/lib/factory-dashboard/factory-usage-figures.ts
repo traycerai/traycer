@@ -113,11 +113,14 @@ export function usageBarRows(
   metric: UsageMetric,
   mode: BarsMode,
 ): readonly FactoryBarRow[] {
-  const totals = groupTotalsOf(summary.buckets, usageGroupBy(widget), metric);
+  const byDay = widget.query.bucket === "day";
+  const totals = byDay
+    ? dayTotalsOf(summary.buckets, metric)
+    : groupTotalsOf(summary.buckets, usageGroupBy(widget), metric);
   const sum = totals.reduce((acc, row) => acc + row.value, 0);
   return totals.map((row) => ({
     key: row.key,
-    label: row.key,
+    label: byDay ? formatDayLabel(row.key) : row.key,
     magnitude: row.value,
     value:
       mode === "share"

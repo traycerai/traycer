@@ -279,9 +279,14 @@ function labelFlag(raw: string): { key: string; value: string } {
   return { key: raw.slice(0, separator), value: raw.slice(separator + 1) };
 }
 
+function epochMillis(raw: string): number {
+  return /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+}
+
 /** Epoch milliseconds, or an ISO 8601 time. */
 function occurredAtOf(raw: string, where: string): number {
-  const ms = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
+  const timestamp = z.iso.datetime({ offset: true }).safeParse(raw);
+  const ms = timestamp.success ? Date.parse(timestamp.data) : epochMillis(raw);
   if (!Number.isSafeInteger(ms) || ms < 0) {
     throw invalid(
       `metrics publish: ${where} must be epoch milliseconds or an ISO 8601 time, not '${raw}'.`,
