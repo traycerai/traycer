@@ -1930,19 +1930,22 @@ export class DesktopStateStore {
 
   // Another window may need a settled file for a move or staged removal.
   // Starting its batch early could split the edits that establish that proof.
-  async requestWrite(windowId: string): Promise<void> {
-    if (!this.canExpediteBatch() || !this.queuedWindows.has(windowId)) return;
-    const batch = this.queued.at(0);
-    if (batch === undefined) return;
+  async requestWrite(windowId: string, mode: "send" | "settle"): Promise<void> {
+    if (mode === "settle") {
+      // Consecutive Sends can start the next write in the writer's finally.
+      // A joining drain also needs to wait for the following timed batch.
+      while (this.inFlight !== null) await this.inFlight;
+      await this.settleLandingWrite();
+      return;
+    }
+    if (
+      !this.canExpediteBatch() ||
+      !this.queuedWindows.has(windowId) ||
+      this.queued.length === 0
+    )
+      return;
     if (this.inFlight === null) this.startWrite();
     else this.writeAfterCurrent = true;
-    // Send awaits its update. A move joining the same projection also
-    // needs to let an edit queued during this write settle on its timer.
-    await batch.promise;
-    // Consecutive Send requests can start a new write in the previous
-    // writer's finally. Let that chain finish before joining the timed batch.
-    while (this.inFlight !== null) await this.inFlight;
-    await this.settleLandingWrite();
   }
 
   /** Write every change now. Rejects when the last of them is not on disk. */

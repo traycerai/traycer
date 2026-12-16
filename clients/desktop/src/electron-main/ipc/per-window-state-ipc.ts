@@ -103,12 +103,18 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.perWindowStateRequestWrite, (event) => {
-    const windowId = bridge.resolveSenderWindowId(event);
-    if (windowId !== null && echoSuppressionDepth.has(windowId))
-      return bridge.perWindowState.requestWrite?.(windowId);
-    return undefined;
-  });
+  bridge.handleInvoke(
+    RunnerHostInvoke.perWindowStateRequestWrite,
+    (event, mode) => {
+      const windowId = bridge.resolveSenderWindowId(event);
+      if (windowId === null) return undefined;
+      if (mode === "settle")
+        return bridge.perWindowState.requestWrite?.(windowId, "settle");
+      if (mode === "send" && echoSuppressionDepth.has(windowId))
+        return bridge.perWindowState.requestWrite?.(windowId, "send");
+      return undefined;
+    },
+  );
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, async (event) => {
     const windowId = bridge.resolveSenderWindowId(event);

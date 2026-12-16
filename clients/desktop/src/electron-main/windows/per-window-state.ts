@@ -948,8 +948,8 @@ export class PerWindowState {
     );
   }
 
-  requestWrite(windowId: string): Promise<void> {
-    return this.store?.requestWrite(windowId) ?? Promise.resolve();
+  requestWrite(windowId: string, mode: "send" | "settle"): Promise<void> {
+    return this.store?.requestWrite(windowId, mode) ?? Promise.resolve();
   }
 
   capabilities(): PerWindowStateCapabilities {

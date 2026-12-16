@@ -12,7 +12,7 @@ export interface DesktopPerWindowProjectionBridge {
 
 interface DesktopPerWindowProjectionTarget {
   /** Optional on older shells. The original update still supplies the receipt. */
-  requestWrite?(): Promise<void>;
+  requestWrite?(mode: "send" | "settle"): Promise<void>;
   /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
 }
@@ -57,7 +57,7 @@ export function createDesktopPerWindowProjectionBridge(
   let sendCount = 0;
   let lastSaved = 0;
   let ordinaryDrains = 0;
-  const settling = new Set<Promise<void>>();
+  let expedited = 0;
   let landingAdmission: number | null = null;
   let accountScoped = false;
   let refusalVersion = 0;
@@ -185,9 +185,6 @@ export function createDesktopPerWindowProjectionBridge(
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
   type Drain = "send" | "batch";
-  const receipts = (reason: Drain) =>
-    reason === "batch" ? [...inFlight, ...settling] : inFlight;
-
   // Only later, replaceable values can wait for another receipt. Draft
   // and lineage operations must retry at the original boundary, before a
   // new edit or an undo under a different ID can overtake them.
@@ -225,19 +222,39 @@ export function createDesktopPerWindowProjectionBridge(
     return saved;
   };
 
+  const requestPendingWrite = (reason: Drain): boolean => {
+    if (
+      reason !== "send" ||
+      ordinaryDrains > 0 ||
+      inFlight.size === 0 ||
+      !target.requestWrite
+    )
+      return false;
+    // A lost scheduling hint leaves the original receipt intact.
+    void target.requestWrite("send").catch(() => undefined);
+    expedited++;
+    return true;
+  };
+
+  const waitForReceipts = async (
+    joinsSend: boolean,
+    through: number,
+    retries: Promise<void>[],
+  ): Promise<number> => {
+    await Promise.all(inFlight);
+    // A move or staged removal needs the whole file settled. Another
+    // window can edit between main's write and delivery of this receipt.
+    if (joinsSend) await target.requestWrite?.("settle");
+    // Join one later batch without chasing an unbounded stream of typing.
+    if (sendCount === through || retries.length > 0) return through;
+    const latest = sendCount;
+    if (canJoinLater(through)) await Promise.all(inFlight);
+    return latest;
+  };
+
   const flush = async (reason: Drain): Promise<void> => {
     // Moves and staged removals need a settled file across windows. Only a
     // direct Send can proceed on this window's durable update alone.
-    const requestPendingWrite = (): void => {
-      if (reason !== "send" || ordinaryDrains > 0 || inFlight.size === 0)
-        return;
-      // Only an ordinary drain joining Send needs the settled-file signal.
-      // A lost hint still leaves the original update and its receipt intact.
-      const ready = target.requestWrite?.().catch(() => undefined);
-      if (ready === undefined) return;
-      settling.add(ready);
-      void ready.then(() => settling.delete(ready));
-    };
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
     const refusedBeforeFlush = refusalWithoutNewPatch();
@@ -247,19 +264,15 @@ export function createDesktopPerWindowProjectionBridge(
     for (const entry of owed.values())
       required = Math.max(required, entry.send);
     let through = sendCount;
-    requestPendingWrite();
+    const joinsSend = reason === "batch" && expedited > 0;
+    const expedite = requestPendingWrite(reason);
     const retries: Promise<void>[] = [];
     const drain = { admission, retries };
     waitingDrains.add(drain);
     try {
-      await Promise.all(receipts(reason));
-      // Join one later batch without chasing an unbounded stream of typing.
-      if (sendCount !== through && retries.length === 0) {
-        const join = canJoinLater(through);
-        through = sendCount;
-        if (join) await Promise.all(inFlight);
-      }
+      through = await waitForReceipts(joinsSend, through, retries);
     } finally {
+      if (expedite) expedited--;
       waitingDrains.delete(drain);
     }
     if (

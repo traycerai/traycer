@@ -310,7 +310,7 @@ export interface IpcPerWindowState
       | "rollbackLandingDraftMove"
       | "beginLandingDraftRollback"
     > {
-  requestWrite?(windowId: string): Promise<void>;
+  requestWrite?(windowId: string, mode: "send" | "settle"): Promise<void>;
   readonly checkPendingLandingReturn?: PerWindowState["checkPendingLandingReturn"];
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;

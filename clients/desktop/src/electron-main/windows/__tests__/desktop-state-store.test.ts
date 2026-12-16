@@ -517,7 +517,7 @@ describe("a window's projection through main to disk", () => {
           ),
         });
       },
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     await expect(
       projection.update({
@@ -567,7 +567,7 @@ describe("a window's projection through main to disk", () => {
     const windows = new PerWindowState(store);
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-a", patch),
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     faults.tempOpenFailures = 1;
     const first = projection.update({ activeTabId: "tab-a" });
@@ -683,7 +683,7 @@ describe("a window's projection through main to disk", () => {
     store.setOwnershipEntries([
       { tabId: "tab-b", epicId: "task-b", windowId: "window-b" },
     ]);
-    const sending = windows.requestWrite?.("window-a");
+    const sending = windows.requestWrite?.("window-a", "send");
     const other = windows.update("window-b", { activeTabId: "tab-b" });
     const timers = vi.getTimerCount();
     await store.flush();
@@ -705,7 +705,7 @@ describe("a window's projection through main to disk", () => {
           : kind === "stash"
             ? store.stageUnclaimedLanding("window-b", [draft("b")], 1)
             : store.deleteWindowSnapshot("window-b", false);
-      const sending = windows.requestWrite?.("window-a");
+      const sending = windows.requestWrite?.("window-a", "send");
       const timers = vi.getTimerCount();
       await afterBatch(Promise.all([other, pending, sending]));
       expect(timers).toBe(1);
@@ -724,7 +724,7 @@ describe("a window's projection through main to disk", () => {
     );
     const projection = createDesktopPerWindowProjectionBridge({
       update,
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     await expect(
       projection.update({
@@ -751,7 +751,7 @@ describe("a window's projection through main to disk", () => {
     const windows = new PerWindowState(store);
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-a", patch),
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     const flushForSend = () =>
       projection.flushForSend?.() ?? projection.flush();
@@ -797,7 +797,7 @@ describe("a window's projection through main to disk", () => {
     const windows = new PerWindowState(store);
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-a", patch),
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     const flushForSend = () =>
       projection.flushForSend?.() ?? projection.flush();
@@ -822,7 +822,7 @@ describe("a window's projection through main to disk", () => {
     );
     const projection = createDesktopPerWindowProjectionBridge({
       update,
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     const first = projection.update({ landingDrafts: [draft("a")] });
     const sent = projection.flushForSend?.() ?? projection.flush();
@@ -847,7 +847,7 @@ describe("a window's projection through main to disk", () => {
     const windows = new PerWindowState(store);
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-a", patch),
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     faults.tempOpenFailures = 10;
     const first = projection.update({ landingDrafts: [draft("a")] });
@@ -875,7 +875,7 @@ describe("a window's projection through main to disk", () => {
     );
     const projection = createDesktopPerWindowProjectionBridge({
       update,
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     const first = projection.update({ landingDrafts: [draft("a")] });
     const sent = projection.flushForSend?.() ?? projection.flush();
@@ -900,7 +900,7 @@ describe("a window's projection through main to disk", () => {
     const writing = store.flush();
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-a", patch),
-      requestWrite: () => windows.requestWrite("window-a"),
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
     });
     const edit = projection.update({ landingDrafts: [draft("a")] });
     const send = projection.flushForSend?.() ?? projection.flush();

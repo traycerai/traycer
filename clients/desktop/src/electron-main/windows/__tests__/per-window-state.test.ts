@@ -380,6 +380,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "marked move after projection",
     "staged removal after projection",
     "marked move joining Send",
+    "marked move with delayed receipt joining Send",
+    "staged removal with delayed receipt joining Send",
     "marked move with two writes joining Send",
     "staged removal with two writes joining Send",
     "staged removal joining Send",
@@ -468,19 +470,36 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         lane === "staged removal after projection" ||
         lane.endsWith("joining Send")
       ) {
+        const delayed = lane.includes("delayed receipt");
+        const deliver = Promise.withResolvers<void>();
+        const written = Promise.withResolvers<void>();
+        let hint: Promise<void> | undefined;
         const projection = createDesktopPerWindowProjectionBridge({
-          update: (patch) =>
-            windows.update(owner, {
+          update: async (patch) => {
+            const result = await windows.update(owner, {
               ...patch,
               landingAdmissionId: admissionId,
-            }),
-          requestWrite: () => windows.requestWrite(owner),
+            });
+            written.resolve();
+            if (delayed) await deliver.promise;
+            return result;
+          },
+          requestWrite: (mode) => {
+            hint = windows.requestWrite(owner, mode);
+            return hint;
+          },
         });
         const edit = projection.update({ activeRoute: "/" });
         const send = () => projection.flushForSend?.() ?? projection.flush();
         const joins = lane.endsWith("joining Send");
         const first = joins ? send() : projection.flush();
         const second = joins ? projection.flush() : send();
+        if (delayed) {
+          // The write and its scheduling hint finished, but the renderer
+          // has not yet received the original update acknowledgement.
+          await written.promise;
+          await hint;
+        }
         // Another window sends while the move or staged proof is draining.
         // Its write request must not split this batch before the last edit.
         const sending = windows.update("destination", {
@@ -488,7 +507,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           activeRoute: "/",
         });
         const consecutive = lane.includes("two writes");
-        if (!joins || consecutive) void windows.requestWrite("destination");
+        if (!joins || consecutive)
+          void windows.requestWrite("destination", "send");
         if (consecutive) {
           // The second write starts as soon as the first one finishes.
           await edit;
@@ -498,6 +518,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           landingAdmissionId: admissionId,
           activeRoute: "/settings",
         });
+        deliver.resolve();
         await Promise.all([edit, first, second]);
         projection.dispose();
         if (lane.startsWith("marked move")) {
@@ -535,7 +556,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           const removed = remove(expected);
           await saved.promise;
           await new Promise<void>((resolve) => setImmediate(resolve));
-          const sending = windows.requestWrite("destination");
+          const sending = windows.requestWrite("destination", "send");
           queueEdit("destination", { activeRoute: "/settings" });
           await Promise.all([sending, ...competing]);
           expect(await removed).toBe(true);
