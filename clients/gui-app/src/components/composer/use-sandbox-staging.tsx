@@ -77,6 +77,7 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
+  sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
   sandboxTodayCost,
@@ -537,9 +538,15 @@ export function useSandboxStaging(input: {
     "",
   );
   const costs = useSandboxCosts().data ?? null;
-  // Only a non-burst sandbox shows today's usage in sandboxRowLines.
+  // Only an awake, non-burst sandbox can accrue a local estimate.
   const now = useSampledNowForDisplay(
-    input.hosts.some((host) => host.sandbox?.summary?.burst === false),
+    reads &&
+      input.hosts.some((host) => {
+        const summary = host.sandbox?.summary;
+        return (
+          summary?.burst === false && sandboxPublicState(summary) === "awake"
+        );
+      }),
   );
 
   const wakeHint = stageWakeHint(surface);

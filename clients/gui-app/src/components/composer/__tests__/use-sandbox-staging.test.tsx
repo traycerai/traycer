@@ -2666,32 +2666,52 @@ describe("useSandboxStaging minute-clock reads", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("keeps computer-only rows quiet while mounting still refreshes a sibling", async () => {
-    vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
-    const clock = renderHook(useSampledNow);
-    const renders = vi.fn();
-    const before = clock.result.current;
-    act(() => {
-      vi.advanceTimersByTime(11_000);
-    });
-    expect(clock.result.current).toBe(before);
+  it.each([
+    { name: "computer-only", hosts: [LAPTOP] },
+    {
+      name: "suspended sandbox",
+      hosts: [
+        sandboxHost(
+          "box-resting",
+          {
+            state: "suspended",
+            summary: sandboxSummaryFixture({
+              hostId: "box-resting",
+              state: "suspended",
+              burst: false,
+            }),
+          },
+          null,
+        ),
+      ],
+    },
+  ])(
+    "keeps $name rows quiet while mounting still refreshes a sibling",
+    async ({ hosts }) => {
+      vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
+      const clock = renderHook(useSampledNow);
+      const renders = vi.fn();
+      const before = clock.result.current;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(clock.result.current).toBe(before);
 
-    render(
-      <Profiler id="staging" onRender={renders}>
-        <Harness surfaceKey={SURFACE} hosts={[LAPTOP]} />
-      </Profiler>,
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(clock.result.current).toBe(before + 11_000);
-    renders.mockClear();
-    act(() => {
-      vi.advanceTimersByTime(60_000);
-    });
-    expect(clock.result.current).toBe(before + 60_000);
-    expect(renders).not.toHaveBeenCalled();
-  });
+      render(
+        <Profiler id="staging" onRender={renders}>
+          <Harness surfaceKey={SURFACE} hosts={hosts} />
+        </Profiler>,
+      );
+      expect(clock.result.current).toBe(before + 11_000);
+      expect(renders).toHaveBeenCalledTimes(1);
+      renders.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(clock.result.current).toBe(before + 60_000);
+      expect(renders).not.toHaveBeenCalled();
+    },
+  );
 
   it("refreshes an awake sandbox's today estimate on the shared minute clock", () => {
     vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
