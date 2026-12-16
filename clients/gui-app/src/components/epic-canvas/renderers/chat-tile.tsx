@@ -100,6 +100,7 @@ import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroy
 import { TranscriptFadeTargetContext } from "@/components/chat/transcript-enter-fade";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
+  memo,
   use,
   useCallback,
   useEffect,
@@ -2124,7 +2125,7 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
         <ChatRetirementHoldContext value={retirementHeld}>
           <ChatTitleKindContext value={tileChatKind}>
-            <ChatTileSessionViewBody {...props} />
+            <SessionBody {...props} />
           </ChatTitleKindContext>
         </ChatRetirementHoldContext>
       </ChatOpencodeLineHeldContext.Provider>
@@ -2253,6 +2254,10 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
     null
   );
 }
+
+// The live tile can settle again with the same session inputs. Pane activity,
+// the line contexts and the session store still update the body directly.
+const SessionBody = memo(ChatTileSessionViewBody);
 
 function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {

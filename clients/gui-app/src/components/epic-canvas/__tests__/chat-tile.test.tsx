@@ -1364,6 +1364,7 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import * as courier from "@/components/courier/use-courier-chat";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
@@ -3777,6 +3778,32 @@ function chatTileSessionViewTestTree(
       preContent={null}
     />,
     hosts.tabHostId,
+  );
+}
+
+function SessionViewRerenderParent(props: {
+  readonly handle: ChatSessionStoreHandle;
+}) {
+  const [revision, setRevision] = useState(0);
+  return (
+    <>
+      <button type="button" onClick={() => setRevision(revision + 1)}>
+        Refresh session parent {revision}
+      </button>
+      <ChatTileSessionView
+        handle={props.handle}
+        node={CHAT_ARTIFACT}
+        viewTabId="tab-session-memo-test"
+        tileId="pane-session-memo-test"
+        isActive
+        currentEpicId={EPIC_ID}
+        ownerHostId={READ_ON_ITS_HOST.ownerHostId}
+        restingSandbox={RESTING_COPY_SANDBOX}
+        readOnlyNotice={null}
+        isLiveSession={false}
+        preContent={null}
+      />
+    </>
   );
 }
 
@@ -10879,6 +10906,48 @@ describe("<ChatTile />", () => {
     });
     usePendingSandboxSendStore.setState({ sends: {} });
     useStagedSandboxStore.getState().clearAll();
+  });
+
+  it("skips an unchanged session on a parent render and still follows access changes", async () => {
+    const handle = createPublishedChatSessionHandle({
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      ownerUserId: "owner-1",
+      title: CHAT_ARTIFACT.name,
+      createdAt: 1,
+      updatedAt: 1,
+      conversion: convertReplicaChat([], []),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    // This hook runs in the session body itself. Keep its real implementation.
+    const seen = vi.spyOn(courier, "useMarkCourierChatSeen");
+    render(
+      chatTileProviders(
+        queryClient,
+        <SessionViewRerenderParent handle={handle} />,
+        READ_ON_ITS_HOST.tabHostId,
+      ),
+    );
+    await screen.findByRole("button", { name: "Send" });
+    expect(seen).toHaveBeenCalled();
+    seen.mockClear();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh session parent 0" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Refresh session parent 1" }),
+    ).toBeTruthy();
+    expect(seen).not.toHaveBeenCalled();
+
+    act(() => {
+      handle.store.setState({
+        access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+      });
+    });
+    expect(seen).toHaveBeenCalled();
   });
 
   it("never says a published copy is reconnecting: its stream is closed for good, not down", async () => {
