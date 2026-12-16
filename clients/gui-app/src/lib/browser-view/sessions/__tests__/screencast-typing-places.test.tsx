@@ -3450,16 +3450,20 @@ describe("the named schedules", () => {
 
 type WorldStep = NamedEvent | ((world: ScheduleWorld) => void);
 
+function runSteps(world: ScheduleWorld, steps: readonly WorldStep[]): void {
+  for (const step of steps) {
+    if (typeof step === "function") step(world);
+    else SCHEDULE_ACTIONS[step](world);
+  }
+}
+
 function playWorld(
   kind: PressKind,
   answer: HostAnswer,
   steps: readonly WorldStep[],
 ): ScheduleWorld {
   const world = newWorld(kind, answer);
-  for (const step of steps) {
-    if (typeof step === "function") step(world);
-    else SCHEDULE_ACTIONS[step](world);
-  }
+  runSteps(world, steps);
   return world;
 }
 
@@ -3645,4 +3649,118 @@ describe("a word confirmed after a tap that waited is counted where it was aband
       expect(tapAt).toBe(units.length - 1);
     },
   );
+});
+
+/** Text frames on the wire that carry any of `text`. */
+function framesCarrying(
+  world: ScheduleWorld,
+  text: string,
+): BrowserScreencastClientFrame[] {
+  return wireOf(world).filter(
+    (frame) =>
+      (frame.kind === "insertText" || frame.kind === "textEdit") &&
+      frame.text.includes(text),
+  );
+}
+
+/** One update of the keyboard's own word, as a step. */
+const wordStep =
+  (text: string) =>
+  ({ mounted }: ScheduleWorld): void => {
+    wordUpdate(mounted, text);
+  };
+
+describe("a word the keyboard keeps typing into after its end was refused", () => {
+  const [translatedTap] = PRESS_KINDS;
+  /** A word begun empty, then the field changes under it, then か typed and confirmed. */
+  const emptyThenTyped: WorldStep[] = [
+    beginWordWith(""),
+    "sampleB",
+    wordStep("か"),
+    endWordWith("か"),
+  ];
+
+  it("an empty word met by a field change, then typed into, is told once and sends no text", () => {
+    const world = playWorld(translatedTap, "honoured", emptyThenTyped);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+    expect(framesCarrying(world, "か")).toEqual([]);
+  });
+
+  it("a word refused behind a waiting tap and told at the edge is not told again when more is typed into it", () => {
+    const world = playWorld(translatedTap, "honoured", [
+      "reconnect",
+      "pressB",
+      beginWordWith("か"),
+      "grant",
+      "sampleA",
+      "sampleB",
+      wordStep("かな"),
+      endWordWith("かな"),
+      settle,
+    ]);
+    // Counts a notice raised again after B's sample cleared the first.
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+    expect(framesCarrying(world, "か")).toEqual([]);
+  });
+
+  it("a word taken normally, then met by B's sample, then confirmed with the same text, tells nothing", () => {
+    const world = playWorld(translatedTap, "honoured", [
+      beginWordWith("か"),
+      "sampleB",
+      wordStep("か"),
+      endWordWith("か"),
+    ]);
+    expect(pageFrames(wireOf(world))).toEqual(["textEdit field-1"]);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("a word taken normally, then met by B's sample, then added to, is told once for what was added", () => {
+    const world = playWorld(translatedTap, "honoured", [
+      beginWordWith("か"),
+      "sampleB",
+      wordStep("かな"),
+      endWordWith("かな"),
+    ]);
+    expect(pageFrames(wireOf(world))).toEqual(["textEdit field-1"]);
+    expect(framesCarrying(world, "な")).toEqual([]);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+  });
+
+  describe("a second word after a told one", () => {
+    it.each([
+      { name: "taken normally tells nothing more", press: false, tells: 0 },
+      {
+        name: "committed by a tap and added to tells once for itself",
+        press: true,
+        tells: 1,
+      },
+    ] as const)("$name", ({ press, tells }) => {
+      const world = playWorld(translatedTap, "honoured", emptyThenTyped);
+      const toldBefore = timesTold(world.mounted.fieldConflicts);
+      runSteps(world, [
+        beginWordWith("か"),
+        ...(press ? (["pressC", wordStep("かな")] as const) : []),
+        endWordWith(press ? "かな" : "か"),
+        settle,
+      ]);
+      expect(timesTold(world.mounted.fieldConflicts) - toldBefore).toBe(tells);
+    });
+  });
+
+  it.each([
+    { name: "added to is told once for the suffix", end: "かな", told: 1 },
+    { name: "ended unchanged tells nothing", end: "か", told: 0 },
+  ])("a word committed by a tap and then $name", ({ end, told }) => {
+    const world = playWorld(translatedTap, "honoured", [
+      beginWordWith("か"),
+      "pressB",
+      wordStep(end),
+      endWordWith(end),
+      settle,
+    ]);
+    expect(
+      parseWire(wireOf(world)).units.filter((unit) => isPress(unit.input)),
+    ).toHaveLength(1);
+    expect(timesTold(world.mounted.fieldConflicts)).toBe(told);
+  });
 });

@@ -974,9 +974,15 @@ export function createScreencastController(options: {
   let selectionFrame: number | null = null;
   let mirrorComposing = false;
   let rejectedMark: "oversize" | "displaced" | null = null;
-  /** Whether the open word, once no longer taken, has told what it lost. */
-  let displacedWordTold = false;
-  let discardCompositionEnd = false;
+  /** Whether the open word has told what it lost: one notice per word. */
+  let wordLossTold = false;
+  /** The open word's text as its keyboard last reported it. */
+  let wordText = "";
+  /**
+   * What the open word held when the rest of it was refused: its updates and
+   * its end reach nothing from then on. `null` while no word is refused.
+   */
+  let wordRefusedAt: string | null = null;
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
   let preserveFieldOnLoss = false;
@@ -1835,11 +1841,13 @@ export function createScreencastController(options: {
     )
       return false;
     if (compositionVoidedBy === null) invalidateLegacyTextTarget("displaced");
-    return (
+    const lost =
       dropsLegacyWordNow(why) &&
       openComposition !== null &&
-      addedToComposition(localCompositionValue(openComposition).text) !== ""
-    );
+      addedToComposition(localCompositionValue(openComposition).text) !== "";
+    // The caller tells; what the rest of this word types tells nothing more.
+    if (lost) wordLossTold = true;
+    return lost;
   };
 
   /**
@@ -2227,6 +2235,12 @@ export function createScreencastController(options: {
     return removed;
   };
 
+  const tellWordLoss = (): void => {
+    if (wordLossTold) return;
+    wordLossTold = true;
+    tellTypingDropped();
+  };
+
   /**
    * A word no longer taken loses what it types from then on. The first input
    * that changes its text tells, once, then and there: a field change or a
@@ -2237,10 +2251,28 @@ export function createScreencastController(options: {
     input: ScreencastTextControl,
     before: TextFieldValue | null,
   ): void => {
-    if (displacedWordTold || before === null || input.value === before.text)
-      return;
-    displacedWordTold = true;
-    tellTypingDropped();
+    if (before !== null && input.value !== before.text) tellWordLoss();
+  };
+
+  const beginWord = (): void => {
+    wordRefusedAt = null;
+    wordText = "";
+    wordLossTold = false;
+  };
+
+  /**
+   * Input to a refused word that carries text other than what the word held
+   * when it was refused tells, once per word. The keyboard's own data
+   * decides: a new field's sample rewrites the proxy under it.
+   */
+  const tellRefusedWordInput = (data: string | null): void => {
+    if (
+      wordRefusedAt !== null &&
+      data !== null &&
+      data !== "" &&
+      data !== wordRefusedAt
+    )
+      tellWordLoss();
   };
 
   /**
@@ -2501,7 +2533,7 @@ export function createScreencastController(options: {
       }) || lost;
     if (openComposition?.mirror === null) endLocalWord();
     if (mirrorComposing) {
-      discardCompositionEnd = true;
+      wordRefusedAt = wordText;
       composing = false;
       reportComposing(false);
       endNativeComposition();
@@ -2546,7 +2578,7 @@ export function createScreencastController(options: {
       hadFieldMirror && settleTyping({ kind: "cut", from: { kind: "unsent" } });
     const hadComposition = mirrorComposing;
     if (hadComposition) {
-      discardCompositionEnd = true;
+      wordRefusedAt = wordText;
       composing = false;
       mirrorComposing = false;
       reportComposing(false);
@@ -3394,7 +3426,7 @@ export function createScreencastController(options: {
    */
   const endLocalWord = (): void => {
     const open = openComposition;
-    if (open?.mirror === null) discardCompositionEnd = true;
+    if (open?.mirror === null) wordRefusedAt = wordText;
     openComposition = null;
     composing = false;
     compositionCommitted = null;
@@ -3767,7 +3799,7 @@ export function createScreencastController(options: {
     if (mirrorComposing) {
       const input = keyInput();
       if (input !== null) endFieldComposition(input);
-      discardCompositionEnd = true;
+      wordRefusedAt = wordText;
       endNativeComposition();
       return "current";
     }
@@ -5266,13 +5298,33 @@ export function createScreencastController(options: {
     }
   };
 
-  /** Input of a word whose rest is refused through its end. */
-  const refusedWordInput = (event: Event): boolean =>
-    discardCompositionEnd &&
-    event instanceof InputEvent &&
-    (event.isComposing ||
-      event.inputType === "insertCompositionText" ||
-      event.inputType === "insertFromComposition");
+  /** The open word's text, as its keyboard reports each update of it. */
+  const noteWordText = (event: Event): void => {
+    if (
+      event instanceof InputEvent &&
+      event.inputType === "insertCompositionText"
+    )
+      wordText = event.data ?? "";
+  };
+
+  /**
+   * Input of a word whose rest is refused through its end: it reaches
+   * nothing, and tells if it carries text (`tellRefusedWordInput`).
+   */
+  const refusedWordInput = (event: Event): boolean => {
+    if (
+      wordRefusedAt === null ||
+      !(event instanceof InputEvent) ||
+      !(
+        event.isComposing ||
+        event.inputType === "insertCompositionText" ||
+        event.inputType === "insertFromComposition"
+      )
+    )
+      return false;
+    tellRefusedWordInput(event.data);
+    return true;
+  };
 
   const handleMirroredBeforeInput = (event: InputEvent): void => {
     const input = keyInput();
@@ -5300,6 +5352,7 @@ export function createScreencastController(options: {
 
   const handleFieldBeforeInput = (event: InputEvent): boolean => {
     if (!isKeyInput(event.target)) return false;
+    noteWordText(event);
     if (refusedWordInput(event)) return true;
     if (isMirroring()) {
       handleMirroredBeforeInput(event);
@@ -5339,8 +5392,7 @@ export function createScreencastController(options: {
    */
   const startFieldComposition = (input: ScreencastTextControl): void => {
     setPendingKey(null);
-    discardCompositionEnd = false;
-    displacedWordTold = false;
+    beginWord();
     rejectedMark = activeDialog === null ? null : "displaced";
     if (rejectedMark === null) {
       queueFieldSelection(input);
@@ -5353,8 +5405,8 @@ export function createScreencastController(options: {
   };
 
   const endFieldComposition = (input: ScreencastTextControl): boolean => {
-    if (discardCompositionEnd) {
-      discardCompositionEnd = false;
+    if (wordRefusedAt !== null) {
+      wordRefusedAt = null;
       const value = mirrorValue?.text ?? KEY_INPUT_SENTINEL;
       if (input.value !== value) input.value = value;
       return true;
@@ -5398,6 +5450,7 @@ export function createScreencastController(options: {
   ): boolean => {
     if (!inputEnabled) return true;
     const native = event.nativeEvent;
+    noteWordText(native);
     if (refusedWordInput(native)) return true;
     if (!isMirroring()) return false;
     if (pendingKey !== null && native instanceof InputEvent) {
@@ -6025,7 +6078,7 @@ export function createScreencastController(options: {
         if (event.currentTarget === spentMirroredInput) return;
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
-        discardCompositionEnd = false;
+        beginWord();
         composing = true;
         // A word for a field with no mirror that starts while the page cannot
         // take it is not taken: its end types nothing, and tells only if it
@@ -6058,6 +6111,7 @@ export function createScreencastController(options: {
       },
       onCompositionEnd: (event) => {
         if (!inputEnabled) return;
+        tellRefusedWordInput(event.data);
         if (endFieldComposition(event.currentTarget)) return;
         if (event.currentTarget === spentMirroredInput) return;
         // `composing` is cleared by a lost or refused arm, which cannot end
