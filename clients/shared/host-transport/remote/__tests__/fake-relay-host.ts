@@ -24,6 +24,8 @@ import {
   NOISE_PROLOGUE,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
+  SESSION_CAPABILITY_RESUME,
+  type ResumePayload,
   decodeMuxFrame,
   encodeMuxFrame,
   type EncodeMuxFrameInput,
@@ -37,6 +39,11 @@ import {
   type OutboundMessage,
   type ReassembledMessage,
 } from "@traycer/protocol/host-transport/chunking";
+import {
+  encodeResumeFrame,
+  parseResumeFrame,
+  ResumeLedger,
+} from "@traycer/protocol/host-transport/resume-ledger";
 import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
 import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
 import type {
@@ -86,6 +93,8 @@ export class FakeSocket implements StreamWebSocketLike {
 
 interface FakeConnection {
   readonly socket: FakeSocket;
+  /** Counts both directions, so a client RESUME is answered from real counts. */
+  readonly ledger: ResumeLedger | null;
   noise: NoiseSession | null;
   handshake: NoiseHandshakeState | null;
   readonly reassembler: ChunkReassembler;
@@ -221,6 +230,7 @@ export class FakeRelayHost {
     streamId: number;
   }[] = [];
   readonly unaryRequestConnectionIds: number[] = [];
+  readonly resumes: ResumePayload[] = [];
   unaryResult: unknown = { ready: true };
   unaryError: FakeUnaryError | null = null;
   readonly unaryResponseQueue: Array<{
@@ -293,6 +303,9 @@ export class FakeRelayHost {
         ),
         noise: null,
         handshake: null,
+        ledger: this.openAckCapabilities.includes(SESSION_CAPABILITY_RESUME)
+          ? new ResumeLedger(() => undefined)
+          : null,
         reassembler: new ChunkReassembler(undefined),
         seqByStream: new Map(),
         inboundSeqByStream: new Map(),
@@ -555,6 +568,15 @@ export class FakeRelayHost {
     }
     const muxBytes = await connection.noise.decrypt(data, EMPTY_AD);
     const frame = decodeMuxFrame(muxBytes);
+    connection.ledger?.receive(muxBytes);
+    if (frame.type === MuxFrameType.RESUME) {
+      const resume = parseResumeFrame(frame);
+      if (resume === null)
+        throw new Error("the client sent a malformed RESUME");
+      this.resumes.push(resume);
+      await this.answerResume(connection, resume);
+      return;
+    }
     // Recorded before the tombstone drop: a frame the host drops was still sent.
     this.clientFrames.push(frame);
     // Before `accept()`, as the host's `feedInbound`: a tombstoned id must not seed a
@@ -805,11 +827,34 @@ export class FakeRelayHost {
       false,
     );
     while (!source.done) {
-      const sealed = await noise.encrypt(
-        encodeMuxFrame(source.nextFrame()),
-        EMPTY_AD,
-      );
+      const plaintext = encodeMuxFrame(source.nextFrame());
+      connection.ledger?.append(plaintext);
+      const sealed = await noise.encrypt(plaintext, EMPTY_AD);
       this.deliverBinary(connection, sealed);
+    }
+  }
+
+  /** The host's RESUME for `resume`, then the client's gap, each resealed. */
+  private async answerResume(
+    connection: FakeConnection,
+    resume: ResumePayload,
+  ): Promise<void> {
+    const noise = connection.noise;
+    if (noise === null || connection.ledger === null)
+      throw new Error("resume was not negotiated");
+    this.deliverBinary(
+      connection,
+      await noise.encrypt(
+        encodeResumeFrame(connection.ledger.received, resume.attempt),
+        EMPTY_AD,
+      ),
+    );
+    const gap = connection.ledger.gapFrom(resume.received);
+    if (gap.kind !== "gap") {
+      throw new Error("the fake host cannot recover the client's count");
+    }
+    for (const plaintext of gap.frames) {
+      this.deliverBinary(connection, await noise.encrypt(plaintext, EMPTY_AD));
     }
   }
 

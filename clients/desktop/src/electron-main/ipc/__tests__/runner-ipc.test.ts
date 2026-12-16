@@ -71,6 +71,7 @@ import type {
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type {
   createSandboxViaHttp,
+  cancelSandboxWakeViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
@@ -125,6 +126,9 @@ const runSandboxVerbViaHttpMock = vi.hoisted(() =>
     settled: true,
     state: "awake",
   })),
+);
+const cancelSandboxWakeViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof cancelSandboxWakeViaHttp>(async () => ({ kind: "ok" })),
 );
 /** The IAP token the (mocked) provider mints; every sandbox call must carry it. */
 const IAP_PROXY_TOKEN = "proxy-token-fixture";
@@ -214,6 +218,7 @@ vi.mock(
     patchSandboxViaHttp: patchSandboxViaHttpMock,
     keepSandboxViaHttp: keepSandboxViaHttpMock,
     runSandboxVerbViaHttp: runSandboxVerbViaHttpMock,
+    cancelSandboxWakeViaHttp: cancelSandboxWakeViaHttpMock,
     getSandboxAutomationViaHttp: getSandboxAutomationViaHttpMock,
     openSandboxAutomationViaHttp: openSandboxAutomationViaHttpMock,
   }),
@@ -989,6 +994,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.patchSandbox,
           RunnerHostInvoke.keepSandbox,
           RunnerHostInvoke.runSandboxVerb,
+          RunnerHostInvoke.cancelSandboxWake,
           RunnerHostInvoke.getSandboxAutomation,
           RunnerHostInvoke.openSandboxAutomation,
           // The voice routes, for the same CORS reason.
@@ -1793,7 +1799,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("forwards the runSandboxVerb timeout to the control-plane call, and rejects a timeout that is not a number before any request", async () => {
+  it("forwards the capacity-wait flag and timeout, and rejects malformed arguments", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -1819,6 +1825,7 @@ describe("RunnerIpcBridge", () => {
         "resume",
         "open-files",
         119_000,
+        true,
       ),
     ).resolves.toEqual({ kind: "ok", settled: true, state: "awake" });
     expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
@@ -1830,11 +1837,30 @@ describe("RunnerIpcBridge", () => {
       "resume",
       "open-files",
       119_000,
+      true,
+    );
+
+    await expect(
+      handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000),
+    ).resolves.toEqual({ kind: "ok", settled: true, state: "awake" });
+    expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "resume",
+      null,
+      119_000,
     );
 
     for (const bad of ["119000", null, undefined, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, 119_000, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // The old four-argument call, from a renderer that predates the field.
@@ -1848,7 +1874,68 @@ describe("RunnerIpcBridge", () => {
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", "dance", 119_000),
     ).resolves.toMatchObject(INVOKE_FAILURE);
-    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
+    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(2);
+    bridge.dispose();
+  });
+
+  it("registers and validates cancelSandboxWake arguments before HTTP", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.cancelSandboxWake,
+    );
+    if (handler === undefined)
+      throw new Error("cancelSandboxWake handler missing");
+
+    await expect(
+      handler(
+        bareEvent(),
+        "bearer-1",
+        "sbx_1",
+        "550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).resolves.toEqual({ kind: "ok" });
+    expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
+      null,
+    );
+
+    for (const operationId of ["", "not-a-uuid", "../unsafe", 42]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", operationId),
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "invalid wake operation id",
+      });
+    }
+    for (const sandboxId of ["..", 42]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          sandboxId,
+          "550e8400-e29b-41d4-a716-446655440000",
+        ),
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "the sandbox id is not one the control plane mints",
+      });
+    }
+    expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
 

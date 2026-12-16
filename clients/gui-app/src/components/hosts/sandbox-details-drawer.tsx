@@ -1,9 +1,13 @@
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxWaitListBoundary } from "@/hooks/sandboxes/use-sandbox-cancel-wake-mutation";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   sandboxSupportReference,
   type SandboxSummary,
+  type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   sandboxSettingsEvidence,
@@ -85,19 +89,29 @@ export function SandboxDetailsDrawerHost(): ReactNode {
   );
 }
 
+function useAcceptedSandbox(
+  sandboxId: string,
+  data: SandboxListResponse | null | undefined,
+) {
+  const created = useSandboxDetailsStore((s) => s.created);
+  // A read dispatched before acceptance cannot retire the accepted wait,
+  // even if it already lists an earlier operation on the same sandbox.
+  if (created === null || created.summary.id !== sandboxId) return null;
+  if (data && (sandboxListReadSequence(data) ?? 0) > created.listBoundary)
+    return null;
+  return created;
+}
+
 function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   const list = useSandboxList();
-  const created = useSandboxDetailsStore((s) => s.created);
-  // A cached list or a request already in flight at creation cannot prove
-  // that the newly accepted sandbox has disappeared.
-  const pending =
-    created !== null &&
-    created.summary.id === props.sandboxId &&
-    (!list.data ||
-      (sandboxListReadSequence(list.data) ?? 0) <= created.listBoundary);
+  const created = useAcceptedSandbox(props.sandboxId, list.data);
+  const listed = list.data?.sandboxes.find((row) => row.id === props.sandboxId);
+  const acceptedWait =
+    created !== null && sandboxCapacityWait(created.summary) !== null;
   const summary =
-    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ??
-    (pending ? created.summary : null);
+    created !== null && (listed === undefined || acceptedWait)
+      ? created.summary
+      : (listed ?? null);
   if (summary === null) {
     // A failed read leaves no data either; it says so and offers Retry
     // rather than loading for ever.
@@ -132,7 +146,13 @@ function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
       </>
     );
   }
-  return <SandboxDetailsSections summary={summary} />;
+  return (
+    <SandboxWaitListBoundary.Provider
+      value={acceptedWait ? created.listBoundary : null}
+    >
+      <SandboxDetailsSections summary={summary} />
+    </SandboxWaitListBoundary.Provider>
+  );
 }
 
 /**
@@ -225,6 +245,7 @@ function SandboxDetailsSections(props: {
         data-testid="sandbox-details-status"
       >
         <h3 className="text-ui-sm font-medium">Status</h3>
+        <SandboxCapacityWait summary={summary} actionOnly />
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-xs">
           {entry.status.map((row) => (
             <div key={row.label} className="contents">

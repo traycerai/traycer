@@ -18,6 +18,7 @@ import {
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 
 const state = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -92,6 +93,250 @@ describe("useSandboxVerb", () => {
     state.toastFromAuthError.mockClear();
   });
   afterEach(cleanup);
+
+  it("opts a direct resume into capacity waiting only for a supported row", async () => {
+    const binding = createFakeSandboxBinding();
+    state.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const summary = sandboxSummaryFixture({
+      state: "suspended",
+      capacityWaitSupported: true,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync("resume");
+    });
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+      "sbx_1",
+      "resume",
+      { gesture: null, waitForCapacity: true },
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+  });
+
+  it("leaves a Start that returns to rest before the first poll to the list", async () => {
+    const binding = state.binding;
+    if (binding === null) throw new Error("Expected a signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+      wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+    });
+    const summary = sandboxSummaryFixture({
+      state: "stopped",
+      capacityWaitSupported: true,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+    await act(async () => {
+      expect(await result.current.mutateAsync("start")).toEqual({
+        kind: "observed",
+      });
+    });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: "the stale id the row already carried at rest",
+      replied: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      carried: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+    },
+    { name: "no id", replied: undefined, carried: undefined },
+  ])(
+    "leaves a settled awake reply with $name to the list, with no synthetic settled success",
+    async ({ replied, carried }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      binding.auth.runSandboxVerb.mockResolvedValueOnce({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        ...(replied === undefined ? {} : { wakeOperationId: replied }),
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+        ...(carried === undefined ? {} : { wakeOperationId: carried }),
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      await act(async () => {
+        expect(await result.current.mutateAsync("start")).toEqual({
+          kind: "observed",
+        });
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { name: "a starting row", state: "starting" as const },
+    { name: "a resuming row", state: "resuming" as const },
+    { name: "no state", state: null },
+  ])(
+    "leaves a settled reply that carries $name and a new id to the list for an opted-in Start",
+    async ({ state: replyState }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      binding.auth.runSandboxVerb.mockResolvedValueOnce({
+        kind: "ok",
+        settled: true,
+        state: replyState,
+        wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      await act(async () => {
+        expect(await result.current.mutateAsync("start")).toEqual({
+          kind: "observed",
+        });
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      name: "a typed refusal",
+      reply: refusal(502, "provider_failed"),
+      surfaces: true,
+    },
+    {
+      name: "a network error",
+      reply: { kind: "network-error" as const, detail: "offline" },
+      surfaces: false,
+    },
+  ])(
+    "answers $name for an opted-in Start while a teammate's wake is queued: a refusal surfaces, a network error stays observed",
+    async ({ reply, surfaces }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      const answer = Promise.withResolvers<typeof reply>();
+      const requested = Promise.withResolvers<void>();
+      binding.auth.runSandboxVerb.mockImplementationOnce(() => {
+        requested.resolve();
+        return answer.promise;
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const { wrapper, queryClient } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      const started = result.current.mutateAsync("start").then(
+        (outcome) => ({ outcome, error: null }),
+        (error: unknown) => ({ outcome: null, error }),
+      );
+      await requested.promise;
+      act(() => {
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, null), {
+          sandboxes: [
+            sandboxSummaryFixture({
+              state: "starting",
+              capacityWaitSupported: true,
+              wakeOperationId: "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f",
+              capacityWait: {
+                operationId: "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f",
+                since: 1_791_000_010_000,
+              },
+            }),
+          ],
+        });
+      });
+      await act(async () => {
+        answer.resolve(reply);
+        await answer.promise;
+      });
+      const { outcome, error } = await started;
+
+      if (surfaces) {
+        expect(error).toBeInstanceOf(Error);
+        expect(outcome).toBeNull();
+      } else {
+        expect(error).toBeNull();
+        expect(outcome).toEqual({ kind: "observed" });
+      }
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { verb: "start" as const, rest: "stopped" as const },
+    { verb: "resume" as const, rest: "suspended" as const },
+  ])(
+    "keeps a non-opted $verb on the legacy call, and trusts a settled reply only when it is awake",
+    async ({ verb, rest }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      const summary = sandboxSummaryFixture({ state: rest });
+      const replies = [
+        { name: "malformed (no state)", reply: null, outcome: "observed" },
+        { name: "moving (starting)", reply: "starting", outcome: "observed" },
+        { name: "moving (resuming)", reply: "resuming", outcome: "observed" },
+        { name: "resting (stopped)", reply: "stopped", outcome: "observed" },
+        {
+          name: "resting (suspended)",
+          reply: "suspended",
+          outcome: "observed",
+        },
+        { name: "resting (released)", reply: "released", outcome: "observed" },
+        { name: "awake", reply: "awake", outcome: "settled" },
+      ] as const;
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      for (const { name, reply, outcome } of replies) {
+        binding.auth.runSandboxVerb.mockClear();
+        binding.auth.runSandboxVerb.mockResolvedValueOnce({
+          kind: "ok",
+          settled: true,
+          state: reply,
+        });
+        let answer: SandboxVerbOutcome | null = null;
+        await act(async () => {
+          answer = await result.current.mutateAsync(verb);
+        });
+        expect(
+          binding.auth.runSandboxVerb,
+          name,
+        ).toHaveBeenCalledExactlyOnceWith(
+          "sbx_1",
+          verb,
+          null,
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        );
+        expect(answer, name).toEqual(
+          outcome === "settled"
+            ? { kind: "settled", state: "awake" }
+            : { kind: "observed" },
+        );
+      }
+    },
+  );
 
   it("sends the verb for its own sandbox and resolves settled on 200", async () => {
     const { wrapper } = setup();

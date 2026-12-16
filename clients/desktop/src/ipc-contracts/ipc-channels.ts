@@ -138,6 +138,7 @@ export const RunnerHostInvoke = {
   updateSandboxVersionPolicy: "runnerHost:sandboxes:updateVersionPolicy",
   keepSandbox: "runnerHost:sandboxes:keep",
   runSandboxVerb: "runnerHost:sandboxes:verb",
+  cancelSandboxWake: "runnerHost:sandboxes:cancelWake",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
   openSandboxAutomation: "runnerHost:sandboxes:automation:open",
   // The secrets broker (authn), from Electron main for the same reason.

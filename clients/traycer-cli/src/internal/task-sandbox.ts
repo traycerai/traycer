@@ -1,10 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   modelMatchIsCovered,
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
 import {
@@ -12,12 +14,16 @@ import {
   createSandboxViaHttp,
   ensureSandboxAwake,
   sandboxWakeCapacityRefusalMessage,
+  sandboxCapacityWait,
+  sandboxWakeReady,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
   isSandboxTerminalState,
   listSandboxesViaHttpWithSignal,
   runSandboxVerbViaHttpWithSignal,
+  SANDBOX_ID_PATTERN,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -45,6 +51,11 @@ import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { CommandContext } from "../runner/runner";
 import { flushStdio, writeStderr } from "../runner/std-write";
 import type { TaskSandboxPlan } from "../store/task-create-keys";
+import { readEpicId } from "./agent-context";
+import {
+  PROCESS_AGENT_ENVIRONMENT,
+  readAgentCommandCredential,
+} from "./agent-session-capability";
 import { cliIapProxyToken } from "./iap-proxy-token";
 import {
   checkedTaskBearer,
@@ -52,6 +63,7 @@ import {
   unreachableTaskHost,
   waitForTaskHost,
   type TaskCloud,
+  type TaskHost,
 } from "./task-placement";
 
 const WAKE_POLL_INTERVAL_MS = 2_000;
@@ -284,48 +296,80 @@ export async function createTaskSandbox(
   }
 }
 
+export async function readTaskSandboxes(
+  cloud: TaskCloud,
+  signal: AbortSignal | null,
+): Promise<readonly SandboxSummary[] | undefined> {
+  const proxy = await cliIapProxyToken();
+  signal?.throwIfAborted();
+  const result = await cloud.sendTask({
+    signal,
+    bearer: null,
+    send: (token) =>
+      listSandboxesViaHttpWithSignal(
+        config.serverBaseUrl,
+        token,
+        proxy,
+        signal,
+      ),
+    isUnauthorized: isUnauthorized401,
+  });
+  signal?.throwIfAborted();
+  if (
+    result.kind === "unauthorized" ||
+    (result.kind === "refused" && result.status === 403)
+  )
+    throw signInChanged();
+  if (result.kind !== "ok") return undefined;
+  // A sign-in change during the request must not expose the old account's waits.
+  await checkedTaskBearer(cloud);
+  signal?.throwIfAborted();
+  return result.response.sandboxes;
+}
+
+/** Only a shell that can also run cancel-wake may request a durable wait. */
+export function canCancelSandboxWake(): boolean {
+  return (
+    readEpicId(null) === null &&
+    readAgentCommandCredential(PROCESS_AGENT_ENVIRONMENT).kind ===
+      "outside-agent-session"
+  );
+}
+
+export function cancelWakeInstruction(
+  sandboxId: string,
+  operationId: string,
+): string {
+  return `traycer sandbox cancel-wake ${sandboxId} ${operationId}`;
+}
+
 export async function readyTaskSandbox(
   cloud: TaskCloud,
   hostId: string,
   accepted: SandboxSummary | null,
   selection: SandboxRunSelection | null,
-): Promise<HostListItem> {
+): Promise<TaskHost> {
   const read = async (signal: AbortSignal | null) => {
-    const result = await cloud.sendTask({
-      signal,
-      bearer: null,
-      send: async (token) => {
-        const proxy = await cliIapProxyToken();
-        signal?.throwIfAborted();
-        return listSandboxesViaHttpWithSignal(
-          config.serverBaseUrl,
-          token,
-          proxy,
-          signal,
-        );
-      },
-      isUnauthorized: isUnauthorized401,
-    });
-    if (
-      result.kind === "unauthorized" ||
-      (result.kind === "refused" && result.status === 403)
-    )
-      throw signInChanged();
-    return result.kind === "ok"
-      ? (result.response.sandboxes.find(
-          (sandbox) => sandbox.hostId === hostId,
-        ) ?? null)
-      : undefined;
+    const rows = await readTaskSandboxes(cloud, signal);
+    return rows === undefined
+      ? undefined
+      : (rows.find((row) => row.hostId === hostId) ?? null);
   };
   const initial = accepted ?? (await read(null));
-  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (initial === null || initial === undefined || initial.hostId !== hostId)
+    throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, selection);
   }
   let last = initial;
   let lastState = initial.state;
   let reported: SandboxSummary["state"] | null = null;
-  const reportWaiting = ({ state, frozen }: SandboxSummary): void => {
+  const reportWaiting = (row: SandboxSummary): void => {
+    if (sandboxCapacityWait(row) !== null) {
+      reported = null;
+      return;
+    }
+    const { state, frozen } = row;
     if (
       state === reported ||
       state === "awake" ||
@@ -351,14 +395,21 @@ export async function readyTaskSandbox(
     reportWaiting(initial);
     answer = await ensureSandboxAwake({
       initial,
-      wake: async (sandboxId, verb, timeoutMs) => {
+      supportsCapacityWait: canCancelSandboxWake(),
+      onCapacityWait: (sandboxId, operationId) => {
+        if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
+        reportBoundedWait(
+          `Waiting for capacity. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
+        );
+      },
+      wake: async (sandboxId, verb, timeoutMs, waitForCapacity) => {
+        const proxy = await cliIapProxyToken();
+        waiting.signal.throwIfAborted();
         const result = await cloud.sendTask({
           signal: waiting.signal,
           bearer: null,
-          send: async (token) => {
-            const proxy = await cliIapProxyToken();
-            waiting.signal.throwIfAborted();
-            return runSandboxVerbViaHttpWithSignal(
+          send: (token) =>
+            runSandboxVerbViaHttpWithSignal(
               config.serverBaseUrl,
               token,
               proxy,
@@ -367,19 +418,22 @@ export async function readyTaskSandbox(
               "send",
               timeoutMs,
               waiting.signal,
-            );
-          },
+              waitForCapacity,
+            ),
           isUnauthorized: isUnauthorized401,
         });
         if (result.kind === "unauthorized") throw signInChanged();
+        waiting.signal.throwIfAborted();
+        await checkedTaskBearer(cloud);
+        waiting.signal.throwIfAborted();
         // The reply can inform Ctrl-C before the first poll. Only a list
         // read can establish that the host is ready to dial.
         if (result.kind === "ok" && result.state !== null)
           lastState = result.state;
         return result;
       },
-      readFacts: async () => {
-        const row = await read(waiting.signal).catch((error: unknown) => {
+      readFacts: async (signal) => {
+        const row = await read(signal).catch((error: unknown) => {
           if (
             error instanceof CliError &&
             error.code === CLI_ERROR_CODES.AUTH_NETWORK
@@ -387,7 +441,9 @@ export async function readyTaskSandbox(
             return undefined;
           throw error;
         });
+        if (signal.aborted) return undefined;
         if (row === null || row === undefined) return row;
+        if (row.id !== initial.id) return null;
         if (row.lastTransitionAt < last.lastTransitionAt) return undefined;
         if (
           row.lastTransitionAt > last.lastTransitionAt ||
@@ -403,6 +459,8 @@ export async function readyTaskSandbox(
       limit: { kind: "until-stopped", signal: waiting.signal },
     });
   } finally {
+    // Observation may finish from a list update before the POST answers.
+    waiting.abort();
     for (const remove of listeners) remove();
   }
   switch (answer.kind) {
@@ -412,8 +470,11 @@ export async function readyTaskSandbox(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return waitForTaskHost(cloud, hostId);
+      return connectedTaskSandbox(cloud, last, answer.wakeOperationId);
     case "stopped":
+      if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
+        throw sandboxError("the wait for sandbox capacity was cancelled.");
+      }
       writeStderr(`${stoppedWaitingLine(last.displayName, lastState)}\n`);
       throw new CommandCancelled(stoppedBy.signal ?? "SIGINT");
     case "refused":
@@ -426,6 +487,13 @@ export async function readyTaskSandbox(
       }
       throw unreachableTaskHost();
     case "failed":
+      if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
+        throw sandboxError(
+          canCancelSandboxWake()
+            ? "stopped waiting for the sandbox. Check queued starts and resumes with `traycer sandbox waits`."
+            : "stopped waiting for the sandbox.",
+        );
+      }
       throw sandboxError(
         sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
           (answer.failureCode === undefined
@@ -435,6 +503,32 @@ export async function readyTaskSandbox(
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
   }
+}
+
+async function connectedTaskSandbox(
+  cloud: TaskCloud,
+  awake: SandboxSummary,
+  operationId: string | undefined,
+): Promise<TaskHost> {
+  const host = await waitForTaskHost(cloud, awake.hostId);
+  if (operationId === undefined) return host;
+  // A lease is for the host. It cannot identify which wake now owns it.
+  const confirmSandboxWake = async (
+    signal: AbortSignal | null,
+  ): Promise<void> => {
+    const rows = await readTaskSandboxes(cloud, signal);
+    const row = rows?.find((item) => item.id === awake.id);
+    if (
+      row === undefined ||
+      row.hostId !== awake.hostId ||
+      row.environmentId !== awake.environmentId ||
+      row.lastTransitionAt < awake.lastTransitionAt ||
+      !sandboxWakeReady(row, operationId)
+    )
+      throw sandboxError("couldn't confirm the sandbox is still ready.");
+  };
+  await confirmSandboxWake(null);
+  return { ...host, confirmSandboxWake };
 }
 
 function terminalSandboxError(
@@ -505,7 +599,7 @@ export class TaskSandboxNeedsFreshKeyError extends CliError {
   }
 }
 
-function isUnauthorized401(answer: {
+export function isUnauthorized401(answer: {
   readonly kind: string;
   readonly status?: number;
 }): boolean {

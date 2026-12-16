@@ -1226,7 +1226,21 @@ export async function seedUnconfirmedMarkedAt(
 }
 
 /** A confirmed, unclaimed marked row whose stage main no longer serves. */
-export async function seedStagelessConfirmedMarked(): Promise<MarkedRow> {
+export function seedStagelessConfirmedMarked(): Promise<MarkedRow> {
+  return seedConfirmedUnclaimedMarked(null);
+}
+
+/** A confirmed, unclaimed marked row at its handoff, its stage holding the wake it was handed off on. */
+export function seedMarkedFirstPress(
+  wakeOperationId: string,
+): Promise<MarkedRow> {
+  return seedConfirmedUnclaimedMarked(wakeOperationId);
+}
+
+/** `stagedWake` null leaves the row without a stage, as main serves none. */
+async function seedConfirmedUnclaimedMarked(
+  stagedWake: string | null,
+): Promise<MarkedRow> {
   sequence += 1;
   const id = `marked-send-${sequence}`;
   const row: MarkedRow = {
@@ -1245,7 +1259,14 @@ export async function seedStagelessConfirmedMarked(): Promise<MarkedRow> {
     dispatch: null,
   });
   main.setRaw(row.pendingKey, sendStore.pendingSandboxSendRecordText(send));
-  main.setRaw(row.stageKey, "null");
+  if (stagedWake === null) {
+    main.setRaw(row.stageKey, "null");
+  } else {
+    seedHandoffStage(id);
+    useStagedSandboxStore
+      .getState()
+      .report(pendingSendSurfaceKey(id), { wakeOperationId: stagedWake });
+  }
   await usePendingSandboxSendStore.persist.rehydrate();
   await useStagedSandboxStore.persist.rehydrate();
   main.clearCalls();

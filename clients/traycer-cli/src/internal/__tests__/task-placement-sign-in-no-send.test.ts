@@ -11,13 +11,24 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IStreamWebSocketFactory } from "../../../../shared/host-transport/ws-stream-factory";
+import {
+  MuxFrameType,
+  SESSION_CAPABILITY_RESUME,
+} from "@traycer/protocol/host-transport/mux";
+import { RemoteSession } from "@traycer/protocol/host-transport/remote/session";
 import { FakeRelayHost } from "../../../../shared/host-transport/remote/__tests__/fake-relay-host";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
-import { openTaskPlacement, readTaskCloud } from "../task-placement";
-import { hostRow } from "./task-cloud-test-support";
+import {
+  HOST_CONNECT_WAIT_MS,
+  openTaskPlacement,
+  readTaskCloud,
+} from "../task-placement";
+import { sandboxWakeReady } from "../../../../shared/host-client/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { hostRow, summary } from "./task-cloud-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const relayFactory = vi.hoisted(() => ({
@@ -226,6 +237,460 @@ describe("task placement sign-in rejection before create dispatch", () => {
       expect(refreshBearers).toEqual([`Bearer ${TOKEN_A}`]);
       expect(relay.openDecisions).toEqual([]);
       expect(relay.unaryRequests).toEqual([]);
+    } finally {
+      placement.close();
+    }
+  });
+});
+
+const HOST_ID = "placement-no-send-host";
+const WAKE_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+const WAKE_B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+const BOUND_MS = 15_000;
+const BASE_AT = 1_791_000_010_000;
+const readyWake = summary({
+  id: "sbx_1",
+  hostId: HOST_ID,
+  state: "awake",
+  wakeOperationId: WAKE_A,
+  guestConfigured: true,
+  capacityWaitSupported: true,
+  lastTransitionAt: BASE_AT,
+});
+const later = BASE_AT + 1;
+
+/** What the sandbox list says once the wake was lost, by how. */
+const WAKE_CHANGES: ReadonlyArray<{
+  readonly name: string;
+  readonly row: SandboxSummary;
+}> = [
+  {
+    name: "a cancellation back to rest",
+    row: {
+      ...readyWake,
+      state: "stopped",
+      failureCode: "capacity-wait-cancelled",
+      lastTransitionAt: later,
+    },
+  },
+  {
+    name: "a replacement wake B",
+    row: { ...readyWake, wakeOperationId: WAKE_B, lastTransitionAt: later },
+  },
+  {
+    name: "a guest setup reversal",
+    row: { ...readyWake, guestConfigured: false, lastTransitionAt: later },
+  },
+  {
+    name: "a lost wake identity",
+    row: { ...readyWake, wakeOperationId: undefined, lastTransitionAt: later },
+  },
+];
+
+class BoundExceeded extends Error {}
+
+/** A settled outcome, or the bound itself as a failure of the test. */
+async function withinBound<T>(work: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new BoundExceeded(`${what} did not settle`)),
+          BOUND_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function openWakePlacement(mode: "ready" | "held" | "resumable") {
+  const relay = new FakeRelayHost();
+  const manifests = splitConnectionManifest(
+    hostRpcRegistry,
+    RELEASED_FLOOR_METHOD_NAMES,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  relay.floorRpcManifest = manifests.manifest;
+  relay.optionalRpcManifest = manifests.optionalManifest;
+  if (mode !== "ready") relay.stallOpenIndex = 0;
+  if (mode === "resumable")
+    relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
+  relay.unaryResult = {
+    roomInfo: null,
+    task: null,
+    initialTurnStarted: false,
+  };
+  relayFactory.current = relay.factory;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (new URL(String(input)).pathname.endsWith("/attach-grant"))
+        return Response.json({
+          grant: "placement-no-send-relay-grant",
+          role: "client",
+          expires_in: 3600,
+          session_grant: "placement-no-send-host-token",
+          session_grant_expires_in: 3600,
+        });
+      return Response.json({}, { status: 404 });
+    }),
+  );
+  // The wake evidence the final proof reads, as the sandbox list would.
+  const evidence: { current: SandboxSummary | null } = { current: readyWake };
+  const proofs = {
+    started: 0,
+    completed: Promise.withResolvers<void>(),
+    /** Holds the Nth proof (1-based) after it has entered. */
+    hold: null as {
+      n: number;
+      entered: PromiseWithResolvers<void>;
+      release: PromiseWithResolvers<void>;
+    } | null,
+  };
+  const confirm = async (signal: AbortSignal | null): Promise<void> => {
+    proofs.started += 1;
+    const n = proofs.started;
+    signal?.throwIfAborted();
+    if (proofs.hold?.n === n) {
+      proofs.hold.entered.resolve();
+      await proofs.hold.release.promise;
+      signal?.throwIfAborted();
+    }
+    const row = evidence.current;
+    if (
+      row === null ||
+      row.id !== readyWake.id ||
+      row.hostId !== readyWake.hostId ||
+      row.environmentId !== readyWake.environmentId ||
+      row.lastTransitionAt < readyWake.lastTransitionAt ||
+      !sandboxWakeReady(row, WAKE_A)
+    )
+      throw new Error("the sandbox wake is no longer ready");
+    if (n === 1) proofs.completed.resolve();
+  };
+  const cloud = await readTaskCloud({
+    token: TOKEN_A,
+    userId: USER_ID,
+    authnBaseUrl: "https://authn.test",
+  });
+  const placement = await openTaskPlacement(cloud, {
+    ...hostRow(HOST_ID, "No Send", {
+      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+    }),
+    confirmSandboxWake: confirm,
+  });
+  return { relay, placement, evidence, proofs };
+}
+
+const createFrames = (relay: FakeRelayHost): number =>
+  relay.unaryRequests.filter((request) => request.method === "epic.create")
+    .length;
+
+/** The failure the request ended with, or undefined if it was sent. A bound overrun fails the test. */
+async function endedWith(request: Promise<unknown>): Promise<unknown> {
+  try {
+    await withinBound(request, "the create");
+    return undefined;
+  } catch (error) {
+    if (error instanceof BoundExceeded) throw error;
+    return error;
+  }
+}
+
+function expectRejectedBeforeAnyFrame(
+  relay: FakeRelayHost,
+  error: unknown,
+): void {
+  expect(
+    createFrames(relay),
+    `create frames per connection: ${JSON.stringify(relay.unaryRequestConnectionIds)}`,
+  ).toBe(0);
+  expect(error).toBeInstanceOf(Error);
+  expect(hostRpcWroteNoRequest(error)).toBe(true);
+}
+
+describe("a remote task placement re-proves the sandbox wake before the first create frame", () => {
+  it.each(WAKE_CHANGES)(
+    "sends no create frame when $name lands between placement and send",
+    async ({ row }) => {
+      const { relay, placement, evidence } = await openWakePlacement("ready");
+      try {
+        evidence.current = row;
+
+        const error = await endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+
+        expectRejectedBeforeAnyFrame(relay, error);
+      } finally {
+        placement.close();
+      }
+    },
+  );
+
+  it.each(WAKE_CHANGES)(
+    "sends no create frame when $name lands after the proof while the attach is held, then released",
+    async ({ row }) => {
+      const { relay, placement, evidence, proofs } =
+        await openWakePlacement("held");
+      try {
+        const request = endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+        await withinBound(proofs.completed.promise, "the first proof");
+        await withinBound(relay.waitForOpenCount(1), "the held attach");
+        evidence.current = row;
+        await relay.releaseStalledOpens();
+
+        expectRejectedBeforeAnyFrame(relay, await request);
+      } finally {
+        placement.close();
+      }
+    },
+  );
+
+  it("sends exactly one create frame for the matching ready wake A after a held attach is released", async () => {
+    const { relay, placement, proofs } = await openWakePlacement("held");
+    try {
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(proofs.completed.promise, "the first proof");
+      await withinBound(relay.waitForOpenCount(1), "the held attach");
+      await relay.releaseStalledOpens();
+      expect(await request).toBeUndefined();
+
+      expect(relay.unaryResponses).toEqual([
+        { method: "epic.create", error: null },
+      ]);
+      expect(
+        createFrames(relay),
+        `create frames per connection: ${JSON.stringify(relay.unaryRequestConnectionIds)}`,
+      ).toBe(1);
+    } finally {
+      placement.close();
+    }
+  });
+
+  it.each(WAKE_CHANGES)(
+    "sends no create frame when $name lands after the first held connection drops and a second attach opens",
+    async ({ row }) => {
+      const { relay, placement, evidence, proofs } =
+        await openWakePlacement("held");
+      try {
+        const request = endedWith(
+          placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+        );
+        await withinBound(proofs.completed.promise, "the first proof");
+        await withinBound(relay.waitForOpenCount(1), "the held attach");
+        evidence.current = row;
+        relay.dropCurrentConnection();
+        await withinBound(relay.waitForOpenCount(2), "the second attach");
+
+        expectRejectedBeforeAnyFrame(relay, await request);
+      } finally {
+        placement.close();
+      }
+    },
+  );
+
+  it("keeps the dropped first attach terminal even for the matching ready wake A: no frame, a truthful no-request, and no resend", async () => {
+    const { relay, placement, proofs } = await openWakePlacement("held");
+    try {
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(proofs.completed.promise, "the first proof");
+      await withinBound(relay.waitForOpenCount(1), "the held attach");
+      relay.dropCurrentConnection();
+      const error = await request;
+      await withinBound(
+        relay.waitForOpenCount(2),
+        "the next open after the failure",
+      );
+
+      expectRejectedBeforeAnyFrame(relay, error);
+      expect(relay.unaryResponses).toEqual([]);
+    } finally {
+      placement.close();
+    }
+  });
+
+  it("writes no delayed frame when an un-negotiated host detach and reattach between the entry and the release of the held post-attach proof", async () => {
+    const { relay, placement, proofs } = await openWakePlacement("held");
+    const hold = {
+      n: 2,
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    };
+    proofs.hold = hold;
+    try {
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(proofs.completed.promise, "the first proof");
+      await withinBound(relay.waitForOpenCount(1), "the held attach");
+      await relay.releaseStalledOpens();
+      await withinBound(hold.entered.promise, "the second proof");
+      // The host goes away and comes back while the proof is still held.
+      relay.sendHostAttachment("host_detached");
+      relay.sendHostAttachment("host_attached");
+      hold.release.resolve();
+
+      expectRejectedBeforeAnyFrame(relay, await request);
+    } finally {
+      // A held proof must not outlive the test.
+      hold.release.resolve();
+      placement.close();
+    }
+  });
+
+  it("writes no delayed frame when a negotiated, masked host detach and reattach completes its RESUME while the post-attach proof is held", async () => {
+    const attached = Promise.withResolvers<void>();
+    const subscribe = RemoteSession.prototype.subscribeHostAttached;
+    const listeners = new Set<() => void>();
+    const edges = vi
+      .spyOn(RemoteSession.prototype, "subscribeHostAttached")
+      .mockImplementation(
+        function (this: typeof RemoteSession.prototype, listener) {
+          listeners.add(listener);
+          const off = subscribe.call(this, listener);
+          return () => {
+            listeners.delete(listener);
+            off();
+          };
+        },
+      );
+    const { relay, placement, proofs } = await openWakePlacement("resumable");
+    const hold = {
+      n: 2,
+      entered: Promise.withResolvers<void>(),
+      release: Promise.withResolvers<void>(),
+    };
+    proofs.hold = hold;
+    try {
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(proofs.completed.promise, "the first proof");
+      await withinBound(relay.waitForOpenCount(1), "the held attach");
+      await relay.releaseStalledOpens();
+      await withinBound(hold.entered.promise, "the second proof");
+      // Both peers advertised session.resume on the open that attached.
+      expect(relay.openCapabilities[0]).toContain(SESSION_CAPABILITY_RESUME);
+      const session = edges.mock.contexts[0];
+      if (!(session instanceof RemoteSession))
+        throw new Error("missing client attachment observer");
+      const off = subscribe.call(session, attached.resolve);
+      // The host goes away and comes back inside the mask; the client resumes.
+      relay.sendHostAttachment("host_detached");
+      expect(session.isReady()).toBe(true);
+      expect(session.isHostAttached()).toBe(false);
+      relay.sendHostAttachment("host_attached");
+      await withinBound(
+        attached.promise,
+        "the client's resumed attachment",
+      ).finally(off);
+      expect(session.isHostAttached()).toBe(true);
+      expect(relay.openBearers).toHaveLength(1);
+      expect(relay.resumes).toHaveLength(1);
+      hold.release.resolve();
+
+      expectRejectedBeforeAnyFrame(relay, await request);
+      expect(listeners.size).toBe(0);
+    } finally {
+      edges.mockRestore();
+      // A held proof must not outlive the test.
+      hold.release.resolve();
+      placement.close();
+    }
+  });
+
+  it("fails closed, writing no request, when the connection drops while the post-attach proof is held", async () => {
+    const { relay, placement, proofs } = await openWakePlacement("held");
+    try {
+      proofs.hold = {
+        n: 2,
+        entered: Promise.withResolvers<void>(),
+        release: Promise.withResolvers<void>(),
+      };
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(proofs.completed.promise, "the first proof");
+      await withinBound(relay.waitForOpenCount(1), "the held attach");
+      await relay.releaseStalledOpens();
+      // The gate was really reached, with evidence still A.
+      await withinBound(proofs.hold.entered.promise, "the second proof");
+      relay.dropCurrentConnection();
+      proofs.hold.release.resolve();
+
+      expectRejectedBeforeAnyFrame(relay, await request);
+    } finally {
+      placement.close();
+    }
+  });
+
+  it.each(["caller abort", "attachment timeout"])(
+    "writes no request on %s during a held attach, even after release",
+    async (ending) => {
+      const { relay, placement, proofs } = await openWakePlacement("held");
+      const deadline = new AbortController();
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const clock = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) =>
+          ms === HOST_CONNECT_WAIT_MS ? deadline.signal : timeout(ms),
+        );
+      try {
+        const caller = new AbortController();
+        const request = endedWith(
+          placement.request("epic.create", createRequest(), {
+            ...PLAIN_DISPATCH,
+            signal: caller.signal,
+          }),
+        );
+        await withinBound(proofs.completed.promise, "the first proof");
+        await withinBound(relay.waitForOpenCount(1), "the held attach");
+        if (ending === "caller abort") caller.abort();
+        else deadline.abort();
+        const error = await request;
+        await relay.releaseStalledOpens();
+
+        expectRejectedBeforeAnyFrame(relay, error);
+      } finally {
+        clock.mockRestore();
+        placement.close();
+      }
+    },
+  );
+
+  it("does not replay or call a request unsent once its frame went out and the connection dropped before any answer", async () => {
+    const { relay, placement } = await openWakePlacement("ready");
+    try {
+      relay.silentMethods.add("epic.create");
+      const arrived = relay.received.next(
+        (message) =>
+          message.type === MuxFrameType.REQUEST &&
+          message.json?.method === "epic.create",
+      );
+      const request = endedWith(
+        placement.request("epic.create", createRequest(), PLAIN_DISPATCH),
+      );
+      await withinBound(arrived, "the create frame");
+      relay.dropCurrentConnection();
+      const error = await request;
+
+      expect(error).toBeInstanceOf(Error);
+      expect(hostRpcWroteNoRequest(error)).toBe(false);
+      expect(
+        createFrames(relay),
+        `create frames per connection: ${JSON.stringify(relay.unaryRequestConnectionIds)}`,
+      ).toBe(1);
     } finally {
       placement.close();
     }

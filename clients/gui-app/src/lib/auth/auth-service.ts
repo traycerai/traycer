@@ -109,6 +109,7 @@ import type {
   SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -159,6 +160,7 @@ import type {
   SandboxLifecycleVerb,
   SandboxPatchRequest,
   SandboxVerbGesture,
+  SandboxLifecycleVerbRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
@@ -4665,7 +4667,9 @@ export class AuthService
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
-    return this.runnerHost.listSandboxes(bearer);
+    const chosen = this.chosenSignIn();
+    const result = await this.runnerHost.listSandboxes(bearer);
+    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 
   async getSandboxCosts(): Promise<SandboxCostsFetchResult> {
@@ -5014,6 +5018,34 @@ export class AuthService
     return this.runnerHost.keepSandbox(bearer, sandboxId);
   }
 
+  supportsCapacityWait(): boolean {
+    return (
+      typeof this.runnerHost.cancelSandboxWake === "function" &&
+      this.runnerHost.supportsCapacityWait?.() === true
+    );
+  }
+
+  async cancelSandboxWake(
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null || this.disposed) return { kind: "unauthorized" };
+    if (
+      !this.supportsCapacityWait() ||
+      this.runnerHost.cancelSandboxWake === undefined
+    ) {
+      return { kind: "network-error", detail: "wake cancellation unavailable" };
+    }
+    const chosen = this.chosenSignIn();
+    const result = await this.runnerHost.cancelSandboxWake(
+      bearer,
+      sandboxId,
+      operationId,
+    );
+    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
+  }
+
   /**
    * A lifecycle verb: the card's suspend / resume / stop / start, and the
    * wake a tab open runs, with the gesture it came from. Answers `unauthorized` with no cloud bearer rather
@@ -5022,20 +5054,24 @@ export class AuthService
   async runSandboxVerb(
     sandboxId: string,
     verb: SandboxLifecycleVerb,
-    gesture: SandboxVerbGesture | null,
+    request: SandboxVerbGesture | SandboxLifecycleVerbRequest | null,
     timeoutMs: number,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) {
-      return { kind: "unauthorized" };
-    }
-    return this.runnerHost.runSandboxVerb(
-      bearer,
-      sandboxId,
-      verb,
-      gesture,
-      timeoutMs,
-    );
+    if (bearer === null || this.disposed) return { kind: "unauthorized" };
+    const chosen = this.chosenSignIn();
+    const { gesture, waitForCapacity } =
+      typeof request === "object" && request !== null
+        ? request
+        : { gesture: request, waitForCapacity: undefined };
+    const args = [bearer, sandboxId, verb, gesture, timeoutMs] as const;
+    const result =
+      waitForCapacity === true &&
+      (verb === "start" || verb === "resume") &&
+      this.supportsCapacityWait()
+        ? await this.runnerHost.runSandboxVerb(...args, true)
+        : await this.runnerHost.runSandboxVerb(...args);
+    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 
   /**

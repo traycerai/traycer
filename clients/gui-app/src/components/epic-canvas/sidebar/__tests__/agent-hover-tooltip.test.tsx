@@ -1,5 +1,6 @@
 import {
   act,
+  type RenderResult,
   cleanup,
   render,
   screen,
@@ -20,6 +21,7 @@ import {
   sandboxSummarySchema,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import {
@@ -247,6 +249,25 @@ vi.mock("@/stores/auth/auth-store", () => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: h.openTile }),
 }));
+// The shared queue control, reduced to the one fact this section decides:
+// whether it is drawn, and for which operation.
+vi.mock("@/components/hosts/sandbox-capacity-wait", () => ({
+  SandboxCapacityWait: (props: { readonly summary: SandboxSummary }) =>
+    props.summary.capacityWait !== undefined &&
+    props.summary.capacityWait.operationId === props.summary.wakeOperationId ? (
+      <button
+        type="button"
+        data-operation-id={props.summary.capacityWait.operationId}
+      >
+        Cancel
+      </button>
+    ) : null,
+}));
+const terminalWake = vi.hoisted(() => ({ wake: vi.fn() }));
+vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>()),
+  wakeSandboxForTerminal: terminalWake.wake,
+}));
 vi.mock("@/components/epic-canvas/view-tab-context", () => ({
   useEpicViewTabId: () => "tab-1",
 }));
@@ -264,6 +285,8 @@ vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
 }));
 
 const worktreeTooltipSpy = vi.hoisted(() => vi.fn());
+// The tooltip stays mounted while its content is closed.
+const hoverContent = vi.hoisted(() => ({ closed: false }));
 vi.mock("@/components/worktree/worktree-owner-metadata", () => ({
   WorktreeOwnerMetadataTooltip: (props: {
     readonly trigger: React.ReactElement;
@@ -275,7 +298,9 @@ vi.mock("@/components/worktree/worktree-owner-metadata", () => ({
     return (
       <div data-testid="worktree-owner-tooltip" data-side={props.side}>
         {props.trigger}
-        <div data-testid="worktree-host-section">{props.hostSection}</div>
+        <div data-testid="worktree-host-section">
+          {hoverContent.closed ? null : props.hostSection}
+        </div>
         <div data-testid="worktree-supplemental">
           {props.supplementalContent}
         </div>
@@ -286,6 +311,7 @@ vi.mock("@/components/worktree/worktree-owner-metadata", () => ({
 
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { tileWakeSatisfied } from "@/lib/canvas/tile-open/tile-open-provenance";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -329,6 +355,7 @@ afterEach(() => {
   cleanup();
   resetEpicTerminalDurableCreatesForTests();
   worktreeTooltipSpy.mockClear();
+  hoverContent.closed = false;
   h.sandboxes = [];
   h.taskHosts = { kind: "none" };
   h.cost = [];
@@ -1171,6 +1198,277 @@ describe("AgentHoverTooltip host section", () => {
         job.cwd,
       ]),
     ).toEqual([["host-sbx", ""]]);
+    // A row that does not advertise capacity waiting keeps the finite path.
+    expect(terminalWake.wake).not.toHaveBeenCalled();
+  });
+
+  describe("Open terminal on a sandbox that advertises capacity waiting", () => {
+    const OPERATION_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+    const OPERATION_B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+
+    function pressOpenTerminal(row: SandboxSummary) {
+      const wake = Promise.withResolvers<SandboxWakeOutcome | null>();
+      terminalWake.wake.mockReturnValue(wake.promise);
+      h.sandboxes = [row];
+      renderAgent({
+        hostId: "host-sbx",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+      return {
+        wake,
+        press: () =>
+          userEvent.click(
+            screen.getByRole("button", { name: "Open terminal" }),
+          ),
+        minted: () => listEpicTerminalDurableCreateJobsForEpic("epic-1"),
+      };
+    }
+
+    afterEach(() => {
+      terminalWake.wake.mockReset();
+    });
+
+    /** The tile the press opened, whose own wake the press already satisfied. */
+    function openedTileInstanceId(): string {
+      const [intent] = h.openTile.mock.calls[0] as [
+        { readonly node: { readonly instanceId: string } },
+      ];
+      return intent.node.instanceId;
+    }
+
+    it("mints and opens nothing until the wake answers Awake with its id", async () => {
+      const row = sandboxRow({
+        state: "suspended",
+        capacityWaitSupported: true,
+      });
+      const view = pressOpenTerminal(row);
+
+      await view.press();
+      expect(terminalWake.wake).toHaveBeenCalledExactlyOnceWith(row);
+      expect(h.openTile).not.toHaveBeenCalled();
+      expect(view.minted()).toEqual([]);
+
+      await act(async () => {
+        view.wake.resolve({ kind: "awake", wakeOperationId: OPERATION_A });
+        await view.wake.promise;
+      });
+      await waitFor(() => expect(h.openTile).toHaveBeenCalledTimes(1));
+      expect(view.minted().map((job) => job.hostId)).toEqual(["host-sbx"]);
+      expect(tileWakeSatisfied(openedTileInstanceId())).toBe(true);
+    });
+
+    it.each<{
+      readonly name: string;
+      readonly outcome: SandboxWakeOutcome | null;
+    }>([
+      { name: "no answer", outcome: null },
+      { name: "a failure", outcome: { kind: "failed", detail: "no room" } },
+      {
+        name: "a cancelled wait",
+        outcome: { kind: "stopped", detail: "capacity-wait-cancelled" },
+      },
+      { name: "a stopped observation", outcome: { kind: "stopped" } },
+      { name: "an Awake with no id", outcome: { kind: "awake" } },
+    ])("never mints or opens a terminal for $name", async ({ outcome }) => {
+      const view = pressOpenTerminal(
+        sandboxRow({ state: "suspended", capacityWaitSupported: true }),
+      );
+      await view.press();
+
+      await act(async () => {
+        view.wake.resolve(outcome);
+        await view.wake.promise;
+      });
+
+      expect(h.openTile).not.toHaveBeenCalled();
+      expect(view.minted()).toEqual([]);
+    });
+
+    function hoverFor(epicId: string, hostId: string) {
+      return (
+        <TooltipProvider>
+          <AgentHoverTooltip
+            trigger={<button type="button">Reviewer</button>}
+            epicId={epicId}
+            nodeId="agent-1"
+            nodeName="Reviewer"
+            hostId={hostId}
+            ownerHostUnreachable={false}
+            ownerKind="chat"
+            extraContent={null}
+            side="top"
+          />
+        </TooltipProvider>
+      );
+    }
+
+    it.each([
+      {
+        name: "the signed-in person changes",
+        change: (view: RenderResult) => {
+          authStoreMock.state.contextMetadata = {
+            userId: "user-2",
+            username: "user-2",
+          };
+          view.rerender(hoverFor("epic-1", "host-sbx"));
+        },
+      },
+      {
+        name: "the epic changes",
+        change: (view: RenderResult) =>
+          view.rerender(hoverFor("epic-2", "host-sbx")),
+      },
+      {
+        name: "the target sandbox changes",
+        change: (view: RenderResult) => {
+          h.sandboxes = [
+            sandboxRow({
+              id: "sbx-2",
+              hostId: "host-other",
+              state: "suspended",
+              capacityWaitSupported: true,
+            }),
+          ];
+          view.rerender(hoverFor("epic-1", "host-other"));
+        },
+      },
+      {
+        name: "the section unmounts",
+        change: (view: RenderResult) => view.unmount(),
+      },
+    ])(
+      "does not mint or open a terminal for a held wake that answers Awake after $name",
+      async ({ change }) => {
+        const wake = Promise.withResolvers<SandboxWakeOutcome | null>();
+        terminalWake.wake.mockReturnValue(wake.promise);
+        h.sandboxes = [
+          sandboxRow({ state: "suspended", capacityWaitSupported: true }),
+        ];
+        const view = render(hoverFor("epic-1", "host-sbx"));
+        try {
+          await userEvent.click(
+            screen.getByRole("button", { name: "Open terminal" }),
+          );
+          expect(terminalWake.wake).toHaveBeenCalledTimes(1);
+
+          change(view);
+          await act(async () => {
+            wake.resolve({ kind: "awake", wakeOperationId: OPERATION_A });
+            await wake.promise;
+          });
+
+          expect(h.openTile).not.toHaveBeenCalled();
+          expect([
+            ...listEpicTerminalDurableCreateJobsForEpic("epic-1"),
+            ...listEpicTerminalDurableCreateJobsForEpic("epic-2"),
+          ]).toEqual([]);
+        } finally {
+          authStoreMock.state.contextMetadata = {
+            userId: "user-1",
+            username: "user-1",
+          };
+        }
+      },
+    );
+
+    it("still mints exactly one terminal after a confirmed A when the hover content closes during the held wake", async () => {
+      const wake = Promise.withResolvers<SandboxWakeOutcome | null>();
+      terminalWake.wake.mockReturnValue(wake.promise);
+      h.sandboxes = [
+        sandboxRow({ state: "suspended", capacityWaitSupported: true }),
+      ];
+      const view = render(hoverFor("epic-1", "host-sbx"));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Open terminal" }),
+      );
+
+      hoverContent.closed = true;
+      view.rerender(hoverFor("epic-1", "host-sbx"));
+      expect(
+        screen.queryByRole("button", { name: "Open terminal" }),
+      ).toBeNull();
+      await act(async () => {
+        wake.resolve({ kind: "awake", wakeOperationId: OPERATION_A });
+        await wake.promise;
+      });
+
+      await waitFor(() => expect(h.openTile).toHaveBeenCalledTimes(1));
+      expect(listEpicTerminalDurableCreateJobsForEpic("epic-1")).toHaveLength(
+        1,
+      );
+    });
+
+    it("draws the exact queued wake's Cancel while the press is pending, before any tile opens", async () => {
+      const view = pressOpenTerminal(
+        sandboxRow({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          capacityWait: { operationId: OPERATION_A, since: 1 },
+        }),
+      );
+      await view.press();
+
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(cancel.getAttribute("data-operation-id")).toBe(OPERATION_A);
+      expect(h.openTile).not.toHaveBeenCalled();
+    });
+
+    it("draws no Cancel for a queue that does not belong to the active wake", async () => {
+      const view = pressOpenTerminal(
+        sandboxRow({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_B,
+          capacityWait: { operationId: OPERATION_A, since: 1 },
+        }),
+      );
+      await view.press();
+
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    });
+
+    it("opens once when an active wake A comes back Awake as A", async () => {
+      const view = pressOpenTerminal(
+        sandboxRow({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          capacityWait: { operationId: OPERATION_A, since: 1 },
+        }),
+      );
+      await view.press();
+
+      await act(async () => {
+        view.wake.resolve({ kind: "awake", wakeOperationId: OPERATION_A });
+        await view.wake.promise;
+      });
+
+      await waitFor(() => expect(h.openTile).toHaveBeenCalledTimes(1));
+      expect(view.minted()).toHaveLength(1);
+      expect(tileWakeSatisfied(openedTileInstanceId())).toBe(true);
+    });
+
+    it("does not open when an active wake A comes back Awake as B", async () => {
+      const view = pressOpenTerminal(
+        sandboxRow({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          capacityWait: { operationId: OPERATION_A, since: 1 },
+        }),
+      );
+      await view.press();
+
+      await act(async () => {
+        view.wake.resolve({ kind: "awake", wakeOperationId: OPERATION_B });
+        await view.wake.promise;
+      });
+
+      expect(h.openTile).not.toHaveBeenCalled();
+      expect(view.minted()).toEqual([]);
+    });
   });
 
   it("says sessions are unknown rather than inventing a count when no status is held", () => {

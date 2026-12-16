@@ -829,6 +829,44 @@ describe("<SandboxTileStateFrame />", () => {
     });
   });
 
+  it("shows and cancels a confirmed capacity wait after reload despite a stale awake directory row", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    setSandboxEntry("awake", false);
+    mocks.useRealList = true;
+    const response = {
+      sandboxes: [
+        sandboxSummaryFixture({
+          id: "sbx_1",
+          hostId: HOST_ID,
+          state: "starting",
+          capacityWait: { operationId, since: 1_791_000_020_000 },
+          wakeOperationId: operationId,
+          capacityWaitSupported: true,
+        }),
+      ],
+    };
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("sandbox binding is missing");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
+
+    const first = renderFrame(false);
+    await screen.findByText("Waiting for capacity");
+    first.unmount();
+    renderFrame(false);
+
+    expect(await screen.findByText("Waiting for capacity")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        operationId,
+      ),
+    );
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
   it("keeps tile Resume pending from directory facts despite an awake list row", async () => {
     setSandboxEntry("suspended", false);
     mocks.useRealList = true;

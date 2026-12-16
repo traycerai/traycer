@@ -120,7 +120,12 @@ function showInMobileSecondary(
   plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
   args: Pick<
     ExecuteTileOpenArgs,
-    "node" | "source" | "store" | "adoptHtmlVersion" | "addressAuthority"
+    | "node"
+    | "source"
+    | "store"
+    | "adoptHtmlVersion"
+    | "addressAuthority"
+    | "provenance"
   >,
 ): TilePlacement {
   const { node, source, store, addressAuthority } = args;
@@ -161,7 +166,10 @@ function showInMobileSecondary(
 
 function selectMobileSecondary(
   plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
-  args: Pick<ExecuteTileOpenArgs, "store" | "addressAuthority">,
+  args: Pick<
+    ExecuteTileOpenArgs,
+    "node" | "store" | "addressAuthority" | "provenance"
+  >,
   instanceId: string,
   receipt: PlacedFocusTarget["receipt"],
 ): boolean {
@@ -184,7 +192,7 @@ function selectMobileSecondary(
   if (existingInstanceId === null || held?.instanceId !== instanceId) {
     store.setMobileSecondaryTile(tabId, { instanceId, transient });
   }
-  if (addressAuthority !== undefined) markTileOpenRequested(instanceId);
+  if (addressAuthority !== undefined) markTileOpenRequested(instanceId, args);
   return true;
 }
 
@@ -347,7 +355,7 @@ function runTileOpen(
     decision.authorityRefused = placed.placement.kind === "authority-refused";
     markAcceptedIntent(placed.placement);
     if (addressAuthority !== undefined && placed.placement.kind === "created") {
-      markTileOpenRequested(placed.placement.instanceId);
+      markTileOpenRequested(placed.placement.instanceId, args);
     }
     report?.(placed.placement);
     return placed.target;
@@ -380,7 +388,7 @@ function runTileOpen(
         markAcceptedIntent(placement);
         if (plan.promote) store.promotePreviewInTab(tabId, plan.paneId);
         if (addressAuthority !== undefined)
-          markTileOpenRequested(plan.instanceId);
+          markTileOpenRequested(plan.instanceId, args);
         report?.(placement);
       }
       return focused;

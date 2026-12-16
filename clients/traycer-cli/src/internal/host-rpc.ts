@@ -211,6 +211,8 @@ export interface HostRpcDispatch {
   readonly requiredLocalHostCapability?: string;
   /** A write authorized by a personal read must stay personal through the handshake. */
   readonly requirePersonalSignIn?: true;
+  /** Recheck a sandbox wake on the local connection that will carry this request. */
+  readonly beforeLocalRequest?: (signal: AbortSignal) => Promise<void>;
   readonly [releasedUpdateManifest]?: true;
   readonly [checkManagedIdentity]?: (identity: ManagedCliIdentity) => void;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
@@ -891,6 +893,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
               processReleasedHosts.currentInstance(endpoint.hostId),
             ),
           requirePersonalSignIn: dispatch.requirePersonalSignIn === true,
+          beforeLocalRequest: dispatch.beforeLocalRequest,
           noteFrameSent,
         },
         retryPolicy,
@@ -899,7 +902,11 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     } catch (err) {
       // A caller that has given up gets its own ending at once: no verdict
       // read starts after its deadline, and one under way replaces nothing.
-      if (dispatch.signal?.aborted === true) throw err;
+      if (dispatch.signal?.aborted === true) {
+        if (dispatch.beforeLocalRequest !== undefined && !requestWritten)
+          throw markWroteNoRequest(err);
+        throw err;
+      }
       if (!requestWritten && err instanceof HostCapabilityMissingError) {
         throw markWroteNoRequest(err);
       }
@@ -963,6 +970,7 @@ interface LocalHostDoor {
   /** The host admitted a call; the release is called when that connection leaves. */
   readonly admitted: () => DoorAdmissionRelease;
   readonly requirePersonalSignIn: boolean;
+  readonly beforeLocalRequest: HostRpcDispatch["beforeLocalRequest"];
   /** Called with every frame this call's sockets send, before it goes out. */
   readonly noteFrameSent: (data: unknown) => void;
 }
@@ -1106,6 +1114,7 @@ function createLocalRpcClient(
           ) => localDoor.hostBearerFor(waitForMint),
           runningHostMintFor: () => localDoor.runningMint(),
           previousAccountAuth: localDoor.previousAccountAuth,
+          beforeLocalRequest: localDoor.beforeLocalRequest,
           doorFor: () => ({
             refused: () => undefined,
             admitted: localDoor.admitted,

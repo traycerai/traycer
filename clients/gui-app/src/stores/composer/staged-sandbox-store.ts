@@ -107,7 +107,7 @@ type StagedSandboxFailureDetail =
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
-  /** A reload's run found the sandbox at rest: nobody asked it to wake. */
+  /** A cancelled wake or a return to rest ends the wait until the next gesture. */
   | { readonly kind: "rested" }
   /** The sandbox is up, and runs no agent the send can take. */
   | { readonly kind: "no-provider" }
@@ -168,6 +168,10 @@ export interface StagedSandbox {
   } | null;
   /** The create's latest quota wait, refreshed by accepted and polled rows. */
   readonly rateLimit?: SandboxRateLimit | null;
+  /** A reloaded send must not follow a replacement Start or Resume. */
+  readonly wakeOperationId?: string | null;
+  /** An opted-in press was dispatched, but no reply has proved its operation. */
+  readonly wakeProofPending?: boolean;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -348,6 +352,8 @@ interface StagedSandboxStoreState {
         | "stepAt"
         | "failure"
         | "rateLimit"
+        | "wakeOperationId"
+        | "wakeProofPending"
         | "chatLaunch"
         | "openTerminal"
         | "draftStart"
@@ -668,6 +674,10 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               createdHostId: fresh ? null : current.createdHostId,
               createAttempt: fresh ? null : (current.createAttempt ?? null),
               rateLimit: fresh ? null : (current.rateLimit ?? null),
+              wakeProofPending: resumed && current.wakeProofPending === true,
+              wakeOperationId: resumed
+                ? (current.wakeOperationId ?? null)
+                : null,
               startedAt: resumed ? current.startedAt : now,
               step: resumed ? current.step : "creating",
               stepAt: resumed ? current.stepAt : now,
@@ -900,6 +910,10 @@ export function holdStagedSandboxMove(
 export function stagedCreateKeySaved(
   surfaceKey: string,
   clientRequestId: string,
+  proof: void | {
+    readonly wakeProofPending: boolean;
+    readonly wakeOperationId: string | null;
+  },
 ): boolean {
   if (
     !desktopUndeliveredSends() ||
@@ -915,7 +929,12 @@ export function stagedCreateKeySaved(
       typeof stored === "object" &&
       stored !== null &&
       "clientRequestId" in stored &&
-      stored.clientRequestId === clientRequestId
+      stored.clientRequestId === clientRequestId &&
+      (proof === undefined ||
+        ("wakeProofPending" in stored &&
+          stored.wakeProofPending === proof.wakeProofPending &&
+          "wakeOperationId" in stored &&
+          stored.wakeOperationId === proof.wakeOperationId))
     );
   } catch {
     return false;

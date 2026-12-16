@@ -251,6 +251,7 @@ const NAMED_PARENT_PATHS: ReadonlyArray<readonly string[]> = [
   ["profile"],
   ["workspace"],
   ["worktree"],
+  ["sandbox"],
   ["task"],
   ["agent"],
 ];
@@ -931,6 +932,28 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--source-branch <branch>", mandatory: false },
       { flags: "--workspace <path>", mandatory: true },
+    ],
+    args: [],
+  },
+  { path: "sandbox", options: [], args: [] },
+  {
+    path: "sandbox cancel-wake",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+    ],
+    args: [
+      { name: "sandbox-id", required: true, variadic: false },
+      { name: "operation-id", required: true, variadic: false },
+    ],
+  },
+  {
+    path: "sandbox waits",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
     ],
     args: [],
   },

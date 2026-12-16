@@ -94,7 +94,8 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
 import {
   readStagedSandbox,
@@ -369,6 +370,8 @@ const mocks = vi.hoisted(() => ({
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
   createChatCalls: [] as unknown[],
+  /** A list answer arriving after scheduling, just as the host would issue a frame. */
+  issueRows: null as SandboxSummary[] | null,
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
@@ -552,6 +555,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
@@ -767,37 +771,48 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     },
   }),
   useEpicCreateChatForPendingSandbox: (
-    client: FakeClient | null,
-    _ownerUserId: string | null,
-  ) => ({
-    mutateAsync: ({
-      request: input,
-      issueCurrent,
-    }: PendingChatMutationInput) => {
-      mocks.wire.push("epic.createChat");
-      mocks.createChatCalls.push({
-        clientHostId: client === null ? null : client.hostId,
-        input,
-        issueGuarded: issueCurrent !== null,
-      });
-      if (mocks.createChatError !== null) {
-        return Promise.reject(mocks.createChatError);
-      }
-      if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
-      if (mocks.createChatGate !== null)
-        return mocks.createChatGate.then(() => ({
+    client: HostClient<HostRpcRegistry> | null,
+    ownerUserId: string | null,
+  ) => {
+    const queryClient = useQueryClient();
+    return {
+      mutateAsync: ({
+        request: input,
+        issueCurrent,
+      }: PendingChatMutationInput) => {
+        if (mocks.issueRows !== null) {
+          queryClient.setQueryData(
+            sandboxQueryKeys.list(hostBinding.auth, ownerUserId),
+            { sandboxes: mocks.issueRows },
+          );
+          if (issueCurrent?.(client) === false)
+            return Promise.reject(new Error("create was no longer current"));
+        }
+        mocks.wire.push("epic.createChat");
+        mocks.createChatCalls.push({
+          clientHostId: client?.getActiveHostId() ?? null,
+          input,
+          issueGuarded: issueCurrent !== null,
+        });
+        if (mocks.createChatError !== null) {
+          return Promise.reject(mocks.createChatError);
+        }
+        if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
+        if (mocks.createChatGate !== null)
+          return mocks.createChatGate.then(() => ({
+            chatId: input.chatId,
+            initialTurnStarted: true,
+          }));
+        return Promise.resolve({
           chatId: input.chatId,
           initialTurnStarted: true,
-        }));
-      return Promise.resolve({
-        chatId: input.chatId,
-        initialTurnStarted: true,
-        ...(mocks.createChatRefusal === null
-          ? {}
-          : { refusal: mocks.createChatRefusal }),
-      });
-    },
-  }),
+          ...(mocks.createChatRefusal === null
+            ? {}
+            : { refusal: mocks.createChatRefusal }),
+        });
+      },
+    };
+  },
 }));
 
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
@@ -1308,10 +1323,99 @@ export function seed(options: SeedOptions): void {
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
 
+let scopedListClient: QueryClient | null = null;
+
+function scopedListKey() {
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  return sandboxQueryKeys.list(hostBinding.auth, userId);
+}
+
+/** The read a dispatch checks at the frame: the signed-in account's scoped sandbox list, cached from `mocks.issueRows`. */
+function seedScopedSandboxList(client: QueryClient): void {
+  if (mocks.issueRows === null) return;
+  const key = scopedListKey();
+  // The mocked list hook mounts no observer, so gcTime 0 would drop the entry before the final issue check reads it.
+  client.setQueryDefaults(key, { gcTime: Infinity });
+  client.setQueryData(key, { sandboxes: mocks.issueRows });
+  scopedListClient = client;
+}
+
+/**
+ * What a Retry pressed on a bare active row finds once the list names queued wake
+ * A: the Awake rows shown and issued after it, and how the list got there.
+ */
+export const RETRY_LEARNS_WAKE_CASES = [
+  {
+    variant: "mounted jump to Awake B",
+    shown: "B",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "matching Awake A",
+    shown: "A",
+    issued: "A",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "Awake B after a remount",
+    shown: "B",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: true,
+  },
+  {
+    variant: "a bare Awake after a remount",
+    shown: "bare",
+    issued: "bare",
+    coalesced: false,
+    partial: false,
+    remount: true,
+  },
+  {
+    variant: "Awake B at issue while A is shown",
+    shown: "A",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "scoped queue A then active B coalesced",
+    shown: "B",
+    issued: "B",
+    coalesced: true,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "a partial active row after A, then matching Awake A",
+    shown: "A",
+    issued: "A",
+    coalesced: false,
+    partial: true,
+    remount: false,
+  },
+] as const;
+
+/** A newer read of the scoped list than the one mounted with: the rows a dispatch finds at the frame from now on. */
+export function answerScopedSandboxRows(rows: SandboxSummary[]): void {
+  if (scopedListClient === null)
+    throw new Error("no mounted window holds a scoped sandbox list");
+  mocks.issueRows = rows;
+  scopedListClient.setQueryData(scopedListKey(), { sandboxes: rows });
+}
+
 export function mount() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  seedScopedSandboxList(client);
   return render(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
@@ -1445,6 +1549,7 @@ export function mountInChat() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  seedScopedSandboxList(client);
   return render(
     <QueryClientProvider client={client}>
       <PendingSandboxSendsDriver />
@@ -1676,6 +1781,8 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  mocks.issueRows = null;
+  scopedListClient = null;
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;

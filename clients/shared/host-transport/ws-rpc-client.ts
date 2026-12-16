@@ -299,6 +299,10 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** On a dedicated unary client, revalidate after attachment on each attempt. */
+  readonly beforeLocalRequest?:
+    | ((signal: AbortSignal) => Promise<void>)
+    | undefined;
   readonly previousAccountAuth?: PreviousAccountAuth | undefined;
   readonly showsLocalRecordStalled?: boolean;
   /** An update call to a released peer can advertise its frozen floor on a one-shot open. */
@@ -546,6 +550,7 @@ export class WsRpcClient<
   private readonly clientIdentity: ClientHandshakeIdentity;
   private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
+  private readonly beforeLocalRequest: WsRpcClientOptions<Registry>["beforeLocalRequest"];
   private readonly previousAccountAuth: PreviousAccountAuth | undefined;
   private readonly showsLocalRecordStalled: boolean;
   private readonly localOpenAuth: LocalOpenAuth | undefined;
@@ -609,6 +614,7 @@ export class WsRpcClient<
   private readonly heldHostBearerFor: WsRpcClientOptions<Registry>["heldHostBearerFor"];
 
   constructor(options: WsRpcClientOptions<Registry>) {
+    this.beforeLocalRequest = options.beforeLocalRequest;
     this.previousAccountAuth = options.previousAccountAuth;
     this.showsLocalRecordStalled = options.showsLocalRecordStalled === true;
     this.localOpenAuth = options.localOpenAuth;
@@ -1514,6 +1520,25 @@ export class WsRpcClient<
     },
   ): Promise<ResponseOfMethod<Registry, Method>> {
     try {
+      if (this.beforeLocalRequest !== undefined) {
+        const {
+          requestId,
+          method,
+          options: { authority },
+        } = input;
+        throwIfAuthorityAborted(authority, requestId, method);
+        await this.beforeLocalRequest(authority.abortSignal);
+        throwIfAuthorityAborted(authority, requestId, method);
+        if (
+          session.isRetired ||
+          this.currentOwnerOf(sessionKey, session) !== owner
+        )
+          throw transportFailureBeforeSend({
+            message: "Local session changed while verifying the request",
+            requestId,
+            method,
+          });
+      }
       const response = await session.call(input);
       noteHostUpdateIdleCapability(
         input.method,
@@ -2347,6 +2372,18 @@ export class WsRpcClient<
       }
 
       throwIfAuthorityAborted(authority, requestId, method);
+      if (this.beforeLocalRequest !== undefined) {
+        await this.beforeLocalRequest(authority.abortSignal);
+        throwIfAuthorityAborted(authority, requestId, method);
+        const failure = session.recordedFailure();
+        if (failure !== null) throw failure;
+        if (session.isClosed() || !this.releasedHosts.isCurrent(instance))
+          throw transportFailureBeforeSend({
+            message: "Local connection changed while verifying the request",
+            requestId,
+            method,
+          });
+      }
       const methodRegistry = this.registry[method] as MethodVersionRegistry;
       if (hostCanonical === undefined) {
         return await executeUnavailableMethodDegrade(

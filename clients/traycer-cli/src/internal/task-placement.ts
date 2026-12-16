@@ -1,4 +1,9 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
 import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,6 +11,7 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
   type HostRpcRegistry,
+  type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -29,6 +35,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  type IRemoteSession,
   createRemoteHostTransport,
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
@@ -319,9 +326,87 @@ export function localTaskPlacement(
   };
 }
 
+/** A sandbox can be replaced during model selection or connection setup. */
+export type TaskHost = HostListItem & {
+  readonly confirmSandboxWake?: (signal: AbortSignal | null) => Promise<void>;
+};
+
+async function verifyTaskWake(
+  confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
+  signal: AbortSignal | null,
+): Promise<void> {
+  try {
+    await confirm(signal);
+    signal?.throwIfAborted();
+  } catch (error) {
+    throw markWroteNoRequest(error);
+  }
+}
+
+type TaskSession = IRemoteSession<HostRpcRegistry, HostStreamRpcRegistry>;
+
+// Wait only for the dial this request joined. A failed first open must not
+// silently carry a create onto the session's automatic reconnect.
+async function waitForTaskAttachment(
+  session: TaskSession,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (session.isClosed()) throw unreachableTaskHost();
+  if (session.isHostAttached()) return;
+  const ready = Promise.withResolvers<void>();
+  const stop = () => ready.reject(unreachableTaskHost());
+  const attached = session.subscribeHostAttached(ready.resolve);
+  const closed = session.onClosed(stop);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await ready.promise;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    closed();
+    attached();
+  }
+}
+
+async function guardAttachedWake(
+  session: TaskSession,
+  confirm: NonNullable<TaskHost["confirmSandboxWake"]>,
+  dispatch: AbortSignal,
+  dialFailed: AbortSignal,
+): Promise<() => void> {
+  const signal = AbortSignal.any([
+    dispatch,
+    dialFailed,
+    AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
+  ]);
+  // Even a masked resume is a new attachment. Keep the edge listener
+  // through the transport's last check before it seals the first frame.
+  let changed = false;
+  const unsubscribe = session.subscribeHostAttached(() => {
+    changed = true;
+  });
+  const current = () =>
+    !changed && !dialFailed.aborted && session.isHostAttached();
+  try {
+    if (!session.isHostAttached()) {
+      await verifyTaskWake(confirm, signal);
+      await waitForTaskAttachment(session, signal);
+      changed = false;
+    }
+    if (!current()) throw unreachableTaskHost();
+    await verifyTaskWake(confirm, signal);
+    if (!current()) throw unreachableTaskHost();
+    guardHostDispatch(dispatch, current);
+    return unsubscribe;
+  } catch (error) {
+    unsubscribe();
+    throw markWroteNoRequest(error);
+  }
+}
+
 export async function openTaskPlacement(
   cloud: TaskCloud,
-  row: HostListItem,
+  row: TaskHost,
 ): Promise<TaskPlacement> {
   const userId = cloud.user.user.id;
   // The directory includes team rows only for accepted team members.
@@ -336,8 +421,32 @@ export async function openTaskPlacement(
     cloud.user.user.email ??
     cloud.user.user.name ??
     cloud.user.user.providerHandle;
-  if (local?.hostId === row.hostId)
-    return localTaskPlacement(local, auth, teamId, createdBy);
+  const { confirmSandboxWake } = row;
+  if (local?.hostId === row.hostId) {
+    const placement = localTaskPlacement(local, auth, teamId, createdBy);
+    if (confirmSandboxWake === undefined) return placement;
+    return {
+      ...placement,
+      request: async (method, params, dispatch) => {
+        await verifyTaskWake(confirmSandboxWake, dispatch.signal ?? null);
+        return placement.request(method, params, {
+          ...dispatch,
+          // The handshake can outlive this wake. Check under the actual
+          // attempt's authority. Only requestAtEndpoint knows whether an
+          // earlier attempt already wrote a request.
+          beforeLocalRequest: async (signal) => {
+            const read = composeRequestAbort(signal, HOST_CONNECT_WAIT_MS);
+            try {
+              await untilAborted(confirmSandboxWake(read.signal), read.signal);
+              read.signal.throwIfAborted();
+            } finally {
+              read.clear();
+            }
+          },
+        });
+      },
+    };
+  }
 
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
@@ -358,6 +467,12 @@ export async function openTaskPlacement(
     return present;
   };
   let liveEntry: RemoteHostDirectoryEntry | null = entry;
+  let dial = new AbortController();
+  const failedDial = () => {
+    const failed = dial;
+    dial = new AbortController();
+    failed.abort();
+  };
   const transport = createRemoteHostTransport({
     hostId: row.hostId,
     userId,
@@ -460,7 +575,16 @@ export async function openTaskPlacement(
     streamRegistry: hostStreamRpcRegistry,
     webSocketFactory: createCliStreamWebSocketFactory(),
     requestId: randomUUID,
-    evidence: NO_TRANSPORT_EVIDENCE,
+    evidence:
+      confirmSandboxWake === undefined
+        ? NO_TRANSPORT_EVIDENCE
+        : {
+            ...NO_TRANSPORT_EVIDENCE,
+            reportDialRefusal: failedDial,
+            reportDialIndeterminate: failedDial,
+            reportDialHostAbsent: failedDial,
+            reportDialTimeout: failedDial,
+          },
     clientIdentity: CLI_CLIENT_IDENTITY,
     proactiveWakeEligible: false,
   });
@@ -486,6 +610,7 @@ export async function openTaskPlacement(
         lifetime.signal,
         dispatch.signal ?? AbortSignal.timeout(HOST_CONNECT_WAIT_MS),
       ]);
+      let releaseWake: (() => void) | undefined;
       const options = {
         authority: { endpoint: entry, bearer: signIn.lease, abortSignal },
         idempotencyKey: dispatch.idempotencyKey,
@@ -493,6 +618,13 @@ export async function openTaskPlacement(
         requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
       };
       try {
+        if (confirmSandboxWake !== undefined)
+          releaseWake = await guardAttachedWake(
+            transport.session,
+            confirmSandboxWake,
+            abortSignal,
+            dial.signal,
+          );
         return await (dispatch.responseTimeoutMs === null
           ? transport.messenger.request(method, params, options)
           : transport.messenger.requestWithResponseTimeout(
@@ -513,6 +645,8 @@ export async function openTaskPlacement(
           throw changed;
         }
         throw error;
+      } finally {
+        releaseWake?.();
       }
     },
     close: () => {
