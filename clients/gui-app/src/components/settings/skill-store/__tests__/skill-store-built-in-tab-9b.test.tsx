@@ -2229,6 +2229,113 @@ describe("the Built-in tab", () => {
     expect(within(dialog).getByText("Changed")).toBeTruthy();
   });
 
+  it("keeps a renamed shipped skill under its following copy's name and unfreezes it by id", async () => {
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-review",
+        builtIn: {
+          id: "traycer-review",
+          name: "traycer-review",
+          settled: "old",
+        },
+        shared: "old",
+        inUse: null,
+        frozen: true,
+      }),
+    );
+    shell.onWrite = (operation) =>
+      operation.kind === "adopt"
+        ? answered({
+            outcome: "adopted",
+            skillId: "copy-review",
+            version: "old",
+          })
+        : answered({
+            outcome: "unfrozen",
+            skillId: "copy-review",
+            released: [],
+            stillWaiting: 0,
+          });
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      builtInId: "traycer-review",
+      catalog: {
+        failed: false,
+        release: RELEASE,
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-code-review",
+            description: "Review code",
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const panel = screen.getByRole("tabpanel", { name: "Built-in" });
+    expect(
+      await within(panel).findAllByRole("button", { name: /^traycer-review/ }),
+    ).toHaveLength(1);
+    expect(
+      within(panel).queryByRole("button", { name: /^traycer-code-review/ }),
+    ).toBeNull();
+    const dialog = await openShippedSkill(user, "traycer-review");
+    await waitFor(() =>
+      expect(
+        harness.messenger.calls.filter(
+          (call) => call.method === "environment.builtInSkills.read",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      harness.messenger.calls.find(
+        (call) => call.method === "environment.builtInSkills.read",
+      ),
+    ).toMatchObject({
+      params: { name: "traycer-review", id: "traycer-review" },
+    });
+    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await waitFor(() =>
+      expect(shell.writes()).toContainEqual(
+        expect.objectContaining({
+          kind: "freeze",
+          skillId: "copy-review",
+          frozen: false,
+        }),
+      ),
+    );
+  });
+
+  it("hides a renamed shipped skill removed under its fixed id", async () => {
+    const shell = shellWith();
+    shell.deleted = [
+      {
+        ...deletedBuiltIn({ skillId: "copy-review", name: "traycer-review" }),
+        builtInId: "traycer-review",
+      },
+    ];
+    mountBuiltInPageWithOptions(shell, true, "admin", {
+      catalog: {
+        failed: false,
+        release: RELEASE,
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-code-review",
+            description: "Review code",
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(1));
+    const panel = screen.getByRole("tabpanel", { name: "Built-in" });
+    expect(
+      within(panel).queryByRole("button", { name: /^traycer-code-review/ }),
+    ).toBeNull();
+  });
+
   it("adopts the shipped files under the built-in's id before the first unfreeze", async () => {
     // A built-in's id is the name it first shipped under, so a renamed one
     // answers an id other than the name the tab asked for.

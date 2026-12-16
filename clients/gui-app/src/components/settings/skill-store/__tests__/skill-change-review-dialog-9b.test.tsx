@@ -779,6 +779,57 @@ describe("Traycer's update review", () => {
     expect(shell.writes()).toEqual([]);
   });
 
+  it("names the shared copy when the local copy has an unapproved rename", async () => {
+    reachPersonalComputer();
+    const original = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-for-payments" },
+    ]);
+    if (original.inUse === null) throw new Error("No in-use copy");
+    const shell = shellWith({
+      ...original,
+      inUse: { ...original.inUse, name: "review-for-invoices" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user, "review-for-invoices");
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    await waitFor(() => expect(merge.hasAttribute("disabled")).toBe(false));
+    await user.click(merge);
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expect(
+      JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
+    ).toContain("Merge Traycer's update into review-for-payments");
+  });
+
+  it("does not show a scope move from a stale waiting update", async () => {
+    const bot = { kind: "bot", chatId: "bot-1", name: "Review bot" } as const;
+    const skill = copyUnderAnotherName([
+      { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+    ]);
+    const shell = shellWith(skill);
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "our current wording\n" },
+      { name: "review-ours", places: [bot] },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "traycer-v1 wording\n" },
+      { name: "review-ours", places: [{ kind: "environment" }] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const review = await openReview(userEvent.setup(), "review-ours");
+    await within(review).findByText("Yours");
+    await waitFor(() =>
+      expect(diffLines().added).toEqual(["traycer-v1 wording"]),
+    );
+    expect(within(review).queryByText(/Moves it from/)).toBeNull();
+  });
+
   it("omits Merge with an agent when no personal computer is available", async () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
