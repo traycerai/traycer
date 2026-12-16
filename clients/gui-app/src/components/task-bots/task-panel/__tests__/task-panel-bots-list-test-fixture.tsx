@@ -184,6 +184,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,
+    chatRecordListAuthoritative: true,
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
@@ -230,10 +231,18 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   return { view, panelTree };
 }
 
-export function setBotsListLoaded(loaded: boolean): void {
+export function setChatRecordListState(input: {
+  readonly authoritative: boolean;
+  readonly failed: boolean;
+}): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  act(() => handle.store.setState({ snapshotLoaded: loaded }));
+  act(() =>
+    handle.store.setState({
+      chatRecordListAuthoritative: input.authoritative,
+      chatRecordListFailed: input.failed,
+    }),
+  );
 }
 
 /** The chat ids of the bots the list draws, in order. */

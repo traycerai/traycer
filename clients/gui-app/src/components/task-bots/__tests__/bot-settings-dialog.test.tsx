@@ -15,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  waitForElementToBeRemoved,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -63,6 +64,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   beginBotLeaving,
+  endBotLeaving,
   useBotLeavingStore,
 } from "@/stores/task-bots/bot-leaving-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -191,10 +193,14 @@ interface Mounted {
   /** The chat of each `epic.setChatArchived` the host received, in order. */
   readonly archives: string[];
   readonly store: OpenedStoreForTest["store"];
+  /** Ends this task's session and publishes `writeSessionEnded`. */
+  readonly endSession: () => void;
   /** Holds the host's answer to `epic.deleteChat` for `chatId`; calling the result lets it answer. */
   readonly hold: (chatId: string) => () => void;
   /** As `hold`, for the host's answer to `epic.setChatArchived`. */
   readonly holdArchive: (chatId: string) => () => void;
+  /** Resolves when the mock host receives this bot's archive request. */
+  readonly whenArchiveRequested: (chatId: string) => Promise<void>;
 }
 
 /** The task's chats and tree, as the projector would leave them. */
@@ -253,6 +259,18 @@ function mountScenario(scenario: Scenario): Mounted {
   const archives: string[] = [];
   const held = new Map<string, Promise<void>>();
   const heldArchives = new Map<string, Promise<void>>();
+  const archiveRequestWaiters = new Map<string, () => void>();
+  const archiveRequests = new Map<string, Promise<void>>();
+  for (const chat of chats) {
+    let notifyRequest: () => void = () => undefined;
+    archiveRequests.set(
+      chat.id,
+      new Promise<void>((resolve) => {
+        notifyRequest = resolve;
+      }),
+    );
+    archiveRequestWaiters.set(chat.id, notifyRequest);
+  }
   const record = <T,>(method: string, answer: T) => {
     return (request: unknown): T => {
       requested.push(method);
@@ -286,6 +304,7 @@ function mountScenario(scenario: Scenario): Mounted {
       "epic.setChatArchived": async (request) => {
         requested.push("epic.setChatArchived");
         archives.push(request.chatId);
+        archiveRequestWaiters.get(request.chatId)?.();
         await heldArchives.get(request.chatId);
         if (scenario.failedArchives.includes(request.chatId)) {
           throw new Error("The host refused the archive.");
@@ -360,8 +379,15 @@ function mountScenario(scenario: Scenario): Mounted {
     deletes,
     archives,
     store: epic.store,
+    endSession: epic.dispose,
     hold: (chatId) => holdIn(held, chatId),
     holdArchive: (chatId) => holdIn(heldArchives, chatId),
+    whenArchiveRequested: (chatId) => {
+      const request = archiveRequests.get(chatId);
+      if (request === undefined)
+        throw new Error(`no archive request is expected for ${chatId}`);
+      return request;
+    },
   };
 }
 
@@ -701,6 +727,7 @@ describe("a bot's Archive bot", () => {
         {},
       ),
     );
+    const release = mounted.holdArchive(BOT_ID);
     await screen.findByRole("dialog");
 
     const archive = screen.getByRole("button", { name: "Archive bot" });
@@ -710,10 +737,12 @@ describe("a bot's Archive bot", () => {
     const confirm = await screen.findByRole("dialog", {
       name: "Archive Release helper?",
     });
+    const archiveRequested = mounted.whenArchiveRequested(BOT_ID);
     fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
-    await waitFor(() => {
-      expect(mounted.archives).toEqual([WORKER_ID, BOT_ID]);
-    });
+    await archiveRequested;
+    release();
+    await waitForElementToBeRemoved(confirm);
+    expect(mounted.archives).toEqual([WORKER_ID, BOT_ID]);
   });
 });
 
@@ -907,9 +936,54 @@ describe("a bot's Delete bot", () => {
     ).toBe(false);
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
 
-    await waitFor(() => {
-      expect(mounted.deletes).toEqual([BOT_ID]);
+    await waitForElementToBeRemoved(confirm);
+    expect(mounted.deletes).toEqual([BOT_ID]);
+  });
+
+  it("releases an archived bot when its task session ends before the archive arrives", async () => {
+    const first = mountScenario(scenarioOf([botChat({})], {}));
+    const releaseFirstArchive = first.holdArchive(BOT_ID);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    const firstConfirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
     });
+    const firstArchiveRequested = first.whenArchiveRequested(BOT_ID);
+    fireEvent.click(
+      within(firstConfirm).getByRole("button", { name: "Archive" }),
+    );
+    await firstArchiveRequested;
+    releaseFirstArchive();
+    await waitForElementToBeRemoved(firstConfirm);
+
+    expect(useBotLeavingStore.getState().leaving).toEqual({
+      [`${TASK_ID}\u0000${BOT_ID}`]: "archive",
+    });
+    first.endSession();
+    expect(useBotLeavingStore.getState().leaving).toEqual({});
+
+    cleanup();
+    closeBotSettings();
+    const reopened = mountScenario(scenarioOf([botChat({})], {}));
+    await screen.findByRole("dialog");
+    expect(screen.queryByText("Delete bot: It is being archived.")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Delete bot" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    const secondConfirm = await screen.findByRole("dialog", {
+      name: "Archive Release helper?",
+    });
+    const secondArchiveRequested = reopened.whenArchiveRequested(BOT_ID);
+    fireEvent.click(
+      within(secondConfirm).getByRole("button", { name: "Archive" }),
+    );
+    await secondArchiveRequested;
+    await waitForElementToBeRemoved(secondConfirm);
+    expect(reopened.archives).toEqual([BOT_ID]);
   });
 
   it.each([
@@ -1022,13 +1096,13 @@ describe("a bot's Delete bot", () => {
     });
   });
 
-  describe("while another bot's delete is running", () => {
+  describe("when a bot is already leaving", () => {
     const pair = [
       botChat({}),
       botChat({ id: SIBLING_ID, title: "Docs helper" }),
     ];
 
-    it("refuses an Archive confirmation when the same bot starts deleting", async () => {
+    it("refuses an Archive confirmation when that same bot starts deleting", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       act(() => {
         closeBotSettings();
@@ -1056,9 +1130,13 @@ describe("a bot's Delete bot", () => {
         ),
       ).toBeTruthy();
       expect(mounted.archives).toEqual([]);
+      endBotLeaving(TASK_ID, SIBLING_ID);
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      await waitForElementToBeRemoved(confirm);
+      expect(mounted.archives).toEqual([SIBLING_ID]);
     });
 
-    it("archives the other bot when no delete is running, which is what the refusals above withhold", async () => {
+    it("allows an independent bot to archive", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       act(() => {
         closeBotSettings();
@@ -1172,10 +1250,9 @@ describe("a bot's Delete bot", () => {
       });
     });
 
-    it("ends the record at once when the host fails the archive, and the other bot can be deleted again", async () => {
-      const mounted = mountScenario(
-        scenarioOf(pair, { failedArchives: [SIBLING_ID] }),
-      );
+    it("releases the same bot after the host fails its archive", async () => {
+      const failedArchives = [SIBLING_ID];
+      const mounted = mountScenario(scenarioOf(pair, { failedArchives }));
       const release = mounted.holdArchive(SIBLING_ID);
       openSettingsOf(SIBLING_ID);
       const confirm = await archiveDocsHelper();
@@ -1192,18 +1269,18 @@ describe("a bot's Delete bot", () => {
         "Couldn't archive Docs helper. Docs helper stays. Try again.",
       );
       expect(useBotLeavingStore.getState().leaving).toEqual({});
-      openSettingsOf(BOT_ID);
+      failedArchives.length = 0;
+      openSettingsOf(SIBLING_ID);
       await screen.findByRole("dialog");
-      expect(
-        screen
-          .getByRole("button", { name: "Delete bot" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-      expect(
-        screen
-          .getByRole("button", { name: "Archive bot" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      const retryConfirm = await screen.findByRole("dialog", {
+        name: "Archive Docs helper?",
+      });
+      fireEvent.click(
+        within(retryConfirm).getByRole("button", { name: "Archive" }),
+      );
+      await waitForElementToBeRemoved(retryConfirm);
+      expect(mounted.archives).toEqual([SIBLING_ID, SIBLING_ID]);
     });
 
     it("refuses an Archive when another bot came to sit under the bot after the confirm opened, and stops and archives nothing", async () => {
@@ -1223,6 +1300,10 @@ describe("a bot's Delete bot", () => {
         "Another bot is under this one. Release helper stays.",
       );
       expect(mounted.requested).toEqual([]);
+      act(() => seedTask(mounted.store, pair, []));
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      await waitForElementToBeRemoved(confirm);
+      expect(mounted.archives).toEqual([BOT_ID]);
     });
 
     it("keeps a bot deleted under a thread recorded as leaving when the run stops at the thread, until the task drops it", async () => {
