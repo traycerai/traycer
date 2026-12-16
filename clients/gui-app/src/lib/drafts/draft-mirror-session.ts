@@ -42,6 +42,8 @@ import {
 } from "./draft-mirror-timing";
 
 export interface DraftDirtyWrite {
+  /** Captured with the document, before blob preparation or a queued write. */
+  readonly signal?: AbortSignal;
   readonly write: DraftWrite;
   readonly generation: number;
 }
@@ -894,7 +896,7 @@ export class DraftMirrorSession {
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
       if (!this.isCurrentWrite(signal)) return;
-      await this.sendUpsert(entry, signal);
+      await this.sendUpsert(entry, entry.signal ?? signal);
     }
   }
 
@@ -909,7 +911,8 @@ export class DraftMirrorSession {
     signal: AbortSignal,
   ): Promise<void> {
     const draftId = entry.write.draftId;
-    if (this.writeIsRetired(draftId)) return Promise.resolve();
+    if (signal.aborted || this.writeIsRetired(draftId))
+      return Promise.resolve();
     const outstanding = this.sendChain.get(draftId);
     if (
       outstanding !== undefined &&

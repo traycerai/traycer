@@ -895,6 +895,10 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
   );
 }
 
+// Local only. Suppress host echoes while main decides, without making the
+// id eligible for remote deletion or blocking the sibling's own mirror.
+const detachingComposerIds = new Set<string>();
+
 /** A clone can open immediately. Only main can authorize removal of the
  * original, since the editor may still be waiting for a sibling's change. */
 export function detachDesktopComposerDraft(
@@ -920,6 +924,7 @@ export function detachDesktopComposerDraft(
     hostId,
     windowId: draftHome.windowId,
   };
+  detachingComposerIds.add(draftId);
   detachComposerDraftAfterDispatch(address);
   return preferenceStorage
     .sendEdit(
@@ -948,6 +953,9 @@ export function detachDesktopComposerDraft(
         }));
       });
       return true;
+    })
+    .finally(() => {
+      detachingComposerIds.delete(draftId);
     });
 }
 
@@ -1328,8 +1336,9 @@ export function composerSubmittedDraftDeleteIsPending(
   draftId: string,
 ): boolean {
   return (
+    detachingComposerIds.has(draftId) ||
     useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] !==
-    undefined
+      undefined
   );
 }
 

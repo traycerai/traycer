@@ -14,7 +14,14 @@ import {
 
 let writes = new AbortController();
 let revision: number | null = null;
-const draftSignals = new Map<string, AbortSignal>();
+const draftSignals = new Map<
+  string,
+  {
+    readonly controller: AbortController;
+    readonly upload: AbortSignal;
+    readonly blobs: AbortSignal;
+  }
+>();
 const parentSignals = new WeakMap<AbortSignal, AbortSignal>();
 
 subscribeDraftsClear(() => {
@@ -53,6 +60,38 @@ export function draftMirrorAttemptSignal(attempt: AbortSignal): AbortSignal {
   return signal;
 }
 
+// A carry invalidates only this window's collected uploads. A sibling can
+// keep the same id and publish newer content after a declined detach.
+export function discardComposerUploads(draftId: string): void {
+  const previous = draftSignals.get(draftId);
+  draftSignals.delete(draftId);
+  previous?.controller.abort();
+}
+
+function signalsForDraft(draftId: string) {
+  const parent = draftMirrorWriteSignal();
+  const existing = draftSignals.get(draftId);
+  if (existing !== undefined) return existing;
+  const controller = new AbortController();
+  const upload = draftMirrorAttemptSignal(controller.signal);
+  const blobs = guardHostDispatch(
+    AbortSignal.any([upload]),
+    () =>
+      draftMirrorWriteIsCurrent(upload) &&
+      desktopLandingDraftAdmission(draftId) === "allowed",
+  );
+  parentSignals.set(blobs, parent);
+  const signals = { controller, upload, blobs };
+  draftSignals.set(draftId, signals);
+  return signals;
+}
+
+export function composerUploadSignal(draftId: string): AbortSignal {
+  return desktopLandingSends()
+    ? signalsForDraft(draftId).upload
+    : draftMirrorWriteSignal();
+}
+
 export function mirroredDraftWriteSignal(
   signal: AbortSignal,
   draftId: string,
@@ -60,21 +99,13 @@ export function mirroredDraftWriteSignal(
 ): AbortSignal {
   if (
     !desktopLandingSends() ||
-    signal !== writes.signal ||
     (kind !== "chat-composer" && kind !== "new-chat")
   )
     return signal;
-  const existing = draftSignals.get(draftId);
-  if (existing !== undefined) return existing;
-  const guarded = guardHostDispatch(
-    AbortSignal.any([signal]),
-    () =>
-      draftMirrorWriteIsCurrent(signal) &&
-      desktopLandingDraftAdmission(draftId) === "allowed",
-  );
-  parentSignals.set(guarded, signal);
-  draftSignals.set(draftId, guarded);
-  return guarded;
+  const signals = signalsForDraft(draftId);
+  return signal === writes.signal || signal === signals.upload
+    ? signals.blobs
+    : signal;
 }
 
 export function draftMirrorRequestLifetime(signal: AbortSignal): {

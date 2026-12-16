@@ -6,6 +6,8 @@ import {
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
+  composerUploadSignal,
+  discardComposerUploads,
   draftMirrorRequestLifetime,
   draftMirrorWriteSignal,
   mirroredDraftWriteSignal,
@@ -1673,6 +1675,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     if (draft.draftId === null) continue;
     out.push({
       generation: draft.generation,
+      signal: composerUploadSignal(draft.draftId),
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
@@ -2419,7 +2422,10 @@ export async function submitComposerDraft(
       before.draftId,
       foreign ? null : hostId,
     );
-  } else if (!(await detach)) return;
+  } else {
+    discardComposerUploads(before.draftId);
+    if (!(await detach)) return;
+  }
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never

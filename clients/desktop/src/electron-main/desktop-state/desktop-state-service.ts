@@ -3051,6 +3051,7 @@ export class DesktopStateService {
   private async rereadRecord(unit: RecordUnit): Promise<boolean> {
     unit.blocked = false;
     unit.rereadOwed = false;
+    const admitted = unit.current.value;
     await this.loadRecord(unit);
     if (unit.rereadOwed) return false;
     if (!unit.checkUnlink) this.noteRecovery(unit, unit.route.key);
@@ -3076,7 +3077,48 @@ export class DesktopStateService {
     ) {
       await this.applyScan(scan.values, scan.requestId);
     }
+    if (
+      unit.route.file === "composer-drafts-by-task" &&
+      !unit.blocked &&
+      admitted !== null
+    )
+      this.restoreAdmittedComposerRows(unit, admitted);
     return true;
+  }
+
+  /** Authorship runs independently of file reads. The reread can replace
+   * an admitted edit whose reply was lost, leaving no stamped write in the
+   * held queue. Replay only rows still backed by the same live admission. */
+  private restoreAdmittedComposerRows(
+    unit: RecordUnit,
+    admitted: DesktopStateRecordValue,
+  ): void {
+    const previous = asRecordValue(admitted.state ?? null);
+    const rows = asRecordValue(previous?.drafts ?? null);
+    const fields: PreferenceFieldEdit[] = [];
+    for (const [key, raw] of Object.entries(rows ?? {})) {
+      const slot = this.draftTakeSlots.get(
+        draftTakeSlotKey({ kind: "chat-composer", key }),
+      );
+      if (slot === undefined || slot.editId === null) continue;
+      const row = parseMirroredDraftRow(raw);
+      if (row?.draftEditId !== slot.editId || row.draftId !== slot.draftId)
+        continue;
+      fields.push({
+        kind: "set-if-missing",
+        path: ["drafts", key],
+        value: raw,
+      });
+    }
+    if (fields.length === 0) return;
+    const outcome = this.editOutcome(unit, unit.current.value, {
+      version: CURRENT_PERSIST_VERSION,
+      fields,
+    });
+    if (outcome.kind === "applied") {
+      this.applyOrdinary(unit, outcome.record);
+      this.publishRecord(null, unit, null, true);
+    }
   }
 
   private noteRecordReadFailure(unit: RecordUnit, error: unknown): void {
@@ -4714,6 +4756,17 @@ export class DesktopStateService {
         value: { hostId, retract: false },
       },
     ];
+    // An offline fork still owes its ancestor a retract. Its last reference
+    // disappears with the source, even if the submitting window closes.
+    if (
+      typeof current.supersedes === "string" &&
+      current.supersedes !== current.draftId
+    )
+      fields.push({
+        kind: "set-if-missing",
+        path: ["pendingSubmittedDraftDeletes", current.supersedes],
+        value: { hostId, retract: true },
+      });
     if (windowId !== null)
       fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);

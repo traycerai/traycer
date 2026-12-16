@@ -360,6 +360,18 @@ it("keeps a never-typed row on disk while the ledger cannot say its id is live",
   expect(await savedKeys(main)).toEqual([key("idle")]);
 });
 
+async function openCarryEditor(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
+  const bridge = main.openWindow("w2");
+  const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+  const editor = await harness
+    .openRenderer(main, ledger, "w2")
+    .finally(() => open.mockRestore());
+  return { editor, bridge };
+}
+
 function bindSource(editor: Renderer) {
   editor.mirror.bindComposerDraftHost(address, identity.hostId);
   harness.cleanup.push(() =>
@@ -395,11 +407,7 @@ it.each([
   "keeps a sibling's quote publishable after a stale carry (connected $connected, lost reply $lost)",
   async ({ connected, lost }) => {
     const { main, ledger } = await openChatWithMainAuth(harness);
-    const bridge = main.openWindow("w2");
-    const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
-    const editor = await harness
-      .openRenderer(main, ledger, "w2")
-      .finally(() => open.mockRestore());
+    const { editor, bridge } = await openCarryEditor(main, ledger);
     bridge.holdReplies = true;
     const parked = bridge.replyParked();
     if (lost) ledger.loseNextReply("w2", "author-draft");
@@ -408,6 +416,7 @@ it.each([
     await main.flush();
     const host = connected ? await connectedHost(editor) : null;
     bindSource(editor);
+    const upload = host === null ? null : await holdUpload(host.session, id);
     const sibling = await harness.openRenderer(main, ledger, "w3");
     const quoted = typedDocument("typed with a quote");
     sibling.composer.useComposerDraftStore
@@ -425,7 +434,11 @@ it.each([
     bridge.releaseReplies();
     await submitted;
     await main.flush();
-    if (host !== null) expect(host.deletes).toEqual([]);
+    if (upload !== null) await upload();
+    if (host !== null) {
+      expect(host.deletes).toEqual([]);
+      expect(host.upserts).toEqual([]);
+    }
     const reopened = await harness.openRenderer(main, ledger, "w4");
     expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
       draftId: id,
@@ -438,49 +451,100 @@ it.each([
   },
 );
 
-it("waits for the composer file before deleting a carried draft and preserves other chats", async () => {
-  let unreadable = true;
-  const { main, ledger } = await launchOverSeededFile(
-    {
-      drafts: { [key("other")]: typedRow("other", "keep this") },
-      pendingSubmittedDraftDeletes: NO_FENCES,
-      draftSlotsByAddress: NO_FENCES,
-    },
-    null,
-    {
-      ...nodeDesktopStateFs,
-      readFile: (path) =>
-        unreadable && path.includes("/composer-drafts-by-task.")
-          ? Promise.reject(
-              Object.assign(new Error("cannot read composer record"), {
-                code: "EACCES",
-              }),
-            )
-          : nodeDesktopStateFs.readFile(path),
-    },
-  );
-  const editor = await harness.openRenderer(main, ledger, "w2");
-  const host = await connectedHost(editor);
+it("does not let a delayed host echo restore a submitted source draft before new typing", async () => {
+  const { main, ledger } = await openChatWithMainAuth(harness);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
   bindSource(editor);
   const id = authorSource(editor);
+  await main.flush();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
   const submitted = editor.mirror.submitComposerDraft(address);
   await main.flush();
-  expect(host.deletes).toEqual([]);
-  unreadable = false;
-  await main.flush();
+  await parked;
+
+  const { composerDocument } =
+    await import("../../drafts/__tests__/draft-listing-test-support");
+  await editor.mirror.applyIncomingDraftDocument({
+    ...composerDocument(id, 1, address),
+    ownerHostId: identity.hostId,
+  });
+  expect(editor.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, typedDocument("new typing"), null);
+  editor.composer.recordComposerAuthoredEdit(address);
+  const freshId = editor.composer.readComposerDraftSnapshot(address).draftId;
+  expect(freshId).not.toBeNull();
+  expect(freshId).not.toBe(id);
+
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
   await submitted;
   await main.flush();
-  expect(host.deletes).toEqual([id]);
-  expect(host.upserts).toEqual([]);
   const reopened = await harness.openRenderer(main, ledger, "w3");
-  expect(
-    reopened.composer.readComposerDraftSnapshot(address).draftId,
-  ).toBeNull();
-  expect(
-    reopened.composer.readComposerDraftSnapshot({ ...address, chatId: "other" })
-      .content,
-  ).toEqual(typedDocument("keep this"));
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: freshId,
+    content: typedDocument("new typing"),
+  });
 });
+
+it.each([
+  { lost: false, delayed: false },
+  { lost: true, delayed: false },
+  { lost: false, delayed: true },
+])(
+  "waits for the composer file before deleting a carried draft (lost $lost, delayed $delayed)",
+  async ({ lost, delayed }) => {
+    let unreadable = true;
+    const { main, ledger } = await launchOverSeededFile(
+      {
+        drafts: { [key("other")]: typedRow("other", "keep this") },
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: NO_FENCES,
+      },
+      null,
+      {
+        ...nodeDesktopStateFs,
+        readFile: (path) =>
+          unreadable && path.includes("/composer-drafts-by-task.")
+            ? Promise.reject(
+                Object.assign(new Error("cannot read composer record"), {
+                  code: "EACCES",
+                }),
+              )
+            : nodeDesktopStateFs.readFile(path),
+      },
+    );
+    const { editor, bridge } = await openCarryEditor(main, ledger);
+    const host = await connectedHost(editor);
+    bridge.holdReplies = delayed;
+    bindSource(editor);
+    if (lost) ledger.loseNextReply("w2", "author-draft");
+    const id = authorSource(editor);
+    const submitted = editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(host.deletes).toEqual([]);
+    unreadable = false;
+    await main.flush();
+    bridge.holdReplies = false;
+    bridge.releaseReplies();
+    await submitted;
+    await main.flush();
+    expect(host.deletes).toEqual([id]);
+    expect(host.upserts).toEqual([]);
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+    expect(
+      reopened.composer.readComposerDraftSnapshot({
+        ...address,
+        chatId: "other",
+      }).content,
+    ).toEqual(typedDocument("keep this"));
+  },
+);
 
 async function expectUpsert(
   renderer: Renderer,
@@ -522,4 +586,59 @@ it("opens the clone at once and retires the matching source once main accepts it
   );
   const host = await connectedHost(reopened);
   expect(host.deletes).toEqual([id]);
+});
+
+async function holdUpload(
+  session: { flush(ids: readonly string[]): Promise<void> },
+  id: string,
+) {
+  const blobs = await import("../../drafts/draft-blob-transport");
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const spy = vi
+    .spyOn(blobs, "putDraftBlobsForWrite")
+    .mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return [];
+    });
+  harness.cleanup.push(() => spy.mockRestore());
+  const uploading = session.flush([id]);
+  await started.promise;
+  return async () => {
+    resume.resolve();
+    await uploading;
+  };
+}
+
+it("keeps the fork delete and ancestor retract together before the detach reply", async () => {
+  const { main, ledger } = await openChatWithMainAuth(harness);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  const { composerDocument } =
+    await import("../../drafts/__tests__/draft-listing-test-support");
+  editor.composer.applyComposerHostDocument({
+    ...composerDocument("ancestor", 1, address),
+    origin: "replica",
+  });
+  await main.flush();
+  editor.composer.useComposerDraftStore.getState().detachDraftIdentity(address);
+  const id = editor.composer.readComposerDraftSnapshot(address).draftId;
+  if (id === null || id === "ancestor") throw new Error("expected a fork");
+  await main.flush();
+  bridge.holdReplies = true;
+  const submitted = editor.mirror.submitComposerDraft(address);
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(reopened.composer.pendingSubmittedDraftDelete(id)).toEqual({
+    hostId: identity.hostId,
+    retract: false,
+  });
+  expect(reopened.composer.pendingSubmittedDraftDelete("ancestor")).toEqual({
+    hostId: identity.hostId,
+    retract: true,
+  });
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await submitted;
 });

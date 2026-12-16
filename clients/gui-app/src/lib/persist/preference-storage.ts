@@ -1534,6 +1534,7 @@ interface OutcomeWaiter {
   readonly edit: PreferenceEdit | undefined;
   /** The write as applied to this window's copy. */
   readonly local: LocalWrite;
+  earlyOutcome?: PreferenceSendResult;
   readonly listener: OutcomeListener | null;
 }
 
@@ -2244,6 +2245,12 @@ class DesktopPreferences implements PreferenceBackend {
     if (requestId === null || applied === undefined) return;
     const waiter = this.outcomeWaiters.get(requestId);
     if (waiter === undefined) return;
+    // Recovery may decide a held operation before its original reply
+    // arrives. Keep the decision until the reply establishes its lifetime.
+    if (waiter.copy.sentEdits.has(requestId)) {
+      waiter.earlyOutcome = applied;
+      return;
+    }
     this.outcomeWaiters.delete(requestId);
     waiter.copy.heldEdits.delete(requestId);
     this.reportOutcome(waiter.key, waiter.edit, applied, waiter.listener);
@@ -2294,6 +2301,7 @@ class DesktopPreferences implements PreferenceBackend {
       this.dropHeldEdits(copy);
       // Every own write still unanswered was made under an earlier clear, so
       // main refuses it: none stays on what this window shows.
+      for (const id of copy.sentEdits.keys()) this.outcomeWaiters.delete(id);
       copy.sentEdits.clear();
       if (revision > copy.revision) {
         this.reconcilingRecords.delete(key);
@@ -2880,16 +2888,30 @@ class DesktopPreferences implements PreferenceBackend {
     const { key, copy, edit, local, listener } = write;
     this.send(key, copy, (requestId) => {
       copy.sentEdits.set(requestId, local);
+      this.outcomeWaiters.set(requestId, write);
       return call(requestId).then(
         (result) => {
           // A clear applied since retired it: main dropped or refused it then,
           // whatever this reply, sent before that, says.
           const retired = !copy.sentEdits.delete(requestId);
+          if (
+            !retired &&
+            result.outcome === "held" &&
+            write.earlyOutcome === undefined
+          ) {
+            copy.heldEdits.set(requestId, local);
+            return result.record;
+          }
+          this.outcomeWaiters.delete(requestId);
           if (retired) {
             this.reportOutcome(key, edit, DROPPED, listener);
           } else if (result.outcome === "held") {
-            copy.heldEdits.set(requestId, local);
-            this.outcomeWaiters.set(requestId, write);
+            this.reportOutcome(
+              key,
+              edit,
+              write.earlyOutcome ?? NOT_APPLIED,
+              listener,
+            );
           } else {
             this.reportOutcome(
               key,
@@ -2908,6 +2930,7 @@ class DesktopPreferences implements PreferenceBackend {
         (error: unknown) => {
           // A rejected call applied nothing: the copy goes back to what
           // main served, with this window's other unanswered edits on it.
+          this.outcomeWaiters.delete(requestId);
           copy.sentEdits.delete(requestId);
           this.rebase(key, copy);
           this.reportOutcome(key, edit, NOT_APPLIED, listener);
