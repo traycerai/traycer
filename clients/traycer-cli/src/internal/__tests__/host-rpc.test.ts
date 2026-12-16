@@ -570,7 +570,7 @@ describe("agent command capability", () => {
   it("sends the supplied capability through a unary command without normal auth", async () => {
     const capability = "00000000-0000-4000-8000-000000000011";
     agentEnvironment.capability = capability;
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 
@@ -642,7 +642,7 @@ describe("agent command capability", () => {
   });
 
   it("uses ordinary sign-in auth for the same command outside an agent session", async () => {
-    requestMock.mockResolvedValue({ responseId: null });
+    requestMock.mockResolvedValue({ responseId: null, screening: null });
 
     const result = await agentSendCommand();
 

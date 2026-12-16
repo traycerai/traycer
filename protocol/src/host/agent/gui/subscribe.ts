@@ -10209,7 +10209,10 @@ const chatSubscribeClientFrameSchemaOptionsV154 = [
   deleteV147,
   editV147,
   lazySchema(() =>
-    stopV147.extend({ fromStopButton: z.literal(true).optional() }),
+    z.object({
+      ...stopV147.shape,
+      fromStopButton: z.literal(true).optional(),
+    }),
   ),
   ...afterStopV147,
   requestAnswerClientFrameSchema,
