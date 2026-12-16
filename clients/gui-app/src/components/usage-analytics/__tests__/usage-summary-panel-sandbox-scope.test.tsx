@@ -14,6 +14,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  createHostRpcTierPlan,
+  NO_SERVING_PEER_DECISION,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   HostRpcError,
@@ -66,6 +78,23 @@ type SandboxResponse = ResponseOfMethod<
   "host.usage.sandboxSummary"
 >;
 
+function destroyedSandboxReport(amountMc: number): SandboxResponse {
+  return {
+    window: { fromAtMs: 0, toAtMs: 1 },
+    coverage: "complete",
+    sandboxes: [
+      {
+        sandboxId: "destroyed-sandbox",
+        settledAmountMc: amountMc,
+        awakeMinutes: 35,
+        suspendedMinutes: 8,
+        lifetimeAwakeMinutes: 900,
+        days: [],
+      },
+    ],
+  };
+}
+
 type ResourceRequest = RequestOfMethod<
   HostRpcRegistry,
   "host.usage.sandboxResources"
@@ -94,6 +123,49 @@ const resourceAnswer: ResourceResponse = {
   diskActivityMeasured: false,
   sandboxes: [],
 };
+const EMPTY_REPORT_CASES: {
+  readonly label: string;
+  readonly report: SandboxResponse | null;
+  readonly failed: boolean;
+  readonly expected: "empty" | "unavailable" | "catching-up";
+}[] = [
+  {
+    label: "a complete empty report",
+    report: {
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [],
+    },
+    failed: false,
+    expected: "empty",
+  },
+  {
+    label: "unavailable report coverage",
+    report: {
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "unavailable",
+      sandboxes: [],
+    },
+    failed: false,
+    expected: "unavailable",
+  },
+  {
+    label: "partial report coverage with no report rows",
+    report: {
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "partial",
+      sandboxes: [],
+    },
+    failed: false,
+    expected: "catching-up",
+  },
+  {
+    label: "a denied report request",
+    report: null,
+    failed: true,
+    expected: "unavailable",
+  },
+];
 let resourceRequests: ResourceRequest[] = [];
 let resourceReply: (request: ResourceRequest) => ResourceResponse = () =>
   resourceAnswer;
@@ -106,6 +178,14 @@ let fixtureAccountSandboxRows = [
   sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
   sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
 ];
+let fixtureTarget: "computer" | "pool" = "computer";
+function requiredPoolEntry() {
+  const entry = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (entry === null) throw new Error("pool fixture must build");
+  return entry;
+}
+
+const poolEntry = requiredPoolEntry();
 
 beforeEach(() => {
   resourceRequests = [];
@@ -119,7 +199,9 @@ beforeEach(() => {
     sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
   ];
+  fixtureTarget = "computer";
   retryMocks.redial.mockReset();
+  resetNegotiatedManifests();
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-fixture-1", username: "viewer-a" },
@@ -129,12 +211,14 @@ afterEach(() => {
   setMobileApp(false);
   vi.restoreAllMocks();
   cleanup();
+  resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
 function renderPanel(plane: "local-only" | null): {
   readonly sandboxRequests: SandboxRequest[];
   readonly spine: HostClient<HostRpcRegistry>;
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly queryClient: QueryClient;
   readonly setModelReply: (
     reply: () => ModelUsageResponse | Promise<ModelUsageResponse>,
@@ -146,6 +230,7 @@ function renderPanel(plane: "local-only" | null): {
   ) => void;
 } {
   const sandboxRequests: SandboxRequest[] = [];
+  const targetEntry = fixtureTarget === "pool" ? poolEntry : mockLocalHostEntry;
   let modelReply: () => ModelUsageResponse | Promise<ModelUsageResponse> = () =>
     response({
       servedBy: plane === null ? "cloud" : "local",
@@ -168,34 +253,46 @@ function renderPanel(plane: "local-only" | null): {
         },
       ],
     };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "request-1",
+    handlers: {
+      "host.usage.summary": () => modelReply(),
+      "host.usage.sandboxResources": (request) => {
+        resourceRequests.push(request);
+        return resourceReply(request);
+      },
+      "host.usage.sandboxSummary": (request) => {
+        sandboxRequests.push(request);
+        if (fixtureInitialSandboxFailure !== null)
+          return Promise.reject(fixtureInitialSandboxFailure);
+        return sandboxReply(request);
+      },
+    },
+  });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "request-1",
-      handlers: {
-        "host.usage.summary": () => modelReply(),
-        "host.usage.sandboxResources": (request) => {
-          resourceRequests.push(request);
-          return resourceReply(request);
-        },
-        "host.usage.sandboxSummary": (request) => {
-          sandboxRequests.push(request);
-          if (fixtureInitialSandboxFailure !== null)
-            return Promise.reject(fixtureInitialSandboxFailure);
-          return sandboxReply(request);
-        },
-      },
-    }),
+    findHostById: (hostId) => {
+      if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
+      return hostId === POOL_HOST_ID ? poolEntry : null;
+    },
+    ...(fixtureTarget === "pool"
+      ? {
+          routing: {
+            plan: createHostRpcTierPlan(poolEntry),
+            selectedHostId: () => null,
+            serving: () => NO_SERVING_PEER_DECISION,
+          },
+        }
+      : {}),
+    messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  const client = spine.createRequester(mockLocalHostEntry);
+  const client = spine.createRequester(targetEntry);
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: fixtureStaleTime },
@@ -224,6 +321,7 @@ function renderPanel(plane: "local-only" | null): {
   return {
     sandboxRequests,
     spine,
+    messenger,
     queryClient,
     setModelReply: (reply) => {
       modelReply = reply;
@@ -297,84 +395,90 @@ describe("account sandbox usage scope", () => {
     ).toBe(true);
   });
 
-  it.each([
-    {
-      label: "a complete empty report",
-      report: {
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage: "complete" as const,
-        sandboxes: [],
-      },
-      failed: false,
-    },
-    {
-      label: "unavailable report coverage",
-      report: {
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage: "unavailable" as const,
-        sandboxes: [],
-      },
-      failed: false,
-    },
-    {
-      label: "partial report coverage with no report rows",
-      report: {
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage: "partial" as const,
-        sandboxes: [],
-      },
-      failed: false,
-    },
-    { label: "a failed report request", report: null, failed: true },
-  ])("shows the empty account state for $label", async ({ report, failed }) => {
-    fixtureAccountSandboxRows = [];
-    if (failed) {
-      fixtureInitialSandboxFailure = new HostRpcError({
-        code: "FORBIDDEN",
-        message: "Access denied",
-        requestId: "sandbox-read",
-        method: "host.usage.sandboxSummary",
-        fatalDetails: null,
-      });
-    }
-    fixtureInitialSandboxReply = report;
-    renderPanel(null);
+  it.each(EMPTY_REPORT_CASES)(
+    "shows $expected for $label when the live account list is empty",
+    async ({ report, failed, expected }) => {
+      fixtureAccountSandboxRows = [];
+      if (failed) {
+        fixtureInitialSandboxFailure = new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        });
+      }
+      fixtureInitialSandboxReply = report;
+      renderPanel(null);
 
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
-    expect(
-      within(sandboxSection).getByText("No sandbox usage in this period."),
-    ).toBeDefined();
-    expect(
-      within(sandboxSection).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(sandboxSection).queryByRole("table")).toBeNull();
-    expect(within(sandboxSection).queryByText("$0.00")).toBeNull();
-  });
+      const visibleStatusByCase = {
+        empty: "No sandbox usage in this period.",
+        unavailable: "Sandbox usage unavailable.",
+        "catching-up": "Sandbox charges are still catching up.",
+      };
+      const visibleStatus = visibleStatusByCase[expected];
+      const status = await screen.findByText(visibleStatus);
+      const sandboxSection = status.closest("section");
+      if (sandboxSection === null) throw new Error("missing sandbox summary");
+      if (expected !== "empty") {
+        expect(
+          within(sandboxSection).queryByText(
+            "No sandbox usage in this period.",
+          ),
+        ).toBeNull();
+      }
+      if (expected === "unavailable") {
+        expect(
+          screen.queryByRole("button", { name: "Retry sandbox usage" }),
+        ).toBeNull();
+      }
+      if (expected === "empty") {
+        expect(
+          within(sandboxSection).queryByText("Sandbox usage unavailable."),
+        ).toBeNull();
+        expect(within(sandboxSection).queryByRole("table")).toBeNull();
+      }
+      expect(within(sandboxSection).queryByText("$0.00")).toBeNull();
+    },
+  );
 
   it("keeps an absent destroyed sandbox report row and its amount", async () => {
     fixtureAccountSandboxRows = [];
-    fixtureInitialSandboxReply = {
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "destroyed-sandbox",
-          settledAmountMc: 1250,
-          awakeMinutes: 35,
-          suspendedMinutes: 8,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-      ],
-    };
-    renderPanel(null);
+    fixtureTarget = "pool";
+    recordNegotiatedHostMethods(POOL_HOST_ID, [
+      "host.usage.summary",
+      "host.usage.sandboxSummary",
+    ]);
+    fixtureInitialSandboxReply = destroyedSandboxReport(750);
+    const user = userEvent.setup();
+    const { sandboxRequests, messenger, setSandboxReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $0.75" });
+    expect(sandboxRequests.at(-1)).toMatchObject({
+      owner: { kind: "environment", environmentId: PERSONAL_ID },
+    });
+    fixtureInitialSandboxReply = null;
+    setSandboxReply(() => destroyedSandboxReport(1250));
+    await user.click(screen.getByTestId("usage-owner-picker"));
+    await user.click(
+      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
+    );
+    await waitFor(() =>
+      expect(sandboxRequests.at(-1)).toMatchObject({
+        owner: { kind: "environment", environmentId: TEAM_ID },
+      }),
+    );
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "host.usage.sandboxSummary")
+        .at(-1)?.authority.endpoint.hostId,
+    ).toBe(POOL_HOST_ID);
 
     const heading = await screen.findByRole("heading", {
       name: "Sandboxes · $1.25",
     });
+    expect(
+      screen.queryByRole("heading", { name: "Sandboxes · $0.75" }),
+    ).toBeNull();
     const sandboxSection = heading.closest("section");
     if (sandboxSection === null) throw new Error("missing sandbox summary");
     const reportRow = within(sandboxSection).getByRole("row", {
@@ -384,6 +488,37 @@ describe("account sandbox usage scope", () => {
     expect(
       within(sandboxSection).queryByText("No sandbox usage in this period."),
     ).toBeNull();
+  });
+
+  it("keeps an empty account unavailable on a pool without sandbox usage support", async () => {
+    fixtureAccountSandboxRows = [];
+    fixtureTarget = "pool";
+    recordNegotiatedHostMethods(POOL_HOST_ID, ["host.usage.summary"]);
+    const { messenger, queryClient } = renderPanel(null);
+
+    await screen.findByText("Sandbox usage unavailable.");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      messenger.calls.some(
+        (call) => call.method === "host.usage.sandboxSummary",
+      ),
+    ).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+
+    const sandboxQueries = queryClient.getQueryCache().findAll({
+      predicate: (entry) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          entry.queryKey,
+          "host.usage.sandboxSummary",
+        ),
+    });
+    expect(sandboxQueries).toHaveLength(1);
+    const sandboxQuery = sandboxQueries[0];
+    expect(sandboxQuery.isDisabled()).toBe(true);
+    expect(sandboxQuery.state.fetchFailureCount).toBe(0);
   });
 
   it("keeps unreadable coverage unavailable while the account list has a sandbox", async () => {
@@ -928,7 +1063,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$99.00")).toBeNull();
   });
 
-  it("redials the requester's active host on transport refusal before retrying sandbox reporting", async () => {
+  it("redials the requester's host after transport refusal before retrying sandbox reporting", async () => {
     fixtureCurrentHostId = "different-ui-host";
     const user = userEvent.setup();
     const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);
@@ -1034,6 +1169,53 @@ describe("account sandbox usage scope", () => {
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
+  });
+
+  it("keeps the signed-in team's all-computer sandbox summary loading until typed refusal settles", async () => {
+    const user = userEvent.setup();
+    const { sandboxRequests, queryClient, setSandboxReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    expect(
+      screen.getByRole("combobox", { name: "All computers" }),
+    ).toBeDefined();
+
+    const heldSummary = Promise.withResolvers<SandboxResponse>();
+    setSandboxReply(() => heldSummary.promise);
+    await user.click(screen.getByTestId("usage-owner-picker"));
+    await user.click(
+      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
+    );
+    await waitFor(() =>
+      expect(sandboxRequests.at(-1)).toMatchObject({
+        epicId: null,
+        owner: { kind: "environment", environmentId: TEAM_ID },
+        windowDays: 30,
+      }),
+    );
+    const duringFetch = {
+      loading: screen.queryByText("Loading sandbox usage…") !== null,
+      unavailable: screen.queryByText("Sandbox usage unavailable.") !== null,
+    };
+
+    await act(async () => {
+      heldSummary.reject(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      );
+      await heldSummary.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByText("Loading sandbox usage…")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+    expect(duringFetch).toEqual({ loading: true, unavailable: false });
   });
 
   it("does not query or display an all-host sandbox total on the local-only plane", async () => {

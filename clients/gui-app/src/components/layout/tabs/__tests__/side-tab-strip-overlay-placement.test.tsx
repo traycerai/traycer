@@ -64,9 +64,7 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 
-// Same host-resolution seam `notifications-bell.test.tsx` stubs: the bell
-// resolves its host through these two hooks, not through the app-wide active
-// host, and this suite only needs a host to exist, never its live data.
+// The bell needs a local notification host, even without live notification data.
 type HostDirectoryLookup = {
   readonly findById: (hostId: string) => typeof mockLocalHostEntry | null;
 };

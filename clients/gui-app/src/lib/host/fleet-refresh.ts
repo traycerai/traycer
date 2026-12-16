@@ -10,12 +10,8 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
  * host the account no longer has, and derivation can name a machine that is
  * gone.
  *
- * **A shell capability, not the window's authority surface.** The type is
- * deliberately `Pick<IRunnerHost, …>` rather than anything on
- * `SelectionAuthorityClient`: this change spent its whole budget narrowing the
- * selection WRITE path to one bridge plus Settings ▸ Activate, and announcing
- * a membership change must not widen it again. This says "tell the shell its
- * copy is stale", never "select something".
+ * The shell refreshes fleet evidence. The authority alone decides which
+ * computer serves the app after that refresh.
  */
 export type FleetRefreshCapableShell = Pick<IRunnerHost, "refreshHostFleet">;
 

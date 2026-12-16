@@ -228,10 +228,9 @@ export interface ChatForkDialogTarget {
    */
   readonly stagedSandbox: Extract<StagedSandboxTarget, { kind: "new" }> | null;
   /**
-   * The source composer's unsent draft moves to the clone's composer once the
-   * clone exists, never sent (a sandbox refusal's "Choose another host"). A
-   * fork that is cancelled or fails leaves it where it is, and so does a fork
-   * onto a New sandbox, whose clone does not exist when the dialog closes.
+   * "Choose another host" copies the unsent draft into the new composer
+   * after the clone exists. A cancelled or failed fork copies nothing.
+   * A New sandbox has no clone yet when the dialog closes.
    */
   readonly carriesComposerDraft: boolean;
 }

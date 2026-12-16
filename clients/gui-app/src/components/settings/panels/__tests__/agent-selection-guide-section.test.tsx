@@ -39,7 +39,7 @@ const guideMocks = vi.hoisted(
   (): {
     activeHostId: string;
     scopedHostId: string;
-    /** What the sidebar picker has selected; `null` follows the active host. */
+    /** A null sidebar pick follows the Settings default. */
     pickedHostId: string | null;
     queryData: GuideData | undefined;
     queryDataByHost: Record<string, GuideData>;
@@ -111,11 +111,8 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   },
 }));
 
-// The in-panel host dropdown is gone: the ONE picker lives in the sidebar and
-// this panel just reads its selection. So the suite drives `pickedHostId` and
-// lets the scope hook resolve it, exactly as the real hook does - including
-// the `vanished` verdict, which is the state that used to let a panel silently
-// read through the active host.
+// A vanished sidebar pick must leave the editor unavailable, even if another
+// computer serves the app.
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -416,7 +413,7 @@ describe("AgentSelectionGuideSection", () => {
     unmount();
   });
 
-  it("switches the guide editor host without changing the app-wide active host", async () => {
+  it("switches the guide editor's host without changing the serving computer", async () => {
     guideMocks.queryDataByHost = {
       local: {
         content: "local guide",
@@ -467,7 +464,7 @@ describe("AgentSelectionGuideSection", () => {
     expect(guideMocks.setGlobalHostIds[0]).toBe("remote");
   });
 
-  it("shows an unavailable notice and stops reading through the active host once the picked host vanishes", async () => {
+  it("shows the unavailable notice and stops reading from the serving computer when the pick vanishes", async () => {
     guideMocks.queryDataByHost = {
       local: { content: "local guide", generatedDefaultContent: "local guide" },
       remote: {
@@ -495,7 +492,7 @@ describe("AgentSelectionGuideSection", () => {
       expect(screen.getByText("remote is no longer registered")).toBeTruthy();
     });
     // The stale local-scoped editor from before the pick must not remain
-    // mounted, silently reading/writing through the active host's client.
+    // mounted, silently reading/writing through the serving computer's client.
     expect(screen.queryByTestId("agents-selection-guide-input")).toBeNull();
   });
 

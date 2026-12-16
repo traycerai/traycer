@@ -120,6 +120,8 @@ export interface PushBindingPluginSlice {
     readonly incarnation: number;
     readonly generation: number;
     readonly bearer: string;
+    /** One explicit attempt to reopen an item after automatic reads have stopped. */
+    readonly probe?: true;
   }): Promise<NativeRegisterResult>;
 }
 

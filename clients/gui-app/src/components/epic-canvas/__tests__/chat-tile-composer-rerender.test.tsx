@@ -25,12 +25,15 @@ import { create } from "zustand";
 // Count every render of the composer subtree by stubbing the leaf `ChatComposer`.
 // `ChatComposerRegion` is the memo boundary, so a render here == a boundary render.
 let composerRenderCount = 0;
+let composerTopSlot: import("react").ReactNode;
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
+    readonly topSlot: import("react").ReactNode;
     readonly workspaceControls: import("react").ReactNode | null;
     readonly getDraftBlobBridgeSupported: () => boolean;
   }) => {
     composerRenderCount += 1;
+    composerTopSlot = props.topSlot;
     return (
       <div
         data-testid="composer-stub"
@@ -332,9 +335,13 @@ describe("composer isolation from per-token dock churn", () => {
     );
     expect(composerRenderCount).toBe(1);
 
+    const idleSlot = composerTopSlot;
+    expect(idleSlot).toBeTruthy();
+
     // Run status flips idle -> running: a genuine composer input change.
     rerender(<ChatLowerInteractionSurfaces {...props(TURN_RUNNING, 1)} />);
     expect(composerRenderCount).toBe(2);
+    expect(composerTopSlot).toBe(idleSlot);
   });
 
   it("forwards draft blob bridge support through the composer boundary", () => {

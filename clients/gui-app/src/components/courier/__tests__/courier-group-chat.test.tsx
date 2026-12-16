@@ -42,10 +42,6 @@ import {
 } from "@/stores/courier/courier-reply-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 // The message actions' hook reads the tab's host client, which these chats do
 // not have.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({

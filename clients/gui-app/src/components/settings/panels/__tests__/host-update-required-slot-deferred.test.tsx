@@ -78,7 +78,6 @@ const INCOMPATIBLE: HostLeaseSnapshot = {
 function seedLeases(leases: readonly HostLeaseSnapshot[]): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: "host-a",
     targetHostId: "host-a",
     effectiveHostId: "host-a",
     servingPeer: { kind: "computer", hostId: "host-a" },
@@ -139,10 +138,6 @@ function buildManagement(
         outcome: { kind: "ok" as const, value: null },
       }),
     cliManifest: () => Promise.resolve(null),
-    maintenanceUpdateCheck: notImplemented("maintenanceUpdateCheck"),
-    maintenanceDoctor: notImplemented("maintenanceDoctor"),
-    maintenanceInstallationInfo: notImplemented("maintenanceInstallationInfo"),
-    maintenanceInstallVersion: notImplemented("maintenanceInstallVersion"),
     restartHostIfIdle: notImplemented("restartHostIfIdle"),
     restartHostServiceIfHostIdle: notImplemented(
       "restartHostServiceIfHostIdle",

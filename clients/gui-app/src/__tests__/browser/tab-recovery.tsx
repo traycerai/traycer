@@ -303,32 +303,6 @@ function installBridge(reopen: () => Promise<void>): void {
       store.focusSplitSide({ splitId, side: "right" });
       return splitId;
     },
-    seedNamedGroup: (firstTaskId: string, secondTaskId: string) => {
-      const first: TabRef = { kind: "epic", id: firstTaskId };
-      const second: TabRef = { kind: "epic", id: secondTaskId };
-      const groupId = "recovery-group";
-      // A group is the account's now, and the organization projection writes
-      // it straight onto the layout; this fixture stands in for one frame of
-      // that projection.
-      useTabsStore.setState({
-        groups: {
-          ...useTabsStore.getState().groups,
-          [groupId]: {
-            name: "Recovery group",
-            color: "#8ab4f8",
-            collapsed: false,
-            // The stamp is what makes a group the account's, and only a
-            // stamped group is drawn - so a fixture without it seeds a group
-            // the strip never shows.
-            organizationOwnerId: FIXTURE_ORGANIZATION_OWNER_ID,
-          },
-        },
-      });
-      const store = useTabsStore.getState();
-      store.setTabGroup(first, groupId);
-      store.setTabGroup(second, groupId);
-      return groupId;
-    },
     reopen: async () => {
       await reopen();
       await flushTabRecoveryHistory();
@@ -404,8 +378,6 @@ export function RecoverySurface(): ReactElement {
             Reopen closed tab
           </button>
         </div>
-        {/* The top bar's drivers drop tabs into the seeded group, which the
-            drop refuses to write unless the account can be told. */}
         <FixtureOrganizationContext>
           <RootDndProvider>
             <TabStrip />

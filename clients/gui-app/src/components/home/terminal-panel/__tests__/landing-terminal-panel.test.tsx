@@ -1189,6 +1189,51 @@ describe("<LandingTerminalPanel />", () => {
     });
   });
 
+  it("does not measure or subscribe to the virtual keyboard while closed on desktop", () => {
+    mocks.activeHostId = "host-a";
+    mocks.clientActiveHostId = "host-a";
+    mocks.primaryWorkspacePath = "/workspace/project";
+    mocks.probeData = emptyList("/Users/dev");
+    mocks.freshProbeData = mocks.probeData;
+    const viewport = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const scale = vi.fn(() => 1);
+    const height = vi.fn(() => 800);
+    const offsetTop = vi.fn(() => 0);
+    Object.defineProperties(viewport, {
+      scale: { get: scale },
+      height: { get: height },
+      offsetTop: { get: offsetTop },
+    });
+    const previousViewport = Object.getOwnPropertyDescriptor(
+      window,
+      "visualViewport",
+    );
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: viewport,
+    });
+    onTestFinished(() => {
+      if (previousViewport === undefined) {
+        Reflect.deleteProperty(window, "visualViewport");
+      } else {
+        Object.defineProperty(window, "visualViewport", previousViewport);
+      }
+    });
+
+    render(panelUi());
+
+    expect(screen.getByTestId("landing-terminal-panel").dataset.open).toBe(
+      "false",
+    );
+    expect(scale).not.toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
+    expect(offsetTop).not.toHaveBeenCalled();
+    expect(viewport.addEventListener).not.toHaveBeenCalled();
+  });
+
   it("shows exactly one collapse affordance while open, and the reveal one while closed", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -2273,7 +2318,6 @@ describe("<LandingTerminalPanel />", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "placement-computer",
       readyComputers: ["unrelated-team-computer"],
     });
     authority.goCold("placement-computer");
@@ -3283,9 +3327,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(mocks.browserStreamHostIds).toContain("host-f");
   });
 
-  // The other half of the LRU: an activation past the bound brings its device
-  // in and must make room by evicting the least recently activated one that
-  // is not pinned - never the target, never the newly active host.
+  // Eviction protects both the target and the host of the selected browser tab.
   it("activating a row of an unwatched host mounts it and evicts the least recently activated non-pinned host", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -3326,7 +3368,7 @@ describe("<LandingTerminalPanel />", () => {
       LANDING_BROWSER_WATCHED_HOST_CAP,
     );
     expect(mocks.browserStreamHostIds).not.toContain("host-b");
-    // The target and the newly active host both survive the eviction.
+    // The target and the selected browser tab's host both survive eviction.
     expect(mocks.browserStreamHostIds).toContain("host-a");
   });
 

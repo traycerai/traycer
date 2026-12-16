@@ -23,7 +23,14 @@ export const OLD_HISTORY_FOLD_EASE_MS = 300;
  * move, inside its own box. Mounted at any other time, or opened and closed,
  * it is simply there.
  */
-export function OldHistoryFoldRow(props: {
+export function OldHistoryFoldRow({
+  ref,
+  open,
+  onToggle,
+  messageCount,
+  takeArrival: readArrival,
+}: {
+  readonly ref: (row: HTMLDivElement | null) => void;
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly messageCount: number | null;
@@ -34,7 +41,7 @@ export function OldHistoryFoldRow(props: {
   const startRuleRef = useRef<HTMLSpanElement>(null);
   const endRuleRef = useRef<HTMLSpanElement>(null);
   const labelRef = useRef<HTMLButtonElement>(null);
-  const takeArrival = useEffectEvent(props.takeArrival);
+  const takeArrival = useEffectEvent(readArrival);
   const playsMotion = useEffectEvent(() => motionEnabled);
   useLayoutEffect(() => {
     // Asked once the commit that drew it is done, which is when the arrival
@@ -54,9 +61,10 @@ export function OldHistoryFoldRow(props: {
       for (const animation of animations) animation.cancel();
     };
   }, []);
-  const count = messageCountLabel(props.messageCount);
+  const count = messageCountLabel(messageCount);
   return (
     <div
+      ref={ref}
       data-testid="old-history-fold"
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
@@ -65,7 +73,7 @@ export function OldHistoryFoldRow(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <Collapsible open={props.open} onOpenChange={props.onToggle} asChild>
+      <Collapsible open={open} onOpenChange={onToggle} asChild>
         <div className="flex items-center gap-3">
           <span
             ref={startRuleRef}

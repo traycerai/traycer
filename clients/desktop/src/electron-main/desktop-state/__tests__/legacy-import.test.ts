@@ -808,7 +808,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(await next.importLegacy(status("drafts"))).toEqual({
       kind: "unsettled",
     });
-    await passTime(next);
+    await next.recoverLegacy();
     expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
     expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
   });

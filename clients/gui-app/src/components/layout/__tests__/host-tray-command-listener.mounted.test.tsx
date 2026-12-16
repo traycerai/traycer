@@ -226,18 +226,6 @@ function makeManagement(overrides: ManagementOverrides): IHostManagement {
       }),
     ),
     cliManifest: vi.fn(() => Promise.resolve(null)),
-    maintenanceUpdateCheck: vi.fn(() =>
-      Promise.reject(new Error("maintenanceUpdateCheck not implemented")),
-    ),
-    maintenanceDoctor: vi.fn(() =>
-      Promise.reject(new Error("maintenanceDoctor not implemented")),
-    ),
-    maintenanceInstallationInfo: vi.fn(() =>
-      Promise.reject(new Error("maintenanceInstallationInfo not implemented")),
-    ),
-    maintenanceInstallVersion: vi.fn(() =>
-      Promise.reject(new Error("maintenanceInstallVersion not implemented")),
-    ),
     restartHostIfIdle: vi.fn(() =>
       Promise.reject(new Error("restartHostIfIdle not implemented")),
     ),

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo } from "react";
+import type { OwnerPrItem } from "@/hooks/pr/use-owner-pr-references";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -15,6 +16,7 @@ import type {
 import {
   chatDockSection,
   type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { CHAT_DOCK_FAILURE_PULSE_PREFIX } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -48,7 +50,7 @@ export interface ChatDockChrome {
   /** Sections standing as a pill right now, for the dock and for the spacing. */
   readonly folded: ReadonlySet<ChatDockSection>;
   /** The one pill whose panel is attached above the composer, or `null`. */
-  readonly openSection: ChatDockSection | null;
+  readonly openSection: ChatDockPanel | null;
   readonly strip: ChatDockCompactStripValue;
   /** The vertical order of the dock's members. */
   readonly dockOrder: ReadonlyArray<ChatDockSection>;
@@ -57,6 +59,7 @@ export interface ChatDockChrome {
 }
 
 interface ChatDockChromeInput {
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly snapshotLoaded: boolean;
   readonly epicId: string;
   readonly chatId: string;
@@ -164,7 +167,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   );
   const closeOpenSection = useChatDockOpenStore((state) => state.closeSection);
   const onToggle = useCallback(
-    (section: ChatDockSection) => {
+    (section: ChatDockPanel) => {
       toggleOpenSection(chatKey, section);
     },
     [toggleOpenSection, chatKey],
@@ -337,7 +340,9 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: todoHasContent,
   });
 
-  const chipPresent: Readonly<Record<ChatDockSection, boolean>> = {
+  const pullRequests = input.pullRequests;
+  const chipPresent: Readonly<Record<ChatDockPanel, boolean>> = {
+    pullRequests: Boolean(pullRequests?.length),
     filesChanged: filesChip,
     activeAgents: agentsChip,
     background: backgroundChip,
@@ -357,13 +362,17 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // snapshot settles, so it never holds the open slot while hidden.
   const activeAgentsHiddenInBotChat =
     courierLine && storedOpenSection === "activeAgents";
+  // The PR stream may still be loading after the chat snapshot arrives.
+  const waitingForPrs =
+    storedOpenSection === "pullRequests" && pullRequests === null;
   useEffect(() => {
-    if (storedOpenSection === null) return;
+    if (storedOpenSection === null || waitingForPrs) return;
     if (!input.snapshotLoaded && !activeAgentsHiddenInBotChat) return;
     if (openSectionPillPresent) return;
     closeOpenSection(chatKey);
   }, [
     storedOpenSection,
+    waitingForPrs,
     input.snapshotLoaded,
     activeAgentsHiddenInBotChat,
     openSectionPillPresent,
@@ -510,11 +519,37 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         pulseToken: "todo",
       });
     }
-    return dockOrder.flatMap((section) =>
-      models.filter((model) => model.section === section),
-    );
+    return dockOrder.flatMap((section) => {
+      const chips = models.filter((model) => model.section === section);
+      if (
+        section === "filesChanged" &&
+        pullRequests &&
+        pullRequests.length > 0
+      ) {
+        const count = pullRequests.length;
+        const failing = pullRequests.some(
+          (pr) => (pr.checksRollup?.failure ?? 0) > 0,
+        );
+        const detail = `${count} pull request${count === 1 ? "" : "s"}${failing ? ", checks failing" : ""}`;
+        chips.push({
+          section: "pullRequests",
+          glyph: "pullRequests",
+          hotspotRef: null,
+          working: false,
+          tone: failing ? "failure" : "default",
+          text: String(count),
+          lineDeltas: null,
+          awake: false,
+          label: detail,
+          detail,
+          pulseToken: null,
+        });
+      }
+      return chips;
+    });
   }, [
     dockOrder,
+    pullRequests,
     filesChip,
     agentsChip,
     backgroundChip,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import type { HostNotificationsCloudFeedRowV110 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -53,8 +53,8 @@ const APPLY_FAILED_PAYLOAD = {
 const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
-  entry: HostNotificationsCloudFeedRowV110["entry"],
-): HostNotificationsCloudFeedRowV110 {
+  entry: HostNotificationsCloudFeedRowV112["entry"],
+): HostNotificationsCloudFeedRowV112 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -114,6 +114,34 @@ function applyFailedEntry(id: string): HostNotificationFeedEntry {
   };
 }
 
+function secretGrantEntry(id: string): HostNotificationFeedEntry {
+  return {
+    id,
+    updatedAt: 10,
+    readAt: null,
+    kind: "secret.grant.requested",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "secret_grant_request",
+      requestId: id,
+      hostId: "host-1",
+      secretName: "DB_PASSWORD",
+      destination: "db.example.com",
+      port: 3306,
+      protocol: "mysql",
+      reason: "Run the migration",
+      sandboxName: "build-box",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    },
+  };
+}
+
 /** A sandbox push: an ordinary agent row kind, told apart by its entry key. */
 const SANDBOX_PUSH_ID = "sandbox-resting:sbx-1:7d";
 
@@ -136,7 +164,7 @@ function readCenter() {
   })).result.current;
 }
 
-describe("sandbox and environment-apply notices stay out of the notification center", () => {
+describe("sandbox, environment-apply and secret-grant notices stay out of the notification center", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
@@ -164,8 +192,9 @@ describe("sandbox and environment-apply notices stay out of the notification cen
         cloudRow(agentFailureEntry(AGENT_ID)),
         cloudRow(sandboxNoticeEntry("sandbox-notice-row")),
         cloudRow(applyFailedEntry("apply-failed-row")),
+        cloudRow(secretGrantEntry("secret-grant-row")),
       ],
-      summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+      summary: { totalCount: 4, unreadCount: 4, attentionCount: 4 },
       version: 3,
     });
 
@@ -211,8 +240,9 @@ describe("sandbox and environment-apply notices stay out of the notification cen
         agentFailureEntry(AGENT_ID),
         sandboxNoticeEntry("host-sandbox-notice"),
         applyFailedEntry("host-apply-failed"),
+        secretGrantEntry("host-secret-grant"),
       ],
-      { unreadCount: 3, attentionCount: 3 },
+      { unreadCount: 4, attentionCount: 4 },
     );
 
     expect(readCenter()).toEqual(ONE_AGENT_FAILURE);

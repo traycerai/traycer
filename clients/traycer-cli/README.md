@@ -113,6 +113,16 @@ traycer worktree create --workspace /path/to/repo --branch my-feature
 
 These commands are mainly intended for Traycer-managed automation, but they are regular CLI commands and can be scripted when the host is running and the required IDs are supplied.
 
+A Monitor script, or any shell Traycer starts for an agent, can record observations of a custom metric the Task's or Factory's Bot defined. There `TRAYCER_SHELL_EPIC_ID` names the Task, and the command acts as the person signed in on the computer. It refuses in an agent session, where an agent uses its metrics tool:
+
+```sh
+at=$(date -u +%Y-%m-%dT%H:%M:00Z)
+traycer metrics publish --metric open.bugs --metric-version 1 --key "open-bugs/$at" --occurred-at "$at" --value 7
+echo '[{"name":"tickets.triaged","version":1,"key":"PAY-123/triage","value":1,"occurredAt":"2026-12-15T09:12:00Z"}]' | traycer metrics publish --stdin
+```
+
+The same key for the same metric version counts once, so a script can safely publish it again with the entire observation unchanged, including its time, labels and any denominator.
+
 `traycer agent list` takes two flags that shorten its output:
 
 | Flag        | Effect                                                                                                                  |

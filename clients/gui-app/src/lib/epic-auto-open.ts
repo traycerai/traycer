@@ -78,6 +78,12 @@ export type AutoOpenLanding<CloudChat> =
   | { readonly kind: "record"; readonly record: AutoOpenTarget }
   | { readonly kind: "cloud-chat"; readonly chat: CloudChat };
 
+/** An explicit request: the record asked for, and the host it must be on. */
+export interface AutoOpenRequest {
+  readonly artifactId: string;
+  readonly boundHostId: string | null;
+}
+
 /**
  * Which node an epic lands on.
  *
@@ -106,15 +112,21 @@ export type AutoOpenLanding<CloudChat> =
  * The first step answers a REQUEST and the others pick a LANDING, so they
  * admit different kinds - see `isAutoOpenLandingKind` and
  * `findRequestedRecord`.
+ *
+ * A request's `boundHostId` binds it to a chat on one host (a review
+ * decision's terminal sender that became a chat there): only a chat of that
+ * id on that host answers it, so a same-id record of another host, cached
+ * while the chat list has not answered, never consumes it. `null` for an
+ * ordinary request, which any record of that id answers.
  */
 export function resolveAutoOpenTarget<CloudChat>(
   records: ReadonlyArray<AutoOpenRecord>,
-  focusArtifactId: string | null,
+  request: AutoOpenRequest | null,
   persistedFocus: string | null,
   chats: AutoOpenLandingChats<CloudChat> | null,
 ): AutoOpenLanding<CloudChat> | null {
-  if (focusArtifactId !== null) {
-    return recordLanding(findRequestedRecord(records, focusArtifactId));
+  if (request !== null) {
+    return recordLanding(findRequestedRecord(records, request));
   }
 
   const persistedMatch = findLandingRecord(records, persistedFocus);
@@ -155,9 +167,15 @@ function recordLanding(
  */
 function findRequestedRecord(
   records: ReadonlyArray<AutoOpenRecord>,
-  artifactId: string,
+  request: AutoOpenRequest,
 ): AutoOpenTarget | null {
-  const match = records.find((record) => record.id === artifactId);
+  const { artifactId, boundHostId } = request;
+  const match = records.find(
+    (record) =>
+      record.id === artifactId &&
+      (boundHostId === null ||
+        (record.type === "chat" && record.hostId === boundHostId)),
+  );
   if (match === undefined) return null;
   if (!isRecordBackedEpicNodeKind(match.type)) return null;
   return {

@@ -692,11 +692,9 @@ describe("an indented code block after an empty task item line (traycer#2574)", 
  * it back and checks the parse reproduces the original document exactly
  * (identical Yjs), then that a second pass writes the same markdown.
  *
- * One normalization is by design: four or more leading spaces cannot be kept
- * at a paragraph's start (written back they would open an indented code
- * block, and the parser does not decode entities to protect them). That
- * whitespace is dropped once; the text keeps everything else, stays a
- * paragraph, and the markdown is stable from the first pass. A later line of a
+ * The serializer drops four or more leading spaces at a paragraph's start
+ * to avoid opening an indented code block. All other text stays in the same
+ * paragraph and the markdown is stable from the first pass. A later line of a
  * paragraph keeps its spaces, after a hard break in a top-level paragraph and
  * in a list item alike.
  */
@@ -833,7 +831,7 @@ describe("paragraph text that would open a block stays text (traycer#1563)", () 
     // Stable from the first pass, always.
     expect(md2).toBe(md1);
 
-    // Where four or more leading spaces cannot be kept, the text is read back
+    // Where the serializer drops four or more leading spaces, the text is read back
     // as the literal `code`, in the same structure: no code block, no new
     // block. The only text with such spaces in the list is `    code`.
     const dropped = dropsIndentedCodeStart && /^[ \t]{4}/.test(text);
@@ -907,9 +905,8 @@ describe("the line after a hard break in a list item keeps four or more leading 
 /**
  * Four spaces (or a tab) at a paragraph's start are dropped once, and the
  * expectations here are literals: the markdown as written, and the text as
- * read back. Written raw, the same spaces are an indented code block, and an
- * entity for the first space is not decoded by the parser, so there is no
- * escape that keeps them.
+ * read back. A numeric entity can supply the first space on input. The
+ * serializer still normalizes indentation on output.
  */
 describe("four leading spaces at a paragraph's start are dropped once (traycer#1563)", () => {
   const rows = [
@@ -972,10 +969,12 @@ describe("four leading spaces at a paragraph's start are dropped once (traycer#1
     expect(textOf(json)).toBe("code");
   });
 
-  it("shows why: an entity for the first space is not decoded, it stays literal text", () => {
+  it("decodes a leading space entity as paragraph text and normalizes it on write", () => {
     const json = parseJson("&#32;   code");
     expect(typesOf(json)).not.toContain("codeBlock");
-    expect(textOf(json)).toBe("&#32;   code");
+    expect(json.content?.[0]?.type).toBe("paragraph");
+    expect(textOf(json)).toBe("    code");
+    expect(serialize(fragmentOf(json))).toBe("code");
   });
 });
 

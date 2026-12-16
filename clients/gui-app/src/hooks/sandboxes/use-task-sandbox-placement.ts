@@ -1,3 +1,4 @@
+import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
 import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -110,11 +111,11 @@ export function useStageTaskSandboxDefault(
 
     const stage = readStagedSandbox(surfaceKey);
     const store = useStagedSandboxStore.getState();
-    if (stage?.phase === "staged" && stage.target === previous) {
-      store.clear(surfaceKey);
-    }
+    const ownsStage = stage?.phase === "staged" && stage.target === previous;
     applied.current = target;
-    if (target !== null && readStagedSandbox(surfaceKey) === null) {
+    if (target === null) {
+      if (ownsStage) store.clear(surfaceKey);
+    } else if (stage === null || ownsStage || suggestionIsEditable(stage)) {
       store.stage(surfaceKey, target);
     }
   }, [host, surfaceKey]);

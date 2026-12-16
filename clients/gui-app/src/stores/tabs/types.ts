@@ -35,9 +35,15 @@ export interface SystemTab {
 export type TabIcon = ComponentType<{ className: string | undefined }>;
 
 export interface HeaderTabAppearance {
-  readonly color: string | null;
-  readonly icon: string | null;
+  /**
+   * The colours the tab is marked with, in order. A place with room for one
+   * colour draws the first; a sidebar row's bar draws them all.
+   */
+  readonly colors: readonly string[];
 }
+
+/** The colours of a tab marked with none. */
+export const NO_TAB_COLORS: readonly string[] = [];
 
 /**
  * Canonical, render-ready tab projected by `useHeaderTabs`. The strip

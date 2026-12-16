@@ -113,7 +113,6 @@ function renderSwitcher(hosts: readonly HostScopeOption[]): void {
       inertExceptHostId={null}
       hosts={hosts}
       selected={PERSONAL}
-      activeHostId={PERSONAL.hostId}
       onSelect={onSelect}
       action={{ kind: "add-host", onSelect: () => undefined }}
       surface="field"

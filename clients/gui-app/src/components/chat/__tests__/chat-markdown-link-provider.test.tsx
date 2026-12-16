@@ -371,7 +371,7 @@ describe("ChatMarkdownLinkProvider", () => {
     expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
   });
 
-  it("opens a same-epic artifact link as a preview tile via the projection waiter, stamped with the active host", async () => {
+  it("opens a same-epic artifact preview through the projection waiter with the tab's host as fallback", async () => {
     mocks.resolveArtifactByPath.mockResolvedValue({
       artifactId: "artifact-same",
       kind: "spec",
@@ -393,7 +393,7 @@ describe("ChatMarkdownLinkProvider", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open artifact" }));
 
-    // The RPC is resolved against the ACTIVE host and the open epic id.
+    // Resolve the path on the tab's host in the open epic.
     await waitFor(() => {
       expect(mocks.resolveArtifactByPath).toHaveBeenCalledTimes(1);
     });
@@ -405,8 +405,7 @@ describe("ChatMarkdownLinkProvider", () => {
       }),
     );
 
-    // Same epic: opens via the projection waiter, passing the PREVIEW opener
-    // and the active host as the fallback. No cross-epic navigation.
+    // The preview stays in this epic and falls back to the tab's host.
     await waitFor(() => {
       expect(
         mocks.openProjectedSidebarNodeInTabWhenAvailable,

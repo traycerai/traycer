@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("useDraftsPutFileBlob", () => {
-  it("dispatches on the target's own client with the file identity key, the 1.2 floor and the two-minute budget", async () => {
+  it("dispatches on the target's own client with the file identity key, the 1.2 floor and the four-minute budget", async () => {
     const requestWithOptions = vi
       .fn<RequestWithOptions>()
       .mockResolvedValue({ ok: true });
@@ -71,11 +71,11 @@ describe("useDraftsPutFileBlob", () => {
         method: "drafts.putBlob",
         version: { major: 1, minor: 2 },
       },
-      responseTimeoutMs: 120_000,
+      responseTimeoutMs: 240_000,
       signal: controller.signal,
       dispatchSignal: controller.signal,
     });
-    // The body is up to 22 MB of base64: nothing may keep it once answered.
+    // The body is up to 85 MiB of base64: nothing may keep it once answered.
     await waitFor(() => {
       expect(result.current.mutation.variables).toBeUndefined();
     });

@@ -70,7 +70,7 @@ function sandboxGrantsQueryOptions(
  * `data` is `undefined` until the first answer, `null` when the broker has no
  * grant set for the host, and stays at the last good answer through a failed
  * refetch. It refetches on focus - the dashboard, where grants change, is
- * another window - and after a grant decision made in the app.
+ * another window.
  */
 export function useSandboxGrants(
   environmentId: string | null,

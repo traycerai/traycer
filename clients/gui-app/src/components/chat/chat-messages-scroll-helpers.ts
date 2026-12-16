@@ -37,7 +37,9 @@ export function acceptExhaustedPersistedRestoreFallback<T>(
 export function buildRowKeyToIndex(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, number> {
-  return new Map(rows.map((row, index) => [row.key, index] as const));
+  const positions = new Map<string, number>();
+  for (let i = 0; i < rows.length; i += 1) positions.set(rows[i].key, i);
+  return positions;
 }
 
 /**
@@ -109,6 +111,36 @@ export function chatTimelineRowKeyForBlock(
     cuts,
     assistantTurnPartIndexOfSegment(message.segments, blockId),
   );
+}
+
+/**
+ * A quote glide checks its target every frame. Its block can move to another
+ * part when the messages change, but moving the list slice alone only changes
+ * the position. Keep the key for one landing and read the live index.
+ */
+export function createLandingRowLookup(
+  messageId: string,
+  blockId: string | null,
+  splitLongTurns: boolean,
+): (
+  messages: readonly ChatMessageModel[],
+  listIndex: ReadonlyMap<string, number>,
+) => { rowKey: string; index: number | undefined } {
+  // The installed cancel callback can outlive a settled landing.
+  const keys = new WeakMap<readonly ChatMessageModel[], string>();
+  return (messages, listIndex) => {
+    let rowKey = keys.get(messages);
+    if (rowKey === undefined) {
+      rowKey = chatTimelineRowKeyForBlock(
+        messages,
+        messageId,
+        blockId,
+        splitLongTurns,
+      );
+      keys.set(messages, rowKey);
+    }
+    return { rowKey, index: listIndex.get(rowKey) };
+  };
 }
 
 export function chatTimelineLocationForMessage(

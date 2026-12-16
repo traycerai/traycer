@@ -406,10 +406,8 @@ export function useHostOverviewUpdates(input: {
             onAccepted: () => setInstallFailure(null),
           });
         },
-        // WITH the detail: on the local-maintenance fallback a lane refusal
-        // (`deferred`, `busy`) arrives as a plain `RPC_ERROR` whose message IS
-        // the reason - a host started in a terminal, say - and the bare
-        // fallback sentence would drop it.
+        // WITH the detail: a refusal's message can carry its reason, and the
+        // bare fallback sentence would drop it.
         onError: (error) => {
           if (isDispatchOutcomeUnknown(error)) {
             presentIndeterminateDispatch({
@@ -938,9 +936,7 @@ function useHostInstallStoreFloor(input: {
  * open half of the vocabulary, and it is deliberately ADDITIVE rather than a
  * replacement: this page keeps its own sentence and attaches what it was told,
  * the same shape the bound dispatches use for a reason they do not recognise.
- * A reason is not guaranteed to be copy - the host mints short codes, while
- * the local-CLI fallback lane forwards the CLI's own sentence, which for a
- * store-format refusal is the ONLY evidence that reaches this page - so
+ * A reason is not guaranteed to be copy - the host mints short codes - so
  * presenting one as the whole message would sooner or later put a bare code
  * where a sentence belongs.
  */

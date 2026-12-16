@@ -9,6 +9,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   createNotificationRoomEntryMap,
@@ -323,6 +324,35 @@ function cloudDone(
   };
 }
 
+/** A team's waiting review count: ended only by the cloud, never by a client. */
+function cloudReviewPending(
+  entryId: string,
+): HostNotificationsCloudFeedRowV112 {
+  return {
+    entryId,
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: "a2a-review-queue:env-1",
+    entry: {
+      id: entryId,
+      updatedAt: 3,
+      readAt: null,
+      kind: "a2a.review.pending",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "a2a_review_pending",
+        environmentId: "env-1",
+        pendingCount: 2,
+        revision: 3,
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
 function seedGlobal(entries: ReadonlyArray<NotificationEntry>): void {
   const document = useNotificationsStore.getState().doc;
   const notifications = document.getArray<NotificationRoomEntryMap>(
@@ -556,11 +586,6 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     await waitFor(() => {
       expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
     });
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
 
     act(() => {
       useHostNotificationsStore
@@ -734,12 +759,6 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     await waitFor(() => {
       expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
     });
-
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
   });
 
   describe("a cloud write that resolves after the account changed", () => {
@@ -2350,6 +2369,495 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         "host.notifications.cloudFeed.markRead",
         { entryId: "entry-b" },
       );
+    });
+  });
+
+  describe("a team's waiting review count", () => {
+    function seedOrdinaryAndPending(): void {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudDone("entry-a", 1, null),
+          cloudDone("entry-b", 2, null),
+          cloudReviewPending("review-pending"),
+        ],
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 1 },
+        version: 10,
+      });
+    }
+
+    function markReadEntryIds(): unknown[] {
+      return hostRequestMock.mock.calls
+        .filter((call) => call[0] === "host.notifications.cloudFeed.markRead")
+        .map((call) => (isRecord(call[1]) ? call[1]["entryId"] : undefined));
+    }
+
+    it("is marked read by id beside the bulk mark-all, and ordinary rows are left to the bulk", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      hostRequestMock.mockImplementation((method: string) => {
+        if (method === "host.notifications.cloudFeed.markAllRead") {
+          return Promise.resolve({ status: "applied", version: 11 });
+        }
+        if (method === "host.notifications.cloudFeed.markRead") {
+          return Promise.resolve({ status: "applied", version: 12 });
+        }
+        return defaultHostRequest(method);
+      });
+      seedOrdinaryAndPending();
+      const { result } = renderHook(() => useMergedNotificationsActions(), {
+        wrapper: createWrapper(),
+      });
+
+      act(() => {
+        result.current.markAllAsRead();
+      });
+
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.cloudFeed.markAllRead",
+          { observedVersion: 10 },
+        );
+        expect(markReadEntryIds()).toEqual(["review-pending"]);
+      });
+    });
+
+    it("is sent exactly once when the bulk mark-all is unsupported, beside the ordinary rows", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      hostRequestMock.mockImplementation((method: string) => {
+        if (method === "host.notifications.cloudFeed.markAllRead") {
+          return Promise.resolve({ status: "unsupported", version: null });
+        }
+        if (method === "host.notifications.cloudFeed.markRead") {
+          return Promise.resolve({ status: "applied", version: 12 });
+        }
+        return defaultHostRequest(method);
+      });
+      seedOrdinaryAndPending();
+      const { result } = renderHook(() => useMergedNotificationsActions(), {
+        wrapper: createWrapper(),
+      });
+
+      act(() => {
+        result.current.markAllAsRead();
+      });
+
+      await waitFor(() => {
+        expect(markReadEntryIds()).toHaveLength(3);
+      });
+      expect([...markReadEntryIds()].sort()).toEqual([
+        "entry-a",
+        "entry-b",
+        "review-pending",
+      ]);
+    });
+
+    it("sends nothing for a clear of its row", () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      seedOrdinaryAndPending();
+      const { result } = renderHook(
+        () => ({
+          actions: useMergedNotificationsActions(),
+          row: useMergedNotificationRow(
+            cloudNotificationFeedId("review-pending"),
+          ),
+        }),
+        { wrapper: createWrapper() },
+      );
+      const pendingRow = result.current.row;
+      if (pendingRow === null) throw new Error("expected the pending row");
+
+      act(() => {
+        result.current.actions.clear(pendingRow);
+      });
+
+      expect(hostRequestMock).not.toHaveBeenCalled();
+    });
+
+    it("stays unread through a same-version bulk success until its own read is applied", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      let answerMarkRead: (answer: unknown) => void = () => {};
+      hostRequestMock.mockImplementation((method: string) => {
+        if (method === "host.notifications.cloudFeed.markAllRead") {
+          return Promise.resolve({ status: "applied", version: 11 });
+        }
+        if (method === "host.notifications.cloudFeed.markRead") {
+          return new Promise((resolve) => {
+            answerMarkRead = resolve;
+          });
+        }
+        return defaultHostRequest(method);
+      });
+      seedOrdinaryAndPending();
+      const { result } = renderHook(
+        () => ({
+          actions: useMergedNotificationsActions(),
+          pending: useMergedNotificationRow(
+            cloudNotificationFeedId("review-pending"),
+          ),
+        }),
+        { wrapper: createWrapper() },
+      );
+
+      act(() => {
+        result.current.actions.markAllAsRead();
+      });
+      await waitFor(() => {
+        expect(markReadEntryIds()).toEqual(["review-pending"]);
+      });
+      // The bulk's own version arrives with the pending row still unread.
+      act(() => {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [
+            cloudDone("entry-a", 1, 5),
+            cloudDone("entry-b", 2, 5),
+            cloudReviewPending("review-pending"),
+          ],
+          summary: { totalCount: 3, unreadCount: 1, attentionCount: 1 },
+          version: 11,
+        });
+      });
+
+      expect(result.current.pending?.readAt).toBeNull();
+      expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(
+        1,
+      );
+
+      act(() => {
+        answerMarkRead({ status: "applied", version: 12 });
+      });
+
+      await waitFor(() => {
+        expect(result.current.pending?.readAt).not.toBeNull();
+      });
+      expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(
+        0,
+      );
+    });
+
+    it.each([
+      {
+        name: "rejects",
+        answer: (): Promise<unknown> =>
+          Promise.reject(new Error("transient write failure")),
+      },
+      {
+        name: "answers unavailable",
+        answer: (): Promise<unknown> =>
+          Promise.resolve({ status: "unavailable", version: null }),
+      },
+    ])(
+      "is shown read at once and restored with the bell when its own read $name",
+      async ({ answer }) => {
+        bindHostClient();
+        notificationFeedMode.value = "cloud";
+        let release: () => void = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        hostRequestMock.mockImplementation((method: string) => {
+          if (method === "host.notifications.cloudFeed.markRead") {
+            return gate.then(answer);
+          }
+          return defaultHostRequest(method);
+        });
+        seedOrdinaryAndPending();
+        const { result } = renderHook(
+          () => ({
+            actions: useMergedNotificationsActions(),
+            pending: useMergedNotificationRow(
+              cloudNotificationFeedId("review-pending"),
+            ),
+          }),
+          { wrapper: createWrapper() },
+        );
+        const pendingRow = result.current.pending;
+        if (pendingRow === null) throw new Error("expected the pending row");
+
+        act(() => {
+          result.current.actions.markAsRead(pendingRow);
+        });
+        expect(result.current.pending?.readAt).not.toBeNull();
+        expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(
+          2,
+        );
+
+        act(() => {
+          release();
+        });
+
+        await waitFor(() => {
+          expect(result.current.pending?.readAt).toBeNull();
+        });
+        expect(useCloudNotificationsStore.getState().summary?.unreadCount).toBe(
+          3,
+        );
+      },
+    );
+
+    describe("read before any live snapshot", () => {
+      const REPLICA_SUMMARY = {
+        totalCount: 2,
+        unreadCount: 2,
+        attentionCount: 1,
+      };
+
+      function seedFromReplicaOnly(): void {
+        useCloudNotificationsStore.getState().seedFromReplica({
+          accountId: "user-actions",
+          rows: [cloudDone("entry-a", 1, null), cloudReviewPending("pending")],
+          summary: REPLICA_SUMMARY,
+          sourceGeneration: 1,
+        });
+      }
+
+      function unreadCount(): number | undefined {
+        return useCloudNotificationsStore.getState().summary?.unreadCount;
+      }
+
+      /** Holds the single-row read's answer until the test lets it go. */
+      function holdMarkRead(answer: () => Promise<unknown>): {
+        readonly release: () => void;
+      } {
+        let release: () => void = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        hostRequestMock.mockImplementation((method: string) =>
+          method === "host.notifications.cloudFeed.markRead"
+            ? gate.then(answer)
+            : defaultHostRequest(method),
+        );
+        return { release };
+      }
+
+      interface RenderedRows {
+        readonly current: {
+          readonly actions: MergedNotificationsActions;
+          readonly pending: MergedNotificationRow | null;
+          readonly ordinary: MergedNotificationRow | null;
+        };
+      }
+
+      function renderRows(): RenderedRows {
+        bindHostClient();
+        notificationFeedMode.value = "cloud";
+        return renderHook(
+          () => ({
+            actions: useMergedNotificationsActions(),
+            pending: useMergedNotificationRow(
+              cloudNotificationFeedId("pending"),
+            ),
+            ordinary: useMergedNotificationRow(
+              cloudNotificationFeedId("entry-a"),
+            ),
+          }),
+          { wrapper: createWrapper() },
+        ).result;
+      }
+
+      function readPending(rows: RenderedRows): void {
+        const row = rows.current.pending;
+        if (row === null) throw new Error("expected the pending row");
+        act(() => {
+          rows.current.actions.markAsRead(row);
+        });
+      }
+
+      const FAILURES = [
+        {
+          name: "rejects",
+          answer: (): Promise<unknown> =>
+            Promise.reject(new Error("transient write failure")),
+        },
+        {
+          name: "answers unavailable",
+          answer: (): Promise<unknown> =>
+            Promise.resolve({ status: "unavailable", version: null }),
+        },
+      ];
+
+      it.each(FAILURES)(
+        "never shows the row read when its read $name",
+        async ({ answer }) => {
+          const held = holdMarkRead(answer);
+          seedFromReplicaOnly();
+          const rows = renderRows();
+
+          readPending(rows);
+          await waitFor(() => {
+            expect(markReadEntryIds()).toEqual(["pending"]);
+          });
+          expect(rows.current.pending?.readAt).toBeNull();
+          expect(unreadCount()).toBe(2);
+
+          await act(async () => {
+            held.release();
+            await Promise.resolve();
+          });
+
+          expect(rows.current.pending?.readAt).toBeNull();
+          expect(unreadCount()).toBe(2);
+        },
+      );
+
+      it("shows the row read, and drops the count, only once the read is applied", async () => {
+        const held = holdMarkRead(() =>
+          Promise.resolve({ status: "applied", version: 12 }),
+        );
+        seedFromReplicaOnly();
+        const rows = renderRows();
+
+        readPending(rows);
+        await waitFor(() => {
+          expect(markReadEntryIds()).toEqual(["pending"]);
+        });
+        expect(rows.current.pending?.readAt).toBeNull();
+        expect(unreadCount()).toBe(2);
+
+        act(() => {
+          held.release();
+        });
+
+        await waitFor(() => {
+          expect(rows.current.pending?.readAt).not.toBeNull();
+        });
+        expect(unreadCount()).toBe(1);
+      });
+
+      it.each([
+        {
+          name: "applied",
+          answer: (): Promise<unknown> =>
+            Promise.resolve({ status: "applied", version: 12 }),
+        },
+        ...FAILURES,
+      ])(
+        "leaves the new account's feed alone when a read answers $name after an account switch",
+        async ({ answer }) => {
+          const held = holdMarkRead(answer);
+          seedFromReplicaOnly();
+          const rows = renderRows();
+          readPending(rows);
+          await waitFor(() => {
+            expect(markReadEntryIds()).toEqual(["pending"]);
+          });
+          act(() => {
+            useAuthStore
+              .getState()
+              .setSignedIn(
+                { userId: "user-b", userName: "B", email: "b@example.com" },
+                { userId: "user-b", username: "B" },
+                [],
+              );
+            useCloudNotificationsStore.getState().reset();
+            useCloudNotificationsStore.getState().seedFromReplica({
+              accountId: "user-b",
+              rows: [cloudReviewPending("pending")],
+              summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+              sourceGeneration: 1,
+            });
+          });
+
+          await act(async () => {
+            held.release();
+            await Promise.resolve();
+          });
+
+          expect(
+            useCloudNotificationsStore.getState().rows[
+              cloudNotificationFeedId("pending")
+            ]?.entry.readAt,
+          ).toBeNull();
+          expect(useCloudNotificationsStore.getState().summary).toEqual({
+            totalCount: 1,
+            unreadCount: 1,
+            attentionCount: 1,
+          });
+        },
+      );
+
+      it("matches a live snapshot that arrived while the read was in flight, once the read fails", async () => {
+        const held = holdMarkRead(() =>
+          Promise.reject(new Error("transient write failure")),
+        );
+        seedFromReplicaOnly();
+        const rows = renderRows();
+        readPending(rows);
+        await waitFor(() => {
+          expect(markReadEntryIds()).toEqual(["pending"]);
+        });
+        act(() => {
+          useCloudNotificationsStore.getState().applySnapshot({
+            rows: [cloudDone("entry-a", 1, 5), cloudReviewPending("pending")],
+            summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
+            version: 11,
+          });
+        });
+
+        await act(async () => {
+          held.release();
+          await Promise.resolve();
+        });
+
+        expect(rows.current.pending?.readAt).toBeNull();
+        expect(rows.current.ordinary?.readAt).toBe(5);
+        expect(useCloudNotificationsStore.getState().summary).toEqual({
+          totalCount: 2,
+          unreadCount: 1,
+          attentionCount: 1,
+        });
+      });
+
+      it("still shows an ordinary row read at once", () => {
+        holdMarkRead(() => Promise.resolve({ status: "applied", version: 12 }));
+        seedFromReplicaOnly();
+        const rows = renderRows();
+        const ordinary = rows.current.ordinary;
+        if (ordinary === null) throw new Error("expected the ordinary row");
+
+        act(() => {
+          rows.current.actions.markAsRead(ordinary);
+        });
+
+        expect(rows.current.ordinary?.readAt).not.toBeNull();
+        expect(unreadCount()).toBe(1);
+      });
+    });
+
+    it("stays in the merged rows after a confirmed clear-all that hides the ordinary rows", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      hostRequestMock.mockImplementation((method: string) => {
+        if (method === "host.notifications.cloudFeed.clearAll") {
+          return Promise.resolve({ status: "applied", version: 12 });
+        }
+        return defaultHostRequest(method);
+      });
+      seedOrdinaryAndPending();
+      const { result } = renderHook(
+        () => ({
+          actions: useMergedNotificationsActions(),
+          pending: useMergedNotificationRow(
+            cloudNotificationFeedId("review-pending"),
+          ),
+          ordinary: useMergedNotificationRow(
+            cloudNotificationFeedId("entry-a"),
+          ),
+        }),
+        { wrapper: createWrapper() },
+      );
+
+      act(() => {
+        result.current.actions.clearAll();
+      });
+
+      await waitFor(() => {
+        expect(result.current.ordinary).toBeNull();
+      });
+      expect(result.current.pending).not.toBeNull();
     });
   });
 

@@ -172,6 +172,7 @@ export interface HarnessModelPickerPanelBodyProps {
 }
 
 interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps {
+  readonly sandboxPicker: ReactNode;
   readonly trimmedQuery: string;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   /**
@@ -199,6 +200,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
+    sandboxPicker,
     trimmedQuery,
     onQueryChange,
     onKeyDown,
@@ -222,7 +224,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       data-leader-scope={LEADER_SCOPE_MODEL_PICKER}
       layout="panel"
       className={cn(
-        footer === null
+        footer === null && sandboxPicker === null
           ? PICKER_BODY_HEIGHT
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
@@ -248,6 +250,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       onOpenAutoFocus={coarseOpenAutoFocus}
       onKeyDown={(event) => {
         if (
+          sandboxPicker !== null ||
           isInsideEmbeddingFooter(event.target) ||
           isInsideSpeedMenu(event.target)
         ) {
@@ -264,21 +267,25 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
         if (isProfileUsageSidecarTarget(event.target)) event.preventDefault();
       }}
     >
-      {footer === null ? (
-        <HarnessModelPickerPanelBody {...body} onQueryChange={onQueryChange} />
-      ) : (
-        <>
-          <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
-            <HarnessModelPickerPanelBody
-              {...body}
-              onQueryChange={onQueryChange}
-            />
-          </div>
-          <div data-picker-embedding-footer="" className="shrink-0">
-            {footer}
-          </div>
-        </>
-      )}
+      {sandboxPicker ??
+        (footer === null ? (
+          <HarnessModelPickerPanelBody
+            {...body}
+            onQueryChange={onQueryChange}
+          />
+        ) : (
+          <>
+            <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
+              <HarnessModelPickerPanelBody
+                {...body}
+                onQueryChange={onQueryChange}
+              />
+            </div>
+            <div data-picker-embedding-footer="" className="shrink-0">
+              {footer}
+            </div>
+          </>
+        ))}
     </PickerPopoverContent>
   );
 }

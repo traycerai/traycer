@@ -1871,6 +1871,138 @@ const UNREACHABLE_MARKER = " [not reachable from this host]";
 const UNREACHABLE_LEGEND =
   "[not reachable from this host]: another collaborator's host; not reachable from this host";
 
+const SCREENED_MARKER = " [held for team review]";
+const SCREENED_LEGEND =
+  "[held for team review]: another team's bot; a message to it waits for that team's decision, which reaches you as a message from Traycer, and the bot does not reply";
+
+describe("held-for-team-review marker (agent.list@10.4 screened reach)", () => {
+  it("marks only a screened row and prints its legend line once", () => {
+    const caller = agent({ id: "caller", isSelf: true });
+    const output = formatAgentListResponse(
+      response(
+        [
+          caller,
+          agent({ id: "mine", parentId: "caller", reach: "same_principal" }),
+          agent({ id: "unsaid", parentId: "caller", reach: null }),
+          agent({ id: "theirs", parentId: "caller", reach: "other_principal" }),
+          agent({ id: "bot-a", parentId: "caller", reach: "screened" }),
+          agent({ id: "bot-b", parentId: "caller", reach: "screened" }),
+        ],
+        "caller",
+      ),
+    );
+
+    expect(markedRow(output, "bot-a")).toContain(`bot-a${SCREENED_MARKER} `);
+    expect(markedRow(output, "bot-b")).toContain(SCREENED_MARKER);
+    for (const id of ["mine ", "unsaid ", "theirs "]) {
+      expect(markedRow(output, id)).not.toContain(SCREENED_MARKER);
+    }
+    expect(output.split(SCREENED_LEGEND)).toHaveLength(2);
+    expect(markedRow(output, "theirs ")).toContain(UNREACHABLE_MARKER);
+  });
+
+  it("prints neither the marker nor the legend line when no row is screened", () => {
+    const caller = agent({ id: "caller", isSelf: true });
+    const output = formatAgentListResponse(
+      response(
+        [
+          caller,
+          agent({ id: "theirs", parentId: "caller", reach: "other_principal" }),
+        ],
+        "caller",
+      ),
+    );
+
+    expect(output).not.toContain(SCREENED_MARKER);
+    expect(output).not.toContain("[held for team review]");
+  });
+});
+
+const UNSENDABLE_MARKER = " [team review: this agent cannot send]";
+const UNSENDABLE_LEGEND =
+  "[team review: this agent cannot send]: another team's bot, reached only through that team's review, whose decision comes back as a message; this agent cannot receive it, so it cannot message the bot";
+
+describe("a screened row the caller cannot send to (agent.list@10.4)", () => {
+  const caller = agent({ id: "caller", isSelf: true });
+  const cannotSend = agent({
+    id: "bot-no-inbox",
+    parentId: "caller",
+    reach: "screened",
+    capabilities: { readTranscript: true, sendMessage: false },
+  });
+  const canSend = agent({
+    id: "bot-inbox",
+    parentId: "caller",
+    reach: "screened",
+  });
+
+  it("prints the cannot-send marker and its legend, and not the held-for-review ones", () => {
+    const output = formatAgentListResponse(
+      response([caller, cannotSend], "caller"),
+    );
+
+    expect(markedRow(output, "bot-no-inbox")).toContain(
+      `bot-no-inbox${UNSENDABLE_MARKER} `,
+    );
+    expect(markedRow(output, "bot-no-inbox")).not.toContain(SCREENED_MARKER);
+    expect(output.split(UNSENDABLE_LEGEND)).toHaveLength(2);
+    expect(output).not.toContain("[held for team review]");
+  });
+
+  it("prints the held-for-review marker and its legend for a sendable screened row, and not the cannot-send ones", () => {
+    const output = formatAgentListResponse(
+      response([caller, canSend], "caller"),
+    );
+
+    expect(markedRow(output, "bot-inbox")).toContain(
+      `bot-inbox${SCREENED_MARKER} `,
+    );
+    expect(output.split(SCREENED_LEGEND)).toHaveLength(2);
+    expect(output).not.toContain("[team review: this agent cannot send]");
+  });
+
+  it("prints both markers and both legends, once each, for a listing holding both rows", () => {
+    const output = formatAgentListResponse(
+      response([caller, canSend, cannotSend], "caller"),
+    );
+
+    expect(markedRow(output, "bot-inbox")).toContain(SCREENED_MARKER);
+    expect(markedRow(output, "bot-no-inbox")).toContain(UNSENDABLE_MARKER);
+    expect(output.split(SCREENED_LEGEND)).toHaveLength(2);
+    expect(output.split(UNSENDABLE_LEGEND)).toHaveLength(2);
+  });
+});
+
+describe("the held-for-review legend by the caller's own surface", () => {
+  const AFTER_CONVERSION_LEGEND = `${SCREENED_LEGEND.replace(
+    ", and the bot does not reply",
+    "",
+  )} after you move into a chat, and the bot does not reply`;
+  const bot = agent({ id: "bot-inbox", parentId: "caller", reach: "screened" });
+
+  it("says the decision comes after the move into a chat when the caller's own row is a terminal agent", () => {
+    const output = formatAgentListResponse(
+      response(
+        [agent({ id: "caller", isSelf: true, surface: "tui" }), bot],
+        "caller",
+      ),
+    );
+
+    expect(output.split(AFTER_CONVERSION_LEGEND)).toHaveLength(2);
+    expect(output).not.toContain(SCREENED_LEGEND);
+  });
+
+  it.each([
+    ["a chat caller", [agent({ id: "caller", isSelf: true }), bot]],
+    ["no self row", [bot]],
+  ])("keeps the generic legend for %s", (_name, rows) => {
+    const output = formatAgentListResponse(response(rows, "caller"));
+
+    expect(output.split(SCREENED_LEGEND)).toHaveLength(2);
+    expect(output).not.toContain("after you move into a chat");
+  });
+});
+
 describe("not-reachable marker (agent.list@10.2 reach)", () => {
   it("marks an other_principal row after the id markers and explains it in the legend", () => {
     const caller = agent({ id: "caller", isSelf: true });

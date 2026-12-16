@@ -1478,9 +1478,32 @@ export const toolCallBlockSchemaPreConnectorProposal = lazySchema(() =>
   }),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+/**
+ * The tool block `chat.subscribe@1.58` ships: the connector proposal stamp,
+ * and no next steps.
+ */
+export const toolCallBlockSchemaPreNextSteps = lazySchema(() =>
   toolCallBlockSchemaPreConnectorProposal.extend({
     connectorProposal: connectorProposalStampSchema.optional(),
+  }),
+);
+
+/**
+ * The next steps a send to the person offers: each a message the person can
+ * send back with one click. Written by the host from an accepted
+ * `traycer_reply`, never empty when present; a reader draws them in order.
+ * Unbounded on the wire, so a later writer's limits need no reader floor.
+ */
+export const toolCallNextStepsSchema = lazySchema(() => z.array(z.string()));
+export type ToolCallNextSteps = z.infer<typeof toolCallNextStepsSchema>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreNextSteps.extend({
+    /**
+     * The next steps this send to the person offers (`chat.subscribe@1.59`).
+     * Absent for every other call.
+     */
+    nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
 

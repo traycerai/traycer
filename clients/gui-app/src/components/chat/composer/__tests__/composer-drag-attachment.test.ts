@@ -17,7 +17,6 @@ import type {
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
-import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
 import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import {
   EMPTY_GITHUB_SECTION_CONTEXT,
@@ -148,7 +147,7 @@ function holdTask(chats: ReadonlyArray<ChatProjection>): void {
 
 /**
  * The mention attachment the real @-menu provider registry offers for `chatId`
- * in a box of `currentChatId`, checking both root search and the Agents step.
+ * in a box of `currentChatId`, checking both root search and the Workers step.
  */
 function pickerMentionFor(
   chats: ReadonlyArray<ChatProjection>,
@@ -157,18 +156,12 @@ function pickerMentionFor(
 ): MentionAttachment | null {
   const state = taskState(chats, []);
   const epicTitle = taskMentionTitleFromRawTitle(state.epic.title);
-  const { bots, threads } = taskBotMentionEntries({
+  const { bots, threads, unlisted, workers } = taskBotMentionEntries({
     state,
     epicId: SCOPE.epicId,
     epicTitle,
     currentChatId,
   });
-  const agents = epicAgentMentionEntriesFromEpic(
-    state,
-    SCOPE.epicId,
-    state.epic.title,
-    currentChatId,
-  );
   const targetId = `chat:${SCOPE.epicId}:${chatId}`;
   const titleQuery = Object.hasOwn(state.chats.byId, chatId)
     ? state.chats.byId[chatId].title
@@ -180,9 +173,10 @@ function pickerMentionFor(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: SCOPE.epicId,
-    agentEntries: agents,
     botEntries: bots,
     threadEntries: threads,
+    unlistedChatEntries: unlisted,
+    workerEntries: workers,
     terminalEntries: [],
     browserTabEntries: [],
     epicAttachedRoots: new Set(),
@@ -198,18 +192,18 @@ function pickerMentionFor(
   const fromRoot = mentionProviderRegistry
     .rootEntries(baseContext)
     .entries.find((entry) => entry.id === targetId);
-  const fromAgents = mentionProviderRegistry
+  const fromWorkers = mentionProviderRegistry
     .entries(
       {
         kind: "provider",
-        providerId: "chat",
+        providerId: "workers",
         stepId: "root",
         workspacePath: null,
       },
       { ...baseContext, query: "" },
     )
     .find((entry) => entry.id === targetId);
-  const matched = fromRoot ?? fromAgents;
+  const matched = fromRoot ?? fromWorkers;
   if (matched === undefined || matched.action.kind !== "complete") return null;
   return matched.action.mention;
 }
@@ -241,6 +235,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "spec-1",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -273,6 +268,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "canvas-1",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -319,6 +315,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "missing",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -544,6 +541,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
     hostId: TARGET_HOST_ID,
     nodeId: "bot-1",
     ownerUserId: "user-1",
+    chatRow: true,
     mentionOnly: true,
   };
 
@@ -811,6 +809,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       hostId: TARGET_HOST_ID,
       nodeId: chatId,
       ownerUserId: "user-1",
+      chatRow: true,
       mentionOnly: true,
     };
   }
@@ -821,22 +820,12 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
 
   function menuEntries() {
     const state = taskState(ALL, []);
-    const { bots, threads } = taskBotMentionEntries({
+    return taskBotMentionEntries({
       state,
       epicId: "epic-1",
       epicTitle: EPIC_TITLE,
       currentChatId: null,
     });
-    return {
-      bots,
-      threads,
-      agents: epicAgentMentionEntriesFromEpic(
-        state,
-        "epic-1",
-        "Drag attachments",
-        null,
-      ),
-    };
   }
 
   it("names a bot row as the Bots category does", () => {
@@ -867,9 +856,11 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     });
   });
 
-  it("names a worker dragged from the Agents panel as the Agents category does", () => {
+  it("names a dragged worker as the Workers category does", () => {
     holdTask(ALL);
-    const entry = menuEntries().agents.find((row) => row.chatId === "worker-1");
+    const entry = menuEntries().workers.find(
+      (row) => row.chatId === "worker-1",
+    );
     expect(entry).toBeDefined();
     expect(
       mentionAttachmentFromDragSource(
@@ -941,11 +932,11 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     expect(chatMentionRefusal(panelRow("bot-2"), boxOf("bot-1"))).toBeNull();
   });
 
-  it("gives no refusal for a non-mention-only sidebar node or a canvas tab", () => {
+  it("gives no refusal for an artifact row or a canvas tab", () => {
     holdTask(ALL);
     expect(
       chatMentionRefusal(
-        { ...panelRow("bot-1"), mentionOnly: false },
+        { ...panelRow("bot-1"), chatRow: false, mentionOnly: false },
         boxOf("bot-1"),
       ),
     ).toBeNull();
@@ -968,6 +959,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       hostId: TARGET_HOST_ID,
       nodeId: "worker-1",
       ownerUserId: "user-1",
+      chatRow: true,
       mentionOnly: true,
     };
     expect(mentionAttachmentFromDragSource(row, boxOf("worker-1"))).toBeNull();
@@ -1067,6 +1059,7 @@ describe("isOwnChatTab", () => {
           hostId: TARGET_HOST_ID,
           nodeId: "bot-1",
           ownerUserId: "user-1",
+          chatRow: true,
           mentionOnly: true,
         },
         { hostId: TARGET_HOST_ID, chatId: "bot-1" },

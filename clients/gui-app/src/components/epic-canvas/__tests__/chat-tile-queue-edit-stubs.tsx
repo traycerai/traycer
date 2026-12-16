@@ -12,6 +12,7 @@ import {
   selectorCapture,
   submitCapture,
   createChatCapture,
+  createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
 
@@ -85,11 +86,13 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
   useEpicCreateChatForHost: () => ({
-    mutateAsync: (request: CreateChatMutationInput) => {
-      const reply = Promise.withResolvers<CreateChatResponseV12>();
-      createChatCapture.calls.push({ request, reply });
-      return reply.promise;
-    },
+    mutateAsync:
+      createChatMutationTestState.mutateAsync ??
+      ((request: CreateChatMutationInput) => {
+        const reply = Promise.withResolvers<CreateChatResponseV12>();
+        createChatCapture.calls.push({ request, reply });
+        return reply.promise;
+      }),
     isPending: false,
   }),
 }));
@@ -149,9 +152,7 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
   };
 });
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
   useDerivedEffectiveHostId: () => "host-test",

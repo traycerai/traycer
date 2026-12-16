@@ -60,7 +60,7 @@ const DYNAMIC_ACTION_ROUTER: KeybindingRouter = {
 let cluster: StatusBarRateLimitCluster = { kind: "no-providers" };
 /** Default: one host, followed — the glyph's pre-picker world. */
 let scope: HostScope = hostScopeFixture({});
-/** Default: following the active host, not an explicit pick. */
+/** With no explicit pick, usage follows the serving computer. */
 let hasExplicitPick = false;
 /**
  * The scope's client, kept beside the scope rather than inside the fixture
@@ -480,12 +480,8 @@ describe("<RateLimitIconButton />", () => {
       expect(fills).toHaveLength(2);
     });
 
-    // The no-regression case: without an explicit pick, an `unreachable`
-    // scope is the routine blip a single-host user's active host can have at
-    // any time - the rate-limit envelope's own lastGood/degraded retention
-    // already rides that out. Blanking the bars here would make every
-    // single-host user worse off for a picker they never opened.
-    it("keeps the live bars visible while following the active host, even when its status looks unreachable", () => {
+    // Without a pick, the last known limits cover a temporary outage.
+    it("keeps usage bars visible when the serving computer appears unreachable without an explicit pick", () => {
       hasExplicitPick = false;
       scope = hostScopeFixture({
         status: "unreachable",
@@ -562,7 +558,7 @@ describe("<RateLimitIconButton />", () => {
       expect(screen.queryByTestId("rate-limit-popover")).not.toBeNull();
     });
 
-    it("omits the host name from the tooltip while viewing the active host", async () => {
+    it("omits the computer name from the tooltip when following the serving computer", async () => {
       renderIcon();
 
       fireEvent.focus(screen.getByRole("button", { name: "Usage limits" }));
@@ -572,7 +568,7 @@ describe("<RateLimitIconButton />", () => {
       );
     });
 
-    it("names the host in the tooltip label when not viewing the active host", async () => {
+    it("names the other computer in the tooltip when it is picked", async () => {
       hasExplicitPick = true;
       scope = hostScopeFixture({
         status: "ready",

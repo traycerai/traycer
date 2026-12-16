@@ -20,6 +20,7 @@ import {
   buildUsageChartColumns,
   buildUsageSeriesScaleForBuckets,
   type UsageChartGroupBy,
+  type UsageMetric,
 } from "@/lib/usage-analytics/usage-chart-data";
 import { buildUsageHarnessSplitRows } from "@/lib/usage-analytics/usage-harness-split";
 import {
@@ -47,6 +48,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openSandboxUsage } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { UsageCostFigure } from "@/components/usage-analytics/usage-cost-figure";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
+import { UsageMetricToggle } from "@/components/usage-analytics/usage-metric-toggle";
 import { UsageChartGroupByToggle } from "@/components/usage-analytics/usage-chart-groupby-toggle";
 import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
@@ -64,6 +66,15 @@ import {
   UsageDialogSkeleton,
   UsageDialogUnavailable,
 } from "@/components/usage-analytics/usage-dialog-states";
+import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
+import {
+  useEpicWorkDashboard,
+  type EpicWorkDashboard,
+} from "@/hooks/factory-dashboard/use-epic-work-dashboard";
+import {
+  usageDialogCopy,
+  usagePanelView,
+} from "@/lib/factory-dashboard/factory-dashboard-layout";
 
 export interface EpicUsageDialogProps {
   readonly epicId: string;
@@ -103,6 +114,9 @@ const COARSE_POINTER_TRIGGER =
  */
 export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const { epicId, client, open, onOpenChange, chatTitles } = props;
+  const hostId = client?.getActiveHostId() ?? null;
+  const selectedSandboxId = props.selectedSandboxId ?? null;
+  const work = useEpicWorkDashboard({ client, hostId, epicId, open });
   const [windowDays, setWindowDays] =
     useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
   // Held here rather than in the body: Radix unmounts `DialogContent` - and
@@ -110,8 +124,11 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   // there would silently reset on every reopen. This component outlives
   // that (it lives as long as its `EpicShell`), which is the same reason
   // the window selection above it is held here.
-  const [chartGroupBy, setChartGroupBy] =
-    useState<UsageChartGroupBy>("harness");
+  const [metricChoice, setMetric] = useState<UsageMetric | null>(null);
+  const [chartGroupByChoice, setChartGroupBy] =
+    useState<UsageChartGroupBy | null>(null);
+  const panel = usagePanelView({ work, metricChoice, chartGroupByChoice });
+  const copy = usageDialogCopy(work);
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -128,7 +145,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const query = useUsageSummaryForClient(
     client,
     request,
-    open && (props.selectedSandboxId ?? null) === null,
+    open && selectedSandboxId === null,
     false,
   );
   const changeWindowDays = (next: UsageSummaryWindowDays): void => {
@@ -144,13 +161,11 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   // Scoping the query to this content node (rather than `document`) keeps
   // it correct if another usage surface ever grows its own export region.
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const exportReady =
-    (props.selectedSandboxId === null ||
-      props.selectedSandboxId === undefined) &&
-    !query.isLoading &&
-    query.error === null &&
-    query.data !== undefined &&
-    query.data.summary.totals.factCount > 0;
+  const exportReady = usageExportReady({
+    selectedSandboxId,
+    panelShown: panel.shown,
+    query,
+  });
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -183,8 +198,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         data-testid="epic-usage-dialog"
       >
         <UsageDialogFrame
-          title="Usage"
-          description="Cost and token usage for this task."
+          title={copy.title}
+          description={copy.description}
           headerControls={
             <UsageWindowPicker
               windowDays={windowDays}
@@ -239,15 +254,18 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         >
           <EpicUsageContent
             epicId={epicId}
-            hostId={client?.getActiveHostId() ?? null}
+            hostId={hostId}
+            work={work}
             query={query}
             client={client}
             open={open}
-            selectedSandboxId={props.selectedSandboxId ?? null}
+            selectedSandboxId={selectedSandboxId}
             onOverview={props.onSandboxOverview ?? null}
             windowDays={windowDays}
             onWindowDaysChange={changeWindowDays}
-            chartGroupBy={chartGroupBy}
+            metric={panel.metric}
+            onMetricChange={setMetric}
+            chartGroupBy={panel.chartGroupBy}
             onChartGroupByChange={setChartGroupBy}
             chatTitles={chatTitles}
           />
@@ -257,9 +275,26 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   );
 }
 
+/**
+ * The image export captures the usage panel, so it is offered only while
+ * that panel is on screen with facts to draw: not on a sandbox's page, and
+ * not on an overview whose usage widget is a figure with its breakdowns shut.
+ */
+function usageExportReady(input: {
+  readonly selectedSandboxId: string | null;
+  readonly panelShown: boolean;
+  readonly query: UsageSummaryQueryResult;
+}): boolean {
+  const { query } = input;
+  if (input.selectedSandboxId !== null || !input.panelShown) return false;
+  if (query.isLoading || query.error !== null) return false;
+  return query.data !== undefined && query.data.summary.totals.factCount > 0;
+}
+
 interface EpicUsageContentProps {
   readonly epicId: string;
   readonly hostId: string | null;
+  readonly work: EpicWorkDashboard | null;
   readonly query: UsageSummaryQueryResult;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: boolean;
@@ -267,6 +302,8 @@ interface EpicUsageContentProps {
   readonly onOverview: (() => void) | null;
   readonly windowDays: UsageSummaryWindowDays;
   readonly onWindowDaysChange: (days: UsageSummaryWindowDays) => void;
+  readonly metric: UsageMetric;
+  readonly onMetricChange: (metric: UsageMetric) => void;
   readonly chartGroupBy: UsageChartGroupBy;
   readonly onChartGroupByChange: (group: UsageChartGroupBy) => void;
   readonly chatTitles: ReadonlyMap<string, string> | null;
@@ -346,6 +383,34 @@ function EpicUsageContentBody(
   },
 ): ReactNode {
   const id = props.selectedSandboxId;
+  const sandboxOverview = (
+    <SandboxUsageOverview
+      epicId={props.epicId}
+      summary={props.summary}
+      loading={props.reportLoading}
+      model={props.query.isError ? null : (props.query.data ?? null)}
+      canSelect={props.onOverview !== null}
+      {...taskSandboxOverviewRows(props.taskData)}
+    />
+  );
+  const standaloneSandbox = props.work?.usageWidget === null;
+  const usagePanel = (
+    <div className="space-y-4">
+      {standaloneSandbox ? null : sandboxOverview}
+      <EpicUsageDialogBody
+        epicId={props.epicId}
+        hostId={props.hostId}
+        query={props.query}
+        windowDays={props.windowDays}
+        onWindowDaysChange={props.onWindowDaysChange}
+        metric={props.metric}
+        onMetricChange={props.onMetricChange}
+        chartGroupBy={props.chartGroupBy}
+        onChartGroupByChange={props.onChartGroupByChange}
+        chatTitles={props.chatTitles}
+      />
+    </div>
+  );
   return (
     <div className="space-y-4 [--rc-surface:var(--popover)]">
       {props.onOverview === null ? null : (
@@ -357,26 +422,10 @@ function EpicUsageContentBody(
         />
       )}
       {id === null ? (
-        <div className="space-y-4">
-          <SandboxUsageOverview
-            epicId={props.epicId}
-            summary={props.summary}
-            loading={props.reportLoading}
-            model={props.query.isError ? null : (props.query.data ?? null)}
-            canSelect={props.onOverview !== null}
-            {...taskSandboxOverviewRows(props.taskData)}
-          />
-          <EpicUsageDialogBody
-            epicId={props.epicId}
-            hostId={props.hostId}
-            query={props.query}
-            windowDays={props.windowDays}
-            onWindowDaysChange={props.onWindowDaysChange}
-            chartGroupBy={props.chartGroupBy}
-            onChartGroupByChange={props.onChartGroupByChange}
-            chatTitles={props.chatTitles}
-          />
-        </div>
+        <>
+          {standaloneSandbox ? sandboxOverview : null}
+          <EpicUsageOverview {...props} usagePanel={usagePanel} />
+        </>
       ) : (
         <SandboxUsageDetail
           key={id}
@@ -394,6 +443,37 @@ function EpicUsageContentBody(
         />
       )}
     </div>
+  );
+}
+
+/**
+ * The task's overview: its usage panel alone, or the work dashboard around it
+ * where the host serves work metrics.
+ */
+function EpicUsageOverview(
+  props: EpicUsageContentProps & { readonly usagePanel: ReactNode },
+): ReactNode {
+  const { work, query } = props;
+  if (work === null) return props.usagePanel;
+  return (
+    <FactoryDashboard
+      epicId={props.epicId}
+      hostId={props.hostId}
+      client={props.client}
+      open={props.open}
+      windowDays={props.windowDays}
+      config={work.config}
+      widgets={work.widgets}
+      itemsSupported={work.itemsSupported}
+      attentionSupported={work.attentionSupported}
+      readSupported={work.readSupported}
+      customSupported={work.customSupported}
+      usageData={query.isError ? undefined : query.data}
+      usageFailed={query.isError}
+      usagePanel={props.usagePanel}
+      usageBreakdownsOpen={work.usageBreakdownsOpen}
+      onUsageBreakdownsOpenChange={work.onUsageBreakdownsOpenChange}
+    />
   );
 }
 
@@ -527,6 +607,8 @@ function EpicUsageDialogBody(props: {
   readonly query: UsageSummaryQueryResult;
   readonly windowDays: UsageSummaryWindowDays;
   readonly onWindowDaysChange: (windowDays: UsageSummaryWindowDays) => void;
+  readonly metric: UsageMetric;
+  readonly onMetricChange: (metric: UsageMetric) => void;
   readonly chartGroupBy: UsageChartGroupBy;
   readonly onChartGroupByChange: (groupBy: UsageChartGroupBy) => void;
   readonly chatTitles: ReadonlyMap<string, string> | null;
@@ -564,6 +646,8 @@ function EpicUsageDialogBody(props: {
     <EpicUsageLoadedBody
       epicId={props.epicId}
       data={query.data}
+      metric={props.metric}
+      onMetricChange={props.onMetricChange}
       chartGroupBy={props.chartGroupBy}
       onChartGroupByChange={props.onChartGroupByChange}
       chatTitles={props.chatTitles}
@@ -624,6 +708,8 @@ function EpicUsageEmptyState(props: {
 function EpicUsageLoadedBody(props: {
   readonly epicId: string;
   readonly data: UsageSummaryResponse;
+  readonly metric: UsageMetric;
+  readonly onMetricChange: (metric: UsageMetric) => void;
   readonly chartGroupBy: UsageChartGroupBy;
   readonly onChartGroupByChange: (groupBy: UsageChartGroupBy) => void;
   readonly chatTitles: ReadonlyMap<string, string> | null;
@@ -647,7 +733,7 @@ function EpicUsageLoadedBody(props: {
     days,
     buckets: summary.buckets,
     scale: chartScale,
-    metric: "cost",
+    metric: props.metric,
     groupBy: chartGroupBy,
   });
   const harnessRows = buildUsageHarnessSplitRows(summary.buckets);
@@ -703,7 +789,7 @@ function EpicUsageLoadedBody(props: {
             <UsageHarnessSplit
               rows={harnessRows}
               scale={scale}
-              showTokens={false}
+              showTokens={props.metric === "tokens"}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -721,8 +807,13 @@ function EpicUsageLoadedBody(props: {
         <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-ui-sm font-medium text-foreground">
-              Daily model cost
+              Daily usage · {summary.totals.factCount.toLocaleString()}{" "}
+              {summary.totals.factCount === 1 ? "turn" : "turns"}
             </h3>
+            <UsageMetricToggle
+              metric={props.metric}
+              onChange={props.onMetricChange}
+            />
             <UsageChartGroupByToggle
               groupBy={chartGroupBy}
               onChange={props.onChartGroupByChange}
@@ -737,7 +828,7 @@ function EpicUsageLoadedBody(props: {
             key={chartGroupBy}
             columns={columns}
             scale={chartScale}
-            metric="cost"
+            metric={props.metric}
             groupBy={chartGroupBy}
           />
         </div>

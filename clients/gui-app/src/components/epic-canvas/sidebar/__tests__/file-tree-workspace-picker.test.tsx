@@ -77,7 +77,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: [hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" })],
-        activeHostId: "host-1",
       }),
   };
 });
@@ -479,7 +478,7 @@ describe("<FileTreeWorkspacePicker />", () => {
     expect(onSelectPath).not.toHaveBeenCalled();
   });
 
-  it("resolves RPCs against the pinned host, not the active host", () => {
+  it("sends RPCs to the pinned host while another computer serves the app", () => {
     renderWithClient(
       <FileTreeWorkspacePicker
         epicId="epic-1"

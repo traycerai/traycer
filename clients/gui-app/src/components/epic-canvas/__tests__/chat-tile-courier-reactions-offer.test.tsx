@@ -70,7 +70,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
   it("sends nothing when the host's line dropped to the one below between the offer and the pick", async () => {
     await botConversation(REACTIONS_MINOR);
     openPicker();
-    const heart = await screen.findByRole("menuitemradio", { name: /Heart/u });
+    const heart = await screen.findByRole("button", { name: "Heart" });
     const before = chatHarness.sent.length;
 
     // No render in between: the pick in hand reaches the send with the offer

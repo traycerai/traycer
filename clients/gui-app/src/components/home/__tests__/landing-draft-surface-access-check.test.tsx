@@ -85,7 +85,6 @@ function selectWindowHost(): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: HOST_ID,
       targetHostId: HOST_ID,
       effectiveHostId: HOST_ID,
       servingPeer: { kind: "computer", hostId: HOST_ID },

@@ -102,8 +102,8 @@ export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
   /** Provider-owned in GUI; standalone runtimes may create one. */
   readonly requestCoordinator: HostRequestCoordinator<Registry> | null;
   /**
-   * The person's selected host, read at dispatch: where `selected-host`
-   * methods (the person's input devices) go, whatever the caller's target.
+   * The effective computer at dispatch for `selected-host` input-device
+   * methods, independent of the caller's target.
    */
   readonly selectedHostId: () => string | null;
   /**

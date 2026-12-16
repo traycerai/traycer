@@ -12,6 +12,8 @@ import {
   SandboxResourcesSummary,
   SandboxUsageSummary,
 } from "@/components/usage-analytics/sandbox-usage-summary";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -419,26 +421,44 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   );
 }
 
-function AccountSandboxUsage(props: {
+interface AccountSandboxUsageProps {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly owner: UsageOwnerScope | null;
   readonly windowDays: number;
   readonly hostId: string | null;
   readonly plane: "local-only" | null;
   readonly model: UsageSummaryResponse | null;
-}): ReactNode {
+}
+
+function useAccountSandboxReport(props: AccountSandboxUsageProps) {
   const enabled =
     props.owner !== null && props.hostId === null && props.plane === null;
+  const targetHostId = props.client?.getActiveHostId() ?? null;
+  const pool = targetHostId === POOL_HOST_ID;
+  const support = useHostMethodSupport(
+    targetHostId,
+    "host.usage.sandboxSummary",
+  );
   const query = useSandboxUsageSummary({
     client: props.client,
     epicId: null,
     owner: props.owner,
     windowDays: props.windowDays,
-    enabled,
+    enabled: enabled && (!pool || support === true),
     membershipKey: null,
   });
+  return {
+    resourceOwner: enabled ? props.owner : null,
+    targetHostId,
+    query,
+    loading: query.isLoading || (enabled && pool && support === null),
+  };
+}
+
+function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
+  const { resourceOwner, targetHostId, query, loading } =
+    useAccountSandboxReport(props);
   const viewerId = useCloudChatViewerId();
-  const targetHostId = props.client?.getActiveHostId() ?? null;
   const ownerScope = JSON.stringify(props.owner);
   const scope = useMemo(
     () => ({
@@ -467,15 +487,15 @@ function AccountSandboxUsage(props: {
     <>
       <SandboxUsageSummary
         summary={!query.isError ? (query.data ?? null) : null}
-        summaryPending={!query.isEnabled || query.status === "pending"}
+        loading={loading}
         model={props.model}
         onSelect={null}
       />
-      {enabled && !isMobileApp() ? (
+      {resourceOwner !== null && !isMobileApp() ? (
         <SandboxResourcesSummary
           key={ownerScope}
           client={props.client}
-          owner={props.owner}
+          owner={resourceOwner}
           windowDays={props.windowDays}
           timezone={query.timezone}
         />

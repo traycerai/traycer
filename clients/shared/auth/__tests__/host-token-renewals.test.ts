@@ -96,6 +96,34 @@ describe("host token renewal timing", () => {
     vi.useRealTimers();
   });
 
+  it("checks the sign-in only when it can change the next renewal", async () => {
+    const tokens = makeTokens(() =>
+      Promise.resolve({
+        kind: "ok",
+        token: { token: "renewed", expiresAtMs: Date.now() + 3_600_000 },
+      }),
+    );
+    const endsAt = vi.spyOn(tokens, "signInEndsAt");
+    const runtime = renewalDeps(tokens, () => LOCAL_HOST_ID);
+    const stop = startHostTokenRenewals(runtime.deps);
+    try {
+      expect(endsAt).not.toHaveBeenCalled();
+      const due = 2 * DEFAULT_REFRESH_MIN_DELAY_MS;
+      await holdToken(
+        tokens,
+        LOCAL_HOST_ID,
+        NOW + DEFAULT_REFRESH_LEAD_MS + due,
+        undefined,
+      );
+      runtime.notifyResumed();
+      expect(endsAt).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(due);
+      expect(endsAt).toHaveBeenCalledWith(USER_ID);
+    } finally {
+      stop();
+    }
+  });
+
   it("keeps the held token's due time across unrelated token changes", async () => {
     const mints: string[] = [];
     const tokens = makeTokens((hostId) => {

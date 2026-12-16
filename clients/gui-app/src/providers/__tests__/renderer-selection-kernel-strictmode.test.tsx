@@ -14,7 +14,6 @@ import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
@@ -80,7 +79,6 @@ function buildAuthority(): TestAuthority {
     // and a distraction from what is under test.
     localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
     localOutage: inertLocalHostOutageSignal,
-    preferredStore: new InMemoryPreferredHostStore(),
     clock: createFakeAuthorityClock(0),
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,

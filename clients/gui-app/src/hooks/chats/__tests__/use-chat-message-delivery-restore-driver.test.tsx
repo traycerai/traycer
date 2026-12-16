@@ -11,6 +11,9 @@ import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
@@ -112,6 +115,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -206,12 +210,13 @@ function mountDriver(
   nodeId: string,
   profileUserId: string | null,
 ): RenderHookResult<void, { readonly profileUserId: string | null }> {
+  const draftTarget = plainRestoreTarget(handle.epicId, nodeId);
   return renderHook(
     (props: { readonly profileUserId: string | null }) =>
       useChatMessageDeliveryRestoreDriver({
         waitingForFollowUps: false,
         handle,
-        nodeId,
+        draftTarget,
         profileUserId: props.profileUserId,
       }),
     { initialProps: { profileUserId } },
@@ -474,5 +479,66 @@ describe("useChatMessageDeliveryRestoreDriver: reload (coordinator addendum #4)"
     expect(secondFrame.messageId).toBe("message-1");
     expect(secondFrame.expectedRevision).toBe(4);
     expect(secondFrame.clientActionId).not.toBe(firstFrame.clientActionId);
+  });
+});
+
+function mountWithTarget(
+  handle: ChatSessionStoreHandle,
+  initial: ChatRestoreDraftTarget,
+): RenderHookResult<void, { readonly target: ChatRestoreDraftTarget }> {
+  return renderHook(
+    (props: { readonly target: ChatRestoreDraftTarget }) =>
+      useChatMessageDeliveryRestoreDriver({
+        waitingForFollowUps: false,
+        handle,
+        draftTarget: props.target,
+        profileUserId: OWNER_ID,
+      }),
+    { initialProps: { target: initial } },
+  );
+}
+
+function targetAt(address: ChatDraftAddress | null): ChatRestoreDraftTarget {
+  return { resolve: () => address };
+}
+
+describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes the restore", () => {
+  it("takes nothing, writes nothing and acknowledges nothing while the target is null, then restores once when it resolves", () => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    const view = mountWithTarget(harness.handle, targetAt(null));
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
+    expect(harness.sent).toHaveLength(0);
+    expect(harness.handle.store.getState().errorNotices).toEqual([]);
+    expect(
+      harness.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).not.toBeNull();
+
+    view.rerender({ target: targetAt(ADDRESS) });
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(harness.sent).toHaveLength(1);
+    expect(firstSentFrame(harness).messageId).toBe("message-1");
+  });
+
+  it("restores into the address the target resolves to, not the plain chat address", () => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    const elsewhere: ChatDraftAddress = {
+      ...ADDRESS,
+      chatId: "another-chat",
+    };
+
+    mountWithTarget(harness.handle, targetAt(elsewhere));
+
+    expect(readComposerDraftSnapshot(elsewhere).content).toEqual(RESTORED);
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
   });
 });

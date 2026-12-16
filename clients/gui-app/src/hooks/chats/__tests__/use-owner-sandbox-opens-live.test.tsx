@@ -361,7 +361,6 @@ function publishDeadOwnerLeaseFromAuthority(ownerHostId: string): void {
 function publishAuthoritySnapshot(snapshot: SelectionAuthoritySnapshot): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: snapshot.preferredHostId,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,

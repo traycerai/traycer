@@ -19,7 +19,6 @@ import {
 import { useTabRecovery } from "@/lib/tab-recovery/use-tab-recovery";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useShownChord } from "@/stores/settings/keybinding-store";
-import { useGroupEditorStore } from "@/stores/tabs/group-editor-store";
 import {
   ArrowLeftRight,
   CopyPlus,
@@ -322,8 +321,11 @@ function AddressedEpicTabMenuItems(
   const sessionHostId = useEpicSessionHostIdForEpic(props.tab.epicId);
   const windowHostId = useServingPeerHostId();
   const poolAnswersList =
-    accountWideAnswerer("epic.listTasks", null, useAppServingDecision()) ===
-    "pool";
+    accountWideAnswerer(
+      "epic.listTasks",
+      null,
+      useAppServingDecision("epic.listTasks"),
+    ) === "pool";
   if (
     poolAnswersList &&
     sessionHostId === POOL_HOST_ID &&
@@ -459,11 +461,7 @@ export function TabContextMenuContent(
       // Opened where the row was pressed, it opens toward the wider side and
       // keeps to the room there, which on a phone is less than its width.
       className="max-w-(--radix-popper-available-width)"
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        // An "Edit group…" the menu was closed for, now that it is gone.
-        useGroupEditorStore.getState().openRequested();
-      }}
+      onCloseAutoFocus={(event) => event.preventDefault()}
     >
       <TabAppearanceMenu tab={tab} />
       {epicMenu}

@@ -172,7 +172,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: browserHostOptionsState.hosts,
     readHosts: () => browserHostOptionsState.hosts,
-    activeHostId: "host-1",
     isLoading: browserHostOptionsState.isLoading,
     listsResolved: true,
     listsFailed: browserHostOptionsState.listsFailed,

@@ -68,7 +68,6 @@ function publishFleet(
 ): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: effectiveHostId,
     targetHostId: effectiveHostId,
     effectiveHostId,
     servingPeer: { kind: "computer", hostId: effectiveHostId },

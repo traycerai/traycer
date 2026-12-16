@@ -226,6 +226,33 @@ export interface RecordLedger {
   readonly revision: number;
 }
 
+/** Each in-place ledger's source and replaced message (`null`: none), weakly. */
+const inPlaceSteps = new WeakMap<
+  RecordLedger,
+  { readonly from: WeakRef<RecordLedger>; readonly messageId: string | null }
+>();
+
+/**
+ * The messages in-place rewrites replaced from `before` to `after`; `null`
+ * when anything else changed the ledger, or the way back is not known.
+ */
+export function messagesRewrittenInPlace(
+  before: RecordLedger,
+  after: RecordLedger,
+): ReadonlySet<string> | null {
+  if (before.revision !== after.revision) return null;
+  const replaced = new Set<string>();
+  let ledger = after;
+  while (ledger !== before) {
+    const step = inPlaceSteps.get(ledger);
+    const from = step?.from.deref();
+    if (step === undefined || from === undefined) return null;
+    if (step.messageId !== null) replaced.add(step.messageId);
+    ledger = from;
+  }
+  return replaced;
+}
+
 interface RetainedBodyRestream {
   readonly unchecked: readonly OrdinalRange[];
   readonly changed: ReadonlyMap<number, string>;
@@ -2622,6 +2649,11 @@ export function settleWindowBytes(window: TranscriptWindow): TranscriptWindow {
         revision: window.records.revision,
       }
     : window.records;
+  if (ledgerChanged)
+    inPlaceSteps.set(records, {
+      from: new WeakRef(window.records),
+      messageId: null,
+    });
   // Bounded here rather than only where the tier is BUILT: settling is the
   // moment a deferred stale figure becomes true, so it is the first moment
   // the shared budget can be judged at all.
@@ -2741,6 +2773,7 @@ function rewriteWindowMessage(
       events: window.records.events,
       revision: window.records.revision,
     };
+    inPlaceSteps.set(records, { from: new WeakRef(window.records), messageId });
     if (charge === "now" && bytes !== entry.bytes) {
       // The fresh term moves only when a FRESH span references the record; a
       // stale-exclusive rewrite is the stale tier's business and the bound
@@ -7883,6 +7916,53 @@ function sharedTurnContext(
   };
 }
 
+/**
+ * The turns whose records a range over `range` can serve: every assistant row
+ * in it, and the nearest one beyond each end across the steer rows there,
+ * which share their turn's anchor. `null` while the current index does not
+ * yet name every row of the range.
+ */
+export function turnsReachedBy(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): ReadonlySet<string> | null {
+  const turns = new Set<string>();
+  for (
+    let ordinal = range.fromOrdinal;
+    ordinal < range.toOrdinal;
+    ordinal += 1
+  ) {
+    if (
+      window.invalidated ||
+      ordinal >= window.skeletonStreamCoveredThrough ||
+      window.skeleton[ordinal] === undefined
+    )
+      return null;
+    const turn = turnKeyAt(window, ordinal);
+    if (turn !== null) turns.add(turn);
+  }
+  const reach = (edge: number, step: number): void => {
+    const anchor = window.skeleton[edge]?.createdAt;
+    for (let probe = edge + step; ; probe += step) {
+      const turn = turnKeyAt(window, probe);
+      if (turn !== null) {
+        turns.add(turn);
+        return;
+      }
+      const entry = window.skeleton[probe];
+      if (
+        entry === undefined ||
+        entry.role === "system" ||
+        entry.createdAt !== anchor
+      )
+        return;
+    }
+  };
+  reach(range.fromOrdinal, -1);
+  reach(range.toOrdinal - 1, 1);
+  return turns;
+}
+
 /** A repair or read started under a partial index can vouch only for served rows. */
 type RangeSeatAuthority =
   | HeldBodyAuthority
@@ -9073,6 +9153,12 @@ function seatCompleteRangeResponse(
     preferred,
     witnesses,
   );
+  // A record restored from a declared copy is an object a seat may already
+  // have stamped; as served, it takes the evidence this seat captures.
+  const served = new Set(response.messages);
+  for (const message of messages) {
+    if (served.has(message)) witnesses?.reseatHeldCopy(message);
+  }
   // Range seats stamp; they never reset.
   stampSeatedMessages(witnesses, messages);
   // Records into the LEDGER first, so the span's references resolve and the
@@ -9592,19 +9678,20 @@ export function touchTranscriptRange(
       collect(span, staleDrawn(span));
     }
   }
+  // No revision bump: warmth is not something the structural memos read.
+  const records = {
+    messages: withTouchStamp(window.records.messages, touchedMessageIds, clock),
+    events: withTouchStamp(window.records.events, touchedEventIds, clock),
+    revision: window.records.revision,
+  };
+  inPlaceSteps.set(records, {
+    from: new WeakRef(window.records),
+    messageId: null,
+  });
   return {
     ...window,
     visibleOrdinals: sameRange ? window.visibleOrdinals : range,
-    // No revision bump: warmth is not something the structural memos read.
-    records: {
-      messages: withTouchStamp(
-        window.records.messages,
-        touchedMessageIds,
-        clock,
-      ),
-      events: withTouchStamp(window.records.events, touchedEventIds, clock),
-      revision: window.records.revision,
-    },
+    records,
     clock,
   };
 }

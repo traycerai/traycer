@@ -37,12 +37,8 @@ export function tileLoadNoun(subject: TileLoadSubject): string {
 }
 
 /**
- * Keyed on the CONTRACT's own `reason` union (`HostLeaseDeadState`), not on a
- * hand-written copy of it. A new dead reason added to the contract fails to
- * compile HERE, naming its missing key - rather than arriving at runtime and
- * routing silently to a generic fallback. That failure mode is not
- * hypothetical: it is exactly how `activateRefusalMessage` shipped a broker
- * message instead of a compile error during the redesign.
+ * Key the messages on the contract so adding a new dead reason requires
+ * a message for it at compile time.
  */
 const DEAD_MESSAGE: Record<
   HostLeaseDeadState["reason"],

@@ -131,6 +131,7 @@ function openSession(overrides: Record<string, unknown>): void {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),

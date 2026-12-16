@@ -100,6 +100,10 @@ import {
   outlinePaneOf,
   usePaneEmphasisStore,
 } from "@/stores/epics/canvas/pane-emphasis-store";
+import {
+  setTileVideoFloating,
+  useFloatingVideoTilesStore,
+} from "@/stores/epics/canvas/floating-video-tiles-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   WORKSPACE_FILE_TAB_KIND,
@@ -519,7 +523,7 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
   };
 });
 
-// ActiveTabBody's published-copy fallback reads reachability + the active host
+// ActiveTabBody's published-copy fallback reads reachability and the canvas host
 // through these two hook seams. Stubbed at the hook boundary (not their query
 // internals) so this provider-less suite can flip a bound host dead per test.
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
@@ -784,6 +788,7 @@ function createChatHandle(args: {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -987,6 +992,16 @@ function specTab(n: number): EpicCanvasTileRef {
     instanceId: `inst-spec-${n}`,
     type: "spec",
     name: `Spec ${n}`,
+    hostId: "host-A",
+  };
+}
+
+function fileTab(n: number): EpicCanvasTileRef {
+  return {
+    id: `file-${n}`,
+    instanceId: `inst-file-${n}`,
+    type: "file",
+    name: `File ${n}`,
     hostId: "host-A",
   };
 }
@@ -1322,6 +1337,7 @@ describe("<TabGroupView />", () => {
     testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
+    useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
   });
 
   it("defers pane activation until after activation-safe child clicks run", async () => {
@@ -1502,6 +1518,28 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
+  });
+
+  // A body that unmounts under a floating video leaves the detached video
+  // playing in its window with nothing to stop it.
+  it("keeps a floating file tile's body mounted in a hidden pane while it is not the active tab, until it stops floating", async () => {
+    const tabs = [fileTab(1), specTab(1)];
+    seedCanvas(tabs, "inst-file-1");
+    const { rerender } = render(groupView(tabs, "inst-file-1", true));
+    seedCanvas(tabs, "inst-spec-1");
+    rerender(groupView(tabs, "inst-spec-1", true));
+    await waitFor(() => {
+      expect(testState.mounts.get("file-1")).toBe(1);
+    });
+    act(() => setTileVideoFloating("inst-file-1", true));
+
+    rerender(groupView(tabs, "inst-spec-1", false));
+    expect(testState.unmounts.get("file-1")).toBeUndefined();
+    expect(testState.unmounts.get("spec-1")).toBeUndefined();
+
+    act(() => setTileVideoFloating("inst-file-1", false));
+    expect(testState.unmounts.get("file-1")).toBe(1);
+    expect(testState.unmounts.get("spec-1")).toBeUndefined();
   });
 
   it("conceals inactive html tabs via visibility while keeping canvas tabs display:none", () => {
@@ -2226,7 +2264,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     ).toBeNull();
   });
 
-  it("stays on the live surface when the copy identity cannot be derived (no active host)", async () => {
+  it("keeps the live surface when the canvas host is unknown and the copy cannot be identified", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = null;
     seedCanvas([CHAT], CHAT.instanceId);
@@ -2242,7 +2280,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     ).toBeNull();
   });
 
-  it("does not substitute when the unreachable bound host IS the active host", async () => {
+  it("keeps the live surface when the unreachable chat host is also the canvas host", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = CHAT.hostId;
     seedCanvas([CHAT], CHAT.instanceId);
@@ -2446,10 +2484,8 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
   });
 });
 
-// The same-host arm, NARROWED: a SAME-host chat (the
-// active host IS the chat's bound host) with no local record but still
-// cloud-known is the ORDINARY shape of a healthy migrated chat, not evidence
-// of absence - creation stopped projecting into the epic doc and
+// A chat on the canvas host with no local record can still be a healthy
+// cloud-known chat. Creation stopped projecting into the epic doc and
 // `ChatDocEntrySweep` deletes every entry whose publication it proves.
 // So the cloud row now supplies the copy's OWNER while the trigger must
 // be an honest absence signal: an unreachable owner, or the host's own
@@ -3363,7 +3399,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     ).toBeNull();
   });
 
-  it("does not convict a chat while the active host identity is unresolved", async () => {
+  it("keeps the chat while the canvas host is unresolved", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = null;
     seedCanvas([CHAT], CHAT.instanceId);

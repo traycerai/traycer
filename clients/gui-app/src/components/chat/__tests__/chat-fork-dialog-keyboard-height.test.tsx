@@ -204,8 +204,7 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
 
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 
-// The app-wide client (`useHostClient()`), which the dialog reads its active
-// host from; no RPC of it is answered here.
+// The app client identifies the serving computer without handling RPCs.
 function buildAppWideHostClient(): HostClient<HostRpcRegistry> {
   const entry = {
     hostId: "app-wide-host-id",

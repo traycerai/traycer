@@ -1261,7 +1261,7 @@ function RateLimitHostUnavailableNotice({
           className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           data-testid="rate-limit-host-return-to-active"
         >
-          Show the active host
+          Show the connected computer
         </button>
       )}
     </div>

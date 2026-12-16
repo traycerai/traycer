@@ -88,9 +88,16 @@
       "buildResources": "resources/bundle",
       "output": "release"
     },
+    "afterExtract": "scripts/prepack/package-main.cjs",
     "afterPack": "scripts/prepack/inject-host-launch-agent.cjs",
     "files": [
       "dist/**/*",
+      "!dist/main/index.js",
+      "!dist/packaged-main/**/*",
+      {
+        "from": "dist/packaged-main/${os}-${arch}",
+        "to": "dist/main"
+      },
       "package.json",
       "!**/*.map",
       "node_modules/font-list/**/*"

@@ -1,3 +1,4 @@
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import "fake-indexeddb/auto";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { useEffect } from "react";
@@ -1090,10 +1091,9 @@ describe("<WindowsBridgeProvider />", () => {
 
     try {
       pending.main.setLandingSelection({
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 1,
         effectiveHostId: hostId,
-        preferredHostId: hostId,
         targetHostId: hostId,
         servingPeer: null,
         noPeerPresentation: null,

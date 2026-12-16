@@ -54,7 +54,6 @@ import {
   readFeatureSettingsSync,
   readLogLevels,
   readLogLevelsSync,
-  readVisualizationConfig,
   readVisualizationConfigSync,
   readWorktreesConfig,
   setWorktreeRecoverMissing,
@@ -70,7 +69,6 @@ import {
   revertShellArgs,
   setEnvOverride,
   setAgentBrowserAccess,
-  setAgentPages,
   setAgentFeedbackEnabled,
   readAgentFeedbackConfigSync,
   setAgentWorktreeCreatePolicy,
@@ -601,34 +599,7 @@ describe("visualization config (agent pages)", () => {
 
   it("reads agent pages as on from a file with no visualization block", async () => {
     await writeRaw(JSON.stringify(BASE));
-    expect(await readVisualizationConfig()).toEqual({ agentPages: true });
     expect(readVisualizationConfigSync()).toEqual({ agentPages: true });
-  });
-
-  it("round-trips the switch and keeps every other block", async () => {
-    await setShell("/bin/fish", ["-l"]);
-    await setEnvOverride("FOO", "bar");
-    await setAgentBrowserAccess(false);
-
-    await setAgentPages(false);
-    expect(await readVisualizationConfig()).toEqual({ agentPages: false });
-    expect(readVisualizationConfigSync()).toEqual({ agentPages: false });
-    expect(await readCliConfig()).toMatchObject({
-      shell: { path: "/bin/fish", args: ["-l"] },
-      envOverrides: { FOO: "bar" },
-      browser: { agentAccess: false },
-      visualization: { agentPages: false },
-    });
-
-    await setAgentPages(true);
-    expect(await readVisualizationConfig()).toEqual({ agentPages: true });
-  });
-
-  it("surfaces a malformed block to the async reader", async () => {
-    await writeRaw(
-      JSON.stringify({ ...BASE, visualization: { agentPages: "no" } }),
-    );
-    await expect(readVisualizationConfig()).rejects.toThrow();
   });
 
   it("fails OPEN for unparseable and malformed sync reads", async () => {

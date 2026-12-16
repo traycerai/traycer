@@ -8,35 +8,15 @@ import type {
 import type { SelectionKernelSnapshot } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 
 /**
- * The window's READ-ONLY projection of the selection authority (D16).
- *
- * The authority owns `preferredHostId` and derives `effectiveHostId` in the
- * desktop main process; this store is where the one renderer-side bridge
- * (`mountSelectionAuthorityBridge`) parks the kernel snapshot so React can
- * read it. It has exactly ONE writer, and it is not a picker: every UI
- * gesture that wants to move the app-wide selection goes UP through
- * `SelectionAuthorityClient.activate(...)` and comes back DOWN through here.
- * Nothing in the tree may `set` it.
- *
- * Deliberately NOT persisted. `preferredHostId` is persisted by the
- * authority, identity-scoped, and `effectiveHostId` is derived - never
- * persisted, by definition. A persisted copy here would
- * be a second answer to "which host is this window on" that outlives the
- * process that computed it.
- *
- * `effectiveHostId` is the value `useEffectiveHostId()` publishes, and it is
- * read from HERE rather than from the bound `HostClient`: the authority can
- * name a host the directory has no row for yet, and the client's answer for
- * that window is `null` - which is the same answer it gives for "no host at
- * all". Two different facts, one value, is exactly the conflation the
- * derivation replaced.
+ * The renderer bridge is the sole writer of this in-memory projection.
+ * The authority can name a computer before the directory has its entry.
+ * Read `servingPeer` for the peer serving requests while it connects.
  */
 export interface SelectionAuthorityStoreState {
   /** False until this window's kernel has attached (or after it detached). */
   readonly attached: boolean;
   readonly fleetMembership: SelectionFleetMembership | undefined;
-  readonly preferredHostId: string | null;
-  /** Preferred, or the local host when preferred is null (M5), or null. */
+  /** This computer's host ID, or null when there is no local host. */
   readonly targetHostId: string | null;
   readonly effectiveHostId: string | null;
   /**
@@ -63,7 +43,6 @@ export interface SelectionAuthorityStoreState {
 const DETACHED = {
   attached: false,
   fleetMembership: undefined,
-  preferredHostId: null,
   targetHostId: null,
   effectiveHostId: null,
   servingPeer: null,
@@ -79,7 +58,6 @@ export const useSelectionAuthorityStore =
       set({
         attached: snapshot.attached,
         fleetMembership: snapshot.fleetMembership,
-        preferredHostId: snapshot.preferredHostId,
         targetHostId: snapshot.targetHostId,
         effectiveHostId: snapshot.effectiveHostId,
         servingPeer: snapshot.servingPeer,

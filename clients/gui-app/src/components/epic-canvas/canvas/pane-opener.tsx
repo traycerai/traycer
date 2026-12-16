@@ -1,4 +1,5 @@
 import { useBrowserHostCommandGuard } from "@/components/command-palette/use-browser-host-command-guard";
+import { watchEmptyCanvas } from "@/lib/perf/open-timing";
 import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 /**
  * Inline opener rendered directly inside an empty tile pane (no modal). The
@@ -675,6 +676,9 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const focusedActivation = useRef<string | null>(null);
+  useEffect(() => {
+    if (active) return watchEmptyCanvas(tabId, epicId, groupId);
+  }, [active, epicId, groupId, tabId]);
   const coarsePointer = useCoarsePointer();
   const [rowsSignal] = useState(createRowsSignal);
 

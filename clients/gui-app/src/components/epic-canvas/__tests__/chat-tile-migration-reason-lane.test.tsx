@@ -162,6 +162,7 @@ describe("a chat set aside", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => {
             streams.closed += 1;
           },

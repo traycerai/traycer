@@ -545,41 +545,6 @@ export type ConfigWorktreesSetResponse = z.infer<
 >;
 
 /**
- * Reads whether agents get the page tools (`visualization.agentPages`).
- * Machine-user-global like the browser switch, and read at agent launch, so a
- * change applies to agents started after it.
- */
-export const configVisualizationGetRequestSchema = emptyRequestSchema;
-export type ConfigVisualizationGetRequest = z.infer<
-  typeof configVisualizationGetRequestSchema
->;
-
-export const configVisualizationResponseSchema = lazySchema(() =>
-  z.object({
-    agentPages: z.boolean(),
-  }),
-);
-export type ConfigVisualizationResponse = z.infer<
-  typeof configVisualizationResponseSchema
->;
-
-/** Turns the page tools on or off for agents launched from now on. */
-export const configVisualizationSetRequestSchema = lazySchema(() =>
-  z.object({
-    agentPages: z.boolean(),
-  }),
-);
-export type ConfigVisualizationSetRequest = z.infer<
-  typeof configVisualizationSetRequestSchema
->;
-
-export const configVisualizationSetResponseSchema =
-  configVisualizationResponseSchema;
-export type ConfigVisualizationSetResponse = z.infer<
-  typeof configVisualizationSetResponseSchema
->;
-
-/**
  * Reads the template the host renders into the name of a Claude Code session
  * it starts on the Terminal interface (`sessionNames.claudeTemplate`), with the
  * default and the placeholders THIS host knows, so the Settings field offers

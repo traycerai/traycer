@@ -12,6 +12,9 @@ import {
   prepareRequestPayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
+  environmentConfigurationA2aScreeningPolicyGetV10,
+  environmentConfigurationA2aScreeningPolicyPutV10,
+  ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
   environmentConfigurationRevisionV10,
   environmentConfigurationGuideGetUpgradeV10ToV11,
   environmentConfigurationGuideGetV10,
@@ -31,13 +34,8 @@ import {
   environmentConfigurationSkillsListV10,
   environmentConfigurationSkillsListV11,
   environmentConfigurationSkillsRemoveV10,
-  environmentConfigurationSkillsRestoreBundledV10,
-  environmentConfigurationSkillsSearchV10,
   environmentConfigurationSkillsSetPolicyV10,
-  environmentConfigurationSkillsImportV10,
   environmentConfigurationSkillsSetProvidersV10,
-  environmentConfigurationSkillsStateV10,
-  environmentConfigurationSkillsUpdateV10,
   environmentBuiltInSkillsListV10,
   environmentBuiltInSkillsReadV10,
   environmentConfigurationSkillsUploadV10,
@@ -1182,82 +1180,6 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badResponse: { outcome: "saved", reason: null },
   },
   {
-    method: "environment.configuration.skills.update",
-    contract: environmentConfigurationSkillsUpdateV10,
-    request: {
-      environmentId: TEAM.environmentId,
-      name: "release-notes",
-      confirm: true,
-    },
-    badRequest: { environmentId: TEAM.environmentId, name: "release-notes" },
-    response: { outcome: "refused", reason: "has_edits" },
-    badResponse: { outcome: "refused", reason: "too_large" },
-  },
-  {
-    method: "environment.configuration.skills.state",
-    contract: environmentConfigurationSkillsStateV10,
-    request: { environmentId: TEAM.environmentId, refresh: true },
-    badRequest: { environmentId: TEAM.environmentId },
-    response: {
-      outcome: "listed",
-      skills: [
-        { name: "release-notes", version: "1.0.0", updateAvailable: true },
-      ],
-      deletedBundled: ["old-skill"],
-    },
-    badResponse: { outcome: "listed", skills: [] },
-  },
-  {
-    method: "environment.configuration.skills.import",
-    contract: environmentConfigurationSkillsImportV10,
-    request: {
-      step: "inspect",
-      environmentId: TEAM.environmentId,
-      source: "owner/repo",
-    },
-    badRequest: { step: "inspect", environmentId: TEAM.environmentId },
-    response: {
-      outcome: "inspected",
-      token: "tok",
-      commitSha: "a".repeat(40),
-      candidates: [
-        {
-          name: "release-notes",
-          description: null,
-          relPath: "skills/release-notes",
-          installed: false,
-        },
-      ],
-    },
-    badResponse: { outcome: "imported" },
-  },
-  {
-    method: "environment.configuration.skills.search",
-    contract: environmentConfigurationSkillsSearchV10,
-    request: { query: "review", owner: null },
-    badRequest: { query: "r", owner: null },
-    response: {
-      outcome: "found",
-      skills: [
-        {
-          id: "acme/skills/review",
-          name: "review",
-          installs: 12,
-          source: "acme/skills",
-        },
-      ],
-    },
-    badResponse: { outcome: "found", skills: [{ id: "acme/skills/review" }] },
-  },
-  {
-    method: "environment.configuration.skills.restoreBundled",
-    contract: environmentConfigurationSkillsRestoreBundledV10,
-    request: { environmentId: TEAM.environmentId, name: "release-notes" },
-    badRequest: { environmentId: TEAM.environmentId, name: "" },
-    response: { outcome: "refused", reason: "not_deleted" },
-    badResponse: { outcome: "saved", reason: null },
-  },
-  {
     method: "environment.configuration.skills.upload",
     contract: environmentConfigurationSkillsUploadV10,
     request: {
@@ -1272,6 +1194,30 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     },
     response: { outcome: "not_served", reason: null },
     badResponse: { outcome: "elsewhere", reason: null },
+  },
+  {
+    method: "environment.configuration.a2aScreeningPolicy.get",
+    contract: environmentConfigurationA2aScreeningPolicyGetV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: {},
+    response: { mode: "auto", guide: "No customer data.", revision: "3" },
+    badResponse: { mode: "manual", guide: null, revision: "3" },
+  },
+  {
+    method: "environment.configuration.a2aScreeningPolicy.put",
+    contract: environmentConfigurationA2aScreeningPolicyPutV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      revision: "3",
+      change: { kind: "guide", guide: "No customer data." },
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      revision: "03",
+      change: { kind: "reset_guide" },
+    },
+    response: { outcome: "refused", reason: "team_only" },
+    badResponse: { outcome: "refused", reason: "denied" },
   },
   {
     method: "environment.configuration.policy.put",
@@ -1532,6 +1478,52 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
   },
 ];
 
+describe("the a2a screening guide bounds", () => {
+  const put = environmentConfigurationA2aScreeningPolicyPutV10.requestSchema;
+  const guideRequest = (guide: string) => ({
+    environmentId: TEAM.environmentId,
+    revision: "0",
+    change: { kind: "guide", guide },
+  });
+
+  it("takes a guide of exactly the byte bound and refuses one byte more", () => {
+    expect(
+      put.safeParse(
+        guideRequest("a".repeat(ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES)),
+      ).success,
+    ).toBe(true);
+    expect(
+      put.safeParse(
+        guideRequest("a".repeat(ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES + 1)),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("counts UTF-8 bytes, not characters", () => {
+    const withinCharacters = "\u00e9".repeat(
+      ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES / 2 + 1,
+    );
+    expect(withinCharacters.length).toBeLessThan(
+      ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
+    );
+    expect(put.safeParse(guideRequest(withinCharacters)).success).toBe(false);
+  });
+
+  it.each([
+    ["an empty guide", ""],
+    ["a NUL", "a\u0000b"],
+    ["a lone high surrogate", "a\uD83Db"],
+    ["a lone low surrogate", "a\uDE00b"],
+    ["a trailing lone high surrogate", "ab\uD83D"],
+  ])("refuses %s", (_name, guide) => {
+    expect(put.safeParse(guideRequest(guide)).success).toBe(false);
+  });
+
+  it("takes a paired surrogate", () => {
+    expect(put.safeParse(guideRequest("ok \u{1F600}")).success).toBe(true);
+  });
+});
+
 describe("the environments redesign's new @1.0 methods", () => {
   it.each(REDESIGN_WIRE_CASES.map((c) => [c.method, c] as const))(
     "%s is registered off the released floor with its current majors and frozen major 1",
@@ -1622,14 +1614,6 @@ describe("the environments redesign's new @1.0 methods", () => {
         },
       ],
     });
-  });
-
-  it("skills.state answers forbidden to a caller who may not refresh", () => {
-    expect(
-      environmentConfigurationSkillsStateV10.responseSchema.safeParse({
-        outcome: "forbidden",
-      }).success,
-    ).toBe(true);
   });
 
   it("mcpServers.put@1.1 takes a picked secret and names the saved server; a 1.0 answer upgrades with no id", () => {
@@ -2269,95 +2253,5 @@ describe("environment.configuration.skills.list@1.1", () => {
       revision: null,
       skills: [row],
     });
-  });
-});
-
-describe("environment.configuration.skills.import@1.0 and skills.update's fetch_failed", () => {
-  const importRegistry =
-    hostRpcRegistry["environment.configuration.skills.import"][1].versions[0]
-      .contract;
-
-  it("parses the install step and rejects an empty name list", () => {
-    const install = {
-      step: "install",
-      environmentId: TEAM.environmentId,
-      token: "tok",
-      names: ["release-notes"],
-    };
-    expect(importRegistry.requestSchema.parse(install)).toEqual(install);
-    expect(
-      importRegistry.requestSchema.safeParse({ ...install, names: [] }).success,
-    ).toBe(false);
-  });
-
-  it.each([
-    { outcome: "installed", names: ["release-notes"] },
-    { outcome: "refused", reason: "bundled_name", name: "release-notes" },
-    { outcome: "refused", reason: "expired", name: null },
-    { outcome: "stale" },
-    { outcome: "not_served" },
-    { outcome: "forbidden" },
-  ])("round-trips the $outcome answer", (answer) => {
-    expect(importRegistry.responseSchema.parse(answer)).toEqual(answer);
-  });
-
-  it("rejects a refusal reason it does not know", () => {
-    expect(
-      importRegistry.responseSchema.safeParse({
-        outcome: "refused",
-        reason: "unknown_reason",
-        name: null,
-      }).success,
-    ).toBe(false);
-  });
-
-  const inspected = (token: string, commitSha: string) => ({
-    outcome: "inspected",
-    token,
-    commitSha,
-    candidates: [],
-  });
-  const install = (token: string) => ({
-    step: "install",
-    environmentId: TEAM.environmentId,
-    token,
-    names: ["release-notes"],
-  });
-
-  it("takes a 128-character token on both ends and refuses 129", () => {
-    const long = "t".repeat(128);
-    expect(
-      importRegistry.responseSchema.parse(inspected(long, "a".repeat(40))),
-    ).toEqual(inspected(long, "a".repeat(40)));
-    expect(importRegistry.requestSchema.parse(install(long))).toEqual(
-      install(long),
-    );
-    const longer = "t".repeat(129);
-    expect(
-      importRegistry.responseSchema.safeParse(inspected(longer, "a".repeat(40)))
-        .success,
-    ).toBe(false);
-    expect(
-      importRegistry.requestSchema.safeParse(install(longer)).success,
-    ).toBe(false);
-  });
-
-  it.each([
-    ["39 characters", "a".repeat(39)],
-    ["41 characters", "a".repeat(41)],
-    ["uppercase hex", "A".repeat(40)],
-    ["a non-hex character", `${"a".repeat(39)}g`],
-  ])("refuses a commit of %s", (_, commitSha) => {
-    expect(
-      importRegistry.responseSchema.safeParse(inspected("tok", commitSha))
-        .success,
-    ).toBe(false);
-  });
-
-  it("parses fetch_failed as an update refusal", () => {
-    const answer = { outcome: "refused", reason: "fetch_failed" };
-    expect(
-      environmentConfigurationSkillsUpdateV10.responseSchema.parse(answer),
-    ).toEqual(answer);
   });
 });

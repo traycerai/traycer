@@ -29,26 +29,19 @@ export function StripNeedsYouScope(props: {
   readonly controller: StripItemsSource;
   readonly children: ReactNode;
 }): ReactNode {
-  const { headerItemIds, layoutItems, groups, customizations, tabs } =
-    props.controller;
-  const items = useNeedsYouItems();
+  const { headerItemIds, layoutItems, tabs } = props.controller;
+  const items = useNeedsYouItems("all");
   const sample = useSampleScene();
   const byEpic = useMemo(() => groupNeedsYouByEpic(items), [items]);
   const derivedRowless = useMemo(() => {
     const epicIds = stripEpicIdsOf(
-      stripItemTabsOf({
-        headerItemIds,
-        layoutItems,
-        groups,
-        customizations,
-        tabs,
-      }),
+      stripItemTabsOf({ headerItemIds, layoutItems, tabs }),
     );
     const nested = new Set(
       [...epicIds].flatMap((epicId) => byEpic.get(epicId) ?? []),
     );
     return items.filter((item) => !nested.has(item));
-  }, [items, byEpic, headerItemIds, layoutItems, groups, customizations, tabs]);
+  }, [items, byEpic, headerItemIds, layoutItems, tabs]);
   const rowless = useStableValue(derivedRowless, shallow);
   // Every row reads this value, so it keeps its identity until a prompt or a
   // task's row moves, though any tab's change rebuilds the strip's items.

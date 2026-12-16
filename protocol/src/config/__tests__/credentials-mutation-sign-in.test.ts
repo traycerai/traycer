@@ -26,6 +26,7 @@ import {
   credentialsMutationFixture,
   CREDS,
   isWindows,
+  PRODUCTION_LOCK_WAIT_MS,
   refreshStub,
   rotateOk,
 } from "./credentials-mutation-fixture";
@@ -106,7 +107,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 const canForceCommitFailure = !isWindows && !isRoot;
-const PRODUCTION_LOCK_WAIT_MS = 12_000;
 
 describe("credentials mutation store", () => {
   const fixture = credentialsMutationFixture();
@@ -302,7 +302,10 @@ describe("credentials mutation store", () => {
     it.skipIf(isWindows)(
       "keeps credentials when prepare sync fails, then syncs again before recovery unlinks",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeStoreWaiting(
+          refreshStub(rotateOk).fn,
+          PRODUCTION_LOCK_WAIT_MS,
+        );
         await seedSignedIn(store);
         signOutSyncProbe.directoryPath = dirname(metaPath);
         signOutSyncProbe.sidecarPath = metaPath;
@@ -314,6 +317,9 @@ describe("credentials mutation store", () => {
         );
         expect(existsSync(credentialsPath)).toBe(true);
         expect(signOutSyncProbe.events).not.toContain("credential-unlink");
+        // The failed store's own reserve fill must not compete with the
+        // simulated startup gates for the fixture lock.
+        store.dispose();
 
         const failedPrepareSyncs = signOutSyncProbe.events.filter(
           (event) => event === "prepared-sync",
@@ -322,7 +328,7 @@ describe("credentials mutation store", () => {
           runInitGate({
             paths: { credentialsPath, metaPath },
             lockPath,
-            waitMs: 500,
+            waitMs: PRODUCTION_LOCK_WAIT_MS,
             pollIntervalMs: 15,
           }),
         ).resolves.toBe("unavailable");
@@ -338,7 +344,7 @@ describe("credentials mutation store", () => {
           runInitGate({
             paths: { credentialsPath, metaPath },
             lockPath,
-            waitMs: 500,
+            waitMs: PRODUCTION_LOCK_WAIT_MS,
             pollIntervalMs: 15,
           }),
         ).resolves.toBe("ready");

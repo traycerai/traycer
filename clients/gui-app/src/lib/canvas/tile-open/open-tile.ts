@@ -19,7 +19,7 @@ import type {
 } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
   useEpicCanvasStore,
@@ -290,21 +290,25 @@ export function opensPendingMove(intent: TileOpenIntent): boolean {
       ? intent.target.epicId
       : useEpicCanvasStore.getState().tabsById[intent.target.tabId]?.epicId;
   if (epicId === undefined) return false;
-  return isOpenEpicChatPendingMove(epicId, node.id);
+  return isOpenEpicChatPendingMove(epicId, node.id, node.hostId);
 }
 
 /**
  * Whether the epic's open session lists this agent as pending its move into
- * chats. `false` when the epic has no open session: the chat tile's own gate
- * holds a pending chat's session closed once the tile mounts.
+ * chats, on the host the open names. A same-id agent moving on another host
+ * is not this one, so it refuses nothing here. `hostId: null` and a record
+ * with no host match any host. `false` when the epic has no open session: the
+ * chat tile's own gate holds a pending chat's session closed once the tile
+ * mounts.
  */
 export function isOpenEpicChatPendingMove(
   epicId: string,
   chatId: string,
+  hostId: string | null,
 ): boolean {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return false;
-  return isChatPendingMove(handle.store.getState().chats, chatId);
+  return isChatPendingMoveOnHost(handle.store.getState().chats, chatId, hostId);
 }
 
 /**

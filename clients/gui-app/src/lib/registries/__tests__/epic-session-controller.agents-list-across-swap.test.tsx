@@ -86,7 +86,6 @@ const DIRECTIONS: readonly Direction[] = [
     mount: () =>
       mountTestSelectionAuthority({
         hosts: [COMPUTER_ENTRY],
-        savedPick: COMPUTER_HOST_ID,
         readyComputers: [COMPUTER_HOST_ID],
       }),
     move: (authority) => {
@@ -100,7 +99,6 @@ const DIRECTIONS: readonly Direction[] = [
     mount: () =>
       mountTestSelectionAuthority({
         hosts: [COMPUTER_ENTRY],
-        savedPick: COMPUTER_HOST_ID,
       }),
     move: (authority) => {
       authority.connectComputer(COMPUTER_HOST_ID);

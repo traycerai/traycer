@@ -1028,7 +1028,7 @@ describe("<SessionImportWizard />", () => {
     expect(screen.getByTestId("session-import-status-spinner")).toBeTruthy();
   });
 
-  it("attaches an active host run without submitting the scan selections", () => {
+  it("attaches to an import already running on the host without submitting scan selections", () => {
     const activeRun = { runId: "run-active", done: 1, total: 2 };
     sessionImportCheckStatusMock.data = {
       active: activeRun,

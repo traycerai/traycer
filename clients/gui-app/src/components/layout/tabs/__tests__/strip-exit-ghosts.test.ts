@@ -125,50 +125,6 @@ describe("ghostsForClose", () => {
     ]);
   });
 
-  it("holds a whole closed group, chip included, before the next survivor", () => {
-    const ghosts = closeGhosts({
-      before: [
-        ["item:a", 100],
-        ["chip:group-1", 64],
-        ["item:member-1", 100],
-        ["item:member-2", 100],
-        ["item:z", 100],
-      ],
-      after: [
-        ["item:a", 100],
-        ["item:z", 100],
-      ],
-      current: [],
-    });
-
-    expect(ghosts).toEqual([
-      { key: "ghost-1", beforeAnchor: "item:z", width: 264 },
-    ]);
-  });
-
-  it("sits before the next member, not the chip, when a surviving group loses its first member", () => {
-    const ghosts = closeGhosts({
-      before: [
-        ["item:a", 100],
-        ["chip:group-1", 64],
-        ["item:member-1", 110],
-        ["item:member-2", 100],
-        ["item:z", 100],
-      ],
-      after: [
-        ["item:a", 100],
-        ["chip:group-1", 64],
-        ["item:member-2", 100],
-        ["item:z", 100],
-      ],
-      current: [],
-    });
-
-    expect(ghosts).toEqual([
-      { key: "ghost-1", beforeAnchor: "item:member-2", width: 110 },
-    ]);
-  });
-
   it("ignores a tab that opened, since it closed no slot", () => {
     const ghosts = closeGhosts({
       before: [
@@ -452,7 +408,7 @@ describe("measureStripGeometry", () => {
           marginRight: "0px",
         }),
         child({
-          dataset: { stripGroupChip: "group-1" },
+          dataset: { stripItemId: "b" },
           box: rect(113, 173),
           marginLeft: "8px",
           marginRight: "6px",
@@ -462,10 +418,11 @@ describe("measureStripGeometry", () => {
     );
 
     expect(measureStripGeometry(scroller)).toEqual({
-      // The chip's margin box starts at 125, exactly where the first tab ends.
+      // The second item's margin box starts at 125, exactly where the first
+      // tab ends.
       slots: [
         { key: "item:a", start: 25 },
-        { key: "chip:group-1", start: 125 },
+        { key: "item:b", start: 125 },
       ],
       end: 199,
       scrollLeft: 30,

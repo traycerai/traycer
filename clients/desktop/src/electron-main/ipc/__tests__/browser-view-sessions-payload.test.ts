@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS } from "@traycer/protocol/host/browser/contracts";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
 import { browserViewIpcPayload } from "../browser-view-ipc-payload";
 
 /**
@@ -24,6 +30,28 @@ const KEY = {
   hostId: "host-1",
   identityKey: "identity-1",
 };
+
+describe("browser sessions stream key", () => {
+  it("accepts the renderer's identity for a remote host with an X-Wing key", () => {
+    const entry = {
+      ...listedComputerEntry(KEY.hostId, "Remote computer", "connectable"),
+      publicKey: staticKeyHex(KEY.hostId),
+      pqPublicKey: pqKeyWire(KEY.hostId),
+    };
+    const key = {
+      ...KEY,
+      identityKey: remoteAwareOwnerIdentity(entry, "user-1"),
+    };
+    expect(browserViewIpcPayload.sessionsStreamKey.parse(key)).toEqual(key);
+  });
+
+  it("rejects an oversized renderer identity", () => {
+    const key = { ...KEY, identityKey: "x".repeat(8193) };
+    expect(browserViewIpcPayload.sessionsStreamKey.safeParse(key).success).toBe(
+      false,
+    );
+  });
+});
 
 function parse(frame: Record<string, unknown>): boolean {
   return browserViewIpcPayload.sessionsStreamSend.safeParse({

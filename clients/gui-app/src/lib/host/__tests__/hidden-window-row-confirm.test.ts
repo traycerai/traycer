@@ -657,9 +657,12 @@ describe("a window's remote sign-in with the real host directory", () => {
     const run = await startWithDirectory("push");
     run.call(confirmRowWhenHidden(() => run.directory));
 
+    // Only the backoff needs fake time. Advancing it while the relay decodes
+    // the sign-in can expire the open and cause an extra confirmation.
     await untilAfterBackoff(run.confirmation, () =>
-      expect(run.relay.openBearers).toContain(SIGN_IN),
+      expect(run.confirmation.answered).toBeGreaterThan(0),
     );
+    await untilNextAttemptOpened(run, "sign-in");
     signInSentOnce(run.relay);
     // The sign-in followed a host-only token's probe, and a confirmation that
     // answered without a read.
