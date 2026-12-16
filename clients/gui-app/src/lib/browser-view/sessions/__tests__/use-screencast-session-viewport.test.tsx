@@ -236,9 +236,7 @@ describe("useScreencastSession viewport bridge", () => {
       harnessA.setStatus("open");
     });
 
-    // No `vi.advanceTimersByTime` call: the first measurement is not resize
-    // churn, so it must not wait out VIEWPORT_DEBOUNCE_MS (200ms) on top of the
-    // handshake it already waited for.
+    // The first measurement is available as soon as the handshake completes.
     expect(viewportFrames(harnessA.sentClientFrames)).toEqual([
       { ...MEASURED_VIEWPORT_FRAME },
     ]);

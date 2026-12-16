@@ -88,7 +88,7 @@ export interface BrowserViewportController {
 
 export interface BrowserViewportPresentation {
   readonly controller: BrowserViewportController | null;
-  readonly captureArea: { readonly width: number; readonly height: number };
+  readonly captureArea: BrowserViewportGeometry | null;
   readonly areaRef: RefObject<HTMLDivElement | null>;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly guestViewport: {
@@ -151,6 +151,7 @@ export function useBrowserViewport(
   const [opened, setOpened] = useState(false);
   const [ratio, setRatio] = useState<number | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
+  const [captureArea, setCaptureArea] = useState<ViewportShape | null>(null);
   const [chromeHeight, setChromeHeight] = useState(0);
   const [failure, setFailure] = useState<ViewportFailure | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
@@ -236,7 +237,11 @@ export function useBrowserViewport(
 
   const sendGeometry = useCallback(
     (geometry: ViewportShape, claim: false | BrowserViewportIntent["mode"]) => {
-      if (!supported || !canChange || !input.visible || !report) return;
+      if (!input.visible) return;
+      // Capture changes can retire an active input route. Publish only the
+      // same settled measurement as the page, never an intermediate preview.
+      if (!input.native) setCaptureArea(geometry);
+      if (!supported || !canChange || !report) return;
       noteReport(claim === "fit");
       if (nativeShape)
         lastShapeReportRef.current = {
@@ -256,6 +261,7 @@ export function useBrowserViewport(
       supported,
       canChange,
       input.visible,
+      input.native,
       input.sessionId,
       input.tabId,
       nativeShape,
@@ -285,6 +291,8 @@ export function useBrowserViewport(
     const element = areaRef.current;
     if (element === null || !input.visible) return;
     const phone = nativeShape && coarsePointer;
+    const reporting = supported && canChange;
+    const reportingShape = nativeShape && reporting;
     let timer: number | null = null;
     type MeasureReason = "layout" | "rotation" | "release";
     let lastReported = lastShapeReportRef.current?.geometry;
@@ -313,15 +321,14 @@ export function useBrowserViewport(
       settling: boolean,
     ): void => {
       const previous = lastShapeReportRef.current;
-      if (!supported || !canChange) return;
-      activationPending.current = false;
+      if (reporting) activationPending.current = false;
       cancelMeasurement();
-      if (opening) {
+      if (reporting && opening) {
         lastReported = geometry;
         sendGeometry(geometry, "fit");
         return;
       }
-      if (!nativeShape || reason === "release") {
+      if ((!nativeShape && reporting) || reason === "release") {
         reportChange(geometry);
         return;
       }
@@ -332,11 +339,12 @@ export function useBrowserViewport(
         return;
       }
       if (phone && !settling) return;
-      if (!phone && previous === null) {
+      // A stream without a sessions inventory still needs capture bounds.
+      if (!phone && lastReported === undefined) {
         reportChange(geometry);
         return;
       }
-      lastReported = previous?.geometry;
+      if (reportingShape) lastReported = previous?.geometry;
       timer = window.setTimeout(
         () => {
           timer = null;
@@ -591,7 +599,7 @@ export function useBrowserViewport(
   };
   if (state === null)
     return {
-      captureArea: area,
+      captureArea,
       areaRef,
       scrollRef,
       claim,
@@ -622,7 +630,7 @@ export function useBrowserViewport(
       takingFit,
     });
   return {
-    captureArea: area,
+    captureArea,
     areaRef,
     scrollRef,
     claim,

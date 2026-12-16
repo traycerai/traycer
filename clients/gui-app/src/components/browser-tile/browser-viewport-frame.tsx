@@ -448,8 +448,10 @@ export function BrowserReleaseButton(props: {
 }): ReactNode {
   if (!props.shown) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <Badge variant="outline">Controlling</Badge>
+    <div className="flex shrink-0 items-center gap-1 @min-[0px]/native-browser:pr-2">
+      <Badge variant="outline" className="@max-[36rem]/native-browser:hidden">
+        Controlling
+      </Badge>
       <Button
         type="button"
         variant="ghost"

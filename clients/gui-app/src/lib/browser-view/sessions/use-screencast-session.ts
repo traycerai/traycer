@@ -79,7 +79,6 @@ import {
   createBrowserMediaPeer,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 
-const VIEWPORT_DEBOUNCE_MS = 200;
 const RECONNECTING_DETAILS = "Reconnecting to the screencast stream.";
 // The host sends an RTT probe every 10s, even when the page is unchanged.
 const HOST_PROBE_SILENCE_MS = 15_000;
@@ -1778,18 +1777,12 @@ function useScreencastViewportBridge(
     const previous = lastViewportRef.current;
     if (sameFrameSize(previous, viewport) && previous?.dpr === viewport.dpr)
       return;
-    const push = (): void => {
-      lastViewportRef.current = viewport;
-      streamRef.current?.sendClientFrame({
-        kind: "viewport",
-        hasBinaryPayload: false,
-        ...viewport,
-      });
-    };
-    // Start capture at the first measured size. Only resize churn waits.
-    if (previous === null) return push();
-    const timer = window.setTimeout(push, VIEWPORT_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
+    lastViewportRef.current = viewport;
+    streamRef.current?.sendClientFrame({
+      kind: "viewport",
+      hasBinaryPayload: false,
+      ...viewport,
+    });
   }, [
     captureWidth,
     captureHeight,

@@ -791,6 +791,45 @@ describe("ElectronTabSurface", () => {
     );
   });
 
+  it("lets a person use Preview scale on a watch-only agent tab at a fixed size while the size fields stay disabled", () => {
+    const sessions = startPageSessions("another-viewer");
+    state.sessions = {
+      ...sessions,
+      viewports: {
+        "tab-1": {
+          sessionId: "session-1",
+          tabId: "tab-1",
+          intent: { mode: "fixed", width: 390, height: 844 },
+          applied: { width: 390, height: 844, dpr: 1 },
+          revision: 1,
+          source: "agent",
+          fitOwnerId: "another-viewer",
+          touch: false,
+        } satisfies BrowserViewportState,
+      },
+      items: [
+        sessionInfo({
+          sessionId: "session-1",
+          hostId: "host-1",
+          tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
+        }),
+      ],
+    };
+    renderTile(createRecordingBinding());
+
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Preview scale" })
+        .matches(":disabled"),
+    ).toBe(false);
+    expect(
+      screen
+        .getByRole("spinbutton", { name: "Viewport width" })
+        .matches(":disabled"),
+    ).toBe(true);
+  });
+
   /**
    * An annotation is captured into a chat in an epic, so a placement that names
    * no epic has nowhere to put one. Pinned rather than left to the epic id

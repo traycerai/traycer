@@ -3676,7 +3676,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
 
   const IPHONE_SE = { mode: "fixed", width: 375, height: 667 };
 
-  it("keeps the previous holder's guest through a follower's preset claim and the holder echo", async () => {
+  it("keeps the renderer on the previous Fit through a preset claim and holder echo before any native apply", async () => {
     layout.width = 301;
     const previous = fitState(false, 1);
     const { calls, reports, rerender } = await mount(previous, LOCAL);

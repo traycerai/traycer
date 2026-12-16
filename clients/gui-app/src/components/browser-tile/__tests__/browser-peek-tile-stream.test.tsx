@@ -2957,7 +2957,7 @@ describe("BrowserPeekTile", () => {
     expect(hookState.streamClient?.subscribes).toHaveLength(1);
   });
 
-  it("coalesces tile viewport changes with a trailing 200ms debounce", async () => {
+  it("coalesces capture-only desktop resizes with the same 250ms wait as page geometry", async () => {
     vi.useFakeTimers();
     try {
       renderPeekTile(
@@ -2996,7 +2996,7 @@ describe("BrowserPeekTile", () => {
       ).toEqual([]);
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(199);
+        await vi.advanceTimersByTimeAsync(249);
       });
       expect(
         stream.sentFrames.filter((frame) => frame.kind === "viewport"),
@@ -3108,6 +3108,64 @@ describe("BrowserPeekTile", () => {
     }
   });
 
+  async function mountPhone(supportsNativeBrowserShape: boolean) {
+    let width = 390;
+    let height = 720;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const sessions = peerOwnedNonAgentSessions(reportViewport);
+    const fit = sessions.viewports[PEEK_NODE.tabId];
+    if (!fit) throw new Error("expected a Fit viewport");
+    renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={{
+          ...sessions,
+          supportsNativeBrowserShape,
+          viewports: {
+            [PEEK_NODE.tabId]: {
+              ...fit,
+              applied: { width, height, dpr: 1 },
+              fitOwnerId: JSON.stringify([
+                browserTabId(),
+                PEEK_NODE.instanceId,
+              ]),
+              touch: true,
+            },
+          },
+        }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    const stream = liveStream();
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    const area = viewportArea(surface);
+    const scroll = surface.closest(".overflow-auto");
+    if (!scroll) throw new Error("expected a viewport scroller");
+    await act(() => vi.advanceTimersByTimeAsync(350));
+    expect(framesOfKind(stream, "viewport")).toMatchObject([
+      { width: 390, height: 720 },
+    ]);
+    expect(reportViewport).toHaveBeenCalledOnce();
+    const resizePane = (nextWidth: number, nextHeight: number): void => {
+      width = nextWidth;
+      height = nextHeight;
+      act(() => {
+        expect(emitResize(area, width, height)).toBeGreaterThan(0);
+        expect(emitResize(scroll, width, height)).toBeGreaterThan(0);
+      });
+    };
+
+    return { stream, reportViewport, resizePane };
+  }
+
   it.each(["native", "web", "web without native shape support"])(
     "keeps capture and page geometry stable through %s keyboard show and hide",
     async (shell) => {
@@ -3122,14 +3180,6 @@ describe("BrowserPeekTile", () => {
         navigator,
         "virtualKeyboard",
       );
-      const width = 390;
-      let height = 720;
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
-        width,
-      );
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
-        () => height,
-      );
       try {
         setMobileApp(native);
         if (!native)
@@ -3137,52 +3187,11 @@ describe("BrowserPeekTile", () => {
             configurable: true,
             value: keyboard,
           });
-        const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-        const sessions = peerOwnedNonAgentSessions(reportViewport);
-        const fit = sessions.viewports[PEEK_NODE.tabId];
-        if (!fit) throw new Error("expected a Fit viewport");
-        renderPeekTile(
-          <BrowserSessionsContext.Provider
-            value={{
-              ...sessions,
-              supportsNativeBrowserShape:
-                shell !== "web without native shape support",
-              viewports: {
-                [PEEK_NODE.tabId]: {
-                  ...fit,
-                  applied: { width, height, dpr: 1 },
-                  fitOwnerId: JSON.stringify([
-                    browserTabId(),
-                    PEEK_NODE.instanceId,
-                  ]),
-                  touch: true,
-                },
-              },
-            }}
-          >
-            {peekTileElement()}
-          </BrowserSessionsContext.Provider>,
+        const { stream, reportViewport, resizePane } = await mountPhone(
+          shell !== "web without native shape support",
         );
-        const stream = liveStream();
-        const surface = screen.getByRole("button", {
-          name: "Browser screencast controls",
-        });
-        const area = viewportArea(surface);
-        const scroll = surface.closest(".overflow-auto");
-        if (!scroll) throw new Error("expected a viewport scroller");
-        await act(() => vi.advanceTimersByTimeAsync(350));
-        expect(framesOfKind(stream, "viewport")).toMatchObject([
-          { width, height },
-        ]);
-        expect(reportViewport).toHaveBeenCalledOnce();
-
-        // The shell shrinks both boxes. The painted page stays at 390 × 720.
-        const resize = async (next: number): Promise<void> => {
-          height = next;
-          act(() => {
-            expect(emitResize(area, width, height)).toBeGreaterThan(0);
-            expect(emitResize(scroll, width, height)).toBeGreaterThan(0);
-          });
+        const resize = async (height: number): Promise<void> => {
+          resizePane(390, height);
           await act(() => vi.advanceTimersByTimeAsync(1_000));
         };
         if (native) {
@@ -3224,6 +3233,51 @@ describe("BrowserPeekTile", () => {
       }
     },
   );
+
+  it("states one capture size and one page report, together, once a native rotation's keyboard height settles", async () => {
+    vi.useFakeTimers();
+    coarsePointerSnapshot.value = true;
+    try {
+      setMobileApp(true);
+      const { stream, reportViewport, resizePane } = await mountPhone(true);
+      act(() =>
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
+      );
+      resizePane(390, 420);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+      // Rotation resizes the boxes before the keyboard reports its new height.
+      act(() => {
+        if ("orientation" in window.screen)
+          window.screen.orientation.dispatchEvent(new Event("change"));
+        else window.dispatchEvent(new Event("orientationchange"));
+      });
+      resizePane(720, 140);
+      await act(() => vi.advanceTimersByTimeAsync(260));
+      act(() =>
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 250),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(349));
+      expect(framesOfKind(stream, "viewport")).toHaveLength(1);
+      expect(reportViewport).toHaveBeenCalledOnce();
+
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(framesOfKind(stream, "viewport")).toMatchObject([
+        { width: 390, height: 720 },
+        { width: 720, height: 390 },
+      ]);
+      expect(reportViewport).toHaveBeenCalledTimes(2);
+      expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+        width: 720,
+        height: 390,
+        touch: true,
+      });
+    } finally {
+      cleanup();
+      setMobileApp(false);
+      setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+    }
+  });
 });
 
 describe("BrowserPeekTile quiet stream status", () => {

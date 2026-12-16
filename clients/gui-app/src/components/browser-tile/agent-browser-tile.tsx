@@ -2,10 +2,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useBrowserViewport } from "./use-browser-viewport";
-import {
-  BrowserReleaseButton,
-  BrowserViewportFrame,
-} from "./browser-viewport-frame";
+import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
   useCallback,
   useEffect,
@@ -32,7 +29,7 @@ import {
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
-import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { NativeBrowserToolbar } from "./native-browser-toolbar";
 import { BrowserPasskeyCard } from "./browser-passkey-card";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
@@ -756,27 +753,21 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         browserView={attachedBrowserView}
         tileKey={tileKey}
       />
-      <div className="flex min-w-0 items-center border-b border-border">
-        <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&>div]:border-b-0">
-          <BrowserTileToolbar
-            controller={{
-              ...chromeController,
-              disabled: viewport.watchOnly,
-              computerName: remoteComputerName,
-              viewport: viewport.controller,
-            }}
-            loading={effectiveStatus === "loading"}
-            pictureInPicture={{
-              disabled: props.onConvertToPip === null,
-              convert: () => props.onConvertToPip?.(),
-            }}
-          />
-        </div>
-        <BrowserReleaseButton
-          shown={viewport.canRelease}
-          onRelease={viewport.release}
-        />
-      </div>
+      <NativeBrowserToolbar
+        controller={{
+          ...chromeController,
+          disabled: viewport.watchOnly,
+          computerName: remoteComputerName,
+          viewport: viewport.controller,
+        }}
+        loading={effectiveStatus === "loading"}
+        pictureInPicture={{
+          disabled: props.onConvertToPip === null,
+          convert: () => props.onConvertToPip?.(),
+        }}
+        canRelease={viewport.canRelease}
+        onRelease={viewport.release}
+      />
       <BrowserViewportFrame
         viewport={viewport}
         controlsDisabled={false}
