@@ -38,15 +38,23 @@ import {
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import type {
+  EpicCanvasState,
   EpicCanvasTileRef,
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPins } from "@/stores/epics/artifact-index/use-artifact-pins";
+import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isEpicArtifactKind,
+  isMarkdownArtifactKind,
+} from "@/lib/artifacts/node-display";
 import {
   MANUAL_TILE_OPEN,
   openTileExistingInstanceId,
@@ -432,6 +440,8 @@ export function useEpicRouteSynchronization(
     answerExpectationAddress(epicId, agentAnswer),
   );
   const canvas = useEpicCanvas(tabId);
+  const indexSession = useArtifactIndexSession();
+  const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
   // opener is NOT a layout to preserve: `EmptyEpicRoot` seeds that pane the
@@ -1252,14 +1262,24 @@ export function useEpicRouteSynchronization(
       isCloudKnown,
       recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
     };
+    // Where the task is read through the index lane, the projection holds no
+    // artifact rows: an artifact tab closes only on its pin's `deleted`
+    // answer. One not answered yet, or unknown to the computer, stays and its
+    // tile says so, as does one being created. A closed tile is pinned by
+    // nobody, so the recovery prune below keeps it.
+    const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
+      pendingCreateArtifactIds.has(tile.id) ||
+      artifactTabPins.get(tile.id)?.state !== "deleted";
     const keepsTile = (tile: EpicCanvasTileRef) =>
-      (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
-      isTileRefRecordLive(
-        tile,
-        pendingCreateArtifactIds,
-        recordContext,
-        activeHostId,
-      );
+      indexSession !== null && isEpicArtifactKind(tile.type)
+        ? keepsArtifactTab(tile)
+        : (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
+          isTileRefRecordLive(
+            tile,
+            pendingCreateArtifactIds,
+            recordContext,
+            activeHostId,
+          );
     const pendingClosedInstances = new Set(
       Object.values(useEpicCanvasStore.getState().closedTilePayloadsByTabId)
         .flatMap((payloads) => Object.entries(payloads ?? {}))
@@ -1297,7 +1317,35 @@ export function useEpicRouteSynchronization(
     epicId,
     tabId,
     closeCanvasTab,
+    indexSession,
+    artifactTabPins,
   ]);
+}
+
+/**
+ * Where the task is read through the index lane, the row pins of the
+ * artifacts this canvas has open as tabs, held while they are open. Empty
+ * where the task has no index session.
+ */
+function useOpenArtifactTabPins(
+  indexSession: ArtifactIndexSession | null,
+  canvas: EpicCanvasState,
+): ReadonlyMap<string, ArtifactPinView> {
+  const artifactIds = useMemo(
+    (): readonly string[] =>
+      indexSession === null
+        ? []
+        : collectPanes(canvas.root).flatMap((pane) =>
+            pane.tabInstanceIds.flatMap((instanceId) => {
+              const tab = canvas.tilesByInstanceId[instanceId];
+              return tab !== undefined && isEpicArtifactKind(tab.type)
+                ? [tab.id]
+                : [];
+            }),
+          ),
+    [indexSession, canvas],
+  );
+  return useArtifactPins(indexSession, artifactIds, "row");
 }
 
 /**

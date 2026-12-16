@@ -42,7 +42,11 @@ import {
   getOpenEpicRegistry,
   getEpicSessionHandleHostClient,
 } from "@/lib/registries/epic-session-registry";
-import { holdArtifactBody } from "@/lib/epic-replica-reads";
+import {
+  holdArtifactBody,
+  type ArtifactBodyHold,
+} from "@/lib/epic-replica-reads";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
@@ -666,9 +670,45 @@ export function useArtifactImagePaste(
         const releaseTask = controller.holdOwedWrite(epicId);
         // Settling can outlive every tile that holds the artifact's pin, which
         // is what says it was deleted where the task has an index session.
+        // Its answer wakes a wait between attempts and ends a wait for the
+        // body inside one.
+        const refusalChecks = new Set<() => void>();
         const releasePin = holdRegisteredArtifactPin(epicId, artifactId, () => {
           for (const wake of Array.from(readinessWaiters.current)) wake();
+          for (const check of Array.from(refusalChecks)) check();
         });
+        /**
+         * The body, held for the attempt, unless the task refuses the paste
+         * first: then the attempt is interrupted, and a hold granted after
+         * that is released.
+         */
+        const holdBodyUnlessRefused = async (
+          handle: OpenEpicStoreHandle,
+        ): Promise<ArtifactBodyHold> => {
+          const holding = holdArtifactBody(handle, artifactId, "linger");
+          let check = (): void => undefined;
+          try {
+            return await Promise.race([
+              holding,
+              new Promise<never>((_, reject) => {
+                check = () => {
+                  if (accessRefusal() !== null)
+                    reject(new DOMException("Paste interrupted", "AbortError"));
+                };
+                refusalChecks.add(check);
+                check();
+              }),
+            ]);
+          } catch (error) {
+            void holding.then(
+              (hold) => hold.release(),
+              () => undefined,
+            );
+            throw error;
+          } finally {
+            refusalChecks.delete(check);
+          }
+        };
         const finishWait = (image: PreparedArtifactImage) => {
           releaseImageSettlement(image);
           void abortImage(image).catch(() => {});
@@ -739,15 +779,15 @@ export function useArtifactImagePaste(
               image.abortPending = true;
             }
             const handle = registry.peek(epicId);
-            const body =
-              handle && (await holdArtifactBody(handle, artifactId, "linger"));
+            const body = handle && (await holdBodyUnlessRefused(handle));
             try {
               await runEpicWrite(() =>
                 commitArtifactImageWithRetry((attempt) => {
                   if (
                     !image.signedIn(client) ||
                     client !== currentClient() ||
-                    handle !== registry.peek(epicId)
+                    handle !== registry.peek(epicId) ||
+                    accessRefusal() !== null
                   )
                     throw new DOMException("Paste interrupted", "AbortError");
                   return operations.commit(

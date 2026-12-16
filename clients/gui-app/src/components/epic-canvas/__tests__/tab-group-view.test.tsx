@@ -6294,14 +6294,16 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
   });
   describe("a body held for the current user", () => {
     const HELD_USER = "user-1";
+    const opened: OpenedStoreForTest[] = [];
 
     afterEach(() => {
       vi.restoreAllMocks();
+      for (const store of opened.splice(0)) store.dispose();
     });
 
     /** The task's session, opened for `HELD_USER`, which holds SPEC's body from another session. */
     function heldBodyTask(): OpenedStoreForTest {
-      const opened = openStoreForTest({
+      const task = openStoreForTest({
         epicId: "epic-1",
         userId: HELD_USER,
         factories: {
@@ -6317,20 +6319,20 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
         },
         writeCommand: null,
       });
-      const registry = __getOpenEpicRegistryForTests();
-      act(() => {
-        registry.acquire("epic-1", () => opened);
-      });
-      vi.spyOn(registry, "heldArtifactBodies").mockReturnValue([
+      opened.push(task);
+      vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "heldArtifactBodies",
+      ).mockReturnValue([
         {
           artifactId: SPEC.id,
-          source: opened,
+          source: task,
           binding: undefined,
           ownsBinding: () => true,
           release: () => undefined,
         },
       ]);
-      return opened;
+      return task;
     }
 
     const projections: ReadonlyArray<

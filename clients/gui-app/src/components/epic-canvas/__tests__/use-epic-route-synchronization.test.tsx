@@ -58,6 +58,15 @@ import {
   type ChatMigrationSlice,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -4629,5 +4638,213 @@ describe("useEpicRouteSynchronization", () => {
       throw new Error("expected navigate state updater");
     }
     expect(isRouteBookkeepingState(state({}))).toBe(true);
+  });
+  describe("the record sweep where the task is read through the index lane", () => {
+    const sessions: ArtifactIndexSession[] = [];
+    const INTENT: EpicRouteFocusIntent = {
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+      focusedAt: undefined,
+      focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
+      focusThreadId: undefined,
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    };
+    const KEPT = specTile("lane-kept", "inst-lane-kept", "Kept");
+    const OTHER = specTile("lane-other", "inst-lane-other", "Other");
+    const CHAT_TILE: EpicCanvasTileRef = {
+      id: "lane-chat",
+      instanceId: "inst-lane-chat",
+      type: "chat",
+      name: "Removed chat",
+      hostId: "host-1",
+    };
+
+    afterEach(() => {
+      for (const session of sessions.splice(0)) session.dispose();
+    });
+
+    function sessionOn(lane: FakeEpicIndexLane): ArtifactIndexSession {
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      return session;
+    }
+
+    function mountSweep(session: ArtifactIndexSession | null) {
+      return renderHook(
+        (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+        {
+          initialProps: INTENT,
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <ArtifactIndexSessionContext.Provider value={session}>
+              {children}
+            </ArtifactIndexSessionContext.Provider>
+          ),
+        },
+      );
+    }
+
+    /** The projection of a real state@2 session holds no artifact rows. */
+    function openTabs(...tabs: readonly EpicCanvasTileRef[]): void {
+      testState.autoOpenTarget = null;
+      testState.records = [];
+      setSinglePaneCanvas("lane-pane", tabs, tabs[0].instanceId);
+    }
+
+    async function answered(
+      session: ArtifactIndexSession,
+      ids: readonly string[],
+    ): Promise<void> {
+      for (const id of ids) {
+        await waitFor(() =>
+          expect(indexPinOf(session.store.getState(), id)?.answer).toBeTruthy(),
+        );
+      }
+    }
+
+    const closed = () => vi.mocked(testState.canvasStore.closeCanvasTab);
+
+    it("keeps an artifact tab the projection does not hold while its pin is live", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("closes an artifact tab whose pin was answered deleted, in the background too", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      lane.remove([markerOf(OTHER.id)]);
+      openTabs(KEPT, OTHER);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          OTHER.instanceId,
+        ),
+      );
+      expect(closed()).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps an artifact tab the computer does not know, for its tile to say so", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("keeps an artifact tab while its pin has no answer, and closes it when the answer is a deletion", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+      lane.remove([markerOf(KEPT.id)]);
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await waitFor(() =>
+        expect(indexPinOf(session.store.getState(), KEPT.id)).not.toBeNull(),
+      );
+      expect(closed()).not.toHaveBeenCalled();
+
+      act(() => lane.flush());
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          KEPT.instanceId,
+        ),
+      );
+    });
+
+    it("keeps an artifact tab being created on this device, whatever its pin says", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.remove([markerOf(KEPT.id)]);
+      openTabs(KEPT);
+      Object.assign(testState.canvasStore, {
+        pendingCreateArtifactIds: new Set([KEPT.id]),
+      });
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("still sweeps a chat tab by the projection, and pins none", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      openTabs(KEPT, CHAT_TILE);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          CHAT_TILE.instanceId,
+        ),
+      );
+      await answered(session, [KEPT.id]);
+      const pinned = lane.sessions.flatMap((laneSession) =>
+        laneSession
+          .sentOfKind("pin")
+          .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+      );
+      expect(pinned).toEqual([KEPT.id]);
+    });
+
+    it("releases the pin of an artifact tab once it is closed", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {}), entryOf(OTHER.id, {})]);
+      openTabs(KEPT, OTHER);
+      const session = sessionOn(lane);
+      const hook = mountSweep(session);
+      await answered(session, [KEPT.id, OTHER.id]);
+
+      openTabs(KEPT);
+      hook.rerender(INTENT);
+
+      await waitFor(() =>
+        expect(indexPinOf(session.store.getState(), OTHER.id)).toBeNull(),
+      );
+      expect(indexPinOf(session.store.getState(), KEPT.id)).not.toBeNull();
+    });
+
+    it("does not prune a closed artifact tile from recovery, which nobody pins", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      const gone = specTile("lane-recovered", "inst-lane-recovered", "Closed");
+      recordClosedHeaderTab({
+        kind: "epic",
+        tab: { epicId: EPIC_ID, tabId: "closed-view-tab", name: EPIC_ID },
+        canvas: canvasWithSingleTile(gone),
+        index: 0,
+      });
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+        gone.instanceId,
+      ]);
+    });
   });
 });

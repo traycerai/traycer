@@ -19,6 +19,7 @@ import {
   indexLaneWith,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
+import type { ArtifactBodyHold } from "@/lib/epic-replica-reads";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
@@ -45,6 +46,7 @@ const prepareBytes = vi.hoisted(() =>
   ),
 );
 const holdBody = vi.hoisted(() => vi.fn());
+const commit = vi.hoisted(() => vi.fn());
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
@@ -63,7 +65,7 @@ vi.mock(
       supported: true,
       prepareBytes,
       prepareRemote: vi.fn(),
-      commit: vi.fn(),
+      commit,
       abort: vi.fn(),
     }),
   }),
@@ -191,6 +193,7 @@ beforeEach(() => {
   resetIndexLaneTask();
   prepareBytes.mockClear();
   holdBody.mockReset();
+  commit.mockReset();
   reportableErrorToast.mockClear();
 });
 afterEach(() => {
@@ -286,6 +289,38 @@ describe("useArtifactImagePaste through the index lane", () => {
     await waitFor(() =>
       expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).toBeNull(),
     );
+    editor.destroy();
+  });
+  it("ends an attempt that waits for the body when the artifact's pin answers deleted, sends no commit, and releases a body granted afterwards", async () => {
+    let grant: (hold: ArtifactBodyHold) => void = () => undefined;
+    holdBody.mockReturnValue(
+      new Promise<ArtifactBodyHold>((resolve) => {
+        grant = resolve;
+      }),
+    );
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    const releaseTile = await pinAnswered();
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    // The attempt is awaiting the body.
+    await waitFor(() => expect(holdBody).toHaveBeenCalledTimes(1));
+    releaseTile();
+
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    for (const call of reportableErrorToast.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ description: "The artifact was deleted." }),
+      );
+    }
+    const late = { fragment: new Y.XmlFragment(), release: vi.fn() };
+    grant(late);
+    await waitFor(() => expect(late.release).toHaveBeenCalledTimes(1));
+    expect(commit, "no commit after the deletion").not.toHaveBeenCalled();
     editor.destroy();
   });
 });
