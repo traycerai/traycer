@@ -109,6 +109,20 @@ export type HistoryVersion = {
     | null;
 };
 
+/** What a copied skill was drafted from, as History's answer sends it. */
+export type SkillDerivation =
+  | {
+      readonly kind: "skill";
+      readonly skillId: string;
+      readonly version: string;
+      readonly name: string | null;
+    }
+  | {
+      readonly kind: "built_in";
+      readonly name: string;
+      readonly release: string;
+    };
+
 export type VersionAnswer = {
   readonly version: string;
   readonly name: string;
@@ -268,6 +282,8 @@ export class SkillStoreShell {
   reviewer = true;
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
+  /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
+  derivations = new Map<string, SkillDerivation>();
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
@@ -345,10 +361,14 @@ export class SkillStoreShell {
         return answered({ skills: this.skills, reviewer: this.reviewer });
       case "deleted":
         return answered({ skills: this.deleted });
-      case "history":
+      case "history": {
+        const skillId = String(body.skillId);
+        const derivedFrom = this.derivations.get(skillId);
         return answered({
-          versions: this.histories.get(String(body.skillId)) ?? [],
+          ...(derivedFrom === undefined ? {} : { derivedFrom }),
+          versions: this.histories.get(skillId) ?? [],
         });
+      }
       case "version": {
         const found = this.versions.get(String(body.version));
         return found === undefined
