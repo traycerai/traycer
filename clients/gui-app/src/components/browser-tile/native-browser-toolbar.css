@@ -1,0 +1,55 @@
+/* The input needs 60px plus its two borders, row padding, gap and More.
+   Keep the same focusable input for the address shortcut and an edit in
+   progress. A focused folded form paints in the top layer over the guest. */
+@container native-tools (width < calc(62px + 2.5rem)) {
+  [data-browser-toolbar-row] {
+    --fold-address: 1;
+    justify-content: flex-end;
+    gap: 0;
+    padding-inline: 3px 0;
+  }
+
+  [data-browser-address-form]:not(:popover-open) {
+    position: absolute;
+    overflow: hidden;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    scale: 0;
+  }
+}
+
+[data-browser-address-form]:popover-open {
+  position: fixed;
+  position-anchor: --browser-tools;
+  inset: auto;
+  margin: 0;
+  width: min(22rem, 100vw - 1rem);
+  left: clamp(0.5rem, anchor(left), 100vw - 22.5rem);
+  top: clamp(0.5rem, anchor(bottom), 100vh - 3.5rem);
+  padding: 0.5rem;
+  border-radius: var(--radius);
+  color: var(--popover-foreground);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+}
+
+/* Leave room for the 3px focus ring regardless of interface font size. */
+@container native-browser (width < 6rem) {
+  [data-browser-release] {
+    padding-right: 3px;
+  }
+}
+
+/* Two 24px icon targets and 3px on each outer edge. */
+@container native-browser (width < 54px) {
+  [data-browser-release] {
+    display: none;
+  }
+
+  [data-browser-toolbar-row] {
+    --fold-release: 1;
+    justify-content: center;
+    padding-inline: 0;
+  }
+}

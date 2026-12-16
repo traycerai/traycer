@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 test("native browser controls stay reachable down to 150px with and without Release", async ({
@@ -152,5 +152,248 @@ test("native browser controls stay reachable down to 150px with and without Rele
       );
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();
+  }
+});
+
+// The desktop theme sets this root size. A keyboard nudge can shrink a
+// split below the pixel floor used during a pointer drag.
+const ROOT_FONT_PX = 15;
+
+async function loadHeldTile(page: Page, width: number): Promise<Locator> {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.goto(fixture("browser-native-toolbar"));
+  await page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${String(size)}px`;
+  }, ROOT_FONT_PX);
+  const tile = page.getByTestId("tile");
+  await expect(tile.getByRole("button", { name: "Release" })).toBeVisible();
+  await setWidth(page, tile, width);
+  return tile;
+}
+
+async function setWidth(
+  page: Page,
+  tile: Locator,
+  width: number,
+): Promise<void> {
+  await tile.evaluate((el, w) => {
+    el.style.width = `${String(w)}px`;
+  }, width);
+  await nextFrames(page, 2);
+}
+
+async function clickCentre(page: Page, target: Locator): Promise<void> {
+  const { x, y } = await centreOf(target);
+  await page.mouse.click(x, y);
+}
+
+for (const width of [55.3, 156.625]) {
+  test(`real centre clicks reach More and Release at ${String(width)}px`, async ({
+    page,
+  }) => {
+    const tile = await loadHeldTile(page, width);
+    const more = tile.getByRole("button", { name: "More browser controls" });
+    const release = tile.getByRole("button", { name: "Release" });
+    const menu = page.getByRole("menu");
+
+    await clickCentre(page, more);
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Release" })).toHaveCount(
+      0,
+    );
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(more).toBeFocused();
+    await expect(release).toBeVisible();
+
+    await clickCentre(page, release);
+    await expect(release).toHaveCount(0);
+
+    await clickCentre(page, more);
+    await expect(menu).toBeVisible();
+  });
+}
+
+test("keeps narrow rows from overlapping and from changing height", async ({
+  page,
+}) => {
+  const tile = await loadHeldTile(page, 400);
+
+  for (const rootFontPx of [ROOT_FONT_PX, 16, 20]) {
+    const violation = await tile.evaluate((root, size) => {
+      document.documentElement.style.fontSize = String(size) + "px";
+      root.style.width = "400px";
+      const baseline = root.getBoundingClientRect().height;
+      const controls = root.querySelectorAll("button, input");
+      for (let width = 24; width <= 200; width += 0.5) {
+        root.style.width = String(width) + "px";
+        const row = root.getBoundingClientRect();
+        if (row.height !== baseline) return { width, error: "height" };
+        let right = row.left;
+        for (const control of controls) {
+          const box = control.getBoundingClientRect();
+          if (
+            !box.width ||
+            !box.height ||
+            getComputedStyle(control).opacity === "0"
+          )
+            continue;
+          if (box.left < right || box.right > row.right)
+            return {
+              width,
+              error: "clipped or overlapping",
+              control: control.outerHTML,
+            };
+          right = box.right;
+        }
+      }
+      return null;
+    }, rootFontPx);
+    expect(violation, `root ${String(rootFontPx)}px`).toBeNull();
+  }
+});
+
+test("fits More alone at 40px, with Release inside it", async ({ page }) => {
+  const tile = await loadHeldTile(page, 40);
+  const more = tile.getByRole("button", { name: "More browser controls" });
+  const menu = page.getByRole("menu");
+
+  await expect(tile.getByRole("button")).toHaveCount(1);
+  await clickCentre(page, more);
+  await menu.getByRole("menuitem", { name: "Release" }).click();
+  await expect(menu).toBeHidden();
+
+  await clickCentre(page, more);
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Release" })).toHaveCount(0);
+});
+
+test("keeps the open menu in sync as the row shrinks and grows", async ({
+  page,
+}) => {
+  const tile = await loadHeldTile(page, 400);
+  await clickCentre(
+    page,
+    tile.getByRole("button", { name: "More browser controls" }),
+  );
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  for (const width of [40, 400]) {
+    await setWidth(page, tile, width);
+    for (const name of ["Back", "Browser address", "Release"]) {
+      await expect(
+        menu.getByRole("menuitem", { name, exact: true }),
+      ).toHaveCount(width === 40 ? 1 : 0);
+    }
+  }
+});
+
+test.describe("an address too narrow for the row", () => {
+  const typed = "example.org/path";
+
+  async function expectEditor(address: Locator) {
+    await expect(address).toBeFocused();
+    expect((await boxOf(address)).width).toBeGreaterThanOrEqual(60);
+    expect(
+      await address.evaluate((input) => {
+        const rect = input.getBoundingClientRect();
+        return (
+          document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          ) === input
+        );
+      }),
+    ).toBe(true);
+  }
+
+  /** Opens the folded address through More and returns its input. */
+  async function openAddressFromMore(page: Page, tile: Locator) {
+    await clickCentre(
+      page,
+      tile.getByRole("button", { name: "More browser controls" }),
+    );
+    const item = page.getByRole("menuitem", { name: "Browser address" });
+    await expect(item).toBeVisible();
+    await item.click();
+    const address = page.getByRole("textbox", { name: "Browser address" });
+    await expectEditor(address);
+    return address;
+  }
+
+  test("opens from More with focus, then types, navigates and escapes", async ({
+    page,
+  }) => {
+    const tile = await loadHeldTile(page, 55.3);
+    const address = await openAddressFromMore(page, tile);
+
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type(typed);
+    await expect(address).toHaveValue(typed);
+    await page.keyboard.press("Escape");
+    await expect(address).toHaveValue("https://example.com/");
+
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type(typed);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("navigations")).toHaveText(
+      JSON.stringify([`https://${typed}`]),
+    );
+  });
+
+  test("keeps the selection, draft and focus when editing across both folds", async ({
+    page,
+  }) => {
+    const tile = await loadHeldTile(page, 400);
+    const address = tile.getByRole("textbox", { name: "Browser address" });
+    await address.fill(typed);
+    await page.keyboard.press("Shift+ArrowLeft");
+    for (const width of [55.3, 400]) {
+      await setWidth(page, tile, width);
+      await expectEditor(address);
+      await expect(address).toHaveValue(typed);
+      expect(
+        await address.evaluate((input) =>
+          input instanceof HTMLInputElement
+            ? [input.selectionStart, input.selectionEnd]
+            : null,
+        ),
+      ).toEqual([typed.length - 1, typed.length]);
+    }
+  });
+
+  for (const [width, chord] of [
+    [55.3, "Control+L"],
+    [55.3, "Meta+L"],
+    [40, "Control+L"],
+  ] as const) {
+    test(`${chord} puts the caret in the address at ${String(width)}px`, async ({
+      page,
+    }) => {
+      await loadHeldTile(page, width);
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement)
+          document.activeElement.blur();
+      });
+
+      await page.keyboard.press(chord);
+
+      const address = page.getByRole("textbox", { name: "Browser address" });
+      await expectEditor(address);
+      expect(
+        await address.evaluate(
+          (input) =>
+            input instanceof HTMLInputElement &&
+            input.selectionStart === 0 &&
+            input.selectionEnd === input.value.length,
+        ),
+      ).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(
+        page.getByRole("button", { name: "More browser controls" }),
+      ).toBeFocused();
+    });
   }
 });
