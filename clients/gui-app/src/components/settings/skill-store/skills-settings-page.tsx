@@ -19,6 +19,7 @@ import {
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { AddSkillButton } from "./add-skill-button";
 import { InfoTip } from "./info-tip";
 import { chooseSkillsPick, environmentPickFor } from "./open-skills-page";
@@ -34,7 +35,67 @@ import { SkillsPageMenu } from "./skills-page-menu";
 export function SkillsSettingsPage(): ReactNode {
   const stored = useSkillsPickStore((state) => state.pick);
   const personal = usePersonalEnvironment(stored === null);
-  const shell = (children: ReactNode, pick: SkillsPick | null): ReactNode => (
+  if (stored !== null) return <PickedSkillsPage pick={stored} />;
+  if (personal.environmentId !== null)
+    return (
+      <PickedSkillsPage
+        pick={environmentPick({
+          environmentId: personal.environmentId,
+          name: "Personal",
+          personal: true,
+        })}
+      />
+    );
+  return (
+    <SkillsPageShell pick={null}>
+      {personal.resolved ? (
+        <TeamReadFailed
+          message="Couldn't read Personal's skills."
+          onRetry={personal.retry}
+        />
+      ) : (
+        <AgentSpinningDots
+          className={undefined}
+          testId="skills-page-loading"
+          variant={undefined}
+          tone="muted"
+        />
+      )}
+    </SkillsPageShell>
+  );
+}
+
+/**
+ * The page for a pick, read from the cloud behind its environment's
+ * boundary, as every page of an environment's settings is; keyed by the
+ * environment, so a pick in another one starts the page afresh.
+ */
+function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
+  const { environment } = props.pick;
+  useSidebarFollowsPick(props.pick);
+  return (
+    <CloudPageFrame
+      key={environment.environmentId}
+      section="skills"
+      pick={environmentPickFor(environment)}
+      target={
+        environment.personal
+          ? { kind: "personal" }
+          : { kind: "team", environmentId: environment.environmentId }
+      }
+    >
+      <SkillsPageShell pick={props.pick}>
+        <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
+      </SkillsPageShell>
+    </CloudPageFrame>
+  );
+}
+
+function SkillsPageShell(props: {
+  readonly pick: SkillsPick | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
     <SettingsPanelShell
       title="Skills"
       titleInfo={
@@ -44,37 +105,15 @@ export function SkillsSettingsPage(): ReactNode {
           side="bottom"
         />
       }
-      headerAction={pick === null ? undefined : <SkillsPageActions pick={pick} />}
+      headerAction={
+        props.pick === null ? undefined : (
+          <SkillsPageActions pick={props.pick} />
+        )
+      }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      {children}
+      <div className="flex flex-col gap-4">{props.children}</div>
     </SettingsPanelShell>
-  );
-  if (stored !== null) return shell(<PickedSkills pick={stored} />, stored);
-  if (personal.environmentId !== null) {
-    const pick = environmentPick({
-      environmentId: personal.environmentId,
-      name: "Personal",
-      personal: true,
-    });
-    return shell(<PickedSkills pick={pick} />, pick);
-  }
-  if (!personal.resolved)
-    return shell(
-      <AgentSpinningDots
-        className={undefined}
-        testId="skills-page-loading"
-        variant={undefined}
-        tone="muted"
-      />,
-      null,
-    );
-  return shell(
-    <TeamReadFailed
-      message="Couldn't read Personal's skills."
-      onRetry={personal.retry}
-    />,
-    null,
   );
 }
 
@@ -84,21 +123,6 @@ function SkillsPageActions(props: { readonly pick: SkillsPick }): ReactNode {
     <div className="flex items-center gap-2">
       <SkillsPageMenu environment={props.pick.environment} list={list} />
       <AddSkillButton pick={props.pick} />
-    </div>
-  );
-}
-
-function PickedSkills(props: { readonly pick: SkillsPick }): ReactNode {
-  useSidebarFollowsPick(props.pick);
-  return (
-    <div className="flex flex-col gap-4">
-      {/* Keyed by the environment, so a pick in another one drops the
-          list's filter and search. */}
-      <SkillsForPick
-        key={props.pick.environment.environmentId}
-        pick={props.pick}
-        onPick={chooseSkillsPick}
-      />
     </div>
   );
 }

@@ -393,7 +393,7 @@ export function PersonalPermissionsComputerStatus(props: {
 }
 
 /** A page read from the cloud, behind the configuration's boundary. */
-function CloudPageFrame(props: {
+export function CloudPageFrame(props: {
   readonly section: SettingsSectionId;
   readonly pick: EnvironmentPick;
   readonly target: CloudConfigurationTarget;

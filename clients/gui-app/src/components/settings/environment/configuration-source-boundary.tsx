@@ -229,7 +229,8 @@ export function ConfigurationSourceBoundary(props: {
  * `readFailed`: a failed re-read made a team role unknown, which is said with
  * its Retry, not as a claim that the person can only see; writes stay fenced
  * until the role is read again. Otherwise the read-only line is drawn above
- * pages whose controls follow the configuration role.
+ * pages whose controls follow the configuration role. Skills uses the store's
+ * authority instead.
  */
 interface AuthorityLines {
   readonly readFailed: boolean;
@@ -251,6 +252,7 @@ function authorityLinesOf(
     return none;
   if (readFailed && source.configuration === "team")
     return { ...none, readFailed: true };
+  if (section === "skills") return none;
   return { ...none, above: seeButNotChangeLine(label) };
 }
 
