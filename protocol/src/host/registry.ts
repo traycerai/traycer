@@ -2,6 +2,7 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
@@ -59,6 +60,7 @@ import {
   chatSubscribeV158,
   chatSubscribeV159,
   chatSubscribeV160,
+  chatSubscribeV161,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17744,7 +17746,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18010,6 +18012,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // `range` (a request without `held` gets every record whole).
         [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
           contract: chatSubscribeV160,
+        },
+        // @1.61: a host-written card's `skillChange` (stripped below).
+        [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
+          contract: chatSubscribeV161,
         },
       },
     },

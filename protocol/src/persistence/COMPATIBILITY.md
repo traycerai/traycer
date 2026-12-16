@@ -908,12 +908,11 @@ waits for an admin. Only the host writes it, on a card of its own: a
 `tool_call.completed` under a block id the host mints. Its absence means the
 block is not a skill change card.
 
-No `chat.subscribe` line carries it yet. Every registered line, through
-1.60, keeps its frozen tool-block and completed-event leaves and is sent no
-such block at all: the host drops the completion and outbound projection drops
-the block from rows, since without its stamp it would draw as a second row of
-the agent's own call. 1.61 (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`) will carry it
-on rows in full snapshots, tails and ranges and on `tool_call.completed` once
-it is registered with the app's card. No reader floor: an older chat-sync
-reader keeps the raw block, which its preserved variant re-emits verbatim. The
-legacy epic record is unchanged and never carries the key.
+`chat.subscribe` 1.61 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.60 keeps its frozen
+tool-block and completed-event leaves and is sent no such block at all: the
+host drops the completion and outbound projection drops the block from rows,
+since without its stamp it would draw as a second row of the agent's own call.
+No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key.
