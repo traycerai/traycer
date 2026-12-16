@@ -6200,4 +6200,36 @@ public class PushBindingStoreTest {
     public void aFreshStoreAfterAGoodReadWithAFailedClearKeepsTheRestartedStreak() throws Exception {
         assertAGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreak(true);
     }
+
+    @Test
+    public void anOrdinaryReplacementWhoseBudgetClearFailsAfterThePointerMovedStillRegistersAndDrains() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-replacement-clear-fails");
+        byte[] pointerBefore = currentSecretPointer().bytes.clone();
+        currentSecretDisk().bytes = null;
+        // The failed read's charge is written first; the pointer write that follows makes the next status write fail.
+        MemoryDisk status = readStatusDiskOrNew();
+        MemoryDisk pointer = currentSecretPointer();
+        pointer.duringNextWrite = () -> status.failWrites = 1;
+        String[] sent = new String[1];
+        transport.duringNextPost = () -> {
+            try {
+                sent[0] = signedRegisterFields(transport.sent.get(0)).getString("installationSecretHash");
+                transport.answer = appliedWithEcho(incarnation, sent[0]);
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+
+        assertTrue(store.register(incarnation, generation, "synthetic-bearer", false).getBoolean("confirmed"));
+
+        assertFalse(Arrays.equals(pointerBefore, currentSecretPointer().bytes));
+        assertEquals(sent[0], currentInstallationSecret().hash());
+        assertTrue(currentInstallationSecret().confirmed);
+        transport.sent.clear();
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, rowCount());
+    }
 }

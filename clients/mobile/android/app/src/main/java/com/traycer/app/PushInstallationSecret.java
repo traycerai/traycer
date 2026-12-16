@@ -442,10 +442,9 @@ final class PushInstallationSecret {
         }
         try {
             reads.clear();
-        } catch (ReadBudgetException error) {
-            // Publishing the confirmed candidate committed the repair. The
-            // next read reconciles its marker and sweep can retire the old item.
-            if (reads.staged == null) throw error;
+        } catch (ReadBudgetException ignored) {
+            // The new pointer is durable. Registration can use it while a
+            // later read clears the old budget and sweep retires the old item.
             return;
         }
         if (reads.item != null && !reads.item.equals(id)) deleteCandidate(scope + "-" + reads.item);
