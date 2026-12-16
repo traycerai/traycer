@@ -100,6 +100,12 @@ export const draftEntryOperationSchemas = [
     accountId: z.string().min(1),
     key: z.string().min(1),
     observed: z.string(),
+    destination: z
+      .strictObject({
+        key: z.string().min(1),
+        draftId: z.string().min(1).nullable(),
+      })
+      .nullable(),
     pendingEditId: z.string().nullable(),
     windowId: z.string().nullable(),
     hostId: z.string().min(1),

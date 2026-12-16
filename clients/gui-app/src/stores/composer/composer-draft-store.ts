@@ -969,6 +969,7 @@ export function detachDesktopComposerDraft(
   address: ChatDraftAddress,
   draftId: string,
   hostId: string,
+  destination: ChatDraftAddress | null,
 ): Promise<string | null> | null {
   if (
     draftHome.kind !== "desktop" ||
@@ -984,6 +985,13 @@ export function detachDesktopComposerDraft(
   const revision = preferenceStorage.editClearRevision();
   const operation = {
     kind: "composer-detach" as const,
+    destination:
+      destination === null
+        ? null
+        : {
+            key: chatDraftKey(destination),
+            draftId: readComposerDraftSnapshot(destination).draftId,
+          },
     accountId,
     key: chatDraftKey(address),
     observed: JSON.stringify({
@@ -1440,25 +1448,39 @@ function touchLocalComposerDraft(
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     draftId = current.draftId ?? mintSendableComposerDraftId();
-    return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          content: patch.content,
-          selection: patch.selection,
-          draftId,
-          lastTouchedAt: Date.now(),
-          generation: current.generation + 1,
-          revision: patch.bumpRevision
-            ? current.revision + 1
-            : current.revision,
-          resetEpoch: patch.bumpResetEpoch
-            ? current.resetEpoch + 1
-            : current.resetEpoch,
-        },
-      },
+    const next: DraftState = {
+      ...current,
+      content: patch.content,
+      selection: patch.selection,
+      draftId,
+      lastTouchedAt: Date.now(),
+      generation: current.generation + 1,
+      revision: patch.bumpRevision ? current.revision + 1 : current.revision,
+      resetEpoch: patch.bumpResetEpoch
+        ? current.resetEpoch + 1
+        : current.resetEpoch,
     };
+    // An external replacement (e.g. a quote) does not issue authorship.
+    // After a lost reply main alone knows whether it admitted the input.
+    if (patch.bumpResetEpoch && draftHome.kind === "desktop") {
+      const pending = desktopDraftTakeSource(
+        { kind: "chat-composer", key },
+        current.draftId,
+        { draftEditId: current.draftEditId },
+      )?.pendingEdit;
+      if (pending !== undefined)
+        savedRows.set(
+          next,
+          JSON.stringify({
+            ...persistedDraftRow(next),
+            pendingReplacement: {
+              editId: authoredDraftEditId(pending),
+              before: persistedDraftRow(current).content,
+            },
+          }),
+        );
+    }
+    return { drafts: { ...state.drafts, [key]: next } };
   });
   return draftId;
 }

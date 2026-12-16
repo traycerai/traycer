@@ -2396,8 +2396,13 @@ export function draftMirrorSessionCountForTests(): number {
   return sessions.size;
 }
 
-export async function submitComposerDraft(
+export function submitComposerDraft(address: ChatDraftAddress): Promise<void> {
+  return submitCarriedComposerDraft(address, null);
+}
+
+export async function submitCarriedComposerDraft(
   address: ChatDraftAddress,
+  destination: ChatDraftAddress | null,
 ): Promise<void> {
   const before = readComposerDraftSnapshot(address);
   const hostId =
@@ -2422,7 +2427,7 @@ export async function submitComposerDraft(
   let deleteId = before.draftId;
   const detach = foreign
     ? null
-    : detachDesktopComposerDraft(address, before.draftId, hostId);
+    : detachDesktopComposerDraft(address, before.draftId, hostId, destination);
   if (detach === null) {
     store.clearDraft(address);
     store.fenceAndDetachSubmittedDraft(

@@ -3152,6 +3152,27 @@ export class DesktopStateService {
     }
   }
 
+  // A confirmed edit can still supersede the old file through a held
+  // stamped write. Only after replay can we tell which row won. Do not
+  // leave an unanswered transient edit guarding another draft's address.
+  private reconcileRecoveredComposerSlots(unit: RecordUnit): void {
+    const state = asRecordValue(unit.current.value?.state ?? null);
+    const rows = asRecordValue(state?.drafts ?? null);
+    for (const key of Object.keys(rows ?? {})) {
+      const address = { kind: "chat-composer" as const, key };
+      const slotKey = draftTakeSlotKey(address);
+      const slot = this.draftTakeSlots.get(slotKey);
+      if (slot === undefined || this.pendingDraftSlots.has(slotKey)) continue;
+      const recovered = this.draftTakeSlot(address);
+      if (
+        recovered !== null &&
+        recovered.row !== null &&
+        recovered.draftId !== slot.draftId
+      )
+        this.draftTakeSlots.set(slotKey, recovered);
+    }
+  }
+
   private noteRecordReadFailure(unit: RecordUnit, error: unknown): void {
     this.noteRetryFault(
       unit,
@@ -3517,6 +3538,8 @@ export class DesktopStateService {
   /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (this.recordHeld(unit)) return;
+    const recoveringComposers =
+      unit.rereadOwed && unit.route.file === "composer-drafts-by-task";
     const reconcilingFolders =
       !this.reconcilingWorkspaceFolders &&
       unit.route.file === WORKSPACE_FOLDERS_FILE &&
@@ -3531,6 +3554,7 @@ export class DesktopStateService {
           return;
       }
       this.applyHeldEdits(unit);
+      if (recoveringComposers) this.reconcileRecoveredComposerSlots(unit);
     } finally {
       if (reconcilingFolders) this.reconcilingWorkspaceFolders = false;
     }
@@ -4816,6 +4840,52 @@ export class DesktopStateService {
     }
   }
 
+  // Retiring one ID fences it across every task. Two older tasks can
+  // derive the same ID from a chat name, so neither is safe to remove.
+  private canRetireComposerSource(
+    unit: RecordUnit,
+    state: DesktopStateRecordValue | null,
+    current: SerializedMirroredDraftRow,
+    operation: Extract<
+      PreferenceEdit["operation"],
+      { kind: "composer-detach" }
+    >,
+  ): boolean {
+    const { key, destination, windowId } = operation;
+    const rows = asRecordValue(state?.drafts ?? null);
+    for (const [other, raw] of Object.entries(rows ?? {})) {
+      if (
+        key !== other &&
+        serializedDraftRow(raw, mirroredComposerChatId(unit, other))
+          ?.draftId === current.draftId
+      )
+        return false;
+    }
+    if (destination === null) return true;
+    // The clone is shown immediately, but its earlier write might have
+    // been refused. The same commit must contain the copied document.
+    const copy = serializedDraftRow(
+      rows?.[destination.key],
+      mirroredComposerChatId(unit, destination.key),
+    );
+    if (
+      copy === null ||
+      copy.draftId !== destination.draftId ||
+      copy.draftId === current.draftId ||
+      this.landingStagingRetirements?.retiredState(copy.draftId) !== "live" ||
+      !jsonValuesEqual(copy.content, current.content) ||
+      !jsonValuesEqual(
+        copy.browserAnnotations ?? [],
+        current.browserAnnotations ?? [],
+      )
+    )
+      return false;
+    if (windowId === null) return true;
+    const windows = asRecordValue(state?.canvasByWindow ?? null);
+    const canvas = asRecordValue(windows?.[windowId] ?? null);
+    return canvas?.[key] === canvas?.[destination.key];
+  }
+
   /** A sibling can append a quote without changing the typing stamp. Check
    * the document too, in the same turn that creates the delete receipt. */
   private detachComposerEdit(
@@ -4865,6 +4935,8 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(current.draftId) ===
         "retired"
     )
+      return { version, fields: [] };
+    if (!this.canRetireComposerSource(unit, state, current, operation))
       return { version, fields: [] };
     const fields: PreferenceFieldEdit[] = [
       { kind: "delete", path: ["drafts", key] },
@@ -4932,28 +5004,28 @@ export class DesktopStateService {
     const rows = asRecordValue(state?.[collection] ?? null);
     return {
       ...edit,
-      fields: edit.fields.filter((field) => {
+      fields: edit.fields.flatMap((field): PreferenceFieldEdit[] => {
         const [map, key] = field.path;
-        if (field.path.length !== 2 || key === undefined) return true;
+        if (field.path.length !== 2 || key === undefined) return [field];
         if (
           map === "pendingSubmittedDraftDeletes" &&
           field.kind === "delete" &&
           unit.route.file === "composer-drafts-by-task"
         )
-          return (
-            !this.receiptIsPendingCommit(key) &&
+          return !this.receiptIsPendingCommit(key) &&
             confirmComposerReceipt(retirements, state, key)
-          );
-        if (map !== collection) return true;
+            ? [field]
+            : [];
+        if (map !== collection) return [field];
         const chatId = mirroredComposerChatId(unit, key);
         const current = serializedDraftRow(rows?.[key], chatId);
         if (field.kind === "delete")
-          return (
-            current === null ||
+          return current === null ||
             (field.draftId === undefined
               ? !this.takenDraftAddresses.has(current.draftId)
               : field.draftId === current.draftId)
-          );
+            ? [field]
+            : [];
         const row = serializedDraftRow(field.value, chatId);
         // A late upload acknowledgement cannot put a detached row back.
         if (
@@ -4963,30 +5035,74 @@ export class DesktopStateService {
             row.draftId
           ] !== undefined
         )
-          return false;
+          return [];
         // A row with no id: a host delete's clear, or a sent draft's detach.
         const written = row ?? parseMirroredDraftRow(field.value);
-        if (written === null) return true;
+        if (written === null) return [field];
         if (row !== null && retirements.retiredState(row.draftId) === "retired")
-          return false;
+          return [];
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
             : unit.route.file === "composer-drafts-by-task"
               ? "chat-composer"
               : null;
-        if (kind === null) return true;
+        if (kind === null) return [field];
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
-        if (slot === undefined) return true;
+        if (kind === "chat-composer" && "pendingReplacement" in written)
+          return this.resolveComposerReplacement(field, written, current, slot);
+        if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
         // replace it.
-        return (
-          (row === null || slot.draftId === row.draftId) &&
+        return (row === null || slot.draftId === row.draftId) &&
           (slot.editId === null || slot.editId === written.draftEditId)
-        );
+          ? [field]
+          : [];
       }),
     };
+  }
+
+  // Match a quote to the exact input that main admitted, never a later
+  // sibling edit. The correlation data is only for this write.
+  private resolveComposerReplacement(
+    field: Exclude<PreferenceFieldEdit, { kind: "delete" }>,
+    written: Readonly<Record<string, unknown>>,
+    current: SerializedMirroredDraftRow | null,
+    slot: DraftTakeSlot | undefined,
+  ): PreferenceFieldEdit[] {
+    const { pendingReplacement, ...row } = written;
+    if (
+      slot === undefined ||
+      slot.editId === null ||
+      slot.editId === row.draftEditId
+    ) {
+      if (slot !== undefined && slot.draftId !== row.draftId) return [];
+      return [{ ...field, value: JSON.stringify(row) }];
+    }
+    if (
+      slot.inputId !== row.draftId ||
+      current?.draftId !== slot.draftId ||
+      current.draftEditId !== slot.editId ||
+      !isFieldRecord(pendingReplacement) ||
+      pendingReplacement.editId !== slot.editId ||
+      !jsonValuesEqual(pendingReplacement.before, current.content) ||
+      !jsonValuesEqual(
+        current.browserAnnotations ?? [],
+        row.browserAnnotations ?? [],
+      )
+    )
+      return [];
+    const stamped = { ...row, draftEditId: slot.editId };
+    return [
+      {
+        ...field,
+        value:
+          slot.draftId === row.draftId
+            ? JSON.stringify(stamped)
+            : moveDraftPayload(stamped, slot.draftId, "chat-composer"),
+      },
+    ];
   }
 
   private withoutUnadmittedMirroredDrafts(

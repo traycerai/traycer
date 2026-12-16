@@ -581,6 +581,177 @@ async function expectUpsert(
   expect(host.upserts).toMatchObject([{ draftId, portable: { content } }]);
 }
 
+it("keeps the quoting window's edit when it lost its own authorship reply", async () => {
+  const { main, ledger } = await openChatWithMainAuth(harness);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  ledger.loseNextReply("w2", "author-draft");
+  const id = authorSource(editor);
+  await parked;
+  await main.flush();
+  const copier = await harness.openRenderer(main, ledger, "w3");
+  bindSource(copier);
+  const quoted = typedDocument("typed with a quote");
+  editor.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  await copier.mirror.submitComposerDraft(address);
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w4");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  expect(reader.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(false);
+  await expectUpsert(reader, id, quoted);
+});
+
+it("keeps both tasks when a legacy source has the same derived id as another draft", async () => {
+  const other = { ...address, epicId: "other-task" };
+  const clone = { ...address, chatId: "clone" };
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(address.chatId)]: caretOnlyRow(address.chatId, {
+          draftId: undefined,
+          content: typedDocument("first"),
+        }),
+        [chatDraftKey(other)]: caretOnlyRow(address.chatId, {
+          draftId: undefined,
+          content: typedDocument("second"),
+        }),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    nodeDesktopStateFs,
+  );
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  bindSource(editor);
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  carryComposerDraft(address, clone);
+  await main.flush();
+  await ledger.close();
+  await main.quit();
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const reopened = await LandingSendsTestMain.attach(
+    restarted.service,
+    restarted.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = reopened;
+  const reader = await harness.openRenderer(restarted, reopened, "w2");
+  expect(reader.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("first"),
+  );
+  expect(reader.composer.readComposerDraftSnapshot(other).content).toEqual(
+    typedDocument("second"),
+  );
+  expect(
+    reader.composer.composerSubmittedDraftDeleteIsPending(
+      legacyComposerDraftId(address.chatId),
+    ),
+  ).toBe(false);
+});
+
+it("leaves the source intact if the clone write cannot reach main", async () => {
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  const host = await connectedHost(editor);
+  await main.flush();
+  const clone = { ...address, chatId: "clone" };
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  const write = bridge.setItem.bind(bridge);
+  let rejected = false;
+  const spy = vi.spyOn(bridge, "setItem").mockImplementation((request) => {
+    if (
+      request.edit?.fields.some(
+        (field) =>
+          field.kind === "set" && field.path[1] === chatDraftKey(clone),
+      )
+    ) {
+      rejected = true;
+      return Promise.reject(new Error("lost clone write"));
+    }
+    return write(request);
+  });
+  harness.cleanup.push(() => spy.mockRestore());
+  carryComposerDraft(address, clone);
+  expect(editor.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("typed"),
+  );
+  await main.flush();
+  expect(rejected).toBe(true);
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    typedDocument("typed"),
+  );
+  expect(host.deletes).toEqual([]);
+});
+
+it("allows a second carry of a recovered row after a transient editor lost its reply", async () => {
+  let unreadable = true;
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: { [key(address.chatId)]: typedRow(address.chatId, "on disk") },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        unreadable && path.includes("/composer-drafts-by-task.")
+          ? Promise.reject(
+              Object.assign(new Error("cannot read"), { code: "EACCES" }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
+  const { editor } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  ledger.loseNextReply("w2", "author-draft");
+  authorSource(editor);
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  const clone = { ...address, chatId: "first-clone" };
+  carryComposerDraft(address, clone);
+  await main.flush();
+  unreadable = false;
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("typed"),
+  );
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    typedDocument("on disk"),
+  );
+  bindSource(reader);
+  const again = await import("../../drafts/carry-composer-draft");
+  const second = { ...address, chatId: "second-clone" };
+  again.carryComposerDraft(address, second);
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(second).content).toEqual(
+    typedDocument("on disk"),
+  );
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
 it("opens the clone at once and retires the matching source once main accepts it", async () => {
   const { main, ledger, renderer } = await openChatWithMainAuth(harness);
   const { carryComposerDraft } =

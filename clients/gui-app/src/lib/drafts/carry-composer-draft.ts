@@ -1,6 +1,6 @@
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
+import { submitCarriedComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -26,5 +26,5 @@ export function carryComposerDraft(
   const store = useComposerDraftStore.getState();
   store.replaceDraft(to, draft.content, draft.selection);
   store.restoreBrowserAnnotations(to, draft.browserAnnotations);
-  void submitComposerDraft(from);
+  void submitCarriedComposerDraft(from, to);
 }
