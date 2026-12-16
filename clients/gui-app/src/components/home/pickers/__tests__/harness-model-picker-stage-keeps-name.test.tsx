@@ -102,7 +102,8 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostRuntimeClient: () => hostBindingMock.current?.hostClient,
 }));
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -117,7 +118,10 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
-import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
+import {
+  ComposerStagedSurfaceKeyContext,
+  DraftSandboxPickerContext,
+} from "@/components/composer/composer-staged-surface-key";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
@@ -250,7 +254,10 @@ function createHostWrapper(
   );
 }
 
-function Composer(props: { readonly pick: ChatRunSettings }): ReactNode {
+function Composer(props: {
+  readonly pick: ChatRunSettings;
+  readonly sandboxPicker: ReactNode;
+}): ReactNode {
   const hostClient = hostBindingMock.current?.hostClient;
   if (!(hostClient instanceof HostClient)) {
     throw new Error("the host client was not set up");
@@ -270,25 +277,27 @@ function Composer(props: { readonly pick: ChatRunSettings }): ReactNode {
   );
   return (
     <ComposerStagedSurfaceKeyContext value={SURFACE}>
-      <SurfaceActivityProvider active>
-        <TooltipProvider delayDuration={0}>
-          <HarnessModelPicker
-            withUltracode={false}
-            labelDisplay="responsive"
-            store={store}
-            maxModeContext={{ kind: "none" }}
-            withServiceTier={false}
-            withReasoning
-            disabled={false}
-            registerActivation={false}
-            createProfileHostId={null}
-            runTargetHostId={null}
-            profileAdmission={null}
-            terminalLoginSurface={null}
-            embedding={null}
-          />
-        </TooltipProvider>
-      </SurfaceActivityProvider>
+      <DraftSandboxPickerContext value={props.sandboxPicker}>
+        <SurfaceActivityProvider active>
+          <TooltipProvider delayDuration={0}>
+            <HarnessModelPicker
+              withUltracode={false}
+              labelDisplay="responsive"
+              store={store}
+              maxModeContext={{ kind: "none" }}
+              withServiceTier={false}
+              withReasoning
+              disabled={false}
+              registerActivation={false}
+              createProfileHostId={null}
+              runTargetHostId={null}
+              profileAdmission={null}
+              terminalLoginSurface={null}
+              embedding={null}
+            />
+          </TooltipProvider>
+        </SurfaceActivityProvider>
+      </DraftSandboxPickerContext>
     </ComposerStagedSurfaceKeyContext>
   );
 }
@@ -300,7 +309,7 @@ function renderComposer(
   const Wrapper = createHostWrapper(hostModels);
   render(
     <Wrapper>
-      <Composer pick={pick} />
+      <Composer pick={pick} sandboxPicker={null} />
     </Wrapper>,
   );
 }
@@ -368,5 +377,40 @@ describe("<HarnessModelPicker /> under a staged sandbox", () => {
     expect(
       await screen.findByRole("button", { name: /Select model/ }),
     ).toBeTruthy();
+  });
+
+  it("keeps an open picker on the sandbox's start prompt until its list returns, then shows the list", async () => {
+    cloud.sandboxHost = true;
+    useStagedSandboxStore.getState().stage(SURFACE, stagedTarget());
+    const Wrapper = createHostWrapper([OTHER]);
+    const pick = pickOf("trc-unlisted");
+    const view = render(
+      <Wrapper>
+        <Composer
+          pick={pick}
+          sandboxPicker={<span>Start a sandbox to see its models</span>}
+        />
+      </Wrapper>,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^trc-unlisted/ }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Select model" });
+    expect(
+      within(panel).getByText("Start a sandbox to see its models"),
+    ).toBeTruthy();
+    expect(within(panel).queryByText(/Other Name/)).toBeNull();
+
+    cloud.models = [OTHER];
+    view.rerender(
+      <Wrapper>
+        <Composer pick={pick} sandboxPicker={null} />
+      </Wrapper>,
+    );
+
+    expect(await within(panel).findByText(/Other Name/)).toBeTruthy();
+    expect(
+      within(panel).queryByText("Start a sandbox to see its models"),
+    ).toBeNull();
   });
 });
