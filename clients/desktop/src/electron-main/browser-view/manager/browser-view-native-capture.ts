@@ -174,6 +174,9 @@ export class BrowserViewNativeCapture {
       holdDrawn: () => this.options.drawing.hold(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
+      invalidate: () => {
+        if (!entry.webContents.isDestroyed()) entry.webContents.invalidate();
+      },
       pageZoom: () =>
         entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
       dialogsUnrelayed: () => {

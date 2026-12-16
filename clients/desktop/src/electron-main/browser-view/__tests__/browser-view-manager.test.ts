@@ -754,6 +754,8 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.stopCalls += 1;
   }
 
+  invalidate(): void {}
+
   findInPage(
     text: string,
     options: {
@@ -2791,16 +2793,31 @@ describe("BrowserViewManager native tab lifecycle", () => {
         );
       };
 
+      // The first frame waits for the guest's layout; a fresh cast session
+      // then takes the pictures that follow.
       frame(initialCast, timeMs / 1_000);
+      await view.debugger.until(
+        () =>
+          view.debugger.commands.filter(
+            (command) => command.method === "Page.startScreencast",
+          ).length === 2,
+      );
+      const warmCast = view.debugger.commands.findLast(
+        (command) => command.method === "Page.startScreencast",
+      )?.sessionId;
+      if (warmCast === undefined)
+        throw new Error("expected the fresh cast session");
+      expect(warmCast).not.toBe(initialCast);
+      frame(warmCast, timeMs / 1_000);
       expect(source.newestViewGeneration()).toBe(0);
       view.emit("input-event", {}, { type: "gestureScrollBegin" });
       expect(source.newestViewGeneration()).toBeNull();
       view.emit("input-event", {}, { type: "gestureScrollUpdate" });
       expect(source.newestViewGeneration()).toBeNull();
-      frame(initialCast, timeMs / 1_000);
+      frame(warmCast, timeMs / 1_000);
       expect(source.newestViewGeneration()).toBeNull();
       vi.setSystemTime(new Date(timeMs + 20));
-      frame(initialCast, (timeMs + 20) / 1_000);
+      frame(warmCast, (timeMs + 20) / 1_000);
       const afterScroll = source.newestViewGeneration();
       expect(afterScroll).not.toBeNull();
       expect(afterScroll).not.toBe(0);
@@ -2814,7 +2831,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         () =>
           view.debugger.commands.filter(
             (command) => command.method === "Page.startScreencast",
-          ).length === 2,
+          ).length === 3,
       );
       const newCast = view.debugger.commands.findLast(
         (command) => command.method === "Page.startScreencast",
@@ -2822,14 +2839,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       if (newCast === undefined)
         throw new Error("expected restarted cast session");
       expect(attachedCastCount).toBe(attachCountBeforeEnd + 1);
-      expect(newCast).not.toBe(initialCast);
+      expect(newCast).not.toBe(warmCast);
       expect(
         view.debugger.commands
           .slice(commandCountBeforeEnd)
           .some(
             (command) =>
               command.method === "Target.detachFromTarget" &&
-              command.params.sessionId === initialCast,
+              command.params.sessionId === warmCast,
           ),
       ).toBe(true);
       expect(
@@ -2837,7 +2854,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           .slice(commandCountBeforeEnd)
           .some((command) => command.method === "Page.stopScreencast"),
       ).toBe(false);
-      frame(initialCast, (timeMs + 20) / 1_000);
+      frame(warmCast, (timeMs + 20) / 1_000);
       expect(source.newestViewGeneration()).toBeNull();
       // The fresh session's frame shows the page where the gesture left it.
       frame(newCast, (timeMs + 20) / 1_000);
@@ -2891,6 +2908,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
         },
         "capture",
       );
+    // The first frame waits for the guest's layout; a fresh cast session then
+    // takes the pictures that follow.
+    emitFrame();
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(2),
+    );
     emitFrame();
     emitFrame();
     expect(source.newestViewGeneration()).toBe(0);

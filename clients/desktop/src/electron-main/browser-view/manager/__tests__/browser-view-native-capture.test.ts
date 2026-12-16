@@ -30,8 +30,34 @@ const SILENT_SINK = {
 /** The capture's own CDP session, as the fake guest attaches it. */
 const CAPTURE_SESSION = "capture";
 
+type GuestDebugger = FakeWebContents["debugger"];
+
+function screencastStarts(guestDebugger: GuestDebugger): number {
+  return guestDebugger.commands.filter(
+    (command) => command.method === "Page.startScreencast",
+  ).length;
+}
+
+/**
+ * A capture's first frame waits for the guest's layout: a probe answers, and
+ * a fresh cast session starts, which takes the pictures that follow.
+ */
+async function awaitFreshCast(
+  guestDebugger: GuestDebugger,
+  firstFrame: () => void,
+): Promise<void> {
+  const before = screencastStarts(guestDebugger);
+  firstFrame();
+  await vi.waitFor(() =>
+    expect(screencastStarts(guestDebugger)).toBe(before + 1),
+  );
+}
+
 function setup() {
   const contents = new FakeWebContents();
+  /** The guest's full repaint, as Electron's WebContents offers it. */
+  const invalidate = vi.fn();
+  Object.assign(contents, { invalidate });
   contents.debugger.responses.set("Target.getTargetInfo", {
     targetInfo: { targetId: "guest", type: "webview" },
   });
@@ -84,6 +110,7 @@ function setup() {
   capture.onInteraction((interacted) => interactions.push(interacted));
   return {
     contents,
+    invalidate,
     entry,
     capture,
     debugSessions,
@@ -407,27 +434,26 @@ describe("BrowserViewNativeCapture navigations", () => {
     return { source, generations, frame };
   }
 
-  it("gives a capture the guest's navigations, including one in flight when it starts", async () => {
+  it("holds a capture that starts during a navigation in flight until it stops, and gives it that navigation's generations", async () => {
     const h = setup();
     h.capture.observeNavigation(h.entry, "start");
     const capture = await captureFrames(h);
     capture.frame();
     capture.frame();
+    expect(capture.generations).toEqual([]);
     expect(capture.source.settledNavigationGeneration()).toBeNull();
     h.capture.observeNavigation(h.entry, "stop");
-    // The stop restarts the screencast, whose start sends the next picture.
-    await h.contents.debugger.until(
-      () =>
-        h.contents.debugger.commands.filter(
-          (command) => command.method === "Page.startScreencast",
-        ).length === 2,
+    // The stop measures the old document again, and a fresh cast session
+    // starts and sends the next picture.
+    await vi.waitFor(() =>
+      expect(screencastStarts(h.contents.debugger)).toBe(2),
     );
     capture.frame();
     capture.frame();
 
-    expect(capture.generations).toEqual([1, 2, 3, 3]);
-    expect(capture.source.settledNavigationGeneration()).toBe(3);
-    expect(capture.source.newestViewGeneration()).toBe(2);
+    expect(capture.generations).toEqual([1, 1]);
+    expect(capture.source.settledNavigationGeneration()).toBe(1);
+    expect(capture.source.newestViewGeneration()).toBe(0);
     capture.source.stop();
   });
 
@@ -442,8 +468,18 @@ describe("BrowserViewNativeCapture navigations", () => {
     const capture = await captureFrames(h);
     capture.frame();
     capture.frame();
+    // One navigation is still in flight, so its hold is not lifted.
+    expect(capture.generations).toEqual([]);
+    expect(screencastStarts(h.contents.debugger)).toBe(1);
 
-    expect(capture.generations).toEqual([1, 2]);
+    h.capture.observeNavigation(h.entry, "stop");
+    await vi.waitFor(() =>
+      expect(screencastStarts(h.contents.debugger)).toBe(2),
+    );
+    capture.frame();
+    capture.frame();
+
+    expect(capture.generations).toEqual([1, 1]);
     capture.source.stop();
   });
 
@@ -452,6 +488,8 @@ describe("BrowserViewNativeCapture navigations", () => {
     h.capture.observeNavigation(h.entry, "start");
     h.capture.observeNavigation(h.entry, "stop");
     const capture = await captureFrames(h);
+    await awaitFreshCast(h.contents.debugger, capture.frame);
+    expect(h.invalidate).toHaveBeenCalledTimes(1);
     capture.frame();
     capture.frame();
 
@@ -554,23 +592,26 @@ describe("BrowserViewNativeCapture logical viewport", () => {
       ).toBe(true),
     );
 
-    h.contents.debugger.emitMessage(
-      "Page.screencastFrame",
-      {
-        sessionId: 17,
-        data: "AQI=",
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 500,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: Date.now() / 1_000,
+    const emit = (sessionId: number): void =>
+      h.contents.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
         },
-      },
-      CAPTURE_SESSION,
-    );
+        CAPTURE_SESSION,
+      );
+    await awaitFreshCast(h.contents.debugger, () => emit(16));
+    emit(17);
 
     expect(frames).toEqual([{ width: 640, height: 400 }]);
     source.stop();
@@ -631,23 +672,26 @@ describe("BrowserViewNativeCapture logical viewport", () => {
       ).toHaveLength(2),
     );
 
-    debuggerPort.emitMessage(
-      "Page.screencastFrame",
-      {
-        sessionId: 19,
-        data: "AQI=",
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 500,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: Date.now() / 1_000,
+    const emit = (sessionId: number): void =>
+      debuggerPort.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
         },
-      },
-      CAPTURE_SESSION,
-    );
+        CAPTURE_SESSION,
+      );
+    await awaitFreshCast(debuggerPort, () => emit(19));
+    emit(20);
 
     expect(frames).toEqual([{ width: 800, height: 500 }]);
     expect(getZoomFactor).toHaveBeenCalledTimes(1);

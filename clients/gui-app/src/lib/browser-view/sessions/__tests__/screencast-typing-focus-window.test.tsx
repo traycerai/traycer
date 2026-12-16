@@ -363,7 +363,7 @@ describe("what a window refuses", () => {
 });
 
 describe("a refusal on the live stream that no press caused", () => {
-  it("sends the hardware letters held behind x's refused read as their own keys with no read of field-1, and tells nothing", () => {
+  it("sends no hardware letter held behind x's refused read when the refusal names field-2, and tells once", () => {
     const mounted = PRESS_KINDS[0].phone();
     const built = mounted.sent.length;
     hardLetter(mounted, "x", "KeyX");
@@ -374,12 +374,11 @@ describe("a refusal on the live stream that no press caused", () => {
       keyMarks("KeyX", "field-1"),
     );
     mounted.controller.noteTextField(fieldB({ refusedSeq: xRead }));
-    expect(pageFrames(mounted.sent.slice(built))).toEqual([
-      ...keyMarks("KeyX", "field-1"),
-      ...keyMarks("KeyY", null),
-    ]);
+    expect(pageFrames(mounted.sent.slice(built))).toEqual(
+      keyMarks("KeyX", "field-1"),
+    );
     expect(readsOf(mounted, built, "field-1")).toHaveLength(1);
-    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
   });
 
   it("control: a refused soft textEdit is still told once, and typing after it names B", () => {

@@ -65,8 +65,7 @@ export function ScreencastPixels(props: {
                   }
             }
             className={cn(
-              "absolute inset-0 h-full w-full object-left-top",
-              props.frameSize === null ? "object-contain" : "object-cover",
+              "absolute inset-0 h-full w-full object-contain object-left-top",
               props.imageClassName,
             )}
             draggable={false}
@@ -99,7 +98,7 @@ export function ScreencastPixels(props: {
             playsInline
             muted
             className={cn(
-              "absolute inset-0 h-full w-full object-cover object-left-top",
+              "absolute inset-0 h-full w-full object-contain object-left-top",
               props.videoActive ? null : "opacity-0",
             )}
             onLoadedData={props.onVideoLoadedData ?? undefined}
@@ -175,10 +174,7 @@ export function ScreencastSurface(props: {
                     transform: "translate(-50%, -50%)",
                   }
             }
-            className={cn(
-              "absolute inset-0 h-full w-full object-left-top",
-              session.frameSize === null ? "object-contain" : "object-cover",
-            )}
+            className="absolute inset-0 h-full w-full object-contain object-left-top"
             draggable={false}
           />
         </div>

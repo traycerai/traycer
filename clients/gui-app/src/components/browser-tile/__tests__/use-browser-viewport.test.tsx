@@ -3888,4 +3888,91 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     expect(calls.setViewport).not.toHaveBeenCalled();
     expect(reports()).toEqual([]);
   });
+
+  describe("a Fit from a fixed size's editor that is still in flight", () => {
+    const responsive = (): HTMLElement =>
+      screen.getByRole("button", { name: "Responsive viewport" });
+    const closeButton = (): HTMLElement | null =>
+      screen.queryByRole("button", { name: "Close size controls" });
+
+    async function mountWithFitInFlight() {
+      const mounted = await mount(
+        fixedState(true, 1, { width: 390, height: 844 }),
+        LOCAL,
+      );
+      const fit = Promise.withResolvers<void>();
+      mounted.calls.setViewport.mockReturnValueOnce(fit.promise);
+      await openRow();
+      pickFromMenu("Fit to pane");
+      await settle();
+      expect(mounted.calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(mounted.calls.setViewport).toHaveBeenCalledWith(
+        "session-1",
+        "tab-1",
+        { mode: "fit" },
+      );
+      return { ...mounted, fit };
+    }
+
+    it("keeps the editor open, and closes it with the Fit's own answer", async () => {
+      const { calls, rerender, fit } = await mountWithFitInFlight();
+      expect(closeButton()).not.toBeNull();
+
+      fit.resolve();
+      await rerender(fitState(true, 2), 1, LOCAL);
+
+      expect(closeButton()).toBeNull();
+      expect(
+        screen.queryByRole("spinbutton", { name: "Viewport width" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(responsive());
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves an editor reopened from the same trigger open, with its focused field", async () => {
+      const { calls, fit } = await mountWithFitInFlight();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+      expect(closeButton()).toBeNull();
+      await openRow();
+      const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+      act(() => width.focus());
+      expect(document.activeElement).toBe(width);
+
+      fit.resolve();
+      await settle();
+
+      expect(closeButton()).not.toBeNull();
+      expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
+        width,
+      );
+      expect(document.activeElement).toBe(width);
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not pull focus back to the trigger after Close alone", async () => {
+      const { calls, fit } = await mountWithFitInFlight();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+      expect(document.activeElement).toBe(responsive());
+      const more = screen.getByRole("button", {
+        name: "More browser controls",
+      });
+      act(() => more.focus());
+      expect(document.activeElement).toBe(more);
+
+      fit.resolve();
+      await settle();
+
+      expect(document.activeElement).toBe(more);
+      expect(closeButton()).toBeNull();
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+    });
+  });
 });

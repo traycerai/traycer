@@ -95,13 +95,26 @@ export interface FieldReconciliation {
    * too. `null` while the chain stands.
    */
   readonly cutSeq: number | null;
+  /**
+   * The page did not show what confirmed work was predicted to leave, and
+   * plain insertions made after it go on from the page's own text: the
+   * typing held from the first work they could not include goes too.
+   */
+  readonly rebased: boolean;
 }
 
-/** What an acknowledgement cut (see `FieldReconciliation.cutSeq`). */
+/** How far held typing may go on from the page's own text. */
+export interface FieldCarry {
+  /** The first operation it cannot take, `null` for none. */
+  readonly before: number | null;
+}
+
+/** What an acknowledgement cut (see `FieldReconciliation`). */
 interface FieldCut {
   readonly cutSeq: number | null;
   /** Whether a dropped operation not yet sent changed the text. */
   readonly lost: boolean;
+  readonly rebased: boolean;
 }
 
 function clamp(value: number, length: number): number {
@@ -236,6 +249,18 @@ function replacementRange(
   )
     return null;
   return { start: windowStart + start, text: value.text.slice(start, end) };
+}
+
+/** Text inserted at the caret that replaces, deletes and marks nothing. */
+function insertsOnly(edit: TextFieldEdit): boolean {
+  return (
+    edit.text !== "" &&
+    edit.deleteBefore === 0 &&
+    edit.deleteAfter === 0 &&
+    !edit.replaceComposing &&
+    !edit.composing &&
+    edit.expectedSelection === null
+  );
 }
 
 function compatibleEdit(
@@ -689,6 +714,72 @@ export class TextFieldMirror {
   }
 
   /**
+   * Whether pending operation `seq` is a plain insertion: text typed at a
+   * collapsed caret outside any mark, replacing nothing, which the page can
+   * take at its own caret wherever its text now stands. A key's read counts
+   * by its predicted effect; a probe, or a key that changed no text, does
+   * not.
+   */
+  plainInsertion(seq: number): boolean {
+    return this.plainAt(
+      this.pending.findIndex((operation) => operation.editSeq === seq),
+    );
+  }
+
+  private plainAt(index: number): boolean {
+    const operation = this.pending.at(index);
+    if (index < 0 || operation === undefined) return false;
+    const edit =
+      operation.kind === "textEdit"
+        ? operation
+        : this.predictions.get(operation.editSeq);
+    const before = index === 0 ? this.base : this.states.at(index - 1);
+    return (
+      edit !== undefined &&
+      insertsOnly(edit) &&
+      before !== null &&
+      before !== undefined &&
+      before.value.selectionStart === before.value.selectionEnd &&
+      before.value.composingStart === null
+    );
+  }
+
+  /**
+   * Where the work kept past the first `confirmed` operations ends when the
+   * page does not show what they were predicted to leave: the first
+   * operation not sent that is not a plain insertion, or that `carry.before`
+   * names or follows. `null` when nothing carries, or when work already sent
+   * depended on the field as predicted, so nothing made after it can go.
+   */
+  private rebaseEnd(
+    confirmed: number,
+    lastSentSequence: number,
+    carry: FieldCarry | null,
+  ): number | null {
+    if (carry === null) return null;
+    const rebaseBefore = carry.before;
+    for (let index = confirmed; index < this.pending.length; index += 1) {
+      const operation = this.pending[index];
+      const plain = this.plainAt(index);
+      if (operation.editSeq <= lastSentSequence) {
+        if (!plain && this.dependsOnPrediction(operation)) return null;
+      } else if (
+        !plain ||
+        (rebaseBefore !== null && operation.editSeq >= rebaseBefore)
+      )
+        return index;
+    }
+    return this.pending.length;
+  }
+
+  /** Whether the page applies `operation` where the mirror predicted it. */
+  private dependsOnPrediction(operation: TextFieldOperation): boolean {
+    return (
+      operation.kind !== "textRead" || this.predictions.has(operation.editSeq)
+    );
+  }
+
+  /**
    * The premise of everything typed after the first `count` pending
    * operations: when any of them changed the text (an edit, or a physical
    * key whose effect was only predicted), the page shows the state they were
@@ -727,26 +818,45 @@ export class TextFieldMirror {
 
   /**
    * A sample of the same target confirms what it applied. When the page does
-   * not show what that work was predicted to leave, nothing typed after it
-   * is released: what was never sent is dropped, and the cut starts at the
-   * first confirmed operation, which was sent.
+   * not show what that work was predicted to leave, its own text is the
+   * field from then on: plain insertions made after the work go on from it,
+   * in order, and from the first work that depended on the field as
+   * predicted (or `carry.before`) nothing not sent goes. When nothing
+   * carries, or work already sent depended on it, nothing typed after it is
+   * released: what was never sent is dropped, and the cut starts at the
+   * first confirmed operation.
    */
   private acknowledge(
     snapshot: TextFieldSnapshot,
     lastSentSequence: number,
+    carry: FieldCarry | null,
   ): FieldCut {
     const confirmed = this.pending.filter(
       (edit) => edit.editSeq <= snapshot.appliedSeq,
     ).length;
     const holds = this.premiseHolds(confirmed, snapshot);
+    const end = holds
+      ? null
+      : this.rebaseEnd(confirmed, lastSentSequence, carry);
     const checkedFrom = this.pending.at(0)?.editSeq ?? null;
     this.pending = this.pending.slice(confirmed);
     for (const seq of this.predictions.keys()) {
       if (seq <= snapshot.appliedSeq) this.predictions.delete(seq);
     }
     this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
-    if (holds) return { cutSeq: null, lost: false };
-    return { cutSeq: checkedFrom, lost: this.dropUnsent(lastSentSequence) };
+    if (holds) return { cutSeq: null, lost: false, rebased: false };
+    if (end === null)
+      return {
+        cutSeq: checkedFrom,
+        lost: this.dropUnsent(lastSentSequence),
+        rebased: false,
+      };
+    const kept = end - confirmed;
+    return {
+      cutSeq: this.pending.at(kept)?.editSeq ?? null,
+      lost: this.dropFrom(kept, lastSentSequence),
+      rebased: true,
+    };
   }
 
   private rebuildTail(
@@ -819,6 +929,7 @@ export class TextFieldMirror {
         (operation) => operation.kind === "textEdit" && operation.composing,
       ),
       cutSeq,
+      rebased: false,
     };
   }
 
@@ -848,9 +959,16 @@ export class TextFieldMirror {
     return this.rebuildTail(snapshot, false, this.base.value, lastSentSequence);
   }
 
+  /**
+   * Takes `snapshot` as the field. `carry` lets plain insertions go on from
+   * the page's own text (see `FieldReconciliation.rebased`) up to the
+   * operation `carry.before` names (`null`: all of them); `null` carries
+   * nothing.
+   */
   reconcile(
     snapshot: TextFieldSnapshot,
     lastSentSequence: number,
+    carry: FieldCarry | null,
   ): FieldReconciliation {
     const changed =
       this.documentToken !== snapshot.documentToken ||
@@ -875,7 +993,10 @@ export class TextFieldMirror {
       );
       return lost ? { ...reconciliation, editConflict: true } : reconciliation;
     }
-    let cut: FieldCut = { cutSeq: null, lost: false };
+    const shown = changed
+      ? null
+      : this.shownThrough(snapshot, lastSentSequence);
+    let cut: FieldCut = { cutSeq: null, lost: false, rebased: false };
     if (changed) {
       this.pending = [];
       this.predictions.clear();
@@ -884,34 +1005,12 @@ export class TextFieldMirror {
         snapshot.appliedSeq + 1,
       );
     } else {
-      cut = this.acknowledge(snapshot, lastSentSequence);
+      cut = this.acknowledge(snapshot, lastSentSequence, carry);
     }
-    this.base = { windowStart: snapshot.windowStart, value: initial };
-    this.states = [];
-    let value = initial;
-    let baseline = replayBaseline(snapshot, initial);
-    for (const operation of this.pending) {
-      if (
-        operation.kind === "textEdit" &&
-        operation.editSeq > lastSentSequence &&
-        !compatibleEdit(this.replacements.get(operation), baseline, operation)
-      ) {
-        // A transient caret move during a hold need not be the final one.
-        // Omit the unsafe preview and decide at send time or on redial.
-        this.needsValidation = true;
-      } else {
-        value = replayOperation(
-          { windowStart: snapshot.windowStart, value },
-          operation,
-          this.predictions.get(operation.editSeq),
-        );
-        baseline = baselineAfter(
-          { windowStart: snapshot.windowStart, value },
-          operation,
-        );
-      }
-      this.states.push({ windowStart: snapshot.windowStart, value });
-    }
+    const value = this.replayPending(snapshot, initial, lastSentSequence, {
+      shown,
+      rebased: cut.rebased,
+    });
     this.clipped =
       this.pending.length === 0 ? clippedSelection(snapshot) : null;
     return {
@@ -921,7 +1020,83 @@ export class TextFieldMirror {
       editConflict: lost || cut.lost,
       displacedMark: false,
       cutSeq: cut.cutSeq,
+      rebased: cut.rebased,
     };
+  }
+
+  /**
+   * The last operation sent and not yet confirmed whose predicted effect
+   * `snapshot` already shows: a page can publish what a key did before it
+   * answers the key's read. It stays unconfirmed until that answer.
+   */
+  private shownThrough(
+    snapshot: TextFieldSnapshot,
+    lastSentSequence: number,
+  ): number | null {
+    const base = this.base;
+    if (base === null) return null;
+    const reachesEnd = reachesFieldEnd(base.value.text.length);
+    for (let index = this.pending.length - 1; index >= 0; index -= 1) {
+      const { editSeq } = this.pending[index];
+      const state = this.states.at(index);
+      if (
+        editSeq <= lastSentSequence &&
+        editSeq > snapshot.appliedSeq &&
+        state !== undefined &&
+        showsState(state, reachesEnd, snapshot)
+      )
+        return editSeq;
+    }
+    return null;
+  }
+
+  /**
+   * Previews the pending work on the page's `initial` text, in order. Work
+   * the page already shows (`shown` and before) is not applied again. A
+   * plain insertion carried onto the page's own text (`rebased`) inserts at
+   * its caret from now on.
+   */
+  private replayPending(
+    snapshot: TextFieldSnapshot,
+    initial: TextFieldValue,
+    lastSentSequence: number,
+    carried: { readonly shown: number | null; readonly rebased: boolean },
+  ): TextFieldValue {
+    const { windowStart } = snapshot;
+    this.base = { windowStart, value: initial };
+    this.states = [];
+    let value = initial;
+    let baseline = replayBaseline(snapshot, initial);
+    for (const operation of this.pending) {
+      const unsentEdit =
+        operation.kind === "textEdit" && operation.editSeq > lastSentSequence;
+      if (unsentEdit && carried.rebased)
+        this.rememberReplacement(
+          operation,
+          baseline.value,
+          value,
+          baseline.windowStart,
+        );
+      if (carried.shown !== null && operation.editSeq <= carried.shown) {
+        // The page shows it already.
+      } else if (
+        unsentEdit &&
+        !compatibleEdit(this.replacements.get(operation), baseline, operation)
+      ) {
+        // A transient caret move during a hold need not be the final one.
+        // Omit the unsafe preview and decide at send time or on redial.
+        this.needsValidation = true;
+      } else {
+        value = replayOperation(
+          { windowStart, value },
+          operation,
+          this.predictions.get(operation.editSeq),
+        );
+        baseline = baselineAfter({ windowStart, value }, operation);
+      }
+      this.states.push({ windowStart, value });
+    }
+    return value;
   }
 
   /**
@@ -948,6 +1123,7 @@ export class TextFieldMirror {
       editConflict: lost,
       displacedMark: false,
       cutSeq: null,
+      rebased: false,
     };
   }
 

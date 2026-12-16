@@ -3504,7 +3504,7 @@ describe("remote text field mirror", () => {
 
     it("predicts an edit that replaces the whole selection once the mirror drafts the read", () => {
       const mirror = new TextFieldMirror();
-      mirror.reconcile(snapshotOf(), 0);
+      mirror.reconcile(snapshotOf(), 0, null);
 
       mirror.read(
         {
@@ -4345,7 +4345,7 @@ describe("remote text field mirror", () => {
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
 
-    it("cuts the second key and tells once when the page removed text after the caret", () => {
+    it("sends the second key with no notice when the page removed text after the caret", () => {
       const mounted = pressTwo("abc", 1);
 
       mounted.controller.noteTextField(
@@ -4358,10 +4358,12 @@ describe("remote text field mirror", () => {
         }),
       );
 
-      expect(sent(mounted).filter((frame) => frame.endsWith("KeyY"))).toEqual(
-        [],
-      );
-      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      expect(sent(mounted).filter((frame) => frame.endsWith("KeyY"))).toEqual([
+        "rawKeyDown KeyY",
+        "char KeyY",
+        "keyUp KeyY",
+      ]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
   });
 });
