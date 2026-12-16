@@ -843,8 +843,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
-  // The artifact index questions follow the computer serving the task's index
-  // lane (`epic.index.subscribe`), which answers them from the same index.
+  // The artifact index questions and the checked delete follow the computer
+  // serving the task's index lane (`epic.index.subscribe`), which answers them
+  // from the same index and honours the subtree tokens it minted.
+  "epic.index.deleteSubtree": "addressed-peer",
   "epic.index.firstOpenable": "addressed-peer",
   "epic.index.resolvePaths": "addressed-peer",
   "epic.index.searchTitles": "addressed-peer",
@@ -1159,6 +1161,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
+  "epic.index.exportSelection": "addressed-peer",
   "epic.index.subscribe": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",

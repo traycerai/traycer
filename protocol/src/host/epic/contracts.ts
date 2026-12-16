@@ -241,6 +241,10 @@ import {
   readThreadStartsResponseSchema,
 } from "@traycer/protocol/host/epic/thread-starts";
 import {
+  epicIndexDeleteSubtreeRequestSchema,
+  epicIndexDeleteSubtreeResponseSchema,
+} from "@traycer/protocol/host/epic/index-delete";
+import {
   epicIndexFirstOpenableRequestSchema,
   epicIndexFirstOpenableResponseSchema,
   epicIndexResolvePathsRequestSchema,
@@ -2257,6 +2261,16 @@ export const epicIndexFirstOpenableV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: epicIndexFirstOpenableRequestSchema,
   responseSchema: epicIndexFirstOpenableResponseSchema,
+});
+
+// The checked delete (`index-delete.ts`): deletes an artifact and exactly the
+// subtree `epic.index.summarizeSubtrees` tokened, or nothing. Off the released
+// floor; a peer that predates it answers `E_HOST_UNSUPPORTED`.
+export const epicIndexDeleteSubtreeV10 = defineRpcContract({
+  method: "epic.index.deleteSubtree",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexDeleteSubtreeRequestSchema,
+  responseSchema: epicIndexDeleteSubtreeResponseSchema,
 });
 
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the

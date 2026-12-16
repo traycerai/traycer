@@ -143,10 +143,13 @@ export class ArtifactStreamClient {
       ARTIFACT_SUBSCRIBE_METHOD,
       () => {
         const seedOffer = options.seedOfferProvider();
+        // A tile's open is unguarded. The key is sent anyway: from `@1.7` it
+        // is required, and a peer below that drops it.
         const base = {
           epicId: options.epicId,
           artifactId: options.artifactId,
           authorityEpoch: options.authorityEpoch,
+          identityGuard: null,
         };
         return seedOffer === null ? base : { ...base, seedOffer };
       },

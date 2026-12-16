@@ -981,6 +981,7 @@ import {
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
   epicIndexFirstOpenableV10,
+  epicIndexDeleteSubtreeV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1132,6 +1133,7 @@ import {
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
+import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
@@ -1146,6 +1148,7 @@ import {
   artifactSubscribeV14,
   artifactSubscribeV15,
   artifactSubscribeV16,
+  artifactSubscribeV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
@@ -10909,6 +10912,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor): the checked delete (`epic/index-delete.ts`). An old
+  // peer answers E_HOST_UNSUPPORTED; it is never stood in for by
+  // `epic.deleteArtifact`, which deletes unchecked.
+  "epic.index.deleteSubtree": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexDeleteSubtreeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capability: durable host-backed archive toggle for a
   // chat OR terminal-agent record (single method keyed by id). The
   // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
@@ -16902,6 +16921,17 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
+  // What an export of a task or a selection writes, planned by the computer
+  // serving the task's index (`epic/index-export.ts`). Served by every peer
+  // that serves `epic.index.subscribe`.
+  "epic.index.exportSelection": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicIndexExportSelectionV10 },
+      },
+    },
+  },
   // `@1.0` shipped in cli-v1.3.0 and is frozen there. The durability legs this
   // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
   // the host gates them on the negotiated minor
@@ -16942,7 +16972,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription.
-      latestMinor: 6,
+      // @1.7 carries an export's identity guard on the open and adds the
+      // `identityChanged` code that refuses it.
+      latestMinor: 7,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16964,6 +16996,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         6: {
           contract: artifactSubscribeV16,
+        },
+        7: {
+          contract: artifactSubscribeV17,
         },
       },
     },

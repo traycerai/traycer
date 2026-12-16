@@ -15,9 +15,11 @@
  * ## Pairing with `epic.state.subscribe@2`
  *
  * A client negotiates `epic.state.subscribe@2` only with a peer that also
- * serves this lane and the four `epic.index.*` questions; with any other peer
- * it stays on `epic.state.subscribe@1`, which still carries the whole index.
- * There is no mixed mode.
+ * serves this lane, the four `epic.index.*` questions, the checked delete
+ * (`epic.index.deleteSubtree`) and the export plan
+ * (`epic.index.exportSelection`); with any other peer it stays on
+ * `epic.state.subscribe@1`, which still carries the whole index. There is no
+ * mixed mode.
  *
  * ## Levels
  *
@@ -167,7 +169,9 @@
  * Budgets are per connection and aggregate: covered levels, held ranges in
  * total, ranges per level, rows per range and pins (the `EPIC_INDEX_MAX_*`
  * constants below). A request that would exceed one is refused whole with
- * `refused` naming the budget, and is never trimmed.
+ * `refused` naming the budget, and is never trimmed. A connection, here and
+ * throughout, is one subscription to this lane: two subscriptions, on one
+ * stream client or not, each hold their own coverage, budgets and read marks.
  *
  * A coverage frame (`watch`, `unwatch`, `pin`, `unpin`) is the unit of
  * refusal, and the refusal names it by its generation:
@@ -517,6 +521,27 @@ export const epicIndexFilterSchema = lazySchema(() =>
 );
 export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
 
+/**
+ * A level is placed by each row's EFFECTIVE parent: its `parentId` when that
+ * names a live artifact the index holds, else the task root. A row whose
+ * `parentId` is anything else (a chat, a deleted artifact, an id the index
+ * does not hold) is listed exactly as a root row is, grouped under the root's
+ * folders by its `relativePath`, and still carries its true `parentId` on the
+ * wire.
+ *
+ * A parent chain cannot loop in a task whose index is held in records: the
+ * writer refuses a `parentId` that would close one. Where an older task's
+ * shared document holds a loop, the effective parent of its member with the
+ * smallest id (ascending id order, as everywhere here) is the task root, and
+ * every other member's effective parent is its `parentId`, so the loop is one
+ * chain under that member and every live artifact is reached from the root.
+ *
+ * A row moves between the root level and a parent's level whenever its
+ * effective parent changes, its parent becoming live or no longer live
+ * included. Whatever walks the tree follows effective parents: `childCount`, a
+ * `locate` chain, and the tree order and subtrees the questions read
+ * (`index-questions.ts`).
+ */
 export const epicIndexLevelKeySchema = lazySchema(() =>
   z.object({
     position: epicIndexPositionSchema,
@@ -1126,7 +1151,7 @@ export const epicIndexLocatedAnswerSchema = lazySchema(() =>
       result: z.literal("found"),
       steps: z.array(epicIndexLocatedStepSchema).min(1),
     }),
-    // Live, and the filter hides it.
+    // Live, and the filter hides it: a filter that matches it shows it.
     z.object({ result: z.literal("filteredOut") }),
     z.object({ result: z.literal("deleted") }),
     z.object({ result: z.literal("unknownId") }),
@@ -1167,8 +1192,12 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
        * Whether the serving computer holds the task's whole index as
        * confirmed: until it does, no pin is answered `unknownId` and every
        * `epic.index.*` question from this lane's caller answers `unavailable`
-       * `loading`. Re-sent on any change, in either direction: a restore or a
-       * change of authority drops it.
+       * `loading`. It holds it as confirmed only once it can also name the
+       * history its subtree tokens bind and holds the lifetime evidence
+       * they bind for every live artifact (`index-questions.ts`), so a
+       * question's `loading` never outlasts confirmation. Re-sent on any
+       * change, in either direction: a restore or a change of authority drops
+       * it.
        */
       indexConfirmed: z.boolean(),
     }),

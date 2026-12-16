@@ -4,8 +4,12 @@
  *
  * - `epic.index.resolvePaths`     - paths to artifacts and their content objects, in a batch.
  * - `epic.index.searchTitles`     - artifacts by title, optionally by kind, paged.
- * - `epic.index.summarizeSubtrees` - what deleting or exporting a selection reaches.
+ * - `epic.index.summarizeSubtrees` - what deleting or exporting a selection reaches,
+ *                                    with a token per subtree for the delete.
  * - `epic.index.firstOpenable`    - the first artifact of some kinds in tree order.
+ *
+ * The checked delete (`index-delete.ts`) and the export plan
+ * (`index-export.ts`) sit beside them.
  *
  * "Where is artifact X" is asked on `epic.index.subscribe` (`locate`), not
  * here: its offsets must be comparable with the level revisions that
@@ -53,6 +57,13 @@ export const EPIC_INDEX_MAX_SEARCH_HITS = 50;
 export const EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH = 200;
 /** Artifacts one `epic.index.summarizeSubtrees` request may select. */
 export const EPIC_INDEX_MAX_SUMMARY_ARTIFACTS = 500;
+/**
+ * The longest opaque value a serving computer mints for the app to hand back
+ * unchanged, in UTF-16 code units: a search cursor, a subtree token, an
+ * export's identity guard. Each is the server's own encoding; this bounds
+ * what the app stores and echoes.
+ */
+export const EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH = 512;
 
 const epicArtifactKindSchema = getRecordSchema(
   commonRecordRegistry,
@@ -322,7 +333,11 @@ export const epicIndexSearchTitlesRequestSchema = lazySchema(() =>
     query: z.string().max(EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH),
     kinds: kindSetSchema,
     limit: z.number().int().min(1).max(EPIC_INDEX_MAX_SEARCH_HITS),
-    cursor: z.string().min(1).max(512).nullable(),
+    cursor: z
+      .string()
+      .min(1)
+      .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
+      .nullable(),
   }),
 );
 export type EpicIndexSearchTitlesRequest = z.infer<
@@ -346,7 +361,11 @@ export const epicIndexSearchTitlesResponseSchema = lazySchema(() =>
           }),
         )
         .max(EPIC_INDEX_MAX_SEARCH_HITS),
-      nextCursor: z.string().min(1).max(512).nullable(),
+      nextCursor: z
+        .string()
+        .min(1)
+        .max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH)
+        .nullable(),
     }),
     z.object({ kind: z.literal("cursorExpired") }),
     unavailableSchema,
@@ -377,11 +396,126 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
 >;
 
 /**
- * What the selection reaches BEYOND itself: every live descendant of every
- * selected artifact, counted once by kind, the selected artifacts not counted
- * (a selected child is a row the person already named). Every kind is present.
- * `notLive` lists the selected ids that are not live artifacts, which add
- * nothing to the counts.
+ * What one selected artifact's subtree was when it was summarized, for the
+ * delete to check (`index-delete.ts`). Opaque: the app never reads, builds or
+ * changes one, and hands it back as it came. It grants nothing; the delete
+ * still checks the caller's right to delete.
+ *
+ * The contract fixes what a token means; its digest and encoding are the
+ * serving computer's own. A token names the task, the selected artifact, the
+ * serving backend (a computer, or Traycer cloud) and the HISTORY the view was
+ * read at: the canonical task, its source or conversion history, the
+ * namespace it was received into and its restore epoch, as of the serving
+ * computer's last confirmed read. For the selected artifact and each live
+ * descendant it binds:
+ *
+ * - What the records store that places it: its id, kind, `createdAt` and
+ *   `parentId`, the selected artifact's own `parentId` included. A field a
+ *   record does not store is bound as absent, distinct from `null` and from
+ *   every value, never as a default a reader supplies. A record the index
+ *   reads as malformed is not a live row, so it is in no subtree and no token.
+ * - Evidence of its current lifetime, which changes whenever its id is
+ *   created anew and whenever it is restored after a delete, and stays the
+ *   same through everything else, rebuilds of the serving computer's own
+ *   index included. Stored fields alone do not prove which lifetime is there.
+ *
+ * A token stops matching exactly when an artifact joins or leaves the subtree,
+ * a bound field or a member's lifetime changes, or the history changes; a
+ * conversion of the task's records changes its history, and so does a
+ * compaction of its source history: the writer holds a compacted history as a
+ * new one, so every token minted before it stops matching. Nothing else ends
+ * one: a write outside the subtree, a title, status or body edit inside it and
+ * a rebuild of the serving computer's own index leave it matching. A token
+ * minted by one serving computer is honoured by another only where both hold
+ * an identical history and encoding.
+ *
+ * A token is evidence for the delete's check, which the writer makes again in
+ * the write, and never proof that the history it names is still current: a
+ * confirmed view can trail a reset of its source, and a token read from it
+ * then answers `changed`.
+ */
+export const epicIndexSubtreeTokenSchema = lazySchema(() =>
+  z.string().min(1).max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH),
+);
+export type EpicIndexSubtreeToken = z.infer<typeof epicIndexSubtreeTokenSchema>;
+
+const epicIndexSelectedSubtreeSchema = lazySchema(() =>
+  z.object({
+    artifactId: z.string().min(1),
+    within: z.string().min(1).nullable(),
+    subtreeToken: epicIndexSubtreeTokenSchema,
+  }),
+);
+
+function refineSelectionSplit(
+  answer: {
+    readonly notLive: readonly string[];
+    readonly subtrees: readonly {
+      readonly artifactId: string;
+      readonly within: string | null;
+    }[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const selected = answer.notLive.length + answer.subtrees.length;
+  if (selected < 1 || selected > EPIC_INDEX_MAX_SUMMARY_ARTIFACTS) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["subtrees"],
+      message: "The two lists hold the 1 to 500 ids a request selects.",
+    });
+  }
+  const notLive = new Set(answer.notLive);
+  const outermost = new Set<string>();
+  for (const subtree of answer.subtrees) {
+    if (subtree.within === null) outermost.add(subtree.artifactId);
+  }
+  answer.subtrees.forEach((subtree, index) => {
+    if (notLive.has(subtree.artifactId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["subtrees", index, "artifactId"],
+        message: "A selected id is either live or not live.",
+      });
+    }
+    if (subtree.within !== null && !outermost.has(subtree.within)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["subtrees", index, "within"],
+        message: "`within` names a listed subtree that is within none.",
+      });
+    }
+  });
+}
+
+/**
+ * What the selection reaches BEYOND itself, and a token for each selected
+ * subtree, all read at one confirmed view.
+ *
+ * `descendantsByKind` counts every live descendant of every selected artifact
+ * once by kind, the selected artifacts not counted (a selected child is a row
+ * the person already named). Every kind is present. A delete answers its own
+ * count, which leaves out only its own root, so an artifact selected under
+ * another selected one is counted by that delete and not here.
+ *
+ * `subtrees` and `notLive` split the selection between them: each selected id
+ * is in exactly one, and each list is in ascending id order. The schema holds
+ * the split to the request's size; the app, which holds both, checks that
+ * together they are exactly the ids it asked about. `notLive` lists
+ * the selected ids that are not live artifacts, which add nothing to the
+ * counts. `subtrees` holds each live one with its token and `within`: the
+ * outermost selected artifact above it, or `null` where no selected artifact
+ * is above it. Deleting a subtree whose `within` is `null` deletes every
+ * subtree within it, so the app sends a delete for those alone.
+ *
+ * A token is minted only from a whole, confirmed view, never from a default
+ * standing in for a field. A confirmed view already holds what a token binds
+ * (`indexConfirmed`, `index-subscribe.ts`). While the index is first loading,
+ * being restored or replaced, or without authority, the whole answer is
+ * `unavailable` (`loading`), which the app waits out. A view
+ * that holds both root-owned and records entries binds both sources and is
+ * summarized like any other; the delete is where such a subtree can be
+ * `withheld`.
  *
  * Chats are not counted: a chat is never a descendant of an artifact for a
  * delete (deleting an artifact removes artifacts alone), and the app holds a
@@ -389,14 +523,28 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  */
 export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("answer"),
-      descendantsByKind: z.record(
-        epicArtifactKindSchema,
-        z.number().int().nonnegative(),
-      ),
-      notLive: z.array(z.string().min(1)).max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS),
-    }),
+    z
+      .object({
+        kind: z.literal("answer"),
+        descendantsByKind: z.record(
+          epicArtifactKindSchema,
+          z.number().int().nonnegative(),
+        ),
+        notLive: z
+          .array(z.string().min(1))
+          .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
+          .superRefine(refineStrictlyAscending),
+        subtrees: z
+          .array(epicIndexSelectedSubtreeSchema)
+          .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
+          .superRefine((subtrees, ctx) => {
+            refineStrictlyAscending(
+              subtrees.map((subtree) => subtree.artifactId),
+              ctx,
+            );
+          }),
+      })
+      .superRefine(refineSelectionSplit),
     unavailableSchema,
   ]),
 );
@@ -409,9 +557,10 @@ export type EpicIndexSummarizeSubtreesResponse = z.infer<
 /**
  * The first live artifact whose kind is in `kinds`, in tree order: depth
  * first from the roots, each artifact before its children, siblings by
- * `createdAt` ascending and then id ascending. Tree order follows `parentId`
- * alone; folder rows are presentation and do not take part. Chats are not in
- * this walk; the app holds them whole and places them itself.
+ * `createdAt` ascending and then id ascending. Tree order follows effective
+ * parents alone (`index-subscribe.ts`); folder rows are presentation and do
+ * not take part. Chats are not in this walk; the app holds them whole and
+ * places them itself.
  */
 export const epicIndexFirstOpenableRequestSchema = lazySchema(() =>
   z.object({

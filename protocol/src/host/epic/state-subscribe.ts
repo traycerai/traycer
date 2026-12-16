@@ -1248,10 +1248,10 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
  *
  * ## Pairing with the index lane
  *
- * A client negotiates `@2` only with a peer that also serves
- * `epic.index.subscribe` and the four `epic.index.*` questions; with any other
- * peer it stays on `@1`, which carries the whole index. There is no mixed
- * mode.
+ * A client negotiates `@2` only with a peer that also serves the index lane
+ * and every method beside it that `index-subscribe.ts` lists under "Pairing";
+ * with any other peer it stays on `@1`, which carries the whole index. There
+ * is no mixed mode.
  *
  * ## Its own cursor, contiguous
  *

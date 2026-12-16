@@ -33,3 +33,5 @@ export * from "./lane-unaries";
 export * from "./index-subscribe";
 export * from "./index-questions";
 export * from "./index-order";
+export * from "./index-delete";
+export * from "./index-export";
