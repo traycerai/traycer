@@ -66,9 +66,18 @@ export function SkillsPicker(props: {
   readonly onPick: (pick: SkillsPick) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  // Each opening is a fresh panel, even one made while the last is still
+  // closing: nothing typed, All chosen, a new read.
+  const [openings, setOpenings] = useState(0);
   const searchField = useRef<HTMLInputElement>(null);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setOpenings((count) => count + 1);
+        setOpen(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" className="max-w-full min-w-0">
           <PickIcon pick={props.pick} />
@@ -98,6 +107,7 @@ export function SkillsPicker(props: {
         }}
       >
         <SkillsPickerPanel
+          key={openings}
           pick={props.pick}
           searchField={searchField}
           onClose={() => setOpen(false)}
@@ -112,8 +122,9 @@ export function SkillsPicker(props: {
 }
 
 /**
- * Mounted only while the picker is open, so each opening starts with nothing
- * typed and All chosen, and nothing is read while it is closed.
+ * Mounted while the picker is open or closing, and afresh for each opening,
+ * so each starts with nothing typed and All chosen, and nothing is read once
+ * it has closed.
  */
 function SkillsPickerPanel(props: {
   readonly pick: SkillsPick;
