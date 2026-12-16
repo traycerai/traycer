@@ -35,13 +35,15 @@ export type ComparedChange =
 /**
  * The comparison of two versions of one skill, each read by itself so the
  * review knows when the change is on screen. `beforeVersion` is null where
- * there is nothing before (the first version, or a new skill's empty Now).
+ * there is nothing before (the first version, or a new skill's empty Now);
+ * `afterVersion` is null where nothing is in use here now (Activity's Now of
+ * a removed skill), which reads as a removal.
  */
 export function useComparedChange(input: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly beforeVersion: string | null;
-  readonly afterVersion: string;
+  readonly afterVersion: string | null;
   readonly keepPlaces: boolean;
 }): ComparedChange {
   const before = useSkillVersionQuery(
@@ -63,33 +65,44 @@ export function useComparedChange(input: {
       },
     };
   if (
-    after.data === undefined ||
+    (input.afterVersion !== null && after.data === undefined) ||
     (input.beforeVersion !== null && before.data === undefined)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
+    change: changeBetween(
+      before.data ?? null,
+      after.data ?? null,
+      input.keepPlaces,
+    ),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
-  after: SkillVersion,
+  after: SkillVersion | null,
   keepPlaces: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
-  const kept = live !== null && !after.gone ? live : null;
+  const liveAfter = after === null || after.gone ? null : after;
+  const kept =
+    live !== null && liveAfter !== null
+      ? { from: live, to: liveAfter }
+      : null;
   return {
     files: changedSkillFiles(before, after),
-    gone: after.gone,
-    removes: live !== null && after.gone,
-    renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
+    gone: liveAfter === null,
+    removes: live !== null && liveAfter === null,
+    renamedTo:
+      kept !== null && kept.from.name !== kept.to.name ? kept.to.name : null,
     moved:
-      !keepPlaces && kept !== null && !samePlaces(kept.places, after.places)
-        ? { from: kept.places, to: after.places }
+      !keepPlaces &&
+      kept !== null &&
+      !samePlaces(kept.from.places, kept.to.places)
+        ? { from: kept.from.places, to: kept.to.places }
         : null,
-    restores: before !== null && before.gone && !after.gone,
+    restores: before !== null && before.gone && liveAfter !== null,
   };
 }
 

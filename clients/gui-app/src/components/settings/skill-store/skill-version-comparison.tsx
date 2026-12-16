@@ -1,11 +1,13 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { ArrowRight } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
-  ListedSkill,
+  SkillInUse,
+  SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import { placeWords } from "@/lib/skill-store/skill-store-words";
@@ -19,6 +21,7 @@ import {
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
+import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
   movesOnly,
@@ -26,16 +29,24 @@ import {
   type VersionChange,
 } from "./skill-version-change";
 
+/** The skill compared: which one, and whose, for the words its places are said in. */
+interface ComparedSkill {
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+}
+
 /**
- * Two versions of one skill side by side, as History and the review of a
- * change show them: what the later one does besides its files, and the files
- * that differ, one at a time.
+ * Two versions of one skill side by side, as History, the review of a change
+ * and Activity's View show them: what the later one does besides its files,
+ * and the files that differ, one at a time. A move to other places is said in
+ * a sentence, or `movedAs: "chips"` draws the old and new place chips.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
+  readonly skill: ComparedSkill;
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
+  readonly movedAs: "sentence" | "chips";
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -57,6 +68,7 @@ export function SkillVersionComparison(props: {
       skill={props.skill}
       change={compared.change}
       headings={props.headings}
+      movedAs={props.movedAs}
       readFailed={props.readFailed}
       action={props.action}
       onDrawn={props.onDrawn}
@@ -77,9 +89,10 @@ function useReportDrawn(
 
 function ReadComparison(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
+  readonly skill: ComparedSkill;
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
+  readonly movedAs: "sentence" | "chips";
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly onDrawn: (() => void) | undefined;
@@ -90,8 +103,9 @@ function ReadComparison(props: {
   const chosen =
     changed.find((file) => file.path === chosenPath) ?? changed.at(0);
   useReportDrawn(props.onDrawn, chosen === undefined);
+  const movedChips = props.movedAs === "chips" ? props.change.moved : null;
   const shift = shiftLine(
-    props.change,
+    movedChips === null ? props.change : { ...props.change, moved: null },
     (place) => placeWords(place, props.skill.owner, personal).text,
   );
   return (
@@ -110,10 +124,17 @@ function ReadComparison(props: {
           {props.action}
         </div>
       )}
+      {movedChips === null ? null : (
+        <MovedChips
+          from={movedChips.from}
+          to={movedChips.to}
+          owner={props.skill.owner}
+        />
+      )}
       {shift === null ? null : (
         <p className="shrink-0 text-muted-foreground">{shift}</p>
       )}
-      {chosen === undefined && shift === null ? (
+      {chosen === undefined && shift === null && movedChips === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
       ) : null}
       {movesOnly(props.change) ? (
@@ -136,6 +157,38 @@ function ReadComparison(props: {
       )}
     </div>
   );
+}
+
+/** Where the skill applied, then where it applies now, as its chip says each. */
+function MovedChips(props: {
+  readonly from: readonly SkillPlace[];
+  readonly to: readonly SkillPlace[];
+  readonly owner: SkillOwner;
+}): ReactNode {
+  const from = nonEmptyPlaces(props.from);
+  const to = nonEmptyPlaces(props.to);
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+      {from === null ? null : (
+        <SkillPlaceChip places={from} owner={props.owner} control="header" />
+      )}
+      <ArrowRight
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      <span className="sr-only">to</span>
+      {to === null ? null : (
+        <SkillPlaceChip places={to} owner={props.owner} control="header" />
+      )}
+    </div>
+  );
+}
+
+function nonEmptyPlaces(
+  places: readonly SkillPlace[],
+): SkillInUse["places"] | null {
+  const first = places.at(0);
+  return first === undefined ? null : [first, ...places.slice(1)];
 }
 
 /** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */

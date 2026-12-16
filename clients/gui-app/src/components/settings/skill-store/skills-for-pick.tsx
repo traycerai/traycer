@@ -28,6 +28,11 @@ import {
   useSkillReviewAsked,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import {
+  ActivityTab,
+  ActivityTabDot,
+  useAskedActivity,
+} from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
@@ -103,6 +108,7 @@ export function SkillsForPick(props: {
     setSearch("");
     setTab("skills");
   }
+  useAskedActivity(environmentId, () => setTab("activity"));
   const {
     open,
     setOpen,
@@ -149,6 +155,13 @@ export function SkillsForPick(props: {
             Deleted
             <TabCount count={deletedView.rows?.length} />
           </TabsTrigger>
+          <TabsTrigger value="activity">
+            Activity
+            <ActivityTabDot
+              pick={props.pick}
+              activityOpen={tab === "activity"}
+            />
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
@@ -176,6 +189,13 @@ export function SkillsForPick(props: {
               void list.refetch();
               void deleted.refetch();
             }}
+          />
+        </TabsContent>
+        <TabsContent value="activity">
+          <ActivityTab
+            pick={props.pick}
+            listing={listing}
+            onOpen={openManually}
           />
         </TabsContent>
       </Tabs>
