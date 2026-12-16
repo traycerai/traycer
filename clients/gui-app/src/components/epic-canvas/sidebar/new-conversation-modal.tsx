@@ -255,6 +255,10 @@ import {
 } from "@/components/composer/use-staged-sandbox-send";
 import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspace-gate";
 import {
+  canPrepareDraftSandbox,
+  useDraftSandboxStart,
+} from "@/components/composer/use-draft-sandbox-start";
+import {
   ownerGoneOnUnmount,
   readStagedSandbox,
   useStagedSandbox,
@@ -1618,6 +1622,7 @@ function ComputerNewConversationModalBody(
   );
   useComposerPickerItems({
     pickerStore,
+    stagedSurfaceKey: newConversationSurfaceKey(epicId),
     hostClient,
     settingsPending: false,
     harnessId,
@@ -1718,7 +1723,7 @@ function ComputerNewConversationModalBody(
     hasDraft: hasSubmittableContent,
     pin: composerPlacement.pin,
   });
-  usePoolSandboxDefault({
+  const poolDefault = usePoolSandboxDefault({
     hosts,
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     landingDraftId: null,
@@ -1995,6 +2000,22 @@ function ComputerNewConversationModalBody(
     // The draft is the epic's, so any tab's body holds the one that sent.
     claimsSend: true,
     chooseAnotherHostLabel,
+  });
+  const {
+    noteEdit: noteSandboxEdit,
+    line: sandboxChoice,
+    picker: sandboxPicker,
+  } = useDraftSandboxStart({
+    surfaceKey: stagingSurfaceKey(sandboxStaging),
+    ownerId: tabId,
+    eligible: canPrepareDraftSandbox({
+      poolDefault,
+      isSubmitting,
+      canMutate,
+      sendHeld: false,
+    }),
+    hasDraft: hasSubmittableContent,
+    preparation: stagedSend.preparation,
   });
   const composerDisabledHint =
     mutationDisabledHint(permissionRole, isDisconnected) ??
@@ -3049,8 +3070,9 @@ function ComputerNewConversationModalBody(
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
     recordNewChatAuthoredEdit(epicId);
+    noteSandboxEdit();
     notePrestartEdit();
-  }, [epicId, notePrestartEdit]);
+  }, [epicId, notePrestartEdit, noteSandboxEdit]);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -3076,6 +3098,7 @@ function ComputerNewConversationModalBody(
   return (
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
+      sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
       <ComposerBody
@@ -3146,6 +3169,7 @@ function ComputerNewConversationModalBody(
         onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
+      {sandboxChoice}
     </ComposerStagedSurfaceKeyProvider>
   );
 }

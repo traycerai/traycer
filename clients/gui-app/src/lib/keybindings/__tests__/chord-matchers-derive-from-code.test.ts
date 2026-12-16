@@ -233,6 +233,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Enter repeats are ignored in the open form and Escape dismisses it;
+  // both are named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

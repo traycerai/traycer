@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
-import { chatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
-import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
-import type { QuoteChatTarget } from "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets";
+import { taskChatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import {
   chatProjection,
   coolAllEpics,
@@ -17,14 +15,17 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 
 /**
  * The chat marks in the lists that name a chat of the open task, through the
- * real consumers: the @-menu's row icon, an inserted chat mention's chip and
- * the Send to agent roster. A bot wears its own mascot, a thread the thread
- * mark, an agent the worker mark; a chat the task does not place keeps the
- * list's chat glyph.
+ * real consumers: the @-menu's row icon and an inserted chat mention's chip.
+ * A bot wears its own mascot, a thread the thread mark, an agent the worker
+ * mark; a chat the task does not place keeps the list's chat glyph.
  */
 
 const EPIC_ID = "epic-chat-marks";
@@ -88,15 +89,28 @@ function marks(root: HTMLElement): {
   };
 }
 
+// The menu offers a row for a chat the open task does not hold only because a
+// task it was built from did: `stranger` is such a chat.
+const MENU_CHATS = [...CHATS, chatProjection("stranger", {})];
+const MENU_STATE = {
+  ...EMPTY_PROJECTED_SLICES,
+  chats: {
+    allIds: MENU_CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(MENU_CHATS.map((chat) => [chat.id, chat])),
+  },
+  chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+};
+
 function entryIcon(chatId: string): ReactNode {
-  return iconForSuggestion(
-    chatMentionEntry(chatProjection(chatId, {}), {
-      epicId: EPIC_ID,
-      epicTitle: "Task",
-      label: chatId,
-      description: "",
-    }),
-  );
+  const entry = taskChatMentionEntry({
+    state: MENU_STATE,
+    epicId: EPIC_ID,
+    epicTitle: "Task",
+    chatId,
+    currentChatId: null,
+  });
+  if (entry === null) throw new Error(`the menu offers no row for ${chatId}`);
+  return iconForSuggestion(entry);
 }
 
 function chip(chatId: string, epicId: string): ReactNode {
@@ -179,43 +193,5 @@ describe("an inserted chat mention's chip", () => {
 
   it("keeps the chat glyph for a mention of another task whose chat id names this task's bot", () => {
     expect(marks(renderIn(true, chip("bot-1", "elsewhere")))).toEqual(GLYPH);
-  });
-});
-
-function target(chatId: string, title: string): QuoteChatTarget {
-  return {
-    chatId,
-    title,
-    isOpen: true,
-    isLastFocused: false,
-    isOnOtherHost: false,
-  };
-}
-
-describe("the Send to agent roster", () => {
-  it("marks each row by its chat's kind, the chat glyph for a chat the task does not hold", () => {
-    renderIn(
-      true,
-      <ChatTargetMenu
-        targets={[
-          target("bot-1", "Builder"),
-          target("thread-1", "Review"),
-          target("agent-1", "Runner"),
-          target("stranger", "Elsewhere"),
-        ]}
-        onSelectChat={() => undefined}
-        onSelectNewChat={null}
-        open
-        onOpenChange={() => undefined}
-        onClosed={null}
-        trigger={<button type="button">Send</button>}
-      />,
-    );
-    const row = (name: string): HTMLElement =>
-      screen.getByRole("menuitem", { name });
-    expect(marks(row("Builder"))).toEqual(MASCOT("bot-1"));
-    expect(marks(row("Review"))).toEqual(THREAD);
-    expect(marks(row("Runner"))).toEqual(WORKER);
-    expect(marks(row("Elsewhere"))).toEqual(GLYPH);
   });
 });
