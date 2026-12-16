@@ -572,6 +572,7 @@ export function createEpicIndexLaneAdapter(
         if (level === null) return;
         const range = level.ranges.find((held) => held.start === frame.start);
         if (range === undefined) return;
+        // A range answer holds the declared range's rows and never more.
         emit({
           kind: "range",
           levelId: frame.levelId,
@@ -579,7 +580,10 @@ export function createEpicIndexLaneAdapter(
           revision: frame.revision,
           total: frame.total,
           range,
-          rows: frame.rows,
+          rows:
+            frame.rows.length > range.count
+              ? frame.rows.slice(0, range.count)
+              : frame.rows,
         });
         return;
       }

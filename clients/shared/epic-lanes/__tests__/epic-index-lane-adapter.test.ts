@@ -297,6 +297,35 @@ describe("epic index lane adapter", () => {
 
       expect(h.events.length).toBe(before);
     });
+
+    it("keeps no row past the range it declared", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.adapter.watch([
+        { levelId: "L1", key: ROOT_LEVEL, ranges: [{ start: 0, count: 2 }] },
+      ]);
+      const before = ranges(h.events).length;
+
+      session(h).deliver({
+        kind: "range",
+        hasBinaryPayload: false,
+        authorityEpoch: h.lane.authorityEpoch,
+        generation: session(h).connection?.latestGeneration ?? 1,
+        levelId: "L1",
+        revision: "three-rows",
+        total: 3,
+        start: 0,
+        rows: ids("x", 3).map((id) => ({
+          row: "artifact" as const,
+          artifact: entryOf(id, {}).artifact,
+          childCount: 0,
+          unread: "none" as const,
+          activity: null,
+        })),
+      });
+
+      const answered = ranges(h.events).slice(before);
+      expect(answered.map((event) => event.rows.length)).toEqual([2]);
+    });
   });
 
   describe("refusals", () => {
