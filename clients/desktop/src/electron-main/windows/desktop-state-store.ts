@@ -337,6 +337,8 @@ export class DesktopStateStore {
   private inFlight: Promise<void> | null = null;
   private readonly queuedWindows = new Set<string>();
   private writeAfterCurrent = false;
+  // Only a window whose write actually ran early can need settlement.
+  private readonly expeditedWindows = new Set<string>();
   // A return or staged removal verifies the entire file after its write.
   private landingProofs = 0;
   private keepBatchTimer = false;
@@ -1856,6 +1858,7 @@ export class DesktopStateStore {
 
   /** `keepLanding` keeps the mounted account's drafts under this window. */
   deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
+    this.expeditedWindows.delete(windowId);
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
@@ -1932,10 +1935,12 @@ export class DesktopStateStore {
   // Starting its batch early could split the edits that establish that proof.
   async requestWrite(windowId: string, mode: "send" | "settle"): Promise<void> {
     if (mode === "settle") {
+      if (!this.expeditedWindows.has(windowId)) return;
       // Consecutive Sends can start the next write in the writer's finally.
       // A joining drain also needs to wait for the following timed batch.
       while (this.inFlight !== null) await this.inFlight;
       await this.settleLandingWrite();
+      this.expeditedWindows.delete(windowId);
       return;
     }
     if (
@@ -1944,7 +1949,7 @@ export class DesktopStateStore {
       this.queued.length === 0
     )
       return;
-    if (this.inFlight === null) this.startWrite();
+    if (this.inFlight === null) this.startWrite("send");
     else this.writeAfterCurrent = true;
   }
 
@@ -1956,7 +1961,7 @@ export class DesktopStateStore {
     if (!this.dirty) return;
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
-    this.startWrite();
+    this.startWrite("flush");
     await waiter.promise;
   }
 
@@ -1996,7 +2001,7 @@ export class DesktopStateStore {
     if (this.inFlight !== null || this.batchTimer !== null) return;
     this.batchTimer = setTimeout(() => {
       this.batchTimer = null;
-      this.startWrite();
+      this.startWrite("timed");
     }, WRITE_BATCH_MS);
   }
 
@@ -2004,13 +2009,16 @@ export class DesktopStateStore {
     return this.clearFence?.unreadIndexRevision?.() != null;
   }
 
-  private startWrite(): void {
+  private startWrite(reason: "send" | "timed" | "flush"): void {
     if (this.inFlight !== null || !this.dirty) return;
     if (this.batchTimer !== null) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
     }
     this.cancelRetry();
+    if (reason === "send") {
+      for (const id of this.queuedWindows) this.expeditedWindows.add(id);
+    }
     this.queuedWindows.clear();
     this.keepBatchTimer = false;
     const waiters = this.queued.splice(0);
@@ -2020,6 +2028,8 @@ export class DesktopStateStore {
     this.dirty = false;
     this.inFlight = this.persist().then(
       () => {
+        // A completed timed batch has covered every earlier projection.
+        if (reason === "timed") this.expeditedWindows.clear();
         if (this.retryAttempt > 0)
           this.logger.info?.("[desktop-state] state file saved again", null);
         this.retryAttempt = 0;
@@ -2076,7 +2086,7 @@ export class DesktopStateStore {
       if (unreadable === null) {
         // A change answered while the file was unreadable queued no waiter
         // but is still owed; a failed write leaves it to the retry instead.
-        if (immediate) this.startWrite();
+        if (immediate) this.startWrite("send");
         else if (
           this.queued.length > 0 ||
           (this.dirty && this.retryTimer === null)
@@ -2111,7 +2121,7 @@ export class DesktopStateStore {
     this.retryAttempt += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      this.startWrite();
+      this.startWrite("flush");
     }, delay);
   }
 
