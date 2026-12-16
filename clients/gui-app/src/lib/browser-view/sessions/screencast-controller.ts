@@ -586,13 +586,11 @@ type TypingCut =
 
 /**
  * How held typing leaves the place that holds it (`settleTyping`): it goes
- * to the page in order now that the page can take it (`deliver` for the
- * field's typing, `replay` for the input held for the grant), it is retired
- * (`retire`), or it is cut (`cut`).
+ * to the page in the order it was made, as far as the page can take it
+ * (`release`), it is retired (`retire`), or it is cut (`cut`).
  */
 type TypingExit =
-  | { readonly kind: "deliver" }
-  | { readonly kind: "replay" }
+  | { readonly kind: "release" }
   | { readonly kind: "retire"; readonly why: TypingRetirement }
   | { readonly kind: "cut"; readonly from: TypingCut };
 
@@ -1217,9 +1215,10 @@ export function createScreencastController(options: {
     if (!inputEnabled || activeArmEpoch === null) return;
     trackSentKey(input);
     const frame = wireFrame(input);
-    // A press can move the page's focus, and nothing may pass typing made
-    // before it: that typing is settled for the field it was typed in first.
-    // The press, owed releases and what is typed after it are untouched.
+    // A press can move the page's focus, and leaves only once nothing made
+    // before it is held (`inputIsHeld`, `flushPendingInput`). Typing still
+    // waiting ahead of it, the undecided key, is settled for the field it was
+    // typed in first. Owed releases and what is typed after it are untouched.
     if (isPointerPressStart(frame)) {
       textTargetLost = false;
       if (
@@ -1393,6 +1392,11 @@ export function createScreencastController(options: {
       }
       return;
     }
+    sendUnheld(input);
+  };
+
+  /** Sends input now, after a wheel still waiting for its frame. */
+  const sendUnheld = (input: ControllerInput): void => {
     moveInput.flush();
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
@@ -1462,6 +1466,30 @@ export function createScreencastController(options: {
     (restampResumedKeys &&
       captureMode === "jpeg" &&
       presentedCastSequence() === null);
+
+  /**
+   * Whether the grant queue holds input the page must see in the order it
+   * was made: anything but a scroll or a claim. Input made now waits behind
+   * it there, and typing names no field, since a press before it can move the
+   * page's focus: the field's queue only ever holds input made earlier.
+   */
+  const grantHoldsOrder = (): boolean =>
+    pendingInput.some(
+      (entry) => entry.kind !== "wheel" && entry.kind !== "claim",
+    );
+
+  /** Whether the field's queue holds input, or an operation not yet sent. */
+  const fieldQueueHolds = (): boolean =>
+    heldFieldActions.length !== 0 ||
+    fieldMirror
+      .unacknowledged()
+      .some((operation) => operation.editSeq > lastSentEditSeq);
+
+  /**
+   * Whether a press or a navigation made now waits behind input made before
+   * it, in the grant queue, rather than leaving at once.
+   */
+  const inputIsHeld = (): boolean => fieldQueueHolds() || grantHoldsOrder();
 
   /*
    * Typing that has not reached the page waits only in `typingPlaces`. It
@@ -1921,27 +1949,25 @@ export function createScreencastController(options: {
    * The one exit for held typing: nothing leaves a typing place, sent,
    * turned into a checked edit or dropped, except through here. What it does
    * with what is still unsent depends on where that would now go:
-   * - `deliver` and `replay`: to the target it was typed for, in order.
-   *   Every moment that could move that target comes through here first and
-   *   settles what was typed before it, a press leaving ahead of held typing
-   *   included (`sendAllowedWireInput`), so what is still held belongs where
-   *   it goes.
+   * - `release`: to the target it was typed for, in the order it was made:
+   *   the field's queue first, then the grant queue, which goes only while
+   *   the field's queue is empty (`flushPendingInput`). What is typed after
+   *   input the grant queue holds joins it there (`grantHoldsOrder`), so
+   *   that is the order it was made in; a key's release follows its key.
    * - `retire`: nowhere it was meant for. The page stopped taking text, or
    *   its target can change (K6): what carries no identity goes, told once
    *   if it held text, and a predicted key's read turns into its checked
    *   edit; what carries one stays until its own check fails.
    * - `cut`: after work the page did not confirm.
    * Answers whether retiring or cutting dropped typing, which the caller
-   * tells; delivery tells its own drops.
+   * tells; a release tells its own drops.
    */
   const settleTyping = (exit: TypingExit): boolean => {
     switch (exit.kind) {
-      case "deliver":
+      case "release":
         sendFieldEdits();
-        publishFieldInput();
-        return false;
-      case "replay":
         flushPendingInput();
+        publishFieldInput();
         return false;
       case "retire":
         return typingPlaces.reduce(
@@ -2058,6 +2084,14 @@ export function createScreencastController(options: {
       mirrorComposing
     )
       return;
+    // A caret moved after input the grant queue holds is not this field's.
+    if (grantHoldsOrder()) {
+      keyInput()?.setSelectionRange(
+        mirrorValue.selectionStart,
+        mirrorValue.selectionEnd,
+      );
+      return;
+    }
     const operation = fieldMirror.select(
       mirrorWindowStart + selection.start,
       mirrorWindowStart + selection.end,
@@ -2072,7 +2106,7 @@ export function createScreencastController(options: {
     };
     if (shouldBufferFieldAction())
       heldFieldActions.push({ kind: "edit", seq: operation.editSeq });
-    settleTyping({ kind: "deliver" });
+    settleTyping({ kind: "release" });
   };
 
   const queueFieldSelection = (input: ScreencastTextControl): void => {
@@ -2170,23 +2204,31 @@ export function createScreencastController(options: {
     if (shouldBufferFieldAction()) heldFieldActions.push({ kind: "edit", seq });
   };
 
+  /** Puts back what the field held; answers whether that took text away. */
+  const restoreMirrorControl = (input: ScreencastTextControl): boolean => {
+    const before = beforeMirrorInput ?? mirrorValue;
+    beforeMirrorInput = null;
+    if (before === null) return false;
+    const removed = input.value !== before.text;
+    input.value = before.text;
+    input.setSelectionRange(before.selectionStart, before.selectionEnd);
+    return removed;
+  };
+
   /**
-   * What is typed or pasted while a page dialog is open never becomes an
-   * edit, now or later: the field shows what it held and the drop is told.
+   * What is typed or pasted while a page dialog is open, or after input the
+   * grant queue holds (`grantHoldsOrder`), never becomes an edit of this
+   * field, now or later: the field shows what it held and the drop is told.
    * A word under way is not taken from here on and tells at its end
    * (`endFieldComposition`).
    */
   const refuseMirrorInput = (input: ScreencastTextControl): void => {
-    const before = beforeMirrorInput ?? mirrorValue;
-    beforeMirrorInput = null;
     if (mirrorComposing) {
+      beforeMirrorInput = null;
       rejectedMark = "displaced";
       return;
     }
-    if (before === null) return;
-    if (input.value !== before.text) tellTypingDropped();
-    input.value = before.text;
-    input.setSelectionRange(before.selectionStart, before.selectionEnd);
+    if (restoreMirrorControl(input)) tellTypingDropped();
   };
 
   /**
@@ -2214,7 +2256,7 @@ export function createScreencastController(options: {
 
   const recordMirrorInput = (input: ScreencastTextControl): void => {
     if (!inputEnabled) return;
-    if (activeDialog !== null) {
+    if (activeDialog !== null || grantHoldsOrder()) {
       refuseMirrorInput(input);
       return;
     }
@@ -2244,7 +2286,7 @@ export function createScreencastController(options: {
         composingStart: edits.length === 1 ? applied.composingStart : null,
         composingEnd: edits.length === 1 ? applied.composingEnd : null,
       };
-      settleTyping({ kind: "deliver" });
+      settleTyping({ kind: "release" });
     } else if (edits === null) {
       if (mirrorComposing) {
         mirrorValue = before;
@@ -2457,8 +2499,7 @@ export function createScreencastController(options: {
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
       applyFieldSnapshot(input, frame, reconciliation.value, changed);
-    settleTyping({ kind: "deliver" });
-    settleTyping({ kind: "replay" });
+    settleTyping({ kind: "release" });
   };
 
   /**
@@ -2495,7 +2536,7 @@ export function createScreencastController(options: {
     }
     publishField(lost || fieldEditConflict);
     if (hadComposition) endNativeComposition();
-    settleTyping({ kind: "deliver" });
+    settleTyping({ kind: "release" });
     return lost;
   };
 
@@ -2905,18 +2946,22 @@ export function createScreencastController(options: {
   /**
    * A key held for the grant, or its release. Typing after a press the page
    * never received goes nowhere, as a live key does (see `textTargetLost`),
-   * and a release goes only where its key went.
+   * and a release goes only where its key went. Held here, it names no field
+   * and waits for nothing more.
    */
   const replayHeldKey = (
     entry: Extract<PendingInput, { kind: "key" | "keyUp" }>,
   ): void => {
     if (entry.kind === "key") {
-      if (!textTargetLost) forwardKeyDown(entry.identity, entry.down);
-      else if (keyChangesText(entry.down.key)) tellTypingDropped();
+      const { identity, down } = entry;
+      if (!textTargetLost) {
+        forwardedKeyDowns.set(identity, down);
+        sendUnheld({ kind: "key", identity, frame: down.frame });
+      } else if (keyChangesText(down.key)) tellTypingDropped();
       return;
     }
     if (forwardedKeyDowns.delete(entry.identity))
-      sendInput({ kind: "key", identity: entry.identity, frame: entry.frame });
+      sendUnheld({ kind: "key", identity: entry.identity, frame: entry.frame });
   };
 
   /** Sends a queued tap, and says whether it still pointed where it was aimed. */
@@ -2980,7 +3025,7 @@ export function createScreencastController(options: {
       case "text":
         if (textTargetLost) tellTypingDropped();
         else
-          sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
+          sendUnheld({ kind: "insertText", text: entry.text, ...entry.stamp });
         break;
       case "composition":
         replayHeldComposition(entry, refused);
@@ -3011,6 +3056,11 @@ export function createScreencastController(options: {
    *
    * A held wheel goes reliably, unlike a live one: it asked for control, and
    * may be all there is to take it. For what it names see `mapReplayWheel`.
+   *
+   * This is the one place that keeps the two queues in the order their input
+   * was made: the field's queue holds only input made before what this one
+   * holds (`grantHoldsOrder`), so this one goes only once the field's queue
+   * is empty. What it sends names no field, and waits for nothing more.
    */
   const flushPendingInput = (): void => {
     if (
@@ -3030,30 +3080,42 @@ export function createScreencastController(options: {
       }
       return;
     }
+    if (fieldQueueHolds()) return;
     const queued = pendingInput;
     pendingInput = [];
-    const downAtGrant = [...pointerDowns.values()];
-    pointerDowns.clear();
+    const pressed: HeldPointer[] = [];
     let discardedOnReplay = false;
     const refused: PendingInput[] = [];
     for (const entry of queued) {
+      if (entry.kind === "pointer" && entry.frame.type === "down")
+        pressed.push(entry.gesture);
       if (!replayHeldInput(entry, refused)) {
         discardedOnReplay = true;
         noteLostPress();
       }
     }
     if (wordsLeaveText(refused)) tellTypingDropped();
-    for (const gesture of downAtGrant) {
+    settleReplayedGestures(pressed);
+    // After a stale replay, the first live press starts its own chain.
+    if (discardedOnReplay) pointerClickCount = null;
+  };
+
+  /**
+   * Held gestures whose press was replayed: one whose press was refused goes
+   * no further, nor does one that ended, and its pointer is ignored until it
+   * presses again.
+   */
+  const settleReplayedGestures = (pressed: readonly HeldPointer[]): void => {
+    for (const gesture of pressed) {
+      const { button } = gesture.frame;
+      if (pointerDowns.get(button) === gesture) pointerDowns.delete(button);
       if (
         ![...pointerDowns.values()].some(
           ({ pointerId }) => pointerId === gesture.pointerId,
         )
-      ) {
+      )
         suppressedPointers.add(gesture.pointerId);
-      }
     }
-    // After a stale replay, the first live press starts its own chain.
-    if (discardedOnReplay) pointerClickCount = null;
   };
 
   const noteArmed = (armEpoch: number): void => {
@@ -3065,8 +3127,7 @@ export function createScreencastController(options: {
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
     publishGrant();
-    settleTyping({ kind: "deliver" });
-    settleTyping({ kind: "replay" });
+    settleTyping({ kind: "release" });
     settlePressWaiters();
   };
 
@@ -3165,7 +3226,8 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
-    const holds = shouldHoldFieldInput();
+    const followsGrantQueue = grantHoldsOrder();
+    const holds = shouldHoldFieldInput() && !followsGrantQueue;
     const drops = refusesUnchecked() || (!holds && losesTextTarget());
     // Typing that is about to be dropped keeps the notice up.
     if (fieldEditConflict && !drops) publishField(false);
@@ -3186,7 +3248,7 @@ export function createScreencastController(options: {
       }
       return;
     }
-    if (activeArmEpoch !== null) {
+    if (activeArmEpoch !== null && !followsGrantQueue) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
@@ -3409,7 +3471,7 @@ export function createScreencastController(options: {
   const noteTextFocus = (frame: TextFocus): void => {
     if (!textFieldSupported && frame.editable === true) {
       mirrorReadyToSend = true;
-      settleTyping({ kind: "deliver" });
+      settleTyping({ kind: "release" });
     }
     if (!followsPageTextFocus()) return;
     if (frame.armEpoch !== null && frame.armEpoch !== activeArmEpoch) return;
@@ -3834,7 +3896,7 @@ export function createScreencastController(options: {
   const departField = (): void => {
     if (settleTyping({ kind: "cut", from: { kind: "departure" } }))
       tellTypingDropped();
-    settleTyping({ kind: "deliver" });
+    settleTyping({ kind: "release" });
   };
 
   /**
@@ -3858,7 +3920,11 @@ export function createScreencastController(options: {
   const sendNavigation = (frame: ScreencastNavInput): void => {
     invalidateLegacyTextTarget("displaced");
     leaveWaitingKey();
-    if (activeArmEpoch !== null) {
+    // Under navigation-only access a navigation goes ahead of what is held.
+    if (
+      activeArmEpoch !== null &&
+      (inputAccess === "navigation" || !inputIsHeld())
+    ) {
       sendInput(frame);
       return;
     }
@@ -3873,6 +3939,7 @@ export function createScreencastController(options: {
     // Only a stream that cannot carry anything yet keeps the typing ahead.
     else if (
       isMirroring() &&
+      !grantHoldsOrder() &&
       (heldFieldActions.length !== 0 ||
         (fieldOutputBlocked() && fieldMirror.unacknowledged().length !== 0))
     ) {
@@ -4186,7 +4253,7 @@ export function createScreencastController(options: {
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
       surface = unaimed ? unaimedSurface() : currentSurface();
-      if (activeArmEpoch === null) {
+      if (activeArmEpoch === null || inputIsHeld()) {
         const gesture: HeldPointer = {
           kind: "held",
           pointerId: event.pointerId,
@@ -4522,6 +4589,7 @@ export function createScreencastController(options: {
     // follow the first start, including every sample of a buffered flick.
     if (
       activeArmEpoch === null ||
+      (frame.type === "touchStart" && inputIsHeld()) ||
       pendingInput.some(
         (entry) => entry.kind === "touch" && entry.contact === contact,
       )
@@ -4717,7 +4785,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (activeArmEpoch !== null && inputAccess === "all") {
+    if (activeArmEpoch !== null && inputAccess === "all" && !inputIsHeld()) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
       if (!aimed) noteLostPress();
@@ -4725,7 +4793,8 @@ export function createScreencastController(options: {
     }
     // A stale tap is judged again, and lost, when it is replayed.
     logTap(aimed ? "queued" : "stale-frame", downSequence);
-    // Keep the pair together until both the grant and route are usable.
+    // Keep the pair together until both the grant and route are usable, and
+    // nothing made before it is held.
     pendingInput.push({
       kind: "tap",
       down: pressed,
@@ -4751,6 +4820,11 @@ export function createScreencastController(options: {
   };
 
   const forwardKeyDown = (identity: string, down: ForwardedKeyDown): void => {
+    if (grantHoldsOrder()) {
+      pendingInput.push({ kind: "key", identity, down });
+      publishFieldInput();
+      return;
+    }
     forwardedKeyDowns.set(identity, down);
     sendInput({ kind: "key", identity, frame: down.frame });
   };
@@ -4795,6 +4869,14 @@ export function createScreencastController(options: {
     const key = pendingKey;
     setPendingKey(null);
     if (key === null) return;
+    // Typed after input the grant queue holds: its text waits behind it,
+    // naming no field, and a mirrored field shows what it held.
+    if (grantHoldsOrder()) {
+      const input = keyInput();
+      if (input !== null) restoreMirrorControl(input);
+      holdTextForGrant(key.down.key, key.stamp);
+      return;
+    }
     if (
       isMirroring() &&
       fieldMirror
@@ -4816,7 +4898,7 @@ export function createScreencastController(options: {
         if (shouldBufferFieldAction())
           heldFieldActions.push({ kind: "edit", seq: read.editSeq });
         mirrorValue = after;
-        settleTyping({ kind: "deliver" });
+        settleTyping({ kind: "release" });
       }
     }
   };
@@ -5124,7 +5206,8 @@ export function createScreencastController(options: {
       tellTypingDropped();
       return;
     }
-    if (shouldHoldFieldInput()) {
+    const followsGrantQueue = grantHoldsOrder();
+    if (shouldHoldFieldInput() && !followsGrantQueue) {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       sendInput({ kind: "key", identity, frame: down.frame });
       sendInput({ kind: "key", identity, frame: releaseOf(down.frame) });
@@ -5132,7 +5215,7 @@ export function createScreencastController(options: {
     }
     if (activeArmEpoch !== null && textTargetLost) {
       tellTypingDropped();
-    } else if (activeArmEpoch === null) {
+    } else if (activeArmEpoch === null || followsGrantQueue) {
       armForGesture();
       holdKey(key);
       holdKeyUp(key);
@@ -5262,7 +5345,7 @@ export function createScreencastController(options: {
         composingStart: null,
         composingEnd: null,
       };
-      settleTyping({ kind: "deliver" });
+      settleTyping({ kind: "release" });
     }
     reportComposing(false);
     return true;
@@ -5323,7 +5406,7 @@ export function createScreencastController(options: {
     notePresentedFrame: (frame) => {
       if (frame.run < retiredBefore) return false;
       presentedFrame = frame;
-      if (restampResumedKeys) settleTyping({ kind: "deliver" });
+      if (restampResumedKeys) settleTyping({ kind: "release" });
       return true;
     },
     retirePresentedFrame: retirePresentation,
@@ -5450,8 +5533,7 @@ export function createScreencastController(options: {
         return;
       }
       if (access === "navigation" && hasQueuedNavigation()) leaveTypingBehind();
-      settleTyping({ kind: "deliver" });
-      settleTyping({ kind: "replay" });
+      settleTyping({ kind: "release" });
     },
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
