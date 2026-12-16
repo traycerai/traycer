@@ -151,6 +151,10 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  /** Whether the `useCloudChatList` mock failed with a transport error. */
+  cloudChatListFailed: boolean;
+  /** What `useEpicSnapshotLoaded` answers. */
+  snapshotLoaded: boolean;
   cloudArmRows: readonly CloudChatSummary[];
   cloudArmSettled: boolean;
   servingWitness: RetainingChatServingWitness | null;
@@ -216,6 +220,8 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  cloudChatListFailed: false,
+  snapshotLoaded: true,
   cloudArmRows: [],
   cloudArmSettled: true,
   servingWitness: null,
@@ -380,7 +386,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     testState.chatRecordListAuthoritative,
   useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
   useEpicLastFocusedArtifactId: () => testState.lastFocusedNodeId,
-  useEpicSnapshotLoaded: () => true,
+  useEpicSnapshotLoaded: () => testState.snapshotLoaded,
   useEpicTitle: () => "",
 }));
 
@@ -508,10 +514,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // other flags said.
       isEnabled: true,
       isSuccess: testState.cloudChatListAnswered,
-      isError: false,
+      isError: testState.cloudChatListFailed,
       isPending: !testState.cloudChatListAnswered,
       isFetching: false,
-      error: null,
+      error: testState.cloudChatListFailed ? { code: "E_TRANSPORT" } : null,
     }),
     // The verdict the list above would have been gated on in production. Read
     // straight from `testState` so a test can model `unverified` (`false`)
@@ -632,6 +638,8 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
+  testState.cloudChatListFailed = false;
+  testState.snapshotLoaded = true;
   testState.cloudArmRows = [];
   testState.cloudArmSettled = true;
   testState.servingWitness = null;
@@ -4807,6 +4815,64 @@ describe("useEpicRouteSynchronization", () => {
           .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
       );
       expect(pinned).toEqual([KEPT.id]);
+    });
+
+    describe("where the projection cannot decide", () => {
+      const cases: ReadonlyArray<{
+        readonly name: string;
+        readonly arrange: () => void;
+      }> = [
+        {
+          name: "an authorized session's cloud-chat list is still loading",
+          arrange: () => {
+            testState.cloudAuthorized = true;
+            testState.cloudChatListAnswered = false;
+          },
+        },
+        {
+          name: "an authorized session's cloud-chat list failed with a transport error",
+          arrange: () => {
+            testState.cloudAuthorized = true;
+            testState.cloudChatListAnswered = false;
+            testState.cloudChatListFailed = true;
+          },
+        },
+        {
+          name: "the task's snapshot has not loaded",
+          arrange: () => {
+            testState.snapshotLoaded = false;
+          },
+        },
+      ];
+
+      it.each(cases)(
+        "closes an artifact tab whose pin answered deleted and keeps a record-less chat tab when $name",
+        async ({ arrange }) => {
+          const lane = new FakeEpicIndexLane({
+            autoConnect: true,
+            mode: "sync",
+          });
+          lane.remove([markerOf(OTHER.id)]);
+          openTabs(OTHER, CHAT_TILE);
+          arrange();
+          const session = sessionOn(lane);
+
+          mountSweep(session);
+
+          await waitFor(() =>
+            expect(closed()).toHaveBeenCalledWith(
+              TAB_ID,
+              "lane-pane",
+              OTHER.instanceId,
+            ),
+          );
+          expect(closed()).not.toHaveBeenCalledWith(
+            TAB_ID,
+            "lane-pane",
+            CHAT_TILE.instanceId,
+          );
+        },
+      );
     });
 
     it("releases the pin of an artifact tab once it is closed", async () => {

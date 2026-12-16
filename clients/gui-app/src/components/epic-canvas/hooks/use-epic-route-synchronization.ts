@@ -1219,7 +1219,9 @@ export function useEpicRouteSynchronization(
   // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
   // every record-less chat on that flag alone, and the cloud-known set is
   // empty by construction. An authorized session whose list has not answered
-  // is a different ignorance and still stops the whole sweep, as before.
+  // is a different ignorance and still stops the projection's verdicts, as
+  // before. An artifact tab's pin is not one of them: where the task has an
+  // index session, its `deleted` answer closes the tab whatever the list says.
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
@@ -1229,8 +1231,8 @@ export function useEpicRouteSynchronization(
   const chatAbsenceAuthoritative =
     chatRecordListAuthoritative && cloudChatsAuthorizeSweep;
   useEffect(() => {
-    if (!snapshotLoaded) return;
-    if (!recordSweepRuns) return;
+    const projectionDecides = snapshotLoaded && recordSweepRuns;
+    if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
     // Only rows that prove a same-host tile's chat, the predicate
@@ -1273,7 +1275,8 @@ export function useEpicRouteSynchronization(
     const keepsTile = (tile: EpicCanvasTileRef) =>
       indexSession !== null && isEpicArtifactKind(tile.type)
         ? keepsArtifactTab(tile)
-        : (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
+        : !projectionDecides ||
+          (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
           isTileRefRecordLive(
             tile,
             pendingCreateArtifactIds,

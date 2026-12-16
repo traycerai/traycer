@@ -512,19 +512,22 @@ export function useArtifactImagePaste(
       const ready = () =>
         currentClient() !== null &&
         (!mounted.current || live.current.canInsert());
+      /** Where the task is read through the index lane, the pin's deletion. */
+      const pinnedDeletion = (): boolean | null => {
+        const indexSession = controller.readArtifactIndexSession(epicId);
+        return indexSession === null
+          ? null
+          : readArtifactPin(indexSession, artifactId, "row").state ===
+              "deleted";
+      };
       const accessRefusal = (): Error | null => {
         const state = registry.peek(epicId)?.store.getState();
         if (!state) return null;
         if (state.accessLost)
           return new Error("You no longer have access to this task.");
-        // Where the task is read through the index lane, the artifact's pin
-        // says whether it was deleted.
-        const indexSession = controller.readArtifactIndexSession(epicId);
         const artifactDeleted =
-          indexSession === null
-            ? Object.hasOwn(state.deletedArtifacts.byId, artifactId)
-            : readArtifactPin(indexSession, artifactId, "row").state ===
-              "deleted";
+          pinnedDeletion() ??
+          Object.hasOwn(state.deletedArtifacts.byId, artifactId);
         if (state.epicDeleted !== null || artifactDeleted)
           return new Error("The artifact was deleted.");
         return null;
@@ -678,33 +681,37 @@ export function useArtifactImagePaste(
           for (const check of Array.from(refusalChecks)) check();
         });
         /**
-         * The body, held for the attempt, unless the task refuses the paste
-         * first: then the attempt is interrupted, and a hold granted after
-         * that is released.
+         * Where the task is read through the index lane, a refusal that ends
+         * an attempt already under way: once the last tile holding the pin
+         * closes, nothing else would. On the projection the next attempt
+         * checks the refusal, as it always has.
+         */
+        const refusalInFlight = (): boolean =>
+          controller.readArtifactIndexSession(epicId) !== null &&
+          accessRefusal() !== null;
+        /**
+         * The body, held for the attempt, unless a refusal arrives first: the
+         * attempt is interrupted then, and the wait's lease released with it.
          */
         const holdBodyUnlessRefused = async (
           handle: OpenEpicStoreHandle,
         ): Promise<ArtifactBodyHold> => {
-          const holding = holdArtifactBody(handle, artifactId, "linger");
-          let check = (): void => undefined;
+          const refused = new AbortController();
+          const check = (): void => {
+            if (refusalInFlight())
+              refused.abort(
+                new DOMException("Paste interrupted", "AbortError"),
+              );
+          };
+          refusalChecks.add(check);
           try {
-            return await Promise.race([
-              holding,
-              new Promise<never>((_, reject) => {
-                check = () => {
-                  if (accessRefusal() !== null)
-                    reject(new DOMException("Paste interrupted", "AbortError"));
-                };
-                refusalChecks.add(check);
-                check();
-              }),
-            ]);
-          } catch (error) {
-            void holding.then(
-              (hold) => hold.release(),
-              () => undefined,
+            check();
+            return await holdArtifactBody(
+              handle,
+              artifactId,
+              "linger",
+              refused.signal,
             );
-            throw error;
           } finally {
             refusalChecks.delete(check);
           }
@@ -737,12 +744,17 @@ export function useArtifactImagePaste(
                 !stillHere()
               )
                 return;
+              // A body the index confirms deleted is not waited for: there
+              // is nothing left to take the picture out of.
               const body =
-                handle === null
+                handle === null || pinnedDeletion() === true
                   ? null
-                  : await holdArtifactBody(handle, artifactId, "linger").catch(
-                      () => null,
-                    );
+                  : await holdArtifactBody(
+                      handle,
+                      artifactId,
+                      "linger",
+                      null,
+                    ).catch(() => null);
               await runEpicWrite(() => {
                 if (stillHere())
                   removeArtifactImage(
@@ -787,7 +799,7 @@ export function useArtifactImagePaste(
                     !image.signedIn(client) ||
                     client !== currentClient() ||
                     handle !== registry.peek(epicId) ||
-                    accessRefusal() !== null
+                    refusalInFlight()
                   )
                     throw new DOMException("Paste interrupted", "AbortError");
                   return operations.commit(

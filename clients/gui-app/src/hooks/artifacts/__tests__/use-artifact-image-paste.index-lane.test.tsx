@@ -22,6 +22,12 @@ import {
 import type { ArtifactBodyHold } from "@/lib/epic-replica-reads";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { artifactImageFinishResponseFixtures } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 
 const ARTIFACT_ID = "artifact-1";
@@ -30,7 +36,9 @@ const session = vi.hoisted(() => ({
   client: {
     getActiveHostId: () => "host-test",
     getRequestContextUserId: () => null,
-    request: (): Promise<unknown> => Promise.resolve({ ok: false }),
+    request: vi.fn((): Promise<unknown> =>
+      Promise.resolve({ ok: false, reason: "missing" }),
+    ),
   },
 }));
 const prepareBytes = vi.hoisted(() =>
@@ -46,6 +54,12 @@ const prepareBytes = vi.hoisted(() =>
   ),
 );
 const holdBody = vi.hoisted(() => vi.fn());
+const realHold = vi.hoisted(() => ({
+  current: null as
+    | typeof import("@/lib/epic-replica-reads").holdArtifactBody
+    | null,
+}));
+
 const commit = vi.hoisted(() => vi.fn());
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 
@@ -70,10 +84,12 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/lib/epic-replica-reads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-replica-reads")>()),
-  holdArtifactBody: holdBody,
-}));
+vi.mock("@/lib/epic-replica-reads", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/epic-replica-reads")>();
+  realHold.current = actual.holdArtifactBody;
+  return { ...actual, holdArtifactBody: holdBody };
+});
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
     fileDrops: {
@@ -194,10 +210,15 @@ beforeEach(() => {
   prepareBytes.mockClear();
   holdBody.mockReset();
   commit.mockReset();
+  // A server that tells missing bytes from bytes still arriving.
+  recordNegotiatedHostManifest("host-test", {
+    "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
+  });
   reportableErrorToast.mockClear();
 });
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   disposeIndexLaneTask();
 });
 
@@ -291,13 +312,49 @@ describe("useArtifactImagePaste through the index lane", () => {
     );
     editor.destroy();
   });
-  it("ends an attempt that waits for the body when the artifact's pin answers deleted, sends no commit, and releases a body granted afterwards", async () => {
-    let grant: (hold: ArtifactBodyHold) => void = () => undefined;
-    holdBody.mockReturnValue(
-      new Promise<ArtifactBodyHold>((resolve) => {
-        grant = resolve;
-      }),
+  it("gives up an attempt's wait for the body when the artifact's pin answers deleted: the lease is released at once, no commit is sent, and settling ends", async () => {
+    const real = realHold.current;
+    if (real === null) throw new Error("the real body hold is not available");
+    holdBody.mockImplementation(real);
+    const release = vi.fn();
+    const acquire = vi.fn<OpenEpicState["acquireResidentArtifactBodyLease"]>(
+      () => ({ release, resident: new Promise<void>(() => undefined) }),
     );
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    const releaseTile = await pinAnswered();
+    getOpenEpicRegistry()
+      .peek(TASK_EPIC_ID)
+      ?.store.setState({ acquireResidentArtifactBodyLease: acquire });
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    // The attempt is waiting for the body to arrive.
+    await waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+    releaseTile();
+    const index =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("no index session");
+
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+
+    await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    for (const call of reportableErrorToast.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ description: "The artifact was deleted." }),
+      );
+    }
+    expect(commit, "no commit after the deletion").not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).toBeNull(),
+    );
+    editor.destroy();
+  });
+
+  it("does not ask for the body again to clean up after a deletion the index confirmed", async () => {
+    holdBody.mockRejectedValue(new Error("the body is not available"));
     const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
     const editor = makeEditor();
     const { result } = renderPaste(editor);
@@ -305,22 +362,41 @@ describe("useArtifactImagePaste through the index lane", () => {
     act(() => {
       result.current.paste.attachImageFiles([tinyPngFile()]);
     });
-    // The attempt is awaiting the body.
-    await waitFor(() => expect(holdBody).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(holdBody).toHaveBeenCalled());
+    const asked = holdBody.mock.calls.length;
     releaseTile();
 
     act(() => lane.remove([markerOf(ARTIFACT_ID)]));
 
     await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
-    for (const call of reportableErrorToast.mock.calls) {
-      expect(call[1]).toEqual(
-        expect.objectContaining({ description: "The artifact was deleted." }),
-      );
-    }
-    const late = { fragment: new Y.XmlFragment(), release: vi.fn() };
-    grant(late);
-    await waitFor(() => expect(late.release).toHaveBeenCalledTimes(1));
-    expect(commit, "no commit after the deletion").not.toHaveBeenCalled();
+    expect(holdBody, "no hold for the cleanup").toHaveBeenCalledTimes(asked);
+    editor.destroy();
+  });
+
+  it("does not interrupt an attempt waiting for the body when the projection's tombstone arrives, where the task has no index session", async () => {
+    commit.mockResolvedValue(
+      artifactImageFinishResponseFixtures.commit.committed,
+    );
+    let grant: (hold: ArtifactBodyHold) => void = () => undefined;
+    holdBody.mockReturnValue(
+      new Promise<ArtifactBodyHold>((resolve) => {
+        grant = resolve;
+      }),
+    );
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    await waitFor(() =>
+      expect(getOpenEpicRegistry().peek(TASK_EPIC_ID)).not.toBeNull(),
+    );
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    await waitFor(() => expect(holdBody).toHaveBeenCalledTimes(1));
+
+    tombstoneInProjection();
+    grant({ fragment: new Y.XmlFragment(), release: vi.fn() });
+
+    await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
     editor.destroy();
   });
 });
