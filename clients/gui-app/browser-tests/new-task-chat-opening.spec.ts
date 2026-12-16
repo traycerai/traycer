@@ -796,3 +796,192 @@ test("Stop pressed in a chat that is idle before the task's snapshot and bot rec
   expect(await stops()).toBe(0);
   await expect(bubbles).toHaveCount(2);
 });
+
+const QUEUE_PANEL = '[data-layout-cue="Message queue · Always here"]';
+const QUEUE_ROW = '[data-testid="queued-message-row"]';
+
+interface QueueFrame {
+  readonly bubbles: readonly string[];
+  readonly panel: Painted;
+  readonly rows: readonly string[];
+  readonly box: Painted;
+  /** The panel's wrapper takes no input while the host does not hold the row. */
+  readonly panelInert: boolean;
+}
+
+/** Samples the bubbles, the Message queue panel and the box in every frame. */
+async function recordQueueFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    ([bubble, panel, row]) => {
+      const frames: QueueFrame[] = [];
+      Reflect.set(window, "__queueFrames", frames);
+      // The first frame sampled after Enter is pressed.
+      window.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "Enter")
+            Reflect.set(window, "__queueEnterFrame", frames.length);
+        },
+        true,
+      );
+      const painted = (element: Element): boolean => {
+        const { width, height } = element.getBoundingClientRect();
+        return (
+          width > 0 &&
+          height > 0 &&
+          element.checkVisibility({
+            checkOpacity: true,
+            checkVisibilityCSS: true,
+          })
+        );
+      };
+      const sample = (selector: string): Painted => {
+        const shown = Array.from(document.querySelectorAll(selector)).filter(
+          painted,
+        );
+        const first = shown.at(0);
+        if (first === undefined) return { count: 0, rect: [0, 0, 0, 0] };
+        const { x, y, width, height } = first.getBoundingClientRect();
+        return { count: shown.length, rect: [x, y, width, height] };
+      };
+      const tick = (): void => {
+        const shownPanel = Array.from(document.querySelectorAll(panel)).filter(
+          painted,
+        );
+        frames.push({
+          bubbles: Array.from(document.querySelectorAll(bubble))
+            .filter(painted)
+            .map((node) => node.textContent),
+          panel: sample(panel),
+          rows: Array.from(document.querySelectorAll(row))
+            .filter(painted)
+            .map((node) => node.textContent),
+          box: sample("[data-chat-composer]"),
+          panelInert: shownPanel.some((node) => node.closest("[inert]")),
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    [BUBBLE, QUEUE_PANEL, QUEUE_ROW],
+  );
+}
+
+/** How many frames are recorded so far: where the next step's frames start. */
+function queueFrameMark(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (Reflect.get(window, "__queueFrames") as QueueFrame[]).length,
+  );
+}
+
+async function queueFrames(page: Page): Promise<readonly QueueFrame[]> {
+  return page.evaluate(
+    () => Reflect.get(window, "__queueFrames") as QueueFrame[],
+  );
+}
+
+/** Types the follow-up in the box and presses Enter. */
+async function sendFollowUp(page: Page): Promise<void> {
+  const box = page
+    .locator("[data-chat-composer] [contenteditable=true]")
+    .filter({ visible: true });
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+}
+
+test("in Detailed view a message typed before the task opens is a row in the Message queue panel in every frame from Enter until it is sent, and a bubble once the chat stores it", async ({
+  page,
+}) => {
+  await sendFirst(page, "ack=held&pending=1&started=1&view=detailed");
+  await expect(
+    page
+      .getByTestId("courier-floating-eye")
+      .getByTestId("courier-detailed-view-toggle"),
+  ).toHaveAttribute("aria-pressed", "true");
+  await recordQueueFrames(page);
+  await sendFollowUp(page);
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+  await answerAndGrant(page);
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
+  // The host's echo has not come: the row stays, drawn as before.
+  const sent = await queueFrameMark(page);
+  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
+  await expect(page.locator(`${QUEUE_PANEL}[inert]`)).toHaveCount(0);
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+  const queued = await queueFrameMark(page);
+  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
+  await expect(page.locator(BUBBLE)).toHaveCount(2);
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
+
+  const all = await queueFrames(page);
+  const entered = await page.evaluate(
+    () => Reflect.get(window, "__queueEnterFrame") as number,
+  );
+  expect(entered).toBeGreaterThan(0);
+  const waiting = all.slice(entered, queued);
+  expect(waiting.length).toBeGreaterThan(0);
+  const settled = waiting[waiting.length - 1];
+  waiting.forEach((frame, index) => {
+    const where = `frame ${String(index)} after Enter`;
+    expect(frame.bubbles, `bubbles in ${where}`).toEqual([
+      expect.stringContaining(FIRST_MESSAGE),
+    ]);
+    expect(frame.panel.count, `panel in ${where}`).toBe(1);
+    expect(frame.rows, `rows in ${where}`).toEqual([
+      expect.stringContaining(FOLLOW_UP),
+    ]);
+    expect(
+      drift(frame.panel.rect, settled.panel.rect),
+      `panel moved in ${where}`,
+    ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    expect(
+      drift(frame.box.rect, settled.box.rect),
+      `box moved in ${where}`,
+    ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+  });
+  // The panel takes no input until the host's own row replaces it, from the
+  // frame the host lists it, with nothing moved.
+  expect(all.slice(entered, sent).every((frame) => frame.panelInert)).toBe(
+    true,
+  );
+  expect(all.slice(sent, queued).some((frame) => !frame.panelInert)).toBe(true);
+  // Stored, it is the second bubble and the panel is gone.
+  const last = all[all.length - 1];
+  expect(last.bubbles).toEqual([
+    expect.stringContaining(FIRST_MESSAGE),
+    expect.stringContaining(FOLLOW_UP),
+  ]);
+  expect(last.panel.count).toBe(0);
+});
+
+test("in a bot's Focused view a message typed before the task opens is still a second bubble, with no Message queue panel", async ({
+  page,
+}) => {
+  await sendFirst(page, "ack=held&pending=1&started=1");
+  await recordQueueFrames(page);
+  await sendFollowUp(page);
+  await expect(page.locator(BUBBLE)).toHaveCount(2);
+  await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+  await answerAndGrant(page);
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
+  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
+  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
+  await expect(page.locator(BUBBLE)).toHaveCount(2);
+
+  const all = await queueFrames(page);
+  const entered = all.findIndex((frame) => frame.bubbles.length === 2);
+  expect(entered).toBeGreaterThanOrEqual(0);
+  all.slice(entered).forEach((frame, index) => {
+    expect(frame.bubbles, `bubbles in frame ${String(index)}`).toHaveLength(2);
+    expect(frame.panel.count, `panel in frame ${String(index)}`).toBe(0);
+  });
+});

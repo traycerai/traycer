@@ -30,6 +30,8 @@ import type {
 } from "@/lib/chat/chat-dock-sections";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
+import { isOpeningQueueItem } from "@/components/chat/chat-queue-utils";
+import { lowerScrollRegionMaxHeightClass } from "@/lib/chat/chat-lower-scroll-budget";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   useChatDockOpenStore,
@@ -440,15 +442,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                     layout session dims it like the transcript, and the canvas
                     names it with a cue rather than a setting. */}
                 {queueVisible ? (
-                  <div
-                    data-layout-passive
-                    data-layout-cue="Message queue · Always here"
-                  >
-                    <ChatDockQueuePanel
-                      dock={props}
-                      separated={anyRowVisible}
-                    />
-                  </div>
+                  <DockQueue dock={props} separated={anyRowVisible} />
                 ) : null}
               </div>
             </LayoutClusterContextMenu>
@@ -518,25 +512,74 @@ const NO_LINE_SECTIONS: ReadonlyArray<ChatDockLineSection> = [];
 const noDockElement = (): void => undefined;
 const dockLineSettled = (): void => undefined;
 
+const noQueueAnswer = (): string | null => null;
+const noQueueAction = (): void => undefined;
+
+/** The queue's controls before the chat can act on them: drawn, inert. */
+const OPENING_QUEUE_DOCK = {
+  activeTurnStatus: "running",
+  canAct: true,
+  queueResumeRequested: false,
+  queueKeepPausedRequested: false,
+  readOnly: false,
+  editingQueueItemId: null,
+  scrollRegionMaxHeightClass: lowerScrollRegionMaxHeightClass({
+    pinnedStackVisible: false,
+    queueVisible: true,
+    backgroundVisible: false,
+    activeAgentsVisible: false,
+    sandboxesVisible: false,
+    approvalVisible: false,
+  }),
+  onQueuePause: noQueueAnswer,
+  onQueueResume: noQueueAnswer,
+  onQueueEdit: noQueueAction,
+  onQueueCancel: noQueueAction,
+  onQueueAbortSteer: noQueueAction,
+  onQueueReorder: noQueueAction,
+  onQueueSteerNow: noQueueAction,
+} satisfies Partial<ChatLowerDockProps>;
+
+/** What the dock's Message queue draws from. */
+type DockQueueProps = Pick<
+  ChatLowerDockProps,
+  keyof typeof OPENING_QUEUE_DOCK | "epicId" | "chatId" | "queue"
+>;
+
 /**
- * The dock with nothing in it but a bot's working line, drawn where a dock
- * holding only that line draws it: a new task's chat before its task opens
- * (`OpeningChatTranscript`), which the chat's own dock replaces.
+ * The dock with nothing in it but a bot's working line and the messages
+ * queued behind the first one, drawn where the chat's own dock draws them: a
+ * new task's chat before its task opens (`OpeningChatTranscript`), which the
+ * chat's own dock replaces.
  */
 export function ChatDockLeadLine(props: {
-  readonly lead: ChatDockRowLead;
+  readonly lead: ChatDockRowLead | null;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly queued: ReadonlyArray<OpenChatQueuedPromptItem>;
 }): ReactNode {
+  const { epicId, chatId, queued } = props;
   const courierSkin = useCourierSkin();
+  const queue = { status: "running" as const, items: [...queued] };
+  if (props.lead === null && queued.length === 0) return null;
   return (
     <DockShell onDock={noDockElement} topSpacing="normal">
       <ChatDockLine
         lead={props.lead}
         sections={NO_LINE_SECTIONS}
-        join="composer"
+        join={queued.length > 0 ? "frame" : "composer"}
         passThrough={courierSkin}
         snapshotLoaded
         onSettled={dockLineSettled}
       />
+      {queued.length > 0 ? (
+        <div data-testid="chat-dock-frame" className={dockFrameClass(false)}>
+          <DockQueue
+            dock={{ ...OPENING_QUEUE_DOCK, epicId, chatId, queue }}
+            separated={false}
+          />
+        </div>
+      ) : null}
     </DockShell>
   );
 }
@@ -911,6 +954,31 @@ function dockPanelContent(
 }
 
 /**
+ * The Message queue's place in the dock. While it lists a message a new task
+ * queued before its chat's own queue holds it (`isOpeningQueueItem`), it is
+ * drawn as the chat's own and nothing in it acts.
+ */
+function DockQueue(props: {
+  readonly dock: DockQueueProps;
+  readonly separated: boolean;
+}): ReactNode {
+  const { dock } = props;
+  const awaitsChat = dock.queue.items.some(isOpeningQueueItem);
+  return (
+    <div
+      data-layout-passive
+      data-layout-cue="Message queue · Always here"
+      inert={awaitsChat}
+    >
+      <ChatDockQueuePanel
+        dock={awaitsChat ? { ...dock, canAct: true, readOnly: false } : dock}
+        separated={props.separated}
+      />
+    </div>
+  );
+}
+
+/**
  * The Message queue, with its fold read from and written to the store per
  * (host, chat) (#2441): the panel unmounts every time the queue drains, and a
  * fold it kept itself came back open with the next queued message.
@@ -920,7 +988,7 @@ function dockPanelContent(
  * by every dock (a layout-editor picture can draw one with no tab around it).
  */
 function ChatDockQueuePanel(props: {
-  readonly dock: ChatLowerDockProps;
+  readonly dock: DockQueueProps;
   readonly separated: boolean;
 }): ReactNode {
   const { dock } = props;

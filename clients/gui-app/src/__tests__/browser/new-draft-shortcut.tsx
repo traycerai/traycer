@@ -68,6 +68,7 @@ import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
+import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -130,6 +131,11 @@ if (!noFolder) {
       hostId: localHost.hostId,
     },
   ]);
+}
+
+// `?view=detailed`: the Start Page's new bots start in the Detailed view.
+if (new URLSearchParams(window.location.search).get("view") === "detailed") {
+  setNewBotsDetailedView(true);
 }
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;

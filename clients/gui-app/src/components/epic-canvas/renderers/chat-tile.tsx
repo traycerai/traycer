@@ -361,6 +361,7 @@ import {
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
   useRenderedMessages,
+  type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -492,8 +493,11 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  openingQueueItems,
   queueOpeningFollowUp,
+  queueWithOpeningFollowUps,
   useChatTileOpening,
+  useKeptOpeningFollowUps,
   useOpeningBinding,
   useOpeningWorktreeIntent,
   type OpeningChat,
@@ -649,6 +653,7 @@ const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
  * every time and re-partition the setup lifecycle on every streamed token.
  */
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
+const NO_OPENING_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 const NO_PROVIDERS: ReadonlyArray<ProviderCliState> = [];
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
 
@@ -4225,6 +4230,21 @@ function useChatTileSessionViewModel(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
   );
+  // A new task's follow-ups wait in the same split as a running chat's sends,
+  // under ids no host knows, until the chat's own queue holds each.
+  const openingFollowUps = useKeptOpeningFollowUps(
+    opening?.rows.followUps ?? NO_OPENING_FOLLOW_UPS,
+    state,
+    userMessageIds,
+  );
+  const openingQueue = useMemo(
+    () => openingQueueItems(openingFollowUps, steerByDefault),
+    [openingFollowUps, steerByDefault],
+  );
+  const panelQueue = useMemo(
+    () => queueWithOpeningFollowUps(queueSplit.panel, openingQueue),
+    [openingQueue, queueSplit.panel],
+  );
   // The optimistic chat row yields to any host queue item for the same
   // prompt, and to its copy while it drains.
   const queuedPromptIds = useMemo(
@@ -4234,6 +4254,15 @@ function useChatTileSessionViewModel(
         drainingQueueItems: state.drainingQueueItems,
       }),
     [state.queue, state.drainingQueueItems],
+  );
+  // A follow-up's transcript rows yield to its row in the panel the same way.
+  const transcriptQueuedIds = useMemo(
+    () =>
+      new Set([
+        ...queuedPromptIds,
+        ...openingQueue.map((item) => item.messageId),
+      ]),
+    [openingQueue, queuedPromptIds],
   );
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
@@ -4556,7 +4585,7 @@ function useChatTileSessionViewModel(
       pendingUserMessages,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
-      queuedPromptMessageIds: queuedPromptIds,
+      queuedPromptMessageIds: transcriptQueuedIds,
       unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
       queueItems: projectedQueue.items,
@@ -6560,7 +6589,7 @@ function useChatTileSessionViewModel(
       editingItemId: activeEditingQueueItemId,
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
-      value: queueSplit.panel,
+      value: panelQueue,
       resumeRequested: pendingQueueIntent.resumeRequested,
       keepPausedRequested: pendingQueueIntent.keepPausedRequested,
       onPause: chatActions.pauseQueue,
@@ -6579,7 +6608,7 @@ function useChatTileSessionViewModel(
       editingQueueItem,
       activeEditingQueueItemId,
       queueEditWorkspace,
-      queueSplit.panel,
+      panelQueue,
       pendingQueueIntent,
       chatActions.pauseQueue,
       chatActions.resumeQueue,

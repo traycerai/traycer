@@ -340,6 +340,8 @@ export function OpeningChatComposerOwner(props: {
   readonly hostId: string;
   /** The box before the live chat draws its own; `null` draws none. */
   readonly preLive: OpeningComposerPreLive | null;
+  /** What the record's dock stands on that box's top edge. */
+  readonly topJoin: ComposerTopJoin;
   /** The record still names the tile the dock was made for. */
   readonly routeMatches: boolean;
   readonly presented: boolean;
@@ -415,7 +417,7 @@ export function OpeningChatComposerOwner(props: {
         rowsInert={liveInert}
         onDock={setDock}
         onDockRows={setDockRows}
-        contexts={live?.contexts ?? inherited}
+        contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
         input={props.routeMatches ? (live?.input ?? preLiveInput) : null}
       />
     </RestoredComposerContext>

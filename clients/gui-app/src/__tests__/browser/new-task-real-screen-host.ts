@@ -28,8 +28,10 @@ import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-owners
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 
 type ChatSnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
+type ChatSendFrame = Extract<ChatSubscribeClientFrame, { kind: "send" }>;
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
@@ -91,6 +93,11 @@ export interface NewTaskRealScreenApi {
  *   snapshot;
  * - `deliverBotRecord()` delivers the bot's record the task's snapshot held
  *   back under `&holdBot=1`, once, after the task's snapshot;
+ * - `deliverFollowUpQueued()` is the host's queue echo of the one message the
+ *   chat was asked to send after the first: a snapshot whose queue holds it,
+ *   behind a running turn, with the chat's messages as they were;
+ * - `deliverFollowUpStarted()` is its turn starting: a snapshot that stores
+ *   it after the first message, with nothing queued;
  * - `storeChatDraft(text)` stores a draft for the chat, as another window
  *   would.
  */
@@ -100,6 +107,8 @@ export interface NewTaskChatApi {
   readonly storeChatDraft: (text: string) => void;
   readonly deliverBotRecord: () => void;
   readonly deliverChatReply: (text: string) => void;
+  readonly deliverFollowUpQueued: () => void;
+  readonly deliverFollowUpStarted: () => void;
 }
 
 declare global {
@@ -237,6 +246,8 @@ export function installNewTaskRealScreen(input: {
   };
 
   const chatTransport: string[] = [];
+  /** What the chat was asked to send, for the host's echo of it. */
+  const sentFrames: Array<ChatSendFrame> = [];
   let chatCallbacks: ChatStreamCallbacks | null = null;
   __setChatStreamClientFactoryForTests((epicId, chatId, callbacks) => {
     chatTransport.push("stream:chat.subscribe");
@@ -245,6 +256,7 @@ export function installNewTaskRealScreen(input: {
       sendAction: (frame) => {
         if (frame.kind === "stop") chatTransport.push("chat.stop");
         if (frame.kind !== "send") return;
+        sentFrames.push(frame);
         chatTransport.push(`chat.send ${sentLines(frame.content)}`);
         queueMicrotask(() => {
           callbacks.onActionAck({
@@ -328,8 +340,13 @@ export function installNewTaskRealScreen(input: {
           ]
         : [];
     };
+  const idleQueue: ChatSnapshotFrame["snapshot"]["queue"] = {
+    status: "idle",
+    items: [],
+  };
   const chatSnapshotFrame = (
     messages: ChatSnapshotFrame["snapshot"]["chat"]["messages"],
+    queue: ChatSnapshotFrame["snapshot"]["queue"],
   ): ChatSnapshotFrame => {
     const { epicId, chatId } = requireCreated();
     return {
@@ -356,7 +373,7 @@ export function installNewTaskRealScreen(input: {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: input.userId, canAct: true },
-        queue: { status: "idle", items: [] },
+        queue,
         runStatus: "idle",
         turnInProgress: false,
         sendWouldQueue: false,
@@ -445,8 +462,69 @@ export function installNewTaskRealScreen(input: {
     },
   };
 
+  const requireFollowUp = (): ChatSendFrame => {
+    const [follow = null] = sentFrames;
+    if (chatCallbacks === null || follow === null || sentFrames.length !== 1)
+      throw new Error("the chat was not asked to send exactly one message");
+    return follow;
+  };
+
   window.__newTaskChat = {
     transport: () => chatTransport,
+    deliverFollowUpQueued: () => {
+      const send = requireFollowUp();
+      chatCallbacks?.onSnapshot(
+        chatSnapshotFrame(firstMessageRow(), {
+          status: "running",
+          items: [
+            {
+              kind: "prompt",
+              queueItemId: `host-queue-${send.messageId}`,
+              messageId: send.messageId,
+              message: {
+                kind: "user",
+                content: send.content,
+                browserAnnotations: [],
+              },
+              sender: send.sender,
+              settings: send.settings,
+              accountContext: send.accountContext,
+              sentFromHostId: null,
+              delivery: "next_turn",
+              status: "pending",
+              targetTurnId: null,
+              steerRequest: null,
+              fallbackReason: null,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+          ],
+        }),
+      );
+    },
+    deliverFollowUpStarted: () => {
+      const send = requireFollowUp();
+      chatCallbacks?.onSnapshot(
+        chatSnapshotFrame(
+          [
+            ...firstMessageRow(),
+            {
+              role: "user",
+              messageId: send.messageId,
+              sender: send.sender,
+              message: {
+                kind: "user",
+                content: send.content,
+                browserAnnotations: [],
+              },
+              timestamp: Date.now(),
+              sessionAnchor: null,
+            },
+          ],
+          idleQueue,
+        ),
+      );
+    },
     deliverBotRecord: () => {
       if (!holdBot)
         throw new Error("the bot's record was not held (&holdBot=1)");
@@ -466,7 +544,7 @@ export function installNewTaskRealScreen(input: {
       if (openedAt === 0) openedAt = Date.now();
       chatTransport.push("chat.snapshot");
       chatCallbacks.onConnectionStatus("open", null, null, null);
-      chatCallbacks.onSnapshot(chatSnapshotFrame(firstMessageRow()));
+      chatCallbacks.onSnapshot(chatSnapshotFrame(firstMessageRow(), idleQueue));
     },
     deliverChatReply: (text) => {
       if (chatCallbacks === null) throw new Error("the chat has no stream");
@@ -474,10 +552,10 @@ export function installNewTaskRealScreen(input: {
       if (openedAt === 0 || first.length === 0)
         throw new Error("the chat holds no first message to answer");
       chatCallbacks.onSnapshot(
-        chatSnapshotFrame([
-          ...first,
-          bubbleReply("new-task-first-reply", text, openedAt + 1),
-        ]),
+        chatSnapshotFrame(
+          [...first, bubbleReply("new-task-first-reply", text, openedAt + 1)],
+          idleQueue,
+        ),
       );
     },
   };

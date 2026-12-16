@@ -100,6 +100,7 @@ function mount(withLiveBox: boolean) {
       <ComposerStartupTileContext value={TILE}>
         <OpeningChatComposerOwner
           tile={TILE}
+          topJoin={null}
           hostId={HOST_ID}
           preLive={PRE_LIVE}
           routeMatches

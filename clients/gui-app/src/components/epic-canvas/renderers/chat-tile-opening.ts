@@ -1,8 +1,13 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import type {
+  ChatRunSettings,
+  OpenChatQueuedPromptItem,
+  OpenChatQueueState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -14,8 +19,18 @@ import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
+import {
+  OPENING_QUEUE_ITEM_ID_PREFIX,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
-import type { OpeningRows } from "@/stores/chats/rendered-messages";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { appendOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
+import type {
+  OpeningRows,
+  OpeningUserRow,
+} from "@/stores/chats/rendered-messages";
 import {
   selectOpeningHandoff,
   useInitialChatHandoffStore,
@@ -108,6 +123,90 @@ export function useChatTileOpening(
       },
     };
   }, [fields]);
+}
+
+const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
+
+/**
+ * The follow-ups the chat's Message queue lists, as it lists a person's
+ * message waiting for a running turn: the switch that draws such a message as
+ * a sent bubble in a bot's conversation (`splitWaitingPersonSends`) leaves
+ * them to the opening's transcript there.
+ */
+export function openingQueueItems(
+  followUps: ReadonlyArray<OpeningUserRow>,
+  steerByDefault: boolean,
+): ReadonlyArray<OpenChatQueuedPromptItem> {
+  const items = followUps.map(openingQueueItem);
+  const { panel } = splitWaitingPersonSends(
+    { status: "running", items },
+    steerByDefault,
+  );
+  return items.filter((item) => panel.items.includes(item));
+}
+
+function openingQueueItem(row: OpeningUserRow): OpenChatQueuedPromptItem {
+  return {
+    kind: "prompt",
+    queueItemId: `${OPENING_QUEUE_ITEM_ID_PREFIX}${row.messageId}`,
+    messageId: row.messageId,
+    message: { kind: "user", content: row.content, browserAnnotations: [] },
+    sender: row.sender,
+    settings: row.settings,
+    accountContext: DEFAULT_ACCOUNT_CONTEXT,
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: row.timestamp,
+    updatedAt: row.timestamp,
+  };
+}
+
+/** `queue` with the follow-ups it does not hold yet after its own items. */
+export function queueWithOpeningFollowUps(
+  queue: OpenChatQueueState,
+  items: ReadonlyArray<OpenChatQueuedPromptItem>,
+): OpenChatQueueState {
+  let next = queue;
+  for (const item of items) next = appendOptimisticQueuedItem(next, item);
+  return next;
+}
+
+/**
+ * The follow-ups not in the chat's own queue yet: as handed, then, once the
+ * driver has sent them and retired the handoff in one pass, each while this
+ * device's copy of its send waits for the host to queue it. A row the queue
+ * or the transcript has held is not kept again.
+ */
+export function useKeptOpeningFollowUps(
+  handed: ReadonlyArray<OpeningUserRow>,
+  state: Pick<
+    ChatSessionState,
+    "queue" | "drainingQueueItems" | "pendingUserMessages"
+  >,
+  storedMessageIds: ReadonlyArray<string>,
+): ReadonlyArray<OpeningUserRow> {
+  const [kept, setKept] = useState(NO_FOLLOW_UPS);
+  if (handed.length > 0 && handed !== kept) setKept(handed);
+  const source = handed.length > 0 ? handed : kept;
+  const held = new Set(storedMessageIds);
+  for (const item of queueWithDrainingPrompts(state).items)
+    if (item.kind === "prompt") held.add(item.messageId);
+  const rows = source.filter(
+    (row) =>
+      !held.has(row.messageId) &&
+      (source === handed ||
+        state.pendingUserMessages.some(
+          (sent) => sent.messageId === row.messageId,
+        )),
+  );
+  // The same array while nothing leaves it, so its readers keep their memos.
+  const waiting = rows.length === source.length ? source : rows;
+  if (handed.length === 0 && waiting !== kept) setKept(waiting);
+  return waiting;
 }
 
 /**

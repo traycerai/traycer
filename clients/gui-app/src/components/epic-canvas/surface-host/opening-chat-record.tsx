@@ -21,9 +21,11 @@ import {
 } from "@/components/chat/composer/restored-chat-composer";
 import {
   OpeningBotContext,
+  useCourierChatSkin,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import {
+  openingQueueItems,
   queueOpeningFollowUp,
   useChatTileOpening,
   type ChatTileOpening,
@@ -83,20 +85,26 @@ export function OpeningChatRecordDock(
   );
   return (
     <OpeningBotContext value={openingBot}>
-      <OpeningChatDockOwner {...props} settings={initial?.settings ?? null} />
+      <OpeningChatDockOwner {...props} initial={initial} />
     </OpeningBotContext>
   );
 }
 
 function OpeningChatDockOwner(
   props: OpeningChatRecordDockProps & {
-    readonly settings: ChatTileOpening["settings"] | null;
+    readonly initial: ChatTileOpening | null;
   },
 ): ReactNode {
-  const { opening, environment, focused, settings } = props;
+  const { opening, environment, focused, initial } = props;
   const { chat, tile } = opening;
-  // A bot's working line stands on the box (`OpeningChatTranscript`).
+  const settings = initial?.settings ?? null;
+  // A bot's working line stands on the box, and the queue's frame on it
+  // where the chat's queue lists the follow-ups (`OpeningChatTranscript`).
   const lineDrawn = useIsCourierChat(chat.chatId);
+  const steerByDefault = useCourierChatSkin(chat.chatId);
+  const queued =
+    initial !== null &&
+    openingQueueItems(initial.rows.followUps, steerByDefault).length > 0;
   const unsent = useUnsentOpeningDraft(chat.epicId);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
@@ -114,16 +122,17 @@ function OpeningChatDockOwner(
               />
             ),
             onSubmitMessage: (input) => queueOpeningFollowUp(chat, input),
-            topSpacing: lineDrawn ? "connected" : "normal",
+            topSpacing: lineDrawn || queued ? "connected" : "normal",
             restoredDraft: unsent,
           },
-    [chat, focused, lineDrawn, settings, tile.viewTabId, unsent],
+    [chat, focused, lineDrawn, queued, settings, tile.viewTabId, unsent],
   );
   return (
     <OpeningChatComposerOwner
       tile={tile}
       hostId={chat.hostId}
       preLive={preLive}
+      topJoin={queued ? "frame" : null}
       routeMatches={namesOpeningTile(environment, tile)}
       presented={props.presented}
       liveReadOnly={environment?.presentation.readOnly === true}

@@ -111,6 +111,7 @@ async function openingBox(
         <TooltipProvider delayDuration={0}>
           <OpeningChatComposerOwner
             tile={TILE}
+            topJoin={null}
             hostId="host-1"
             preLive={{
               isActive: true,

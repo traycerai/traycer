@@ -28,8 +28,10 @@ import {
   useCourierChatSkin,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
+  openingQueueItems,
   useOpeningBinding,
   useOpeningWorktreeIntent,
   useChatTileOpening,
@@ -76,6 +78,12 @@ export function OpeningChatTranscript(props: {
 }): ReactNode {
   const { chat, liveDrawn } = props;
   const opening = useChatTileOpening(chat, true);
+  const courierSkin = useCourierChatSkin(chat.chatId);
+  // The follow-ups the chat's queue lists are drawn in the dock, not here.
+  const queued = useMemo(
+    () => openingQueueItems(opening?.rows.followUps ?? [], courierSkin),
+    [courierSkin, opening],
+  );
   const profile = useAuthStore((state) => state.profile);
   const identifyPerson = usePersonIdentityResolver();
   const displayContext = useMemo(
@@ -100,14 +108,21 @@ export function OpeningChatTranscript(props: {
         rendered:
           opening === null
             ? []
-            : renderOpeningRows(opening.rows, displayContext),
+            : renderOpeningRows(
+                {
+                  message: opening.rows.message,
+                  followUps: opening.rows.followUps.filter((row) =>
+                    queued.every((item) => item.messageId !== row.messageId),
+                  ),
+                },
+                displayContext,
+              ),
         splitLongTurns: false,
         oldHistory: null,
       }),
-    [displayContext, opening],
+    [displayContext, opening, queued],
   );
   const courierChat = useIsCourierChat(chat.chatId);
-  const courierSkin = useCourierChatSkin(chat.chatId);
   const readingWidth = useReadingWidthStyle();
   // The box's dock, whose height the list keeps clear under its last row.
   const owner = use(RestoredComposerContext);
@@ -200,12 +215,17 @@ export function OpeningChatTranscript(props: {
                 <CourierFloatingEye hidden={false} dock={dock} />
               </CourierViewEyeScope>
             )}
-            {liveDrawn || !courierChat || dockRows === null
+            {liveDrawn || dockRows === null
               ? null
               : createPortal(
-                  <div className="pointer-events-none">
-                    <ChatDockLeadLine lead={OPENING_WORKING_LEAD} />
-                  </div>,
+                  <TabHostContext value={chat.hostId}>
+                    <ChatDockLeadLine
+                      lead={courierChat ? OPENING_WORKING_LEAD : null}
+                      epicId={chat.epicId}
+                      chatId={chat.chatId}
+                      queued={queued}
+                    />
+                  </TabHostContext>,
                   dockRows,
                 )}
           </CourierSkinContext>
