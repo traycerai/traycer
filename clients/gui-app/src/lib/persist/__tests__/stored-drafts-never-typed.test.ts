@@ -4,7 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { AllSelection, TextSelection } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
@@ -21,6 +21,7 @@ import {
   address,
   createMirroredDraftDeliveryHarness,
   identity,
+  mountEchoHost,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
@@ -103,7 +104,11 @@ type Seed = {
  * the real record writer. `ledgerFile` is what the ledger's file holds when
  * the ledger opens, or null for none.
  */
-async function launchOverSeededFile(seed: Seed, ledgerFile: string | null) {
+async function launchOverSeededFile(
+  seed: Seed,
+  ledgerFile: string | null,
+  fs: typeof nodeDesktopStateFs,
+) {
   window.localStorage.clear();
   const earlier = await DesktopStateTestMain.create();
   await earlier.service.setItem({
@@ -119,7 +124,7 @@ async function launchOverSeededFile(seed: Seed, ledgerFile: string | null) {
   const main = await DesktopStateTestMain.createIn(
     earlier.directory,
     session,
-    nodeDesktopStateFs,
+    fs,
   );
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccount(
@@ -224,6 +229,7 @@ it("drops rows an earlier build saved for a caret alone from what two windows ho
       draftSlotsByAddress: NO_FENCES,
     },
     null,
+    nodeDesktopStateFs,
   );
   const first = await harness.openRenderer(main, ledger, "w2");
   const second = await harness.openRenderer(main, ledger, "w3");
@@ -329,6 +335,7 @@ it("keeps a row that differs from a never-typed row in one condition, and drops 
       },
     },
     null,
+    nodeDesktopStateFs,
   );
   const renderer = await harness.openRenderer(main, ledger, "w2");
   await main.flush();
@@ -346,8 +353,173 @@ it("keeps a never-typed row on disk while the ledger cannot say its id is live",
       draftSlotsByAddress: NO_FENCES,
     },
     "not a ledger file",
+    nodeDesktopStateFs,
   );
   await harness.openRenderer(main, ledger, "w2");
 
   expect(await savedKeys(main)).toEqual([key("idle")]);
+});
+
+function bindSource(editor: Renderer) {
+  editor.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+}
+
+async function connectedHost(editor: Renderer) {
+  const host = mountEchoHost(editor, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  await host.session.refresh();
+  return host;
+}
+
+function authorSource(editor: Renderer) {
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, typedDocument("typed"), { from: 2, to: 2 });
+  editor.composer.recordComposerAuthoredEdit(address);
+  const id = editor.composer.readComposerDraftSnapshot(address).draftId;
+  if (id === null) throw new Error("missing source draft");
+  return id;
+}
+
+it.each([
+  { connected: true, lost: false },
+  { connected: true, lost: true },
+  { connected: false, lost: true },
+])(
+  "keeps a sibling's quote publishable after a stale carry (connected $connected, lost reply $lost)",
+  async ({ connected, lost }) => {
+    const { main, ledger } = await openChatWithMainAuth(harness);
+    const bridge = main.openWindow("w2");
+    const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+    const editor = await harness
+      .openRenderer(main, ledger, "w2")
+      .finally(() => open.mockRestore());
+    bridge.holdReplies = true;
+    const parked = bridge.replyParked();
+    if (lost) ledger.loseNextReply("w2", "author-draft");
+    const id = authorSource(editor);
+    await parked;
+    await main.flush();
+    const host = connected ? await connectedHost(editor) : null;
+    bindSource(editor);
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const quoted = typedDocument("typed with a quote");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+      id,
+    );
+    if (connected) await expectUpsert(sibling, id, quoted);
+    await main.flush();
+    const submitted = editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    bridge.holdReplies = false;
+    bridge.releaseReplies();
+    await submitted;
+    await main.flush();
+    if (host !== null) expect(host.deletes).toEqual([]);
+    const reopened = await harness.openRenderer(main, ledger, "w4");
+    expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: id,
+      content: quoted,
+    });
+    expect(reopened.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+      false,
+    );
+    if (!connected) await expectUpsert(reopened, id, quoted);
+  },
+);
+
+it("waits for the composer file before deleting a carried draft and preserves other chats", async () => {
+  let unreadable = true;
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: { [key("other")]: typedRow("other", "keep this") },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        unreadable && path.includes("/composer-drafts-by-task.")
+          ? Promise.reject(
+              Object.assign(new Error("cannot read composer record"), {
+                code: "EACCES",
+              }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  const host = await connectedHost(editor);
+  bindSource(editor);
+  const id = authorSource(editor);
+  const submitted = editor.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(host.deletes).toEqual([]);
+  unreadable = false;
+  await main.flush();
+  await submitted;
+  await main.flush();
+  expect(host.deletes).toEqual([id]);
+  expect(host.upserts).toEqual([]);
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  expect(
+    reopened.composer.readComposerDraftSnapshot({ ...address, chatId: "other" })
+      .content,
+  ).toEqual(typedDocument("keep this"));
+});
+
+async function expectUpsert(
+  renderer: Renderer,
+  draftId: string,
+  content: JsonContent,
+) {
+  bindSource(renderer);
+  const host = await connectedHost(renderer);
+  await act(() => host.session.flush(null));
+  expect(host.upserts).toMatchObject([{ draftId, portable: { content } }]);
+}
+
+it("opens the clone at once and retires the matching source once main accepts it", async () => {
+  const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+  const { carryComposerDraft } =
+    await import("../../drafts/carry-composer-draft");
+  const clone = { ...address, chatId: "clone" };
+  bindSource(renderer);
+  ledger.loseNextReply("w1", "author-draft");
+  const id = authorSource(renderer);
+  await main.flush();
+  carryComposerDraft(address, clone);
+  expect(renderer.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("typed"),
+  );
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typedDocument("typed"),
+  );
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  expect(reopened.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+    true,
+  );
+  const host = await connectedHost(reopened);
+  expect(host.deletes).toEqual([id]);
 });

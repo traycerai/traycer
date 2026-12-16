@@ -1,3 +1,6 @@
+import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operations";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
@@ -890,6 +893,62 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
     draft.draftId,
     row,
   );
+}
+
+/** A clone can open immediately. Only main can authorize removal of the
+ * original, since the editor may still be waiting for a sibling's change. */
+export function detachDesktopComposerDraft(
+  address: ChatDraftAddress,
+  draftId: string,
+  hostId: string,
+): Promise<boolean> | null {
+  if (
+    draftHome.kind !== "desktop" ||
+    preferenceStorage.servesFromLocalStorage(COMPOSER_DRAFTS_KEY)
+  )
+    return null;
+  const source = composerDraftTakeSource(address);
+  const pending = source?.pendingEdit;
+  const revision = preferenceStorage.editClearRevision();
+  const operation = {
+    kind: "composer-detach" as const,
+    key: chatDraftKey(address),
+    observed:
+      source?.row ??
+      JSON.stringify(persistedDraftRow(readComposerDraftSnapshot(address))),
+    pendingEditId: pending === undefined ? null : authoredDraftEditId(pending),
+    hostId,
+    windowId: draftHome.windowId,
+  };
+  detachComposerDraftAfterDispatch(address);
+  return preferenceStorage
+    .sendEdit(
+      COMPOSER_DRAFTS_KEY,
+      {
+        version: CURRENT_PERSIST_VERSION,
+        fields: [],
+        operation,
+      },
+      revision,
+    )
+    .then(({ outcome }) => {
+      if (
+        outcome !== "applied" ||
+        preferenceStorage.editClearRevision() !== revision
+      )
+        return false;
+      // The reply can precede the record projection. Mirror only the accepted
+      // receipt, without persisting a second write or clearing later typing.
+      projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+        useComposerDraftStore.setState((state) => ({
+          pendingSubmittedDraftDeletes: {
+            ...state.pendingSubmittedDraftDeletes,
+            [draftId]: { hostId, retract: false },
+          },
+        }));
+      });
+      return true;
+    });
 }
 
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {

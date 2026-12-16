@@ -113,6 +113,7 @@ import {
   applyComposerHostDocuments,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
+  detachDesktopComposerDraft,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
@@ -2392,8 +2393,10 @@ export async function submitComposerDraft(
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
-  if (before.draftId === null || hostId === null) return;
+  if (before.draftId === null || hostId === null) {
+    store.clearDraft(address);
+    return;
+  }
   // A row the tab host does not own (a replica, or another host's row),
   // submitted without an edit that would have forked it: `drafts.delete`
   // there would answer `absent` and the owner's cloud row would survive.
@@ -2406,11 +2409,17 @@ export async function submitComposerDraft(
   // re-dirty the id, the mirror could upsert it, and the tombstone that
   // follows would remove that content and mark it synced. Fenced first,
   // the next edit mints a fresh id and a fresh host row.
-  store.fenceAndDetachSubmittedDraft(
-    address,
-    before.draftId,
-    foreign ? null : hostId,
-  );
+  const detach = foreign
+    ? null
+    : detachDesktopComposerDraft(address, before.draftId, hostId);
+  if (detach === null) {
+    store.clearDraft(address);
+    store.fenceAndDetachSubmittedDraft(
+      address,
+      before.draftId,
+      foreign ? null : hostId,
+    );
+  } else if (!(await detach)) return;
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never

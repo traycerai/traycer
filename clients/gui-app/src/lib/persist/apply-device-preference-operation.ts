@@ -383,7 +383,10 @@ function applyRecordOperation(
 function isDraftOperation(
   operation: DevicePreferenceOperation,
 ): operation is DraftEntryOperation {
-  return operation.kind === "draft-fences-move";
+  return (
+    operation.kind === "draft-fences-move" ||
+    operation.kind === "composer-detach"
+  );
 }
 
 function isListOperation(

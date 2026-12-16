@@ -227,6 +227,7 @@ export function devicePreferenceOperationKey(
     case "theme-appearance":
     case "theme-reset":
       return "traycer-gui-app:theme-library";
+    case "composer-detach":
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
   }

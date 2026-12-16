@@ -923,6 +923,7 @@ function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
   return {
     kind: "record",
     requestId: change.requestId,
+    ...(change.applied === undefined ? {} : { applied: change.applied }),
     id: { key: change.id.key, accountId: change.id.accountId },
     record: toPreferenceRecord(change.record),
   };

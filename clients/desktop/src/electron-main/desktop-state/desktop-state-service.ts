@@ -23,6 +23,7 @@ import {
 import { credentialAccountHash as accountHash } from "@traycer/protocol/config/credentials-wal";
 import {
   type PreferenceEdit,
+  type PreferenceFieldEdit,
   isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
@@ -1427,7 +1428,9 @@ export class DesktopStateService {
         : this.migrated(unit, record, edit.version);
     const outcome = preferenceEditOutcome(
       live,
-      this.admitMirroredDraftEdits(unit, live, edit),
+      operation?.kind === "composer-detach"
+        ? this.detachComposerEdit(unit, live, edit.version, operation)
+        : this.admitMirroredDraftEdits(unit, live, edit),
     );
     if (
       outcome.kind === "applied" &&
@@ -4658,6 +4661,67 @@ export class DesktopStateService {
     }
   }
 
+  /** A sibling can append a quote without changing the typing stamp. Check
+   * the document too, in the same turn that creates the delete receipt. */
+  private detachComposerEdit(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    version: number,
+    operation: Extract<
+      PreferenceEdit["operation"],
+      { kind: "composer-detach" }
+    >,
+  ): PreferenceEdit {
+    const { key, windowId, hostId, pendingEditId } = operation;
+    const state = asRecordValue(record?.state ?? null);
+    const drafts = asRecordValue(state?.drafts ?? null);
+    const current = serializedDraftRow(
+      drafts?.[key],
+      mirroredComposerChatId(unit, key),
+    );
+    const observed = parseMirroredDraftRow(operation.observed);
+    const slot = this.draftTakeSlots.get(
+      draftTakeSlotKey({ kind: "chat-composer", key }),
+    );
+    const stamp = current?.draftEditId ?? null;
+    if (
+      current === null ||
+      observed === null ||
+      current.draftId !== observed.draftId ||
+      current.origin === "replica" ||
+      (typeof current.ownerHostId === "string" &&
+        current.ownerHostId !== hostId) ||
+      (slot !== undefined &&
+        (slot.draftId !== current.draftId ||
+          (slot.editId !== null && slot.editId !== stamp))) ||
+      (stamp !== (observed.draftEditId ?? null) &&
+        (pendingEditId === null || stamp !== pendingEditId)) ||
+      (current.revision ?? 0) !== observed.revision ||
+      !jsonValuesEqual(current.content, observed.content) ||
+      !jsonValuesEqual(
+        current.browserAnnotations ?? [],
+        observed.browserAnnotations,
+      ) ||
+      this.landingStagingRetirements?.retiredState(current.draftId) ===
+        "retired"
+    )
+      return { version, fields: [] };
+    const fields: PreferenceFieldEdit[] = [
+      { kind: "delete", path: ["drafts", key] },
+      {
+        kind: "set",
+        path: ["pendingSubmittedDraftDeletes", current.draftId],
+        value: { hostId, retract: false },
+      },
+    ];
+    if (windowId !== null)
+      fields.push({ kind: "delete", path: ["canvasByWindow", windowId, key] });
+    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+    if (asRecordValue(leases?.[key] ?? null)?.draftId === current.draftId)
+      fields.push({ kind: "delete", path: ["draftSlotsByAddress", key] });
+    return { version, fields };
+  }
+
   private admitMirroredDraftEdits(
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
@@ -4684,6 +4748,15 @@ export class DesktopStateService {
               : field.draftId === current.draftId)
           );
         const row = serializedDraftRow(field.value, chatId);
+        // A late upload acknowledgement cannot put a detached row back.
+        if (
+          row !== null &&
+          current === null &&
+          asRecordValue(state?.pendingSubmittedDraftDeletes ?? null)?.[
+            row.draftId
+          ] !== undefined
+        )
+          return false;
         // A row with no id: a host delete's clear, or a sent draft's detach.
         const written = row ?? parseMirroredDraftRow(field.value);
         if (written === null) return true;

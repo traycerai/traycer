@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  applyPreferenceFieldEdits,
   isFieldRecord,
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
@@ -89,6 +90,15 @@ export function draftEntryFits(
 }
 
 export const draftEntryOperationSchemas = [
+  // Main checks the source before committing the detach and its host receipt.
+  z.strictObject({
+    kind: z.literal("composer-detach"),
+    key: z.string().min(1),
+    observed: z.string(),
+    pendingEditId: z.string().nullable(),
+    windowId: z.string().nullable(),
+    hostId: z.string().min(1),
+  }),
   // Submitted drafts' delete fences moved from a retired draft id to the id
   // the host holds the row under. A fence moves only while it is still at
   // its old id: one a completion removed meanwhile stays removed. A fence
@@ -117,7 +127,14 @@ export function applyDraftEntryOperation(
   operation: DraftEntryOperation,
 ): PreferenceFieldRecord | null {
   const before = isFieldRecord(record?.state) ? record.state : {};
-  const state = withFencesMoved(before, operation.moves);
+  // Keep the local detach over earlier writes replayed while the file is
+  // unavailable. Only main can add the receipt, after checking its live row.
+  const state =
+    operation.kind === "composer-detach"
+      ? applyPreferenceFieldEdits(before, [
+          { kind: "delete", path: ["drafts", operation.key] },
+        ])
+      : withFencesMoved(before, operation.moves);
   if (state === before) return null;
   return { ...record, state };
 }

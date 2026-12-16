@@ -214,6 +214,7 @@ export function holdComposerProjections(
  * returned `emitDelete` is the stream's delete frame.
  */
 export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const deletes: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
   const subscribed = Promise.withResolvers<void>();
@@ -251,8 +252,10 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
           };
           return Promise.resolve({ draft: document });
         }
-        if (method === "drafts.delete")
+        if (method === "drafts.delete") {
+          deletes.push((params as { draftId: string }).draftId);
           return Promise.resolve({ deleted: true });
+        }
         return Promise.reject(new Error(`unexpected ${String(method)}`));
       },
     }) as never,
@@ -262,6 +265,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
   return {
     session,
     upserts,
+    deletes,
     subscribed: subscribed.promise,
     emitDelete: (draftId: string, revision: number) => {
       revisions.set(draftId, revision);
