@@ -15,7 +15,20 @@ interface Rect {
   readonly height: number;
 }
 
+/** How one control of the sidebar or the tab strip is drawn and whether it takes input. */
+interface Control {
+  readonly key: string;
+  /** Own opacity times every ancestor's. */
+  readonly opacity: number;
+  readonly cursor: string;
+  readonly color: string;
+  readonly background: string;
+  /** `disabled`, `aria-disabled`, an inert ancestor or no pointer events. */
+  readonly refusesInput: boolean;
+}
+
 interface Frame {
+  readonly controls: readonly Control[];
   readonly stage: string;
   readonly shell: boolean;
   readonly sessionReady: string | null;
@@ -81,6 +94,55 @@ function startRecording(page: Page): Promise<void> {
       );
     const heading = (id: string): Element | null =>
       section(id)?.querySelector("p") ?? null;
+    const controlsOf = (): Control[] => {
+      const seen = new Map<string, number>();
+      return [
+        ...document.querySelectorAll(
+          '[data-testid="epic-sidebar-column"] :is(button, [role="tab"], [role="button"], [role="switch"], input), [role="tablist"] :is(button, [role="tab"], [role="button"], input), [data-testid="tab-strip"] :is(button, [role="tab"], [role="button"], input)',
+        ),
+      ].map((element) => {
+        const named =
+          element.getAttribute("role") === "tab"
+            ? `tab`
+            : (element.getAttribute("aria-label") ??
+              element.getAttribute("data-testid") ??
+              `${element.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"}:${element.tagName}`);
+        // A bot's title and the connection status in More's name are data, not
+        // the control's name.
+        const name = named
+          .replace(/New bot|Inspect project/g, "<bot>")
+          .replace(/^More: .*/, "More");
+        const region =
+          element.closest('[data-testid="tab-strip"]') === null ? "" : "strip/";
+        const count = seen.get(name) ?? 0;
+        seen.set(name, count + 1);
+        let opacity = 1;
+        for (
+          let node: Element | null = element;
+          node !== null;
+          node = node.parentElement
+        ) {
+          opacity *= Number(getComputedStyle(node).opacity);
+        }
+        const style = getComputedStyle(element);
+        const refusesInput =
+          (element instanceof HTMLButtonElement ||
+            element instanceof HTMLInputElement) &&
+          element.disabled
+            ? true
+            : element.getAttribute("aria-disabled") === "true" ||
+              element.closest("[inert]") !== null ||
+              style.pointerEvents === "none";
+        return {
+          key: `${region}${name}#${String(count)}`,
+          opacity,
+          cursor: style.cursor,
+          color: style.color,
+          background: style.backgroundColor,
+          refusesInput,
+        };
+      });
+    };
     const recorder: Recorder = {
       stage: "draft",
       frames: [],
@@ -114,6 +176,7 @@ function startRecording(page: Page): Promise<void> {
       );
       const row = document.querySelector('[data-testid="task-panel-bot-row"]');
       recorder.frames.push({
+        controls: controlsOf(),
         stage: recorder.stage,
         shell: document.querySelector('[data-testid="epic-shell"]') !== null,
         sessionReady:
@@ -198,6 +261,85 @@ function expectSameRect(
   }
 }
 
+/**
+ * Every control of the loaded (last) frame is drawn exactly as there in every
+ * frame, disabled, inert or in transition included, and no frame has another
+ * control: only whether it takes input may differ, and only at a real gate.
+ * One line per control, difference and stage, so a failure lists them all.
+ */
+function controlProblems(drawn: readonly Frame[]): string[] {
+  const loaded = new Map(
+    drawn[drawn.length - 1].controls.map((control) => [control.key, control]),
+  );
+  const looks = (control: Control): string =>
+    `cursor ${control.cursor}, colour ${control.color}, background ${control.background}`;
+  // The sweep reaches the canvas strip: the chat's tab and a strip action.
+  const loadedKeys = [...loaded.keys()];
+  expect(loadedKeys, "the chat's tab is in the sweep").toContain("strip/tab#0");
+  expect(
+    loadedKeys.filter(
+      (key) => key.startsWith("strip/") && !key.includes("tab#"),
+    ),
+    "a strip action is in the sweep",
+  ).not.toEqual([]);
+  // One line per control, difference and stage, so a failure lists them all.
+  const problems = new Set<string>();
+  for (const frame of drawn) {
+    const present = new Map(
+      frame.controls.map((control) => [control.key, control]),
+    );
+    for (const [key, final] of loaded) {
+      const control = present.get(key);
+      if (control === undefined) {
+        problems.add(`${frame.stage}: ${key} missing`);
+        continue;
+      }
+      if (Math.abs(control.opacity - final.opacity) > 0.02) {
+        problems.add(
+          `${frame.stage}: ${key} opacity ${String(control.opacity)} (loaded ${String(final.opacity)})`,
+        );
+      }
+      if (looks(control) !== looks(final)) {
+        problems.add(
+          `${frame.stage}: ${key} drawn as ${looks(control)} (loaded ${looks(final)})`,
+        );
+      }
+      // With a handle, a control refuses input only at a real host gate, and
+      // a gate that needs the snapshot is still closed before it.
+      if (
+        frame.stage === "granted" &&
+        frame.sessionReady === "true" &&
+        HOST_GATES_WITHOUT_SNAPSHOT.has(key) &&
+        !control.refusesInput
+      ) {
+        problems.add(`${frame.stage}: ${key} takes input before the snapshot`);
+      }
+      if (
+        frame.sessionReady === "true" &&
+        control.refusesInput &&
+        !final.refusesInput &&
+        !HOST_GATES_WITHOUT_SNAPSHOT.has(key)
+      ) {
+        problems.add(`${frame.stage}: ${key} refuses input with a handle`);
+      }
+    }
+    for (const control of frame.controls) {
+      if (!loaded.has(control.key)) {
+        problems.add(
+          `${frame.stage}: ${control.key} is not in the loaded frame`,
+        );
+      }
+    }
+  }
+  return [...problems];
+}
+
+/** Controls whose action needs the snapshot (Add artifact: a writable role), so they stay closed once the handle exists. */
+const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
+  "Rename task#0",
+  "Add artifact#0",
+]);
+
 test("a new task's sidebar and tab strip never show a loading state or move from the press through the acknowledgement to the first snapshot", async ({
   page,
 }) => {
@@ -217,6 +359,27 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     )
     .not.toBeNull();
   await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
+  // An early press on what needs the host does nothing: the create is still
+  // held, so no menu, picker or dialog may open from the raw press.
+  for (const control of [
+    page.getByLabel("Add artifact", { exact: true }),
+    page.getByTestId("epic-terminals-panel-add"),
+    page.getByTestId("task-panel-more"),
+  ]) {
+    const box = await control.boundingBox();
+    if (box === null) throw new Error("an early control has no box");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // Checked after each press: a later press could close what an earlier one
+    // opened before the assertion ran.
+    await nextFrames(page, 3);
+    await expect(
+      page.locator(
+        '[role="menu"], [role="dialog"], [data-testid="new-terminal-picker-popover"]',
+      ),
+    ).toHaveCount(0);
+  }
+  // The pointer leaves them, so no hover is left on a control once it is live.
+  await page.mouse.move(1270, 790);
   const slot = await page.getByTestId("tile-surface-slot").elementHandle();
   // The main process hears nothing of the task until its tab is placed. The
   // reservation is read now: it is gone once the task's route shows.
@@ -338,6 +501,10 @@ test("a new task's sidebar and tab strip never show a loading state or move from
       `Artifacts heading ${where}`,
     );
   }
+  expect(
+    controlProblems(drawn),
+    "controls drawn unlike the loaded frame",
+  ).toEqual([]);
   // The snapshot's bot, titled apart from the handoff's, arrived in the same
   // row, and the shell turned ready.
   const last = drawn[drawn.length - 1];
