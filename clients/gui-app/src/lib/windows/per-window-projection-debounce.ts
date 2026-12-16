@@ -186,7 +186,6 @@ export function createDesktopPerWindowProjectionBridge(
     unresolvedRefusal !== null &&
     sendCount <= unresolvedRefusal &&
     pendingPatch === null;
-  const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
   type Drain = "send" | "batch";
   // Only later, replaceable values can wait for another receipt. Draft
@@ -251,16 +250,21 @@ export function createDesktopPerWindowProjectionBridge(
     }
   };
 
-  const waitForReceipts = async (
-    through: number,
-    retries: Promise<void>[],
-  ): Promise<number> => {
-    await Promise.all(inFlight);
-    // Join one later batch without chasing an unbounded stream of typing.
-    if (sendCount === through || retries.length > 0) return through;
-    const latest = sendCount;
-    if (canJoinLater(through)) await Promise.all(inFlight);
-    return latest;
+  const needsSettlement = (reason: Drain): boolean =>
+    reason === "batch" && expeditedThrough > 0 && lastSaved <= expeditedThrough;
+
+  const checkAdmission = (
+    admission: number | null,
+    observedRefusal: number,
+    refused: boolean,
+  ): void => {
+    if (
+      admission !== landingAdmission ||
+      observedRefusal !== refusalVersion ||
+      refused ||
+      unresolvedRefusal !== null
+    )
+      throw new Error("landing projection admission changed or was refused");
   };
 
   const flush = async (reason: Drain): Promise<void> => {
@@ -277,26 +281,24 @@ export function createDesktopPerWindowProjectionBridge(
     let through = sendCount;
     // Until a later ordinary save covers this projection, a move can
     // still be inside the batch that Send would otherwise have waited for.
-    const joinsSend =
-      reason === "batch" &&
-      expeditedThrough > 0 &&
-      lastSaved <= expeditedThrough;
+    const joinsSend = needsSettlement(reason);
     requestPendingWrite(reason);
     const retries: Promise<void>[] = [];
     const drain = { admission, retries };
     waitingDrains.add(drain);
     try {
-      through = await waitForReceipts(through, retries);
+      // Keep the retry in this continuation. Yielding after selecting
+      // the owed values lets a newer edit reach main before its predecessor.
+      await Promise.all(inFlight);
+      if (sendCount !== through && retries.length === 0) {
+        const join = canJoinLater(through);
+        through = sendCount;
+        if (join) await Promise.all(inFlight);
+      }
     } finally {
       waitingDrains.delete(drain);
     }
-    if (
-      admission !== landingAdmission ||
-      observedRefusal !== refusalVersion ||
-      refusedBeforeFlush ||
-      unresolvedRefusal !== null
-    )
-      throw new Error("landing projection admission changed or was refused");
+    checkAdmission(admission, observedRefusal, refusedBeforeFlush);
     const retry = retryOwed(through, admission);
     if (retry !== null) retries.push(retry);
     if (retries.length > 0) await Promise.all(retries);
@@ -306,12 +308,7 @@ export function createDesktopPerWindowProjectionBridge(
     // during settlement has its own receipt. Another window's failure
     // cannot reject ours. Moves still verify the exact file in main.
     if (joinsSend) await settleAfterSend();
-    if (
-      admission !== landingAdmission ||
-      observedRefusal !== refusalVersion ||
-      refusalUnresolved()
-    )
-      throw new Error("landing projection admission changed or was refused");
+    checkAdmission(admission, observedRefusal, false);
   };
 
   const bridge: DesktopPerWindowProjectionBridge & {

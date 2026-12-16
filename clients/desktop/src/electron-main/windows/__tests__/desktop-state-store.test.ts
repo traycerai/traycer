@@ -591,6 +591,8 @@ describe("a window's projection through main to disk", () => {
     "after replacement reply",
     "during second write",
     "both during separate writes",
+    "same turn after flush",
+    "same turn after Send",
   ])(
     "keeps the newer draft when the first edit goes unacknowledged (%s)",
     async (when) => {
@@ -618,6 +620,25 @@ describe("a window's projection through main to disk", () => {
             },
           ],
         });
+      if (when.startsWith("same turn")) {
+        refused.resolve(undefined);
+        await expect(edit(1)).rejects.toThrow("main did not apply");
+        registered = true;
+        const drain = when.endsWith("Send")
+          ? (projection.flushForSend?.() ?? projection.flush())
+          : projection.flush();
+        const replacement = edit(2);
+        await vi.advanceTimersByTimeAsync(0);
+        await afterBatch(Promise.all([drain, replacement]));
+        projection.dispose();
+        const reopened = new DesktopStateStore({ filePath, logger });
+        await reopened.load();
+        expect(
+          reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]
+            ?.lastTouchedAt,
+        ).toBe(2);
+        return;
+      }
       if (
         when === "before" ||
         when === "during" ||
