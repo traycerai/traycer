@@ -3781,27 +3781,18 @@ function chatTileSessionViewTestTree(
   );
 }
 
-function SessionViewRerenderParent(props: {
-  readonly handle: ChatSessionStoreHandle;
-}) {
+function SessionViewRerenderParent() {
   const [revision, setRevision] = useState(0);
   return (
     <>
       <button type="button" onClick={() => setRevision(revision + 1)}>
         Refresh session parent {revision}
       </button>
-      <ChatTileSessionView
-        handle={props.handle}
+      <ChatTile
         node={CHAT_ARTIFACT}
-        viewTabId="tab-session-memo-test"
-        tileId="pane-session-memo-test"
+        viewTabId="tab-test"
+        tileId="pane-test"
         isActive
-        currentEpicId={EPIC_ID}
-        ownerHostId={READ_ON_ITS_HOST.ownerHostId}
-        restingSandbox={RESTING_COPY_SANDBOX}
-        readOnlyNotice={null}
-        isLiveSession={false}
-        preContent={null}
       />
     </>
   );
@@ -10909,15 +10900,6 @@ describe("<ChatTile />", () => {
   });
 
   it("skips an unchanged session on a parent render and still follows access changes", async () => {
-    const handle = createPublishedChatSessionHandle({
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      title: CHAT_ARTIFACT.name,
-      createdAt: 1,
-      updatedAt: 1,
-      conversion: convertReplicaChat([], []),
-    });
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -10926,11 +10908,18 @@ describe("<ChatTile />", () => {
     render(
       chatTileProviders(
         queryClient,
-        <SessionViewRerenderParent handle={handle} />,
-        READ_ON_ITS_HOST.tabHostId,
+        <SessionViewRerenderParent />,
+        CHAT_ARTIFACT.hostId,
       ),
     );
-    await screen.findByRole("button", { name: "Send" });
+    await waitForChatTileLoaded();
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) throw new Error("expected live chat session");
+    expect(handle.store.getState().access?.canAct).toBe(true);
     expect(seen).toHaveBeenCalled();
     seen.mockClear();
 
@@ -10944,7 +10933,7 @@ describe("<ChatTile />", () => {
 
     act(() => {
       handle.store.setState({
-        access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+        access: { role: "viewer", ownerUserId: "owner-1", canAct: false },
       });
     });
     expect(seen).toHaveBeenCalled();
