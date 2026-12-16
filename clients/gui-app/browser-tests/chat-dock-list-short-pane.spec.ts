@@ -53,6 +53,8 @@ async function readShortPaneGeometry(
   readonly chipRowTop: number;
   readonly dockTop: number;
   readonly transcriptLineVisible: boolean;
+  readonly listTop: number;
+  readonly listHeight: number;
   readonly scrollHeight: number;
   readonly clientHeight: number;
 }> {
@@ -83,6 +85,8 @@ async function readShortPaneGeometry(
         chipRowTop: chipRow.getBoundingClientRect().top,
         dockTop,
         transcriptLineVisible,
+        listTop: listNode.getBoundingClientRect().top,
+        listHeight: listNode.getBoundingClientRect().height,
         scrollHeight: listNode.scrollHeight,
         clientHeight: listNode.clientHeight,
       };
@@ -104,6 +108,32 @@ async function expectPaneHasRoom(
   listSelector: string,
   requireScrollable: boolean,
 ): Promise<void> {
+  let previousGeometry: string | null = null;
+  let settled = false;
+  await expect
+    .poll(async () => {
+      const geometry = await readShortPaneGeometry(page, listSelector);
+      const currentGeometry = JSON.stringify([
+        geometry.chipRowTop,
+        geometry.dockTop,
+        geometry.listTop,
+        geometry.listHeight,
+        geometry.scrollHeight,
+        geometry.clientHeight,
+      ]);
+      settled = currentGeometry === previousGeometry;
+      previousGeometry = currentGeometry;
+      return settled;
+    })
+    .toBe(true);
+
+  const geometry = await readShortPaneGeometry(page, listSelector);
+  expect(
+    geometry.chipRowTop,
+    `chip row top ${geometry.chipRowTop}px; pane top ${geometry.paneTop}px`,
+  ).toBeGreaterThanOrEqual(geometry.paneTop);
+  expect(geometry.transcriptLineVisible).toBe(true);
+
   if (requireScrollable) {
     await expect
       .poll(async () => {
@@ -112,9 +142,6 @@ async function expectPaneHasRoom(
       })
       .toBe(true);
   }
-  const geometry = await readShortPaneGeometry(page, listSelector);
-  expect(geometry.chipRowTop).toBeGreaterThanOrEqual(geometry.paneTop);
-  expect(geometry.transcriptLineVisible).toBe(true);
 }
 
 test("Workers stays in the short pane and scrolls inside its list", async ({
