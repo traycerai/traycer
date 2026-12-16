@@ -5,8 +5,11 @@ import {
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
   botChannelsResponseSchema,
+  connectorBindingDetailsAnswerReaderSchema,
+  connectorBindingDetailsListResponseReaderSchema,
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsResponseReaderSchema,
+  connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   botTelegramClaimAnswerReaderSchema,
   botTelegramClaimAnswerSchema,
@@ -351,10 +354,76 @@ describe("connector binding wire", () => {
     ).toBe(false);
   });
 
+  it("keeps binding writes strict and separate from server-owned state", () => {
+    expect(
+      connectorBindingWriteSchema.safeParse({
+        ...binding,
+        paused: true,
+        origin: "chat",
+      }).success,
+    ).toBe(false);
+
+    const state = {
+      ...BOT,
+      bindingId: binding.id,
+      paused: true,
+      updatedAt: binding.updatedAt,
+    };
+    expect(connectorBindingStateWriteSchema.parse(state)).toEqual(state);
+    for (const invalid of [
+      { ...state, taskId: undefined },
+      { ...state, botOwnerKey: undefined },
+      { ...state, botChatId: undefined },
+      { ...state, bindingId: undefined },
+      { ...state, paused: undefined },
+      { ...state, updatedAt: undefined },
+      { ...state, origin: "chat" },
+      { ...state, extra: true },
+    ]) {
+      expect(connectorBindingStateWriteSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("reads pause and origin with safe defaults and exposes server support", () => {
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [binding],
+      }),
+    ).toEqual({
+      bindings: [{ ...binding, paused: false, origin: "manual" }],
+      supportsPause: false,
+    });
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [{ ...binding, paused: true, origin: "chat", extra: true }],
+        supportsPause: true,
+        futureField: true,
+      }),
+    ).toEqual({
+      bindings: [{ ...binding, paused: true, origin: "chat" }],
+      supportsPause: true,
+    });
+    expect(
+      connectorBindingDetailsAnswerReaderSchema.parse({
+        binding: { ...binding, paused: true, origin: "chat" },
+      }),
+    ).toEqual({ binding: { ...binding, paused: true, origin: "chat" } });
+  });
+
   it("reads a list whose bindings carry the resolved environment, dropping it", () => {
     expect(
       connectorBindingListResponseReaderSchema.parse({
-        bindings: [{ ...binding, environmentId: "env-1" }],
+        bindings: [
+          {
+            ...binding,
+            environmentId: "env-1",
+            paused: true,
+            origin: "chat",
+          },
+        ],
+        supportsPause: true,
       }),
     ).toEqual({ bindings: [binding] });
   });

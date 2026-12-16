@@ -82,6 +82,29 @@ export const connectorBindingAnswerReaderSchema = lazySchema(() =>
   }),
 );
 
+/** Older editors spread their read into a strict write. Only opt-in readers
+ * receive these server-owned fields, including defaults for older servers. */
+export const connectorBindingDetailsReaderSchema = lazySchema(() =>
+  connectorBindingReaderSchema.extend({
+    paused: z.boolean().default(false),
+    origin: z.enum(["manual", "chat"]).default("manual"),
+  }),
+);
+export type ConnectorBindingDetails = z.infer<
+  typeof connectorBindingDetailsReaderSchema
+>;
+export const connectorBindingDetailsListResponseReaderSchema = lazySchema(() =>
+  z.object({
+    bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
+    supportsPause: z.boolean().default(false),
+  }),
+);
+export const connectorBindingDetailsAnswerReaderSchema = lazySchema(() =>
+  z.object({
+    binding: connectorBindingDetailsReaderSchema,
+  }),
+);
+
 export const connectorBindingRemoveQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({
     bindingId: identifier,
@@ -89,6 +112,17 @@ export const connectorBindingRemoveQuerySchema = lazySchema(() =>
 );
 export type ConnectorBindingRemoveQuery = z.infer<
   typeof connectorBindingRemoveQuerySchema
+>;
+
+/** PUT /state compares the version the editor read with the stored row. */
+export const connectorBindingStateWriteSchema = lazySchema(() =>
+  connectorBindingRemoveQuerySchema.extend({
+    paused: z.boolean(),
+    updatedAt: connectorBindingWriteSchema.shape.updatedAt,
+  }),
+);
+export type ConnectorBindingStateWrite = z.infer<
+  typeof connectorBindingStateWriteSchema
 >;
 
 /** Why Slack would not create or rename a bot's handle. */
