@@ -1025,6 +1025,11 @@ function withProjectedMetadata(
   // A sibling can save a title from before our host acknowledgement.
   // Keep that revision with the generation it acknowledged.
   const sameLine = sameRevisionLine(retained.ownerHostId, incoming.ownerHostId);
+  // A declined paste can keep our stamp and save identical text after
+  // stripping its image. Unlike a title or caret, it advances revision.
+  const newerEdit =
+    incoming.revision > retained.revision &&
+    incoming.generation > incoming.syncedGeneration;
   const previousSync = sameLine ? retained.syncedGeneration : 0;
   const hostRevision = sameLine
     ? Math.max(retained.hostRevision, incoming.hostRevision)
@@ -1039,7 +1044,7 @@ function withProjectedMetadata(
     resetEpoch: editor.resetEpoch,
     // The editor and its in-flight upserts use the live generation.
     // A stripped document can differ from the live one on every read.
-    generation: retained.generation,
+    generation: newerEdit ? retained.generation + 1 : retained.generation,
     // A sibling can acknowledge this exact document. A saved
     // copy missing pending attachments covers only the stripped text.
     syncedGeneration:

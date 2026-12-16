@@ -1573,7 +1573,7 @@ it.each([false, true])(
   },
 );
 
-it("keeps the acknowledged host revision across a stale sibling title change", async () => {
+it("distinguishes a stale sibling title from a newer draft with the same saved text", async () => {
   const { main, ledger } = await launchOverSeededFile(
     {
       drafts: {},
@@ -1591,7 +1591,7 @@ it("keeps the acknowledged host revision across a stale sibling title change", a
   });
   first.composer.applyComposerHostDocument(old);
   await main.flush();
-  const content = typedDocument("new");
+  const content = typedDocument("text");
   first.composer.setAuthoredComposerSnapshot(
     address,
     identity.hostId,
@@ -1628,4 +1628,33 @@ it("keeps the acknowledged host revision across a stale sibling title change", a
     hostRevision: 2,
     chatTitle: "Retitled",
   });
+  expect(first.composer.composerDraftIsDirty(old.draftId)).toBe(false);
+
+  // A new edit can retain the stamp during sign-in. Its pending image is
+  // stripped on disk, so neither the stamp nor the text reveals the edit.
+  main.setSigningIn();
+  sibling.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    imageDocument({ b64content: "pending" }),
+    { from: 2, to: 2 },
+  );
+  await main.flush();
+  main.setSignedIn("account-a", "a@example.test");
+  sibling.composer.setAuthoredComposerSnapshot(
+    { ...address, chatId: "other" },
+    identity.hostId,
+    typedDocument("changed"),
+    { from: 1, to: 1 },
+  );
+  await main.flush();
+  expect(first.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content,
+    draftEditId: row.draftEditId,
+  });
+  expect(first.composer.composerDraftIsDirty(old.draftId)).toBe(true);
+  first.composer.applyComposerHostDocument({ ...old, revision: 3 });
+  expect(first.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
 });
