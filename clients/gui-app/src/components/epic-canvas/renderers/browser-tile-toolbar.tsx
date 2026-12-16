@@ -306,8 +306,7 @@ function BrowserTileToolbarAddress({
     onAddressFocusChange,
     onAddressRevert,
   } = controller;
-  const canOpenExternally =
-    useRunnerHostOrNull() !== null && isWebOriginUrl(url);
+  const canOpenExternally = useCanOpenExternally(url);
   return (
     <form
       className="flex min-w-0 flex-1 items-center @min-[29rem]/native-tools:basis-1/3"
@@ -365,6 +364,10 @@ function BrowserTileToolbarAddress({
       </InputGroup>
     </form>
   );
+}
+
+function useCanOpenExternally(url: string): boolean {
+  return useRunnerHostOrNull() !== null && isWebOriginUrl(url);
 }
 
 function BrowserOpenExternalButton(props: {
@@ -550,6 +553,8 @@ function BrowserMoreMenu(props: {
   const controller = props.controller;
   const capabilities = controller.capabilities;
   const clearSite = props.clearSite;
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const canOpenExternally = useCanOpenExternally(controller.url);
   // The menu portal is outside the tile's container queries. Read which
   // groups the row actually hid when opening it, without another resize observer.
   const [folded, setFolded] = useState({
@@ -582,6 +587,7 @@ function BrowserMoreMenu(props: {
             variant="muted"
             size="icon-sm"
             data-viewport-action
+            ref={moreTrigger}
             aria-label="More browser controls"
             className="shrink-0"
           >
@@ -599,14 +605,14 @@ function BrowserMoreMenu(props: {
             loading={props.loading}
           />
         ) : null}
-        {folded.external ? (
+        {folded.external && canOpenExternally ? (
           <BrowserOpenExternalButton url={controller.url} inMenu />
         ) : null}
         {folded.responsive && controller.viewport !== null ? (
           <DropdownMenuItem
             data-viewport-action
             disabled={controller.viewport.disabled}
-            onSelect={controller.viewport.open}
+            onSelect={() => controller.viewport?.open(moreTrigger.current)}
           >
             <MonitorSmartphone />
             Responsive viewport
@@ -928,7 +934,7 @@ function BrowserResponsiveToggle({
         aria-label="Responsive viewport"
         aria-expanded={viewport.expanded}
         disabled={viewport.disabled}
-        onClick={viewport.open}
+        onClick={(event) => viewport.open(event.currentTarget)}
       >
         <MonitorSmartphone />
       </Button>

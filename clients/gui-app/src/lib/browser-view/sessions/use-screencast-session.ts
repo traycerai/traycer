@@ -1480,7 +1480,8 @@ function inputRouteFor(input: InputFacts): ScreencastSession["inputRoute"] {
   // ordering, but only a granted peer can deliver the action immediately.
   if (input.captureMode === "video" && input.grant?.transport === "peer")
     return "peer";
-  if (options.hostUnreachable || input.probeSilent) return null;
+  if (options.hostUnreachable || input.probeSilent || lifecycle === "stale")
+    return null;
   // The first grant can still collect input while the page is opening.
   if (picture === "opening" || lifecycle === "live" || lifecycle === "waiting")
     return "mux";
@@ -1741,13 +1742,12 @@ function canPresentPixels(lifecycle: ScreencastLifecycle): boolean {
 function withPresentedJpeg(
   base: ScreencastRenderState,
 ): Partial<ScreencastRenderState> {
-  // A decoded picture can outlive its control stream.
+  const paintedSize =
+    base.logicalViewport ?? base.frameSize ?? base.paintedSize;
+  // A JPEG already received can finish decoding during a signaling hold.
+  if (base.lifecycle === "stale") return { paintedSize };
   if (base.lifecycle !== "waiting" && base.lifecycle !== "live") return {};
-  return {
-    lifecycle: "live",
-    details: null,
-    paintedSize: base.logicalViewport ?? base.frameSize ?? base.paintedSize,
-  };
+  return { lifecycle: "live", details: null, paintedSize };
 }
 
 function handleScreencastFrame(

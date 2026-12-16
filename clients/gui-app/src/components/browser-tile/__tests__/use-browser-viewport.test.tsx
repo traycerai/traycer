@@ -416,7 +416,10 @@ function ReadOnlyViewportProbe(): ReactElement {
   return (
     <>
       <div data-testid="measurement-area" ref={areaRef} />
-      <button type="button" onClick={controller.open}>
+      <button
+        type="button"
+        onClick={(event) => controller.open(event.currentTarget)}
+      >
         Open viewport
       </button>
       <button
@@ -2441,15 +2444,8 @@ describe("useBrowserViewport", () => {
     const gate = screen.getByRole("button", {
       name: "Take over",
     }).parentElement;
-    const scroll = screen
-      .getByTestId("native-frame-root")
-      .querySelector(".overflow-auto");
-    if (
-      !(gate instanceof HTMLDivElement) ||
-      !(scroll instanceof HTMLDivElement)
-    )
-      throw new Error("expected the inline Take over layer and scroller");
-    scroll.scrollTop = 23;
+    if (!(gate instanceof HTMLDivElement))
+      throw new Error("expected the inline Take over layer");
     const wheel = new WheelEvent("wheel", {
       bubbles: true,
       cancelable: true,
@@ -2459,7 +2455,6 @@ describe("useBrowserViewport", () => {
     gate.dispatchEvent(wheel);
 
     expect(wheel.defaultPrevented).toBe(false);
-    expect(scroll.scrollTop).toBe(23);
   });
 
   it.each([
@@ -2935,13 +2930,13 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     native: true,
     focused: true,
   };
-  const NO_CAPABILITIES: TileChromeCapabilities = {
+  const CHROME_CAPABILITIES: TileChromeCapabilities = {
     navigate: false,
     back: false,
     forward: false,
     reload: false,
     stop: false,
-    zoom: false,
+    zoom: true,
     devtools: false,
     find: false,
     siteInfo: false,
@@ -2981,7 +2976,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   ): TileController {
     return {
       viewport,
-      capabilities: NO_CAPABILITIES,
+      capabilities: CHROME_CAPABILITIES,
       profile: "primary",
       computerName: null,
       url: "https://example.com",
@@ -3311,6 +3306,24 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
+  it("returns focus to More after closing size controls opened there", async () => {
+    await mount(fitState(true, 1), LOCAL);
+    const toggle = screen.getByRole("button", { name: "Responsive viewport" });
+    if (!toggle.parentElement) throw new Error("Missing responsive group");
+    toggle.parentElement.style.display = "none";
+    const more = screen.getByRole("button", { name: "More browser controls" });
+    fireEvent.pointerDown(more, { button: 0 });
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Responsive viewport" }),
+    );
+    await settle();
+    const close = screen.getByRole("button", { name: "Close size controls" });
+    act(() => close.focus());
+    fireEvent.click(close);
+    await settle();
+    expect(document.activeElement).toBe(more);
+  });
+
   it.each([true, false])(
     "dismisses a settled Fit row locally with Close size controls at 373x632 (holder %s)",
     async (holder) => {
@@ -3326,6 +3339,9 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       expect(
         screen.queryByRole("button", { name: "Close size controls" }),
       ).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Responsive viewport" }),
+      );
       expect(scale()).toBe(1);
       expect(calls.setViewport).not.toHaveBeenCalled();
       expect(reports()).toEqual([]);

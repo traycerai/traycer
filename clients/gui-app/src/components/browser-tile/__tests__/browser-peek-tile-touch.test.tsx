@@ -239,7 +239,8 @@ function renderTile(): FakeStreamSession {
 }
 
 interface NativeTouchTileOptions {
-  readonly owned?: boolean;
+  readonly fitOwnerId?: string | null;
+  readonly openedBy?: "user" | "agent";
   readonly reportViewport?: BrowserSessionsState["reportViewport"];
   readonly setViewport?: BrowserSessionsState["setViewport"];
   readonly applied?: { readonly width: number; readonly height: number };
@@ -247,7 +248,7 @@ interface NativeTouchTileOptions {
 }
 
 function appliedTouchSessions(
-  options: NativeTouchTileOptions | undefined,
+  options: NativeTouchTileOptions,
 ): BrowserSessionsState {
   const viewerId = JSON.stringify([browserTabId(), PEEK_NODE.instanceId]);
   const viewport: BrowserViewportState = {
@@ -255,13 +256,14 @@ function appliedTouchSessions(
     tabId: PEEK_NODE.tabId,
     intent: { mode: "fit" },
     applied: {
-      width: options?.applied?.width ?? 800,
-      height: options?.applied?.height ?? 600,
+      width: options.applied?.width ?? 800,
+      height: options.applied?.height ?? 600,
       dpr: 1,
     },
-    revision: options?.applied === undefined ? 1 : 2,
+    revision: options.applied === undefined ? 1 : 2,
     source: "user",
-    fitOwnerId: options?.owned === false ? null : viewerId,
+    fitOwnerId:
+      options.fitOwnerId === undefined ? viewerId : options.fitOwnerId,
     touch: true,
   };
   return {
@@ -269,8 +271,8 @@ function appliedTouchSessions(
     viewports: { [PEEK_NODE.tabId]: viewport },
     takeOverTab: () => undefined,
     releaseTab: () => undefined,
-    setViewport: options?.setViewport ?? (() => Promise.resolve()),
-    reportViewport: options?.reportViewport ?? (() => undefined),
+    setViewport: options.setViewport ?? (() => Promise.resolve()),
+    reportViewport: options.reportViewport ?? (() => undefined),
     hostId: PEEK_NODE.hostId,
     lifecycle: "live",
     inventoryReady: true,
@@ -286,11 +288,12 @@ function appliedTouchSessions(
     items: [
       sessionInfo({
         sessionId: PEEK_NODE.sessionId,
+        openedBy: options.openedBy ?? "agent",
         hostId: PEEK_NODE.hostId,
         tabs: [
           tabInfo({
             tabId: PEEK_NODE.tabId,
-            agentDriven: options?.agentDriven === true,
+            agentDriven: options.agentDriven === true,
           }),
         ],
       }),
@@ -626,7 +629,7 @@ describe("BrowserPeekTile touch translation", () => {
       Promise.resolve(),
     );
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
-      owned: false,
+      fitOwnerId: null,
       agentDriven: true,
       reportViewport,
       setViewport,
@@ -696,8 +699,8 @@ describe("BrowserPeekTile touch translation", () => {
       Promise.resolve(),
     );
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
-      owned: false,
-      agentDriven: false,
+      fitOwnerId: "other-viewer",
+      openedBy: "user",
       setViewport,
     });
     await act(async () => {
@@ -747,14 +750,14 @@ describe("BrowserPeekTile touch translation", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     const nextLayout = { width: 500, height: 700 };
-    const paintedFrame = (): HTMLDivElement => {
+    const paintedSize = () => {
       const gate = screen.getByRole("button", {
         name: "Take over",
       }).parentElement;
       const frame = gate?.parentElement;
       if (!(frame instanceof HTMLDivElement))
         throw new Error("expected the painted native preview frame");
-      return frame;
+      return { width: frame.style.width, height: frame.style.height };
     };
     const tile = (options: NativeTouchTileOptions) => (
       <BrowserSessionsContext.Provider value={appliedTouchSessions(options)}>
@@ -775,16 +778,13 @@ describe("BrowserPeekTile touch translation", () => {
       CURRENT_SCREENCAST_LINE,
     );
     const fresh = renderPeekTile(
-      tile({ owned: false, agentDriven: true, applied: nextLayout }),
+      tile({ fitOwnerId: null, agentDriven: true, applied: nextLayout }),
     );
     presentLiveFrame(liveStream());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
-    const expected = {
-      width: paintedFrame().style.width,
-      height: paintedFrame().style.height,
-    };
+    const expected = paintedSize();
     fresh.unmount();
     cleanup();
 
@@ -792,11 +792,15 @@ describe("BrowserPeekTile touch translation", () => {
       true,
       CURRENT_SCREENCAST_LINE,
     );
-    const mounted = renderPeekTile(tile({ owned: false, agentDriven: true }));
+    const mounted = renderPeekTile(
+      tile({ fitOwnerId: null, agentDriven: true }),
+    );
     presentLiveFrame(liveStream());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
+    const initial = paintedSize();
+    expect(initial).not.toEqual(expected);
     const gate = screen.getByRole("button", {
       name: "Take over",
     }).parentElement;
@@ -828,17 +832,15 @@ describe("BrowserPeekTile touch translation", () => {
       });
     }
 
+    expect(paintedSize()).not.toEqual(initial);
     mounted.rerender(
-      tile({ owned: false, agentDriven: true, applied: nextLayout }),
+      tile({ fitOwnerId: null, agentDriven: true, applied: nextLayout }),
     );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
 
-    expect({
-      width: paintedFrame().style.width,
-      height: paintedFrame().style.height,
-    }).toEqual(expected);
+    expect(paintedSize()).toEqual(expected);
   });
 
   it.each([

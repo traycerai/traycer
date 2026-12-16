@@ -73,7 +73,7 @@ export interface BrowserViewportController {
   readonly resizeScale: number;
   readonly setRatio: (ratio: number) => void;
   readonly fitOwnedHere: boolean;
-  readonly open: () => void;
+  readonly open: (trigger: HTMLButtonElement | null) => void;
   readonly resetsToFit: boolean;
   readonly reset: () => Promise<void>;
   readonly resize: (
@@ -157,6 +157,7 @@ export function useBrowserViewport(
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const openedFrom = useRef<HTMLButtonElement | null>(null);
   const geometryRef = useRef<ViewportShape | null>(null);
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
@@ -566,10 +567,12 @@ export function useBrowserViewport(
     }
     setPreviewScale(null);
     setOpened(false);
-    triggerRef.current?.focus();
+    (openedFrom.current ?? triggerRef.current)?.focus();
+    openedFrom.current = null;
   };
-  const open = (): void => {
+  const open = (trigger: HTMLButtonElement | null): void => {
     if (state === null || expanded || !canChange || watchOnly) return;
+    openedFrom.current = trigger;
     // Opening changes only the preview. Actual size changes still go
     // through the native apply path that preserves annotations first.
     setOpened(true);
