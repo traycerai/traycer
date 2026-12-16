@@ -233,7 +233,7 @@ describe("artifact search read filter through the index lane", () => {
     );
   });
 
-  it("classifies by the last answer heard while a hit's pin waits again", async () => {
+  it("waits on a hit whose pin is pending after a previous answer, and shows it on its fresh answer", async () => {
     const lane = await attachedLane();
     lane.upsert([entryOf("fresh", { activity: "9" })]);
     respondWith(["fresh"]);
@@ -245,8 +245,81 @@ describe("artifact search read filter through the index lane", () => {
 
     act(() => lane.session.drop());
 
-    expect(hits()).toEqual(["epic-artifact-search-result-fresh"]);
-    expect(screen.queryByTestId("epic-artifact-search-loading")).toBeNull();
+    expect(hits()).toEqual([]);
+    expect(screen.getByTestId("epic-artifact-search-loading")).toBeTruthy();
+    expect(screen.queryByTestId("epic-artifact-search-empty")).toBeNull();
+    act(() => lane.session.connect());
+    await waitFor(() =>
+      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+    );
+  });
+
+  it("waits on a live answer given while read state was withheld until the hit is answered again", async () => {
+    const lane = await attachedLane();
+    lane.upsert([entryOf("fresh", { activity: "9" })]);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    act(() => lane.setWithheld("historyNotEstablished"));
+    session.acquirePin("fresh", "row");
+    await waitFor(() => expect(lane.session.sentOfKind("pin")).toHaveLength(1));
+    // The app hears read state in force again before the pin is answered again.
+    act(() =>
+      lane.session.deliver({
+        kind: "standing",
+        hasBinaryPayload: false,
+        authorityEpoch: lane.authorityEpoch,
+        readMarks: { state: "applied", history: "history-1" },
+        indexConfirmed: true,
+      }),
+    );
+    respondWith(["fresh"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+
+    renderSearch();
+
+    expect(
+      await screen.findByTestId("epic-artifact-search-loading"),
+    ).toBeTruthy();
+    expect(hits()).toEqual([]);
+    expect(screen.queryByTestId("epic-artifact-search-empty")).toBeNull();
+    act(() => lane.setWithheld(null));
+    act(() => lane.upsert([entryOf("fresh", { activity: "12" })]));
+    await waitFor(() =>
+      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+    );
+  });
+
+  it("does not show a hit as read, or as no matches, when it is pinned again after read state was withheld", async () => {
+    const lane = await attachedLane();
+    lane.upsert([entryOf("fresh", { activity: "9" })]);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    act(() => lane.setWithheld("historyNotEstablished"));
+    const release = session.acquirePin("fresh", "row");
+    await waitFor(() => expect(lane.session.sentOfKind("pin")).toHaveLength(1));
+    act(release);
+    await waitFor(() =>
+      expect(lane.session.sentOfKind("unpin")).toHaveLength(1),
+    );
+    act(() => lane.setWithheld(null));
+    lane.session.hold();
+    lane.upsert([entryOf("fresh", { activity: "12" })]);
+    respondWith(["fresh"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+
+    renderSearch();
+
+    expect(
+      await screen.findByTestId("epic-artifact-search-loading"),
+    ).toBeTruthy();
+    expect(hits()).toEqual([]);
+    expect(screen.queryByTestId("epic-artifact-search-empty")).toBeNull();
+    act(() => lane.session.resume());
+    await waitFor(() =>
+      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+    );
   });
 
   it("shows the answered hits that match while a later hit's pin waits past the pin budget", async () => {
@@ -325,6 +398,98 @@ describe("artifact search read filter through the index lane", () => {
     );
 
     expect(lane.session.sentOfKind("pin")).toEqual([]);
+  });
+});
+
+describe("keyboard selection in artifact search through the index lane", () => {
+  /** Two unread hits show, and a third hit's pin waits for room on the wire. */
+  async function twoShownOneWaiting(): Promise<{
+    readonly lane: FakeEpicIndexLane;
+    readonly freeRoom: () => void;
+  }> {
+    const lane = await attachedLane();
+    lane.upsert([
+      entryOf("u1", { activity: "9" }),
+      entryOf("u2", { activity: "9" }),
+      entryOf("seen", { activity: "3" }),
+    ]);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    const fillers = Array.from(
+      { length: EPIC_INDEX_MAX_PINS - 2 },
+      (_, index) => session.acquirePin(`filler-${String(index)}`, "row"),
+    );
+    await waitFor(() =>
+      expect(
+        lane.session.sentOfKind("pin").flatMap((frame) => frame.pins),
+      ).toHaveLength(EPIC_INDEX_MAX_PINS - 2),
+    );
+    respondWith(["u1", "u2", "seen"]);
+    useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "unread");
+    return { lane, freeRoom: () => fillers[0]() };
+  }
+
+  function activeHit(): string | null {
+    return (
+      screen
+        .queryAllByRole("option")
+        .find((option) => option.getAttribute("aria-selected") === "true")
+        ?.getAttribute("data-testid") ?? null
+    );
+  }
+
+  it("keeps the active hit, by artifact, while another hit's pin answers, and opens it on Enter", async () => {
+    const { freeRoom } = await twoShownOneWaiting();
+    renderSearch();
+    await waitFor(() =>
+      expect(hits()).toEqual([
+        "epic-artifact-search-result-u1",
+        "epic-artifact-search-result-u2",
+      ]),
+    );
+    const input = screen.getByLabelText("Search artifacts");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeHit()).toBe("epic-artifact-search-result-u2");
+
+    act(freeRoom);
+    await waitFor(() =>
+      expect(screen.queryByTestId("epic-artifact-search-loading")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        getEpicSessionController()
+          .readArtifactIndexSession(TASK_EPIC_ID)
+          ?.store.getState().pins["seen"]?.answer,
+      ).toBeTruthy(),
+    );
+
+    expect(activeHit()).toBe("epic-artifact-search-result-u2");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(
+        state.intents.map((intent) =>
+          intent instanceof Object && "node" in intent ? intent.node : null,
+        ),
+      ).toEqual([expect.objectContaining({ id: "u2" })]),
+    );
+  });
+
+  it("resets the active hit to the top for a new response", async () => {
+    await twoShownOneWaiting();
+    const view = renderSearch();
+    await waitFor(() => expect(hits()).toHaveLength(2));
+    fireEvent.keyDown(screen.getByLabelText("Search artifacts"), {
+      key: "ArrowDown",
+    });
+    expect(activeHit()).toBe("epic-artifact-search-result-u2");
+
+    respondWith(["u1", "u2", "seen"]);
+    view.rerender(searchBox("hit again"));
+
+    await waitFor(() =>
+      expect(activeHit()).toBe("epic-artifact-search-result-u1"),
+    );
   });
 });
 

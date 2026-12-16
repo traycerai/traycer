@@ -34,6 +34,7 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPins } from "@/stores/epics/artifact-index/use-artifact-pins";
+import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { READ_STATE_UNAVAILABLE_TITLE } from "./read-state-unavailable-copy";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
@@ -180,10 +181,10 @@ export function useArtifactSearchResults(args: {
 /**
  * Hits after the renderer-only read filter, and the response they answer.
  * Where the task is read through the index lane, each hit's pin, held while
- * the search is active, says whether it is unread for this device, or while
- * it waits the last live answer heard. A hit whose pin has had no answer at
- * all waits; while nothing is answered yet the response reads as `null`
- * (loading, not no matches). With no read state in force, the filter is
+ * the search is active, says whether it is unread for this device
+ * (`readVerdictOf`). A hit whose pin says neither yet waits; while none can
+ * show and one waits, the response reads as `null` (loading, not no
+ * matches). With no read state in force, the filter is
  * unavailable and classifies nothing. Elsewhere a hit's authoritative
  * `updatedAt` comes from the open-Epic projection. A hit that is not live
  * (not in the projection, or a pin answered `deleted` or `unknownId`) drops
@@ -242,22 +243,18 @@ function useReadFilteredHits(args: {
       if (readStateWithheld) {
         return { readFilterUnavailable: true, response, results: EMPTY_HITS };
       }
-      const answers = response.results.map((hit) => {
-        const view = hitPins.get(hit.artifactId) ?? null;
-        return view === null || view.state === "pending"
-          ? (view?.previous ?? null)
-          : view;
-      });
-      const results = response.results.filter((_hit, index) => {
-        const answer = answers[index];
-        if (answer?.state !== "live") return false;
-        const unread = answer.row.unread === "self";
-        return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
-      });
+      const verdicts = response.results.map((hit) =>
+        readVerdictOf(hitPins.get(hit.artifactId) ?? null),
+      );
+      const wanted = readFilter === ARTIFACT_READ.Unread ? "unread" : "read";
+      const results = response.results.filter(
+        (_hit, index) => verdicts[index] === wanted,
+      );
       // Answered hits show while others wait; with none to show yet, a hit
       // still waiting keeps the search loading rather than empty.
       const waiting =
-        results.length === 0 && answers.some((answer) => answer === null);
+        results.length === 0 &&
+        verdicts.some((verdict) => verdict === "waiting");
       return {
         readFilterUnavailable: false,
         response: waiting ? null : response,
@@ -286,6 +283,22 @@ function useReadFilteredHits(args: {
     readState,
     epicId,
   ]);
+}
+
+/**
+ * What a hit's pin says for the read filter. Only a current live answer given
+ * while read state was in force says read or unread: one given while it was
+ * withheld reads every row as read, and so does the last answer heard, which
+ * may have been. A row with no activity has nothing to read either way. A
+ * hit whose pin says neither waits; one not live drops out.
+ */
+function readVerdictOf(
+  view: ArtifactPinView | null,
+): "unread" | "read" | "waiting" | "gone" {
+  if (view === null || view.state === "pending") return "waiting";
+  if (view.state !== "live") return "gone";
+  if (view.readToken === null && view.row.activity !== null) return "waiting";
+  return view.row.unread === "self" ? "unread" : "read";
 }
 
 /**

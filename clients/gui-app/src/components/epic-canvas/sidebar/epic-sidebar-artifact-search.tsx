@@ -321,11 +321,23 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   // When the visible result set changes (new query, filter, retained→fresh),
   // reset the active row to the top and clear any stale marker. Done at render
   // time keyed on `results` identity rather than in an effect, so there is no
-  // extra commit/paint cycle.
+  // extra commit/paint cycle. Where the task is read through the index lane,
+  // one response's hits come and go as their pins answer; while they settle,
+  // the active hit stays active.
   const [prevResults, setPrevResults] = useState(results);
+  const [prevResponse, setPrevResponse] = useState(response);
   if (prevResults !== results) {
+    const settling = indexSession !== null && prevResponse === response;
+    const activeId =
+      activeIndex < prevResults.length
+        ? prevResults[activeIndex].artifactId
+        : null;
+    const kept = settling
+      ? results.findIndex((hit) => hit.artifactId === activeId)
+      : -1;
     setPrevResults(results);
-    setActiveIndex(0);
+    setPrevResponse(response);
+    setActiveIndex(Math.max(kept, 0));
     setStaleArtifactId(null);
   }
 
