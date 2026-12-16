@@ -14,7 +14,7 @@ export function TaskPanelSection(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   return (
-    <EpicLeftPanelSlots panelId={props.panelId}>
+    <EpicLeftPanelSlots epicId={epicId} panelId={props.panelId}>
       {(panel) => (
         <section
           className="flex min-h-0 flex-1 flex-col"

@@ -89,6 +89,7 @@ const commandFixture = await vi.hoisted(async () => {
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => commandFixture.handle,
+  useMaybeOpenEpicHandle: () => commandFixture.handle,
 }));
 
 const capturedOptions: Record<string, unknown> = {};

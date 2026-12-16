@@ -5,7 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { create } from "zustand";
+import { create, useStore } from "zustand";
 import { DndContext } from "@dnd-kit/core";
 import {
   createMemoryHistory,
@@ -29,10 +29,15 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { sendableCodexHandlers } from "./landing-sendable-host";
+import {
+  installNewTaskRealScreen,
+  stackTerminalsUnderBots,
+} from "./new-task-real-screen-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
@@ -222,6 +227,24 @@ if (pendingMode) {
   };
 }
 
+const controllerStarted = create<boolean>(() => false);
+
+// `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
+const ackHeld =
+  new URLSearchParams(window.location.search).get("ack") === "held";
+if (new URLSearchParams(window.location.search).get("stack") === "terminals") {
+  stackTerminalsUnderBots();
+}
+const heldCreate = ackHeld
+  ? installNewTaskRealScreen({
+      hostId: localHost.hostId,
+      userId: FIXTURE_USER_ID,
+      startController: () => {
+        controllerStarted.setState(true);
+      },
+    })
+  : null;
+
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
@@ -261,9 +284,20 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   }),
   "epic.getTaskContexts": () => ({ tasks: {} }),
   "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
-  "epic.create": () => {
+  ...(heldCreate === null
+    ? {}
+    : {
+        "epic.listTaskHosts": () => ({ hosts: [] }),
+        "epic.listCollaborators": () => ({
+          collaborators: [],
+          collaboratorsAvailable: true,
+        }),
+      }),
+  "epic.create": (request) => {
     createRequests += 1;
-    return new Promise<never>(() => undefined);
+    return heldCreate === null
+      ? new Promise<never>(() => undefined)
+      : heldCreate.createHandler(request);
   },
 };
 
@@ -467,7 +501,7 @@ function seedStartPage(): string {
 }
 
 const firstDraftId = seedStartPage();
-if (pendingMode) {
+if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
     environment: {
@@ -545,6 +579,11 @@ export function AppSurface(): ReactElement {
   );
 }
 
+/** `?ack=held`: the app's session controller runs once the spec opens the session. */
+function ControllerAfterSession(): ReactElement | null {
+  return useStore(controllerStarted) ? <EpicSessionControllerBridge /> : null;
+}
+
 function buildRouter() {
   const rootRoute = createRootRoute({
     component: () => (
@@ -567,6 +606,7 @@ function buildRouter() {
                     <SignedIn>
                       <TabNavigationRouteBridge />
                       <NewTaskActionHost />
+                      <ControllerAfterSession />
                       <OwnershipAnswer>
                         <AppSurface />
                       </OwnershipAnswer>
@@ -580,18 +620,20 @@ function buildRouter() {
       </QueryClientProvider>
     ),
   });
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/",
-    component: () => null,
-  });
-  const draftRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/draft/$draftId",
-    component: () => null,
-  });
+  const routes = [
+    "/",
+    "/draft/$draftId",
+    "/epics/$epicId",
+    "/epics/$epicId/$tabId",
+  ].map((path) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path,
+      component: () => null,
+    }),
+  );
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, draftRoute]),
+    routeTree: rootRoute.addChildren(routes),
     history: createMemoryHistory({
       initialEntries: [`/draft/${firstDraftId}`],
     }),

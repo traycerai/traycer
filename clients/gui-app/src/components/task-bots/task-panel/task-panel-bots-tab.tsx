@@ -1547,7 +1547,8 @@ function TaskBotRowLine(props: {
   readonly powers: ChatPowers;
 }): ReactNode {
   const { bot, powers } = props;
-  if (powers !== "full") return <ChatPowersLine powers={powers} />;
+  if (powers !== "full" && !(powers === "unknown" && bot.opening === true))
+    return <ChatPowersLine powers={powers} />;
   return (
     <BotStateMarks
       state={bot.state}

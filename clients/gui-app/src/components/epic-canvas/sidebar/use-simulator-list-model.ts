@@ -1,3 +1,7 @@
+import {
+  useNewTaskHandoff,
+  useTaskInventoryLoading,
+} from "@/stores/epics/use-new-task-handoff";
 import { useMemo } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -256,6 +260,7 @@ const COUNTDOWN_TICK_MS = 30_000;
 
 /** The Mobile simulators panel's rows, shared by the rail panel and the switcher. */
 export function useSimulatorListModel(epicId: string): SimulatorListModel {
+  const opening = useNewTaskHandoff(epicId);
   const catalog = useSimulatorCatalogContext();
   // The catalog is read on the Epic session's host client.
   const catalogHostId = useEpicSessionHostId();
@@ -285,12 +290,17 @@ export function useSimulatorListModel(epicId: string): SimulatorListModel {
     (count, group) => count + group.rows.length,
     0,
   );
+  const loading = useTaskInventoryLoading(
+    epicId,
+    opening !== null,
+    status === "loading" && rowCount === 0,
+  );
   return {
     status,
     notReady: catalog?.scope === "not-ready",
     groups,
     rowCount,
-    loading: status === "loading" && rowCount === 0,
+    loading,
     nowMs,
     refresh:
       catalog === null
