@@ -345,9 +345,10 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
-  // The ten `environment.configuration.skills.*` methods through `.search` are
-  // retired with the computer's old skills system: no current computer serves
-  // them, and they stay registered only because released peers carry them.
+  // The five `environment.configuration.skills.*` methods from `.upload`
+  // through `.setPolicy` are retired with the computer's old skills system: no
+  // current computer serves them, and they stay registered only because
+  // released peers carry them.
   "environment.configuration.skills.upload": {
     degrade: { kind: "unsupported" },
     1: {

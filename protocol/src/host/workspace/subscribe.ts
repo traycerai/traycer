@@ -26,9 +26,8 @@
  * ## Path conventions
  *
  * Every path on this stream is POSIX-relative to the canonical workspace root:
- * `/`-separated, no leading slash. Entry `path`/`name`/`kind` follow the
- * `WorkspaceDirectoryEntry` conventions, including the trailing slash on a
- * directory's `path` (`"src/"`).
+ * `/`-separated, no leading slash. A directory entry's `path` ends in a slash
+ * (`"src/"`).
  *
  * `directoryPath` / `directoryPaths` use that SAME trailing-slash directory
  * form, with `""` naming the workspace root. A directory is identified by
@@ -107,12 +106,11 @@ export type WorkspaceSubscribeFileListOpenRequest =
   WorkspaceSubscribeFileListOpenRequestV10;
 
 /**
- * One child of a covered directory. `path`, `name` and `kind` carry exactly the
- * `WorkspaceDirectoryEntry` semantics (`path` workspace-relative and
+ * One child of a covered directory: `path` workspace-relative and
  * trailing-slashed for directories, `name` the host-computed basename, `kind`
- * resolved through symlinks); `ignored` is this stream's addition - true when
- * the workspace is a git work tree and git ignores the path. Outside a git work
- * tree, or when the ignore check fails, every entry reports `false`.
+ * resolved through symlinks, and `ignored` true when the workspace is a git
+ * work tree and git ignores the path. Outside a git work tree, or when the
+ * ignore check fails, every entry reports `false`.
  */
 export const workspaceFileListEntrySchema = lazySchema(() =>
   z.object({

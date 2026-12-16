@@ -287,17 +287,6 @@ export type WorkspaceDirectoryEntryKind = z.infer<
   typeof workspaceDirectoryEntryKindSchema
 >;
 
-export const workspaceDirectoryEntrySchema = lazySchema(() =>
-  z.object({
-    path: z.string(),
-    name: z.string(),
-    kind: workspaceDirectoryEntryKindSchema,
-  }),
-);
-export type WorkspaceDirectoryEntry = z.infer<
-  typeof workspaceDirectoryEntrySchema
->;
-
 /**
  * Absolute in HOST-native terms, which is not the same thing on every host:
  * POSIX `/srv/app`, a Windows drive `C:\Users\alice` (or `C:/Users/alice`,

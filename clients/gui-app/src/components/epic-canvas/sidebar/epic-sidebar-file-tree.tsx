@@ -8,8 +8,8 @@
  * adapter is unchanged. Git badges are overlaid from the existing
  * `git.subscribeStatus` subscription - that pipeline stays the one source of
  * truth - and `ignored` entries are dimmed through the tree's own ignored
- * status, never hidden. A host that does not serve the stream gets the
- * panel's unavailable state.
+ * status, never hidden. A host that does not serve the stream, or that cannot
+ * be reached, gets the panel's unavailable state.
  *
  * Filtering has its own source, because lazy coverage makes a local filter
  * structurally incomplete - it can only match rows the panel already loaded.
@@ -77,7 +77,15 @@ import { gitChangedFileToPierreStatusEntry } from "@/lib/git/panel-file-renderin
 import {
   StreamRuntimeContext,
   useStreamMethodSupport,
+  useWsStreamClient,
 } from "@/lib/host/stream-runtime-context";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import {
+  MINIMUM_HOST_VERSION,
+  hostDirectoryEntryNeedsUpdate,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import type { WorkspaceFileRef } from "@/stores/epics/canvas/types";
@@ -157,6 +165,20 @@ function useFileTreeSource(args: {
   // advertise as `"unsupported"` at handshake time and closes that session, so
   // this flag IS "the host rejected the subscribe as an unknown method".
   const streamUnsupported = streamSupport === "unsupported";
+  // No stream client is usually one on its way (first build, a pinned binding
+  // still pending), and the panel keeps loading. For a host that cannot be
+  // reached, or one below the version floor, none is coming, and the panel
+  // says the files cannot load.
+  const streamClientMissing = useWsStreamClient() === null;
+  const reachability = useHostReachability(
+    args.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  );
+  const hostEntry = useHostDirectoryEntry(args.hostId);
+  const streamUnavailable =
+    streamClientMissing &&
+    (reachability.status === "unreachable" ||
+      (hostEntry !== null &&
+        hostDirectoryEntryNeedsUpdate(hostEntry, MINIMUM_HOST_VERSION)));
 
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
@@ -212,7 +234,7 @@ function useFileTreeSource(args: {
     ];
   }, [changedFiles, streamIgnoredPaths]);
 
-  if (streamUnsupported) {
+  if (streamUnsupported || streamUnavailable) {
     return UNAVAILABLE_FILE_TREE_SOURCE;
   }
   if (search !== null) {
@@ -221,7 +243,7 @@ function useFileTreeSource(args: {
   return liveFileTreeSource(stream, liveGitStatus, localFilterQuery);
 }
 
-/** A host that does not serve the live listing: nothing to show, said so. */
+/** A host that cannot serve the live listing: nothing to show, said so. */
 const UNAVAILABLE_FILE_TREE_SOURCE: FileTreeSource = {
   mode: "browse",
   paths: EMPTY_TREE_PATHS,

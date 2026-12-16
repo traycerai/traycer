@@ -671,7 +671,7 @@ export const environmentConfigurationSkillsSetProvidersV10 = defineRpcContract({
   responseSchema: environmentConfigurationSkillSetProvidersResponseSchema,
 });
 
-// ── skills.list@1.1 / setPolicy / update / restoreBundled ───────────────────
+// ── skills.list@1.1 / setPolicy ─────────────────────────────────────────────
 
 /**
  * A skill's update policy: `auto-update` follows upstream and takes no local
@@ -716,7 +716,7 @@ export type EnvironmentSkillV11 = z.infer<typeof environmentSkillSchemaV11>;
  * `environment.configuration.skills.list@1.1`: the `@1.0` answer with each
  * skill's policy and version, the policies' revision (null while none was
  * written), which `setPolicy` quotes, and the bundled skills a person
- * removed, which `restoreBundled` seeds again.
+ * removed.
  */
 export const environmentConfigurationSkillsListResponseSchemaV11 = lazySchema(
   () =>

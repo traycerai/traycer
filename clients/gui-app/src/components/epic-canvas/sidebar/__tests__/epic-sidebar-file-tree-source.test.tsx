@@ -40,6 +40,8 @@ import type {
   WorkspaceSearchPathsRequest,
 } from "@traycer/protocol/host/workspace/unary-schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContext } from "@traycer/protocol/auth/request-context";
@@ -108,6 +110,23 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
       pinnedStreamBindingRef.value ?? use(StreamRuntimeContext),
   };
 });
+
+// The reachability verdict and the directory row are the signals the panel
+// reads when it has no stream client, so each case fixes them directly.
+const hostReachabilityRef = vi.hoisted(() => ({
+  status: "reachable" as "checking" | "reachable" | "unreachable",
+}));
+const hostDirectoryEntryRef = vi.hoisted(() => ({
+  value: null as HostDirectoryEntry | null,
+}));
+
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useHostReachability: () => ({ status: hostReachabilityRef.status }),
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => hostDirectoryEntryRef.value,
+}));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => HOST_ID,
@@ -537,7 +556,7 @@ function typeFilter(value: string): void {
   });
 }
 
-function renderPanel(client: MockWsStreamClient): void {
+function renderPanel(client: MockWsStreamClient | null): void {
   // `retry: false`: an unsupported-method rejection is a verdict, not a blip -
   // retrying it only delays the fallback the panel is being tested for.
   const queryClient = new QueryClient({
@@ -546,7 +565,11 @@ function renderPanel(client: MockWsStreamClient): void {
   const wrap = (children: ReactNode) => (
     <QueryClientProvider client={queryClient}>
       <StreamRuntimeContext.Provider
-        value={{ wsStreamClient: client, hostId: null, retain: null }}
+        value={
+          client === null
+            ? null
+            : { wsStreamClient: client, hostId: null, retain: null }
+        }
       >
         {children}
       </StreamRuntimeContext.Provider>
@@ -602,6 +625,8 @@ describe("sidebar file tree source selection", () => {
     __resetWorkspaceFileListSubscriptionsForTesting();
     useFileTreeStore.setState({ expandedPathsByScope: {} });
     pinnedStreamBindingRef.value = null;
+    hostReachabilityRef.status = "reachable";
+    hostDirectoryEntryRef.value = null;
   });
 
   it("opens the stream on the PINNED host's transport, not the app-wide one", () => {
@@ -715,6 +740,29 @@ describe("sidebar file tree source selection", () => {
 
     expect(client.subscribedMethods).toEqual([]);
     await screen.findByText("Unable to load files.");
+  });
+
+  it("says the files cannot load when there is no stream client and the host is unreachable", () => {
+    hostReachabilityRef.status = "unreachable";
+    renderPanel(null);
+
+    expect(screen.getByText("Unable to load files.")).toBeTruthy();
+    expect(screen.queryByLabelText("Loading files")).toBeNull();
+  });
+
+  it("keeps loading when there is no stream client yet and the host is reachable", () => {
+    renderPanel(null);
+
+    expect(screen.getByLabelText("Loading files")).toBeTruthy();
+    expect(screen.queryByText("Unable to load files.")).toBeNull();
+  });
+
+  it("says the files cannot load when there is no stream client and the host is below the version floor", () => {
+    hostDirectoryEntryRef.value = { ...mockLocalHostEntry, version: "1.0.0" };
+    renderPanel(null);
+
+    expect(screen.getByText("Unable to load files.")).toBeTruthy();
+    expect(screen.queryByLabelText("Loading files")).toBeNull();
   });
 });
 
