@@ -209,6 +209,7 @@ import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fe
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 
 const NOOP: () => void = () => undefined;
 
@@ -324,6 +325,7 @@ export function UserMessageBody({
       <RequestAnswerBubble
         messageId={message.id}
         requestId={answeredRequestId}
+        sentAt={message.sentAt ?? message.createdAt}
       />
     );
   }
@@ -384,10 +386,16 @@ function ExternalMessageDisplayView(props: {
  * the answer in the person's words, never the words written for the agent,
  * and in a bot's conversation its time in the corner. Until the asking block
  * is loaded it names only that it answers an earlier request.
+ *
+ * In a bot's conversation an answer to a question offers what the person's
+ * own message does, minus Edit, reacting and its details: Reply, which quotes
+ * the answer, a thread started from it, and copying it. An answer to a
+ * permission or a secret request offers nothing.
  */
 function RequestAnswerBubble(props: {
   readonly messageId: string;
   readonly requestId: string;
+  readonly sentAt: number;
 }): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
@@ -397,16 +405,67 @@ function RequestAnswerBubble(props: {
   const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
+  const besideActions = useCourierBesideActions();
+  const touch = useCourierTouchLine();
+  const scoped = useCourierChatScope() !== null;
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const answerText =
+    recorded !== null && recorded.kind === "question"
+      ? questionAnswerText(recorded)
+      : null;
+  const courierLine: AnswerCourierInput | null =
+    answerText === null
+      ? null
+      : {
+          messageId: props.messageId,
+          at: props.sentAt,
+          unstored: false,
+          steered: false,
+          copyText: answerText,
+          structuredContent: null,
+          onEdit: null,
+          details: false,
+          shownSentAt: props.sentAt,
+          bubble,
+          column,
+        };
   return (
     <div
+      ref={setColumn}
       className={cn(
         "flex w-full min-w-0 flex-col",
         otherPerson ? "items-start" : "items-end",
+        courierSkin && courierLine !== null && "group/courier-bubble",
       )}
       data-user-message-display=""
       data-request-answer=""
+      data-courier-bubble-group={courierLine === null ? undefined : ""}
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>
+      <div
+        ref={setBubble}
+        data-courier-bubble-box={courierLine === null ? undefined : ""}
+        tabIndex={
+          courierLine === null
+            ? undefined
+            : userBubbleTabIndex({
+                courierSkin,
+                scoped,
+                unstored: false,
+                copyText: courierLine.copyText,
+                touch,
+              })
+        }
+        style={
+          courierLine === null
+            ? undefined
+            : ({ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties)
+        }
+        className={userBubbleFrameClass(
+          courierSkin,
+          besideActions && courierLine !== null,
+        )}
+      >
         <UserMessageBubble>
           <UserMessageStamp
             messageId={props.messageId}
@@ -434,9 +493,76 @@ function RequestAnswerBubble(props: {
             )}
           </UserMessageStamp>
         </UserMessageBubble>
+        {courierLine === null ? null : (
+          <RequestAnswerCourierLine place="edge" input={courierLine} />
+        )}
       </div>
+      {courierLine === null ? null : (
+        <RequestAnswerCourierLine place="below" input={courierLine} />
+      )}
     </div>
   );
+}
+
+/** An answer's line, before the name a reply to it gives its author. */
+type AnswerCourierInput = Omit<UserMessageCourierInput, "place" | "author">;
+
+/**
+ * An answer's actions or its thread, in a bot's conversation only. A reply
+ * names the viewer's own answer "You", and another person's by their name,
+ * which is looked up only then.
+ */
+function RequestAnswerCourierLine(props: {
+  readonly place: "edge" | "below";
+  readonly input: AnswerCourierInput;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
+  if (!courierSkin) return null;
+  if (otherPerson) return <OtherPersonAnswerCourierLine {...props} />;
+  return (
+    <CourierUserMessageLine
+      place={props.place}
+      {...props.input}
+      author={COURIER_PERSON_REPLY_AUTHOR}
+    />
+  );
+}
+
+function OtherPersonAnswerCourierLine(props: {
+  readonly place: "edge" | "below";
+  readonly input: AnswerCourierInput;
+}): ReactNode {
+  const identify = usePersonIdentityResolver();
+  const memberId =
+    useCourierThreadMarks()?.otherPersonRows.get(props.input.messageId) ?? null;
+  return (
+    <CourierUserMessageLine
+      place={props.place}
+      {...props.input}
+      author={courierPersonName(
+        memberId === null ? null : (identify(memberId)?.displayName ?? null),
+        memberId,
+      )}
+    />
+  );
+}
+
+/**
+ * A question's answer as the bubble shows it, which a reply quotes and a
+ * thread from it is named by: each field's answer on a line, or the verdict
+ * where the question went unanswered.
+ */
+function questionAnswerText(
+  recorded: Extract<RecordedRequest, { readonly kind: "question" }>,
+): string {
+  const { input, settlement } = recorded;
+  if (settlement.outcome !== "answered") {
+    return outcomeLook(settlement.outcome).verdict;
+  }
+  return settledAnswerLines(input, settlement)
+    .map((line) => line.answer)
+    .join("\n");
 }
 
 const ANSWER_KIND_LABEL: Record<RecordedRequest["kind"], string> = {
@@ -937,6 +1063,7 @@ function UserMessageDisplayView({
     copyText,
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
+    details: true,
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
@@ -1212,6 +1339,8 @@ interface UserMessageCourierInput {
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  /** Whether it offers Message details: not an answer Traycer delivered. */
+  readonly details: boolean;
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
@@ -1327,15 +1456,17 @@ function userMessageCourierLineActions(
         )
       }
       details={
-        <CourierMessageDetailsButton
-          details={{
-            sentAt: props.shownSentAt,
-            steered: props.steered,
-            sentByStartedAgent: false,
-            turn: null,
-            openInDetailedView: null,
-          }}
-        />
+        props.details ? (
+          <CourierMessageDetailsButton
+            details={{
+              sentAt: props.shownSentAt,
+              steered: props.steered,
+              sentByStartedAgent: false,
+              turn: null,
+              openInDetailedView: null,
+            }}
+          />
+        ) : null
       }
       more={more}
     />
