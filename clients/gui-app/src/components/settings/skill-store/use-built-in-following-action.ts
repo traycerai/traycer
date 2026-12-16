@@ -12,6 +12,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
 import {
+  builtInIdOf,
   skillListSchema,
   type ListedSkill,
   type SkillList,
@@ -54,7 +55,10 @@ async function targetFor(
     const fresh = await readForRemoval(caller);
     if (
       fresh === null ||
-      fresh.skills.some((skill) => skill.builtIn?.name === nameToRemove)
+      fresh.skills.some(
+        (skill) =>
+          skill.builtIn !== null && builtInIdOf(skill.builtIn) === files.id,
+      )
     )
       return null;
   }

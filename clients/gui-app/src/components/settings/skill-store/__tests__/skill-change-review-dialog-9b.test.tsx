@@ -177,7 +177,13 @@ function mountReviewPage(shell: SkillStoreShell): TeamPageHarness {
     "environment.builtInSkills.list": () => ({
       outcome: "listed",
       release: "app-v1",
-      skills: [{ name: "traycer-review", description: "Review instructions." }],
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-review",
+          description: "Review instructions.",
+        },
+      ],
     }),
   }).harness;
 }
@@ -733,7 +739,9 @@ describe("Traycer's update review", () => {
   it("names the built-in and the copy in the request it writes for a copy made under another name", async () => {
     reachPersonalComputer();
     const shell = shellWith(
-      copyUnderAnotherName([traycerUpdate("traycer-v1")]),
+      copyUnderAnotherName([
+        { ...traycerUpdate("traycer-v1"), name: "review-ours" },
+      ]),
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();

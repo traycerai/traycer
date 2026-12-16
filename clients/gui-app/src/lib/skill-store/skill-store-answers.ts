@@ -89,11 +89,21 @@ export type SkillInUse = z.infer<typeof inUseSchema>;
  * predates built-ins leaves it out, which reads as null.
  */
 const builtInSchema = z.object({
+  /** The built-in's fixed id (the name it first shipped under). A server from before ids leaves it out, which reads as `name`. */
+  id: z.string().optional(),
   /** The shipped name the copy stands for. */
   name: z.string(),
   /** Traycer's version this copy last settled against: what Reset restores. */
   settled: z.string(),
 });
+
+/** The built-in's fixed id, falling back to its name from a server before ids. */
+export function builtInIdOf(builtIn: {
+  readonly id?: string;
+  readonly name: string;
+}): string {
+  return builtIn.id ?? builtIn.name;
+}
 
 const listedSkillFields = {
   skillId: z.string(),
@@ -167,6 +177,8 @@ const deletedSkillSchema = z.object({
   restore: z.string().nullable(),
   /** This environment's copy of a skill Traycer ships. A server that predates built-ins leaves it out. */
   builtIn: z.boolean().default(false),
+  /** Fixed id of a removed built-in copy; null for other skills or servers before ids. */
+  builtInId: z.string().nullable().default(null),
 });
 export type DeletedSkill = z.infer<typeof deletedSkillSchema>;
 

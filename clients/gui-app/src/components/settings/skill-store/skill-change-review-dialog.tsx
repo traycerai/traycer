@@ -66,12 +66,13 @@ export function SkillChangeReviewDialog(props: {
   const beforeVersion = traycerChanges
     ? (props.skill.builtIn?.settled ?? null)
     : props.skill.shared;
-  const versions = useComparedChange(
-    props.environmentId,
-    props.skill.skillId,
+  const versions = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skill.skillId,
     beforeVersion,
-    props.change.version,
-  );
+    afterVersion: props.change.version,
+    keepPlaces: props.change.by.traycer,
+  });
   const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(traycerChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = versions.kind === "failed";
@@ -317,7 +318,7 @@ function ReviewerFooter(props: {
       </TooltipWrapper>
       {props.change.by.traycer ? (
         <MergeWithAgent
-          request={mergeRequest(props.skill)}
+          request={mergeRequest(props.skill, props.change)}
           disabled={!props.shown || writing}
           onClose={props.onClose}
         />
@@ -346,10 +347,13 @@ function ReviewerFooter(props: {
 /**
  * The request "Merge with an agent" writes into a new chat for Traycer's
  * update to `skill`: the built-in itself as its owner changed it, or a copy
- * made from it under another name.
+ * made from it under another name. Uses `change.name` (the shared version's
+ * name that Traycer's update is filed over), because the Personal computer and
+ * the reviewable list name the skill by its shared version even when this
+ * environment holds an unapproved local rename.
  */
-function mergeRequest(skill: ListedSkill): string {
-  const name = skillName(skill);
+function mergeRequest(skill: ListedSkill, change: WaitingChange): string {
+  const name = change.name;
   return skill.followsBuiltIn === null
     ? `Traycer updated ${name}, which we changed. Merge Traycer's update into ours and show me the result before you save it.`
     : `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;

@@ -121,7 +121,11 @@ function mountThroughSkillsBoundary(
       outcome: "listed",
       release: "app-v1",
       skills: [
-        { name: "traycer-notes", description: "Shipped team instructions." },
+        {
+          id: "traycer-notes",
+          name: "traycer-notes",
+          description: "Shipped team instructions.",
+        },
       ],
     }),
     "environment.builtInSkills.read": ({ name }) => ({

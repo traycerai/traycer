@@ -1133,25 +1133,34 @@ const builtInSkillNameSchema = lazySchema(() => z.string().min(1).max(128));
 const appReleaseSchema = lazySchema(() => z.string().min(1).max(256));
 
 /**
- * `environment.builtInSkills.list@1.0`: each skill the app on the asked
- * computer ships for the environment it serves, by name and the description
- * its `SKILL.md` gives, with that app's release; `not_served` on a computer
- * that does not serve that environment.
+ * `environment.builtInSkills.list@1.1`: each skill the app on the asked
+ * computer ships for the environment it serves, by fixed id, name and the
+ * description its `SKILL.md` gives, with that app's release; `not_served` on a
+ * computer that does not serve that environment. 1.0 answered without the id.
  */
 const environmentBuiltInSkillsListRequestSchema = lazySchema(() =>
   z.object({ environmentId: environmentIdSchema }),
 );
-const environmentBuiltInSkillsListResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("outcome", [
+function builtInSkillsListResponseSchema<Skill extends z.ZodRawShape>(
+  skill: Skill,
+) {
+  return z.discriminatedUnion("outcome", [
     z.object({
       outcome: z.literal("listed"),
       release: appReleaseSchema,
       skills: z.array(
-        z.object({ name: builtInSkillNameSchema, description: z.string() }),
+        z.object({
+          ...skill,
+          name: builtInSkillNameSchema,
+          description: z.string(),
+        }),
       ),
     }),
     z.object({ outcome: z.literal("not_served") }),
-  ]),
+  ]);
+}
+const environmentBuiltInSkillsListResponseSchema = lazySchema(() =>
+  builtInSkillsListResponseSchema({ id: builtInSkillNameSchema }),
 );
 export type EnvironmentBuiltInSkillsListResponse = z.infer<
   typeof environmentBuiltInSkillsListResponseSchema
@@ -1161,7 +1170,37 @@ export const environmentBuiltInSkillsListV10 = defineRpcContract({
   method: "environment.builtInSkills.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentBuiltInSkillsListRequestSchema,
+  responseSchema: lazySchema(() => builtInSkillsListResponseSchema({})),
+});
+
+export const environmentBuiltInSkillsListV11 = defineRpcContract({
+  method: "environment.builtInSkills.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentBuiltInSkillsListRequestSchema,
   responseSchema: environmentBuiltInSkillsListResponseSchema,
+});
+
+/**
+ * A computer from before ids answers none. No built-in was renamed before ids
+ * existed, so each listed skill's id is its name.
+ */
+export const environmentBuiltInSkillsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentBuiltInSkillsListV10,
+  typeof environmentBuiltInSkillsListV11
+>({
+  from: environmentBuiltInSkillsListV10.schemaVersion,
+  to: environmentBuiltInSkillsListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.outcome === "listed"
+      ? {
+          ...response,
+          skills: response.skills.map((skill) => ({
+            ...skill,
+            id: skill.name,
+          })),
+        }
+      : response,
 });
 
 /**
@@ -1169,18 +1208,25 @@ export const environmentBuiltInSkillsListV10 = defineRpcContract({
  * asked computer ships them, each path inside the skill's folder with its
  * bytes in standard base64, `SKILL.md` among them, with that app's release
  * and the built-in's fixed id; `not_found` when that app ships no built-in of
- * that name, `not_served` on a computer that does not serve that environment.
- * 1.0 answered without the id.
+ * that name (or `id`), `not_served` on a computer that does not serve that
+ * environment. 1.0 took no `id` and answered without one.
  *
  * The release travels with the files because the store records the two as
  * one pair: a release from an earlier `list` can belong to an app the
  * computer has since updated, or to another computer. The id is what the
- * store keeps the built-in's changed copy under, whatever its name.
+ * store keeps the built-in's changed copy under, whatever its name; when
+ * given in the request, the app's text is named for `name` (the copy's fixed
+ * name).
  */
-const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
+const environmentBuiltInSkillsReadRequestV10Schema = lazySchema(() =>
   z.object({
     environmentId: environmentIdSchema,
     name: builtInSkillNameSchema,
+  }),
+);
+const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
+  environmentBuiltInSkillsReadRequestV10Schema.extend({
+    id: builtInSkillNameSchema.optional(),
   }),
 );
 function builtInSkillsReadResponseSchema<Read extends z.ZodRawShape>(
@@ -1213,7 +1259,7 @@ export type EnvironmentBuiltInSkillsReadResponse = z.infer<
 export const environmentBuiltInSkillsReadV10 = defineRpcContract({
   method: "environment.builtInSkills.read",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentBuiltInSkillsReadRequestSchema,
+  requestSchema: environmentBuiltInSkillsReadRequestV10Schema,
   responseSchema: lazySchema(() => builtInSkillsReadResponseSchema({})),
 });
 

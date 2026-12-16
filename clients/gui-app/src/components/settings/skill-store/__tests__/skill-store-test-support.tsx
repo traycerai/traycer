@@ -71,7 +71,11 @@ export type ListedSkill = {
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
-  readonly builtIn?: { readonly name: string; readonly settled: string } | null;
+  readonly builtIn?: {
+    readonly id?: string;
+    readonly name: string;
+    readonly settled: string;
+  } | null;
   /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
   readonly followsBuiltIn?: string | null;
   readonly inUse: {
@@ -95,6 +99,7 @@ export type DeletedSkill = {
   };
   readonly restore: string | null;
   readonly builtIn?: boolean;
+  readonly builtInId?: string | null;
 };
 
 export type HistoryVersion = {
@@ -214,6 +219,7 @@ export function deletedSkill(
     },
     restore: `${fields.skillId}-v1`,
     builtIn: false,
+    builtInId: null,
     ...fields,
   };
 }
