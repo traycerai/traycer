@@ -267,11 +267,19 @@ test("the new-sandbox offer is one line and its terms open from the info button"
   const popup = page.getByTestId("settings-host-switcher-list");
   const offer = popup.getByTestId("host-switcher-new-sandbox-team:acme");
   const host = popup.getByRole("option").first();
-  const offerBox = await offer.boundingBox();
-  const hostBox = await host.boundingBox();
-  if (offerBox === null || hostBox === null)
-    throw new Error("the picker rows did not lay out");
-  expect(Math.abs(offerBox.height - hostBox.height)).toBeLessThanOrEqual(1);
+  const rowHeights = await popup.evaluate((element) => {
+    const offerRow = element.querySelector<HTMLElement>(
+      '[data-testid="host-switcher-new-sandbox-team:acme"]',
+    );
+    const hostRow = element.querySelector<HTMLElement>('[role="option"]');
+    if (offerRow === null || hostRow === null)
+      throw new Error("the picker rows did not lay out");
+    return {
+      offer: offerRow.getBoundingClientRect().height,
+      host: hostRow.getBoundingClientRect().height,
+    };
+  });
+  expect(Math.abs(rowHeights.offer - rowHeights.host)).toBeLessThanOrEqual(1);
 
   await expect(offer).toContainText("uses Acme's credits");
 
