@@ -4373,7 +4373,9 @@ export class DesktopStateService {
     // before authorship only when the lane was free. While it is busy,
     // the observed ID must still order a sibling Send. A hidden disk
     // row can never inherit fresh rights, even with the lane occupied.
-    // Never displace an admitted slot or a live empty Send successor.
+    // Keep admitted slots and unused Send reservations. A disk-only
+    // lease that was already used and then detached can be awaiting
+    // host deletion. It no longer reserves an ID for fresh input.
     const replace =
       input === "snapshot" &&
       address.kind === "chat-composer" &&
@@ -4381,7 +4383,7 @@ export class DesktopStateService {
       current !== null &&
       current.draftId !== edit.draftId &&
       !this.draftTakeSlots.has(draftTakeSlotKey(address)) &&
-      ((current.row !== null && this.isDrained()) ||
+      ((current.row === null ? current.used : this.isDrained()) ||
         this.landingStagingRetirements?.retiredState(current.draftId) !==
           "live");
     const slot = admitAuthoredDraftEdit(edit, replace ? null : current);
@@ -5232,6 +5234,9 @@ function resolvePendingComposerWrite(
       (slot.editId === null || slot.editId === row.draftEditId)
       ? row
       : null;
+  // Send can copy the same edit stamp onto a successor with unseen
+  // changes. Only the original admission knows what the editor saw.
+  if (slot.inputId === undefined) return null;
   if (!detached && !confirmed && slot.inputId !== row.draftId) return null;
   const original = slot.lastPendingRow ?? parseMirroredDraftRow(slot.row);
   // Rereading the file restores the older disk row before held writes

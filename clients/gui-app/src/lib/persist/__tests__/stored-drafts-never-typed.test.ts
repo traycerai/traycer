@@ -28,6 +28,7 @@ import {
   dispatchCaptured,
   identity,
   mountEchoHost,
+  parkComposerProjection,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
@@ -1409,5 +1410,110 @@ it("protects a sibling's pending paste over an unchanged host document from a ho
   expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
     draftId,
     content: paste,
+  });
+});
+
+it("uploads a fresh edit after restarting with a detached used successor", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(identity.chatId)]: caretOnlyRow(identity.chatId, {
+          draftId: null,
+        }),
+      },
+      pendingSubmittedDraftDeletes: {
+        successor: { hostId: identity.hostId, retract: false },
+      },
+      draftSlotsByAddress: {
+        [key(identity.chatId)]: { draftId: "successor", used: true },
+      },
+    },
+    null,
+  );
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  editor.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+  const host = mountEchoHost(editor, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  await host.session.refresh();
+  await main.flush();
+  const content = typedDocument("after delete");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    content,
+    { from: 1, to: 1 },
+  );
+  await main.flush();
+  await host.session.flush(null);
+  const { draftId } = editor.composer.readComposerDraftSnapshot(address);
+  expect(draftId).not.toBe("successor");
+  expect(host.upserts).toMatchObject([{ draftId, portable: { content } }]);
+});
+
+it("keeps a sibling quote moved by Send when an unconfirmed edit is carried away", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {},
+    },
+    null,
+  );
+  const bridge = main.openWindow("w1");
+  const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  open.mockRestore();
+  editor.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("sent"),
+    { from: 1, to: 1 },
+  );
+  await main.flush();
+  const original = editor.composer.readComposerDraftSnapshot(address);
+  const release = parkComposerProjection(main, "w2");
+  const sender = await harness.openRenderer(main, ledger, "w2");
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  ledger.loseNextReply("w1", "author-composer-draft");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("local"),
+    { from: 1, to: 1 },
+  );
+  await parked;
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  const quoted = typedDocument("local with a quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  dispatchCaptured(sender);
+  await main.flush();
+  const kept = sibling.composer.readComposerDraftSnapshot(address);
+  expect(kept.draftId).not.toBe(original.draftId);
+  expect(kept.content).toEqual(quoted);
+  await editor.mirror.submitComposerDraft(address);
+  await main.flush();
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  release();
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: kept.draftId,
+    content: quoted,
   });
 });
