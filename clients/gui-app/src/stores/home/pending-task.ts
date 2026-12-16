@@ -80,9 +80,9 @@ export interface TaskReservationStores {
   ) => JsonContent[];
   /**
    * Adds `typed`, held in the box until the answer, below the chat's draft.
-   * False when it could not be saved, which the person is told.
+   * A draft that could not be stored stays in the box, and the person is told.
    */
-  readonly keepTyped: (task: ReservedTask, typed: JsonContent) => boolean;
+  readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
   /**
    * Moves `task`'s queue to the task under `ids`, whose record is saved, and
    * withdraws `task`'s record and its names' marks.
@@ -242,9 +242,8 @@ function createPendingIn(
 /**
  * What each pending task's message box holds, by epic id, in this window's
  * memory only: nothing about the task is stored before its create is
- * answered. The answer makes it the chat's draft, and it stays here if that
- * could not be saved; a Send that ends without the task returns it to the
- * draft.
+ * answered. The answer makes it the chat's draft; a Send that ends without
+ * the task returns it to the draft.
  */
 const heldTexts = new Map<string, JsonContent>();
 
@@ -724,13 +723,10 @@ export class PendingTask {
     const shown = this.shown;
     this.shown = false;
     reservation.close();
-    const { epicId } = reservation.ids;
-    const typed = pendingTaskText(epicId);
+    const typed = takeHeldText(reservation.ids.epicId);
     try {
       // Before the box hears of the answer, so its draft is there to keep.
-      // Text that could not be saved stays held.
-      if (typed !== null && reservation.stores.keepTyped(reservation, typed))
-        heldTexts.delete(epicId);
+      if (typed !== null) reservation.stores.keepTyped(reservation, typed);
     } finally {
       if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
         publishReservation(this.publication(reservation, "adopted"));

@@ -902,7 +902,7 @@ it("places the task and consumes the draft as the answer is handled, leaving no 
   expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
 });
 
-it("places the task, tells the person and keeps the held text when the follow-up cannot be saved at the answer", async () => {
+it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer", async () => {
   const { answer, task } = await sendFromDraftInStrip();
   const { epicId } = task.reservation;
   holdPendingTaskText(epicId, textDoc("follow-up"));
@@ -930,10 +930,21 @@ it("places the task, tells the person and keeps the held text when the follow-up
     task.reservation.tabId,
   );
   expect(draftIsInStrip()).toBe(false);
-  expect(error).toHaveBeenCalledWith("Couldn't create task.", {
-    description: "Your message couldn't be saved. Try again.",
+  expect(
+    extractPlainTextFromComposerJSONContent(
+      readComposerDraftSnapshot({ epicId, chatId: task.reservation.chatId })
+        .content,
+    ),
+  ).toBe("follow-up");
+  expect(error).toHaveBeenCalledWith("Couldn't save your follow-up.", {
+    description:
+      "It is still in the message box. Send it before you close this window.",
   });
-  expect(pendingTaskText(epicId)).toEqual(textDoc("follow-up"));
+  expect(error).not.toHaveBeenCalledWith(
+    "Couldn't create task.",
+    expect.anything(),
+  );
+  expect(pendingTaskText(epicId)).toBeNull();
 });
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {

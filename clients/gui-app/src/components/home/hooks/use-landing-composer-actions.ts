@@ -90,7 +90,6 @@ import {
   type DraftRuntime,
 } from "@/stores/home/draft-runtime-registry";
 import { pendingTaskStores } from "@/stores/home/pending-task-stores";
-import { reportMessageNotSaved } from "@/components/home/report-message-not-saved";
 import {
   failPendingInitialChatHandoffByAction,
   registerInitialChatHandoff,
@@ -3576,6 +3575,20 @@ function draftOwnsFocusedRoute(draftId: string): boolean {
     activeItem !== undefined &&
     focused?.kind === "draft" &&
     focused.id === draftId
+  );
+}
+
+/** A message this device could not save is not sent. */
+function reportMessageNotSaved(): void {
+  reportableErrorToast(
+    "Couldn't create task.",
+    { description: "Your message couldn't be saved. Try again." },
+    {
+      title: "Could not create task",
+      message: "The initial message could not be saved.",
+      code: null,
+      source: "Task creation",
+    },
   );
 }
 
