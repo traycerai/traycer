@@ -473,9 +473,6 @@ function ComposerDockPane(props: {
       aria-hidden={hidden || undefined}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
-        // Over the minimap's rail while a chip's list is open in it, as
-        // the chat's own layer below.
-        "has-[[data-chat-dock-overlay-list]]:z-50",
         hidden && "invisible",
       )}
       style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
@@ -704,11 +701,8 @@ export function ChatLowerDock(props: {
       // Reserve the transcript's scrollbar gutter in both dock layouts so
       // the message box shares its column. Overflow enables the gutter. The
       // group is where the dock's pill reads the box's focus from: the one
-      // element holding both, live or restored. While a chip's list is open
-      // it lies over the minimap's rail too (z-40), so a press on the list
-      // never reaches the rail behind it; the rail keeps its own place and
-      // the messages their width.
-      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable] has-[[data-chat-dock-overlay-list]]:z-50"
+      // element holding both, live or restored.
+      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
       data-chat-lower-surfaces-overlay=""
     >
       <RestoredComposerContext value={null}>{children}</RestoredComposerContext>

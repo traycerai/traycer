@@ -71,38 +71,6 @@ interface ChatFollowDriver {
   };
 }
 
-interface DockOverlayProbe {
-  readonly inset: () => number;
-  readonly setWorkers: (count: number) => void;
-  readonly switchChat: (chatId: string) => void;
-  readonly setMenuOpen: (open: boolean) => void;
-}
-
-interface OverlayFrameSample {
-  readonly scrollerTop: number;
-  readonly scrollerHeight: number;
-  readonly scrollTop: number;
-  readonly lastRowTop: number | null;
-  readonly inset: number;
-  readonly rowHeights: Record<string, number>;
-}
-
-interface OverlayFrameBaseline {
-  readonly scrollerTop: number;
-  readonly scrollerHeight: number;
-  readonly scrollTop: number;
-  readonly lastRowKey: string;
-  readonly lastRowTop: number;
-  readonly inset: number;
-  readonly rowHeights: Record<string, number>;
-}
-
-interface OverlayRecorderResult {
-  readonly baseline: OverlayFrameBaseline;
-  readonly samples: ReadonlyArray<OverlayFrameSample>;
-  readonly settled: boolean;
-}
-
 interface Window {
   __followDriver?: ChatFollowDriver;
   __followFrames?: ChatFollowFrame[];
@@ -116,11 +84,4 @@ interface Window {
     readonly steered: string[];
     readonly opened: string[];
   };
-  /** `?dock=overlay`: controls and inset reading for the dock list overlay spec. */
-  __dockOverlay?: DockOverlayProbe;
-  /** Frame recorder completion hooks for `chat-dock-list-overlay.spec.ts`. */
-  __overlayFrameStop?: () => void;
-  __overlayFrameResult?: OverlayRecorderResult;
-  /** Aborts the temporary bare-ground click counter after its assertion. */
-  __minimapGroundCounter?: AbortController;
 }
