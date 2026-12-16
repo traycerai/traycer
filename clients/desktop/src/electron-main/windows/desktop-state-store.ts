@@ -1934,6 +1934,9 @@ export class DesktopStateStore {
     // Send awaits its update. A move joining the same projection also
     // needs to let an edit queued during this write settle on its timer.
     await batch.promise;
+    // Consecutive Send requests can start a new write in the previous
+    // writer's finally. Let that chain finish before joining the timed batch.
+    while (this.inFlight !== null) await this.inFlight;
     await this.settleLandingWrite();
   }
 

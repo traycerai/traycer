@@ -181,6 +181,13 @@ export function createDesktopPerWindowProjectionBridge(
   const receipts = (reason: Drain) =>
     reason === "batch" ? [...inFlight, ...settling] : inFlight;
 
+  // Another drain can take an unapplied value out of owed to retry it.
+  // Drains that were waiting on the same projection need that result too.
+  const waitingDrains = new Set<{
+    admission: number | null;
+    retries: Promise<void>[];
+  }>();
+
   const retryOwed = (
     through: number,
     admission: number | null,
@@ -204,6 +211,9 @@ export function createDesktopPerWindowProjectionBridge(
             ...(admission === null ? {} : { landingAdmissionId: admission }),
           },
     );
+    for (const drain of waitingDrains) {
+      if (drain.admission === admission) drain.retries.push(saved);
+    }
     if (canExpedite) requestWrite();
     return saved;
   };
@@ -231,12 +241,18 @@ export function createDesktopPerWindowProjectionBridge(
       required = Math.max(required, entry.send);
     let through = sendCount;
     requestPendingWrite();
-    await Promise.all(receipts(reason));
-    // An edit queued during the save or settlement is awaiting a receipt,
-    // not a retry. Join once without chasing an unbounded stream of typing.
-    if (sendCount !== through) {
-      through = sendCount;
-      await Promise.all(inFlight);
+    const retries: Promise<void>[] = [];
+    const drain = { admission, retries };
+    waitingDrains.add(drain);
+    try {
+      await Promise.all(receipts(reason));
+      // Join one later batch without chasing an unbounded stream of typing.
+      if (sendCount !== through) {
+        through = sendCount;
+        await Promise.all(inFlight);
+      }
+    } finally {
+      waitingDrains.delete(drain);
     }
     if (
       admission !== landingAdmission ||
@@ -246,7 +262,8 @@ export function createDesktopPerWindowProjectionBridge(
     )
       throw new Error("landing projection admission changed or was refused");
     const retry = retryOwed(through, admission, requestPendingWrite);
-    if (retry !== null) await retry;
+    if (retry !== null) retries.push(retry);
+    if (retries.length > 0) await Promise.all(retries);
     if (lastSaved < required)
       throw new Error("main did not save the projection");
     if (

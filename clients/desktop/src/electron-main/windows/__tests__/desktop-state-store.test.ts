@@ -442,6 +442,39 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("both drains await the retry of a draft main did not apply", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const update = vi.fn((patch: PerWindowStatePatch) =>
+      // A window the shell cannot resolve gets no acknowledgement.
+      patch.landingDraftEdits !== undefined
+        ? Promise.resolve(undefined)
+        : windows.update("window-a", patch),
+    );
+    const projection = createDesktopPerWindowProjectionBridge({
+      update,
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    await expect(
+      projection.update({
+        landingDraftEdits: [
+          { kind: "remove", draftId: "a", ownershipEpoch: null },
+        ],
+      }),
+    ).rejects.toThrow("main did not apply");
+    const neutral = projection.update({ activeTabId: "one" });
+    const first = projection.flush();
+    const send = projection.flushForSend?.() ?? projection.flush();
+    const joined = Promise.allSettled([first, send]);
+    const later = projection.update({ activeTabId: "two" });
+    await afterBatch(Promise.all([neutral, later]));
+    const statuses = (await joined).map(({ status }) => status);
+    projection.dispose();
+    expect(statuses).toEqual(["rejected", "rejected"]);
+    expect(update).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps ordinary writes batched and flushes pending and in-flight projections", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

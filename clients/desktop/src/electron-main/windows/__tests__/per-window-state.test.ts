@@ -380,6 +380,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "marked move after projection",
     "staged removal after projection",
     "marked move joining Send",
+    "marked move with two writes joining Send",
+    "staged removal with two writes joining Send",
     "staged removal joining Send",
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
@@ -485,7 +487,13 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           landingAdmissionId: admissionId,
           activeRoute: "/",
         });
-        if (!joins) void windows.requestWrite("destination");
+        const consecutive = lane.includes("two writes");
+        if (!joins || consecutive) void windows.requestWrite("destination");
+        if (consecutive) {
+          // The second write starts as soon as the first one finishes.
+          await edit;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
         const other = windows.update("destination", {
           landingAdmissionId: admissionId,
           activeRoute: "/settings",
