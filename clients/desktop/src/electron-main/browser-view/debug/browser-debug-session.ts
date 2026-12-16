@@ -564,9 +564,10 @@ export class BrowserDebugSession {
                 ? (this.deviceMetricsSetsIssued += 1)
                 : null;
             // Chromium divides scroll travel by the webview's display scale.
-            // A remote wheel is already measured in the guest's coordinates.
+            // Agent and remote wheels are already in the guest's coordinates.
             if (
-              command.kind === "cdpDispatchPointerEvent" &&
+              (command.kind === "cdpDispatchPointerEvent" ||
+                command.kind === "cdpDispatchMouseEvent") &&
               command.type === "mouseWheel" &&
               Number.isFinite(guestScale) &&
               guestScale > 0 &&
