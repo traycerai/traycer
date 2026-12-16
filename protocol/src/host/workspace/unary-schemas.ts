@@ -23,13 +23,6 @@ export type WorkspaceMentionGitType = z.infer<
   typeof workspaceMentionGitTypeSchema
 >;
 
-export const workspaceFileTreeGitStatusSchema = lazySchema(() =>
-  z.enum(["added", "deleted", "ignored", "modified", "renamed", "untracked"]),
-);
-export type WorkspaceFileTreeGitStatus = z.infer<
-  typeof workspaceFileTreeGitStatusSchema
->;
-
 export const workspacePathMentionSuggestionsRequestSchema = lazySchema(() =>
   z.object({
     roots: z.array(z.string()),
@@ -287,79 +280,11 @@ export type WorkspaceResolvePathsByRepoIdentifiersResponse = z.infer<
   typeof workspaceResolvePathsByRepoIdentifiersResponseSchema
 >;
 
-/**
- * @deprecated Request of the legacy `workspace.listFileTree` snapshot - see
- * the deprecation note on `workspaceListFileTreeV10` in `contracts.ts`. Kept
- * only for the released floor and the old-host fallback; new work uses
- * `workspace.subscribeFileList` / `workspace.searchPaths`.
- */
-export const workspaceListFileTreeRequestSchema = lazySchema(() =>
-  z.object({
-    workspacePath: z.string(),
-    maxFiles: z.number().int().min(1).max(50_000),
-    includeIgnored: z.boolean(),
-  }),
-);
-export type WorkspaceListFileTreeRequest = z.infer<
-  typeof workspaceListFileTreeRequestSchema
->;
-
-export const workspaceFileTreeGitStatusEntrySchema = lazySchema(() =>
-  z.object({
-    // Same host-canonical path contract as `workspaceFileTreeNodeSchema`:
-    // POSIX-relative to the workspace root, `/`-separated, no leading slash.
-    path: z.string(),
-    status: workspaceFileTreeGitStatusSchema,
-  }),
-);
-export type WorkspaceFileTreeGitStatusEntry = z.infer<
-  typeof workspaceFileTreeGitStatusEntrySchema
->;
-
-/**
- * A single file node in the workspace tree.
- *
- * `path` is host-canonical: POSIX-relative to the workspace root,
- * `/`-separated, no leading slash - the host normalizes its native OS
- * separators before sending. The renderer treats it as an opaque token
- * and never parses it. `name` is the display basename, computed by the
- * host, so the renderer never has to derive it from the path string.
- */
-export const workspaceFileTreeNodeSchema = lazySchema(() =>
-  z.object({
-    path: z.string().min(1),
-    name: z.string().min(1),
-  }),
-);
-export type WorkspaceFileTreeNode = z.infer<typeof workspaceFileTreeNodeSchema>;
-
-export const workspaceListFileTreeResponseSchema = lazySchema(() =>
-  z.object({
-    workspacePath: z.string(),
-    files: z.array(workspaceFileTreeNodeSchema),
-    gitStatus: z.array(workspaceFileTreeGitStatusEntrySchema),
-    truncated: z.boolean(),
-  }),
-);
-export type WorkspaceListFileTreeResponse = z.infer<
-  typeof workspaceListFileTreeResponseSchema
->;
-
 export const workspaceDirectoryEntryKindSchema = lazySchema(() =>
   z.enum(["file", "directory", "symlink", "other"]),
 );
 export type WorkspaceDirectoryEntryKind = z.infer<
   typeof workspaceDirectoryEntryKindSchema
->;
-
-export const workspaceListDirectoryRequestSchema = lazySchema(() =>
-  z.object({
-    workspacePath: z.string(),
-    directoryPath: z.string(),
-  }),
-);
-export type WorkspaceListDirectoryRequest = z.infer<
-  typeof workspaceListDirectoryRequestSchema
 >;
 
 export const workspaceDirectoryEntrySchema = lazySchema(() =>
@@ -371,17 +296,6 @@ export const workspaceDirectoryEntrySchema = lazySchema(() =>
 );
 export type WorkspaceDirectoryEntry = z.infer<
   typeof workspaceDirectoryEntrySchema
->;
-
-export const workspaceListDirectoryResponseSchema = lazySchema(() =>
-  z.object({
-    workspacePath: z.string(),
-    directoryPath: z.string(),
-    entries: z.array(workspaceDirectoryEntrySchema),
-  }),
-);
-export type WorkspaceListDirectoryResponse = z.infer<
-  typeof workspaceListDirectoryResponseSchema
 >;
 
 /**
@@ -424,9 +338,8 @@ export type WorkspaceBrowseFolderEntryV11 = z.infer<
 >;
 
 /**
- * Pre-workspace folder browsing for the remote folder picker: unlike
- * `workspace.listDirectory` (scoped to an already-added workspace), this
- * lists the host filesystem so a remote client can choose a folder to add.
+ * Pre-workspace folder browsing for the remote folder picker: this lists the
+ * host filesystem so a remote client can choose a folder to add.
  * One level per request; `directoryPath: null` starts at the host user's
  * home directory (the response reveals the resolved path).
  *
@@ -768,8 +681,7 @@ export type WorkspacePrepareFoldersResponseV14 = z.infer<
  * the Epic's attached folders/bindings for THIS host, canonicalizes both
  * sides, and rejects any root that is not in that allow-list (unknown, moved,
  * escaped, or cross-host). The host never accepts an arbitrary absolute path
- * as search authority - this is the boundary that `workspace.listFileTree`
- * (which trusts the client `workspacePath`) does not enforce.
+ * as search authority.
  */
 export const workspaceSearchPathsReferenceSchema = lazySchema(() =>
   z.object({

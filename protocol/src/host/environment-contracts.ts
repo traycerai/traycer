@@ -1,6 +1,5 @@
 import { defineRpcContract, defineUpgradePath } from "../framework/index";
 import * as schemas from "./environment-schemas";
-import { environmentProposalsV10 } from "./environment/settings-proposals";
 import { RETIRED_PROVIDER_VARIABLES } from "./released-wire-rows";
 
 /**
@@ -302,18 +301,6 @@ export const environmentStatusUpgradeV12ToV13 = defineUpgradePath<
   }),
 });
 
-/**
- * Reads this computer's own row now and answers once that read ends, with no result
- * and no refusals. Any admitted person may call it. Off the released floor with
- * `unsupported`, so an older host keeps its two-minute interval.
- */
-export const hostStatusRefreshV10 = defineRpcContract({
-  method: "host.status.refresh",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: schemas.hostStatusRefreshRequestSchema,
-  responseSchema: schemas.hostStatusRefreshResponseSchema,
-});
-
 export const environmentReviewV10 = defineRpcContract({
   method: "environment.review",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -489,19 +476,6 @@ export const environmentSetupPutUpgradeV10ToV11 = defineUpgradePath<
 });
 
 export const ENVIRONMENT_RPC_METHODS = {
-  "environment.proposals": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentProposalsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "environment.secrets.list": {
     degrade: { kind: "unsupported" },
     1: {
@@ -852,19 +826,6 @@ export const ENVIRONMENT_RPC_METHODS = {
         2: {
           contract: environmentReviewV12,
           upgradeFromPreviousVersion: environmentReviewUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.status.refresh": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostStatusRefreshV10,
-          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

@@ -68,6 +68,8 @@ import type { AnalyticsSource } from "@/lib/analytics";
 const HOST_ID = "host-1";
 const EPIC_ID = "epic-1";
 const WORKSPACE_PATH = "/work/repo";
+// Past the panel's 200 ms filter debounce.
+const SEARCH_DEBOUNCE_WINDOW_MS = 250;
 
 const hostClientRef: { current: HostClient<HostRpcRegistry> | null } = {
   current: null,
@@ -77,11 +79,6 @@ const ambientHostClientRef: { current: HostClient<HostRpcRegistry> | null } = {
   current: null,
 };
 
-const listFileTreeCalls: Array<{
-  readonly hostId: string | null;
-  readonly workspacePath: string | null;
-  readonly enabled: boolean;
-}> = [];
 interface RecordedReset {
   readonly paths: ReadonlyArray<string>;
   readonly initialExpandedPaths: ReadonlyArray<string> | undefined;
@@ -146,33 +143,6 @@ vi.mock("@/hooks/git/use-git-list-changed-files-subscription", () => ({
     repoMode: null,
     pollStartedAtMs: null,
   }),
-}));
-
-// One STABLE data object, like real TanStack Query data (referentially stable
-// across renders). A per-call literal gives `treePaths` a new identity every
-// render, which defeats the panel's applied-paths guard and loops the
-// reset -> re-assert -> snapshot-notify cycle.
-const UNARY_TREE_DATA = {
-  workspacePath: WORKSPACE_PATH,
-  files: [{ path: "unary.md", name: "unary.md" }],
-  gitStatus: [],
-  truncated: false,
-};
-
-vi.mock("@/hooks/workspace/use-list-file-tree-query", () => ({
-  useWorkspaceListFileTree: (args: {
-    readonly hostId: string | null;
-    readonly workspacePath: string | null;
-    readonly enabled: boolean;
-  }) => {
-    const { hostId, workspacePath, enabled } = args;
-    listFileTreeCalls.push({ hostId, workspacePath, enabled });
-    return {
-      data: enabled ? UNARY_TREE_DATA : undefined,
-      error: null,
-      isLoading: false,
-    };
-  },
 }));
 
 vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
@@ -610,7 +580,6 @@ describe("sidebar file tree source selection", () => {
     mockSearchValue = "";
     mockSearchSnapshot = { isOpen: false, value: "", matchingPaths: [] };
     searchSnapshotListeners.clear();
-    listFileTreeCalls.length = 0;
     resetPathsCalls.length = 0;
     setSearchCalls.length = 0;
     searchCalls.length = 0;
@@ -715,12 +684,11 @@ describe("sidebar file tree source selection", () => {
     }
   });
 
-  it("builds the tree from the live stream and leaves the unary path disabled", async () => {
+  it("builds the tree from the live stream", async () => {
     const client = new MockWsStreamClient("unknown");
     renderPanel(client);
 
     expect(client.subscribedMethods).toEqual(["workspace.subscribeFileList"]);
-    expect(listFileTreeCalls.at(-1)?.enabled).toBe(false);
 
     act(() => {
       client.sessions[0].emitFrame({
@@ -739,17 +707,14 @@ describe("sidebar file tree source selection", () => {
     });
   });
 
-  it("falls back to the unary snapshot when the host rejects the method", async () => {
+  it("opens no subscription and says the files cannot load when the host does not serve the stream", async () => {
     // What an older host produces: the client-side compatibility mirror marks
     // the method unsupported at handshake and closes that session.
     const client = new MockWsStreamClient("unsupported");
     renderPanel(client);
 
     expect(client.subscribedMethods).toEqual([]);
-    expect(listFileTreeCalls.at(-1)?.enabled).toBe(true);
-    await waitFor(() => {
-      expect(resetPathsCalls.at(-1)?.paths).toEqual(["unary.md"]);
-    });
+    await screen.findByText("Unable to load files.");
   });
 });
 
@@ -786,7 +751,6 @@ describe("sidebar file tree filter source", () => {
     mockSearchValue = "";
     mockSearchSnapshot = { isOpen: false, value: "", matchingPaths: [] };
     searchSnapshotListeners.clear();
-    listFileTreeCalls.length = 0;
     resetPathsCalls.length = 0;
     setSearchCalls.length = 0;
     searchCalls.length = 0;
@@ -899,34 +863,13 @@ describe("sidebar file tree filter source", () => {
     });
     expect(searchCalls).toHaveLength(1);
 
-    // The latched verdict backs the filter with the whole-workspace snapshot:
-    // a live tree's loaded rows are only the expanded directories, so a local
-    // filter over them would silently match nothing.
-    await waitFor(() => {
-      expect(resetPathsCalls.at(-1)?.paths).toEqual(["unary.md"]);
-    });
-    expect(listFileTreeCalls.at(-1)?.enabled).toBe(true);
-    // Pierre keeps the search VALUE across resetPaths but not its match set,
-    // and setSearch no-ops on an unchanged value - the component must force a
-    // recomputation with a null->value cycle or the snapshot renders
-    // unfiltered (observed live).
-    expect(setSearchCalls.slice(-2)).toEqual([null, "main"]);
-
     // The verdict is latched per (host, workspace): a further keystroke filters
-    // the snapshot without re-asking a host that already said no.
+    // the loaded rows without re-asking a host that already said no.
     typeFilter("main.ts");
     await waitFor(() => {
       expect(setSearchCalls.at(-1)).toBe("main.ts");
     });
     expect(searchCalls).toHaveLength(1);
-
-    // Clearing the query returns to the live stream tree and releases the
-    // snapshot query.
-    typeFilter("");
-    await waitFor(() => {
-      expect(resetPathsCalls.at(-1)?.paths).toEqual(["src/", "live.md"]);
-    });
-    expect(listFileTreeCalls.at(-1)?.enabled).toBe(false);
   });
 
   it("latches onto local filtering when the host advertises the method but has no resolver", async () => {
@@ -951,10 +894,6 @@ describe("sidebar file tree filter source", () => {
       expect(setSearchCalls.at(-1)).toBe("main");
     });
     expect(searchCalls).toHaveLength(1);
-    // Same latch, same degrade: the snapshot backs the filter.
-    await waitFor(() => {
-      expect(resetPathsCalls.at(-1)?.paths).toEqual(["unary.md"]);
-    });
 
     typeFilter("main.ts");
     await waitFor(() => {
@@ -984,7 +923,7 @@ describe("sidebar file tree filter source", () => {
     });
 
     // A query that does match clears the empty state again.
-    typeFilter("unary");
+    typeFilter("live");
     await waitFor(() => {
       expect(screen.queryByLabelText("No matching files")).toBeNull();
     });
@@ -1000,18 +939,24 @@ describe("sidebar file tree filter source", () => {
     });
   });
 
-  it("never asks the host to search while on the unary snapshot", async () => {
+  it("never asks the host to search when the host does not serve the stream", async () => {
     installSearchHost({ results: [fileResult("src/lib/main.ts")] });
-    const client = new MockWsStreamClient("unsupported");
-    renderPanel(client);
+    // The filter is debounced, so the absence of a search only means something
+    // after the fake clock has passed the debounce window.
+    vi.useFakeTimers();
+    try {
+      renderPanel(new MockWsStreamClient("unsupported"));
 
-    typeFilter("main");
+      typeFilter("main");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_WINDOW_MS);
+      });
 
-    await waitFor(() => {
-      expect(setSearchCalls.at(-1)).toBe("main");
-    });
-    expect(searchCalls).toEqual([]);
-    expect(resetPathsCalls.at(-1)?.paths).toEqual(["unary.md"]);
+      expect(screen.getByText("Unable to load files.")).toBeTruthy();
+      expect(searchCalls).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves stream coverage alone while filtering", async () => {
@@ -1146,7 +1091,6 @@ describe("reveal in sidebar", () => {
     mockSearchValue = "";
     mockSearchSnapshot = { isOpen: false, value: "", matchingPaths: [] };
     searchSnapshotListeners.clear();
-    listFileTreeCalls.length = 0;
     resetPathsCalls.length = 0;
     setSearchCalls.length = 0;
     searchCalls.length = 0;
@@ -1568,7 +1512,6 @@ describe("file tree on a touch viewport", () => {
     mockSearchValue = "";
     mockSearchSnapshot = { isOpen: false, value: "", matchingPaths: [] };
     searchSnapshotListeners.clear();
-    listFileTreeCalls.length = 0;
     resetPathsCalls.length = 0;
     setSearchCalls.length = 0;
     searchCalls.length = 0;

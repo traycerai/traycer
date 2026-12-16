@@ -2,9 +2,8 @@
  * `workspace.subscribeFileList@1.0` - versioned streaming-RPC contract for
  * live, SINGLE-LEVEL workspace directory listings.
  *
- * Replaces the unary `workspace.listFileTree` snapshot+poll path for the file
- * explorer: one stream per workspace, opened on the workspace root, whose
- * covered set of directories grows and shrinks with the client's expansion
+ * Serves the file explorer: one stream per workspace, opened on the workspace
+ * root, whose covered set of directories grows and shrinks with the client's expansion
  * state. Every covered directory stays live for as long as the stream is open -
  * the host arms its filesystem watch on subscribe and drops it on close.
  *
@@ -14,8 +13,7 @@
  * frame describes exactly ONE directory, one level deep; covering a subtree
  * means naming each of its directories in a `watch` frame. Recursion is
  * structurally impossible rather than policed by a bound the server has to
- * judge. Surfaces that genuinely need a full recursive snapshot (command-palette
- * fuzzy search) stay on the unary `workspace.listFileTree`.
+ * judge.
  *
  * ## No filtering
  *
@@ -29,14 +27,13 @@
  *
  * Every path on this stream is POSIX-relative to the canonical workspace root:
  * `/`-separated, no leading slash. Entry `path`/`name`/`kind` follow the
- * `WorkspaceDirectoryEntry` conventions of `workspace.listDirectory`, including
- * the trailing slash on a directory's `path` (`"src/"`).
+ * `WorkspaceDirectoryEntry` conventions, including the trailing slash on a
+ * directory's `path` (`"src/"`).
  *
  * `directoryPath` / `directoryPaths` use that SAME trailing-slash directory
- * form, with `""` naming the workspace root. This differs from the unary
- * `workspace.listDirectory` request, which strips the trailing slash: here a
- * directory is identified by exactly the token the client already received as
- * that directory's entry `path`, so an expansion toggle can hand it straight
+ * form, with `""` naming the workspace root. A directory is identified by
+ * exactly the token the client already received as that directory's entry
+ * `path`, so an expansion toggle can hand it straight
  * back in a `watch` frame without parsing the string (the renderer treats these
  * paths as opaque tokens). The host canonicalizes what it receives and rejects
  * anything resolving outside the workspace root.
@@ -85,10 +82,8 @@
  *
  * Brand-new method, deliberately NOT on the released floor (which covers the
  * unary `/rpc` name set) and unknown to every host shipped before it. A client
- * whose subscribe is rejected as an unknown method falls back to the unary
- * `workspace.listFileTree` path, which stays intact until the fallback can be
- * retired - the file explorer degrades to the 25k-file snapshot with a poll,
- * not to an empty tree.
+ * whose subscribe is rejected as an unknown method shows the file explorer as
+ * unavailable.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";

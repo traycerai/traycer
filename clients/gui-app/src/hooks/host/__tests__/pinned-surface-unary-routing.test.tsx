@@ -16,13 +16,12 @@ import {
 /**
  * A host-pinned surface's UNARY reads must reach the host the surface names.
  *
- * The file-tree sidebar and the git-diff panel both resolve a surface pin and
- * then hand `hostId` down to their leaf hooks. Several of those hooks used the
- * id to KEY their cache slot and to fill the `hostId` request PARAM, while
- * taking the client itself from `useHostClient()` - and the param does not
- * route: `HostClient.request()` sends through its own bound messenger. So the
- * app-wide host was asked about the pinned host's repo and filesystem, and the
- * answer was cached under the pinned host's key.
+ * A surface that resolves a pin hands `hostId` down to its leaf hooks. Several
+ * of those hooks used the id to KEY their cache slot and to fill the `hostId`
+ * request PARAM, while taking the client itself from `useHostClient()` - and
+ * the param does not route: `HostClient.request()` sends through its own bound
+ * messenger. So the app-wide host was asked about the pinned host's repo and
+ * filesystem, and the answer was cached under the pinned host's key.
  *
  * `useGitListChangedFilesWithSubmodules` beside them already resolved its client
  * from its `hostId`, which is why this is a correction rather than a new rule.
@@ -83,7 +82,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 }));
 
 import { useGitCapabilitiesQuery } from "@/hooks/git/use-git-capabilities-query";
-import { useWorkspaceListFileTree } from "@/hooks/workspace/use-list-file-tree-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 const messengerRef: { value: MockHostMessenger<HostRpcRegistry> | null } = {
   value: null,
@@ -113,12 +112,6 @@ beforeEach(() => {
         available: true,
         gitVersion: "2.44.0",
         reason: null,
-      }),
-      "workspace.listFileTree": () => ({
-        workspacePath: "/repo",
-        files: [],
-        gitStatus: [],
-        truncated: false,
       }),
     },
   });
@@ -160,43 +153,26 @@ describe("a pinned surface's unary reads reach the pinned host", () => {
     expect(endpointHostIdOfFirstCall()).toBe(HOST_B.hostId);
   });
 
-  it("lists the SURFACE's host's file tree, not the app-wide one", async () => {
-    renderHook(
-      () =>
-        // eslint-disable-next-line @typescript-eslint/no-deprecated -- pinning the DEPRECATED fallback's host routing is the point: it is still the old-host path in `epic-sidebar-file-tree.tsx`, and it routed to the app-wide host before this epic
-        useWorkspaceListFileTree({
-          hostId: HOST_B.hostId,
-          workspacePath: "/repo",
-          enabled: true,
-        }),
-      { wrapper },
-    );
-
-    await waitFor(() => {
-      expect(messengerRef.value?.calls.length).toBeGreaterThan(0);
-    });
-    expect(endpointHostIdOfFirstCall()).toBe(HOST_B.hostId);
-  });
-
   it("follows the app-wide host when the surface names none - the control", async () => {
     // `null` is "this surface has no pin", which must keep meaning "follow the
-    // app" rather than "address nothing". Without this the cases above would
+    // app" rather than "address nothing". Without this the case above would
     // also pass for a build that had simply hardwired the requester to the id
     // in its params, never resolving anything.
-    renderHook(
-      () =>
-        // eslint-disable-next-line @typescript-eslint/no-deprecated -- pinning the DEPRECATED fallback's host routing is the point: it is still the old-host path in `epic-sidebar-file-tree.tsx`, and it routed to the app-wide host before this epic
-        useWorkspaceListFileTree({
-          hostId: null,
-          workspacePath: "/repo",
-          enabled: true,
-        }),
-      { wrapper },
-    );
-
-    await waitFor(() => {
-      expect(messengerRef.value?.calls.length).toBeGreaterThan(0);
+    // `useGitCapabilitiesQuery` stays disabled for a null host, so the control
+    // asks the resolver it delegates to and sends the request itself.
+    const { result } = renderHook(() => useHostClientForHostId(null), {
+      wrapper,
     });
+    const client = result.current;
+    if (client === null) {
+      throw new Error("a null host id must resolve to the app-wide client");
+    }
+    await client.request("git.getCapabilities", {
+      hostId: "",
+      runningDir: "/repo",
+      ignoreWhitespace: false,
+    });
+
     expect(endpointHostIdOfFirstCall()).toBe(mockLocalHostEntry.hostId);
   });
 });

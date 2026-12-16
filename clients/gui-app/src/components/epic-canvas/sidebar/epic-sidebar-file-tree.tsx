@@ -1,27 +1,22 @@
 /**
  * The sidebar's workspace file tree.
  *
- * Two sources feed the same `@pierre/trees` model:
- *
- * - LIVE (default): `workspace.subscribeFileList` serves single-level
- *   listings and keeps every covered directory under a filesystem watch for
- *   as long as the stream is open. Expanding a row extends coverage; the
- *   union of covered listings is still a flat path list, so the tree adapter
- *   is unchanged. Git badges are overlaid from the existing
- *   `git.subscribeStatus` subscription - that pipeline stays the one source
- *   of truth - and `ignored` entries are dimmed through the tree's own
- *   ignored status, never hidden.
- * - FALLBACK: hosts older than the stream method reject it as unknown, and
- *   the panel transparently keeps using the unary `workspace.listFileTree`
- *   snapshot (25k files, 10s poll) with the git status that response carries.
+ * `workspace.subscribeFileList` feeds the `@pierre/trees` model: it serves
+ * single-level listings and keeps every covered directory under a filesystem
+ * watch for as long as the stream is open. Expanding a row extends coverage;
+ * the union of covered listings is still a flat path list, so the tree
+ * adapter is unchanged. Git badges are overlaid from the existing
+ * `git.subscribeStatus` subscription - that pipeline stays the one source of
+ * truth - and `ignored` entries are dimmed through the tree's own ignored
+ * status, never hidden. A host that does not serve the stream gets the
+ * panel's unavailable state.
  *
  * Filtering has its own source, because lazy coverage makes a local filter
  * structurally incomplete - it can only match rows the panel already loaded.
- * With a live tree and a host that has `workspace.searchPaths`, a non-empty
- * filter is answered by that host-ranked search over the whole root; without
- * it (old host, refused root, reply in flight) the tree adapter's own
- * `hide-non-matches` filter runs over the loaded rows instead. See
- * `FileTreeMode`.
+ * With a host that has `workspace.searchPaths`, a non-empty filter is answered
+ * by that host-ranked search over the whole root; without it (old host,
+ * refused root, reply in flight) the tree adapter's own `hide-non-matches`
+ * filter runs over the loaded rows instead. See `FileTreeMode`.
  */
 import {
   useCallback,
@@ -41,11 +36,7 @@ import type {
   GitStatusEntry,
 } from "@pierre/trees";
 import type { GitChangedFile } from "@traycer/protocol/host";
-import type {
-  WorkspaceListFileTreeResponse,
-  WorkspaceSearchPathResult,
-} from "@traycer/protocol/host/workspace/unary-schemas";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { WorkspaceSearchPathResult } from "@traycer/protocol/host/workspace/unary-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   getPaneScopedDndId,
@@ -72,7 +63,6 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useGitListChangedFilesSubscription } from "@/hooks/git/use-git-list-changed-files-subscription";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useShadowScrollerTouchShield } from "@/hooks/ui/use-shadow-scroller-touch-shield";
-import { useWorkspaceListFileTree } from "@/hooks/workspace/use-list-file-tree-query";
 import {
   useWorkspaceFileListSubscription,
   type WorkspaceFileListSubscriptionResult,
@@ -87,7 +77,6 @@ import { gitChangedFileToPierreStatusEntry } from "@/lib/git/panel-file-renderin
 import {
   StreamRuntimeContext,
   useStreamMethodSupport,
-  useWsStreamClient,
 } from "@/lib/host/stream-runtime-context";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -128,24 +117,14 @@ const EMPTY_SEARCH_PATH_RESULTS: ReadonlyArray<WorkspaceSearchPathResult> =
 /**
  * Which of the three inputs is currently building the tree.
  *
- * - `browse` - no filter query: the live listings (or the unary snapshot).
+ * - `browse` - no filter query: the live listings.
  * - `host-search` - the host answered `workspace.searchPaths` for this query,
  *   so its ranked matches ARE the tree. The only mode that can surface a file
  *   the panel never listed, which is the whole point: with lazy coverage the
  *   local filter can only ever match rows already loaded.
  * - `local-filter` - a query with no usable host answer (host too old, root
- *   refused, response still in flight, or the panel is on the unary snapshot
- *   and already holds every path): the tree adapter's own `hide-non-matches`
- *   filter runs over the loaded rows, exactly as before.
- *
- * A live tree whose host CANNOT search (the unsupported latch, not a reply
- * merely in flight) has a fourth wrinkle: its loaded rows are just the
- * expanded directories, so a local filter over them silently matches nothing
- * (the adapter shows the full tree when zero rows match). For that case the
- * panel borrows the deprecated whole-workspace snapshot for exactly the
- * lifetime of the query - `local-filter` then runs over every path, matching
- * the filter's whole-workspace mental model - and returns to the live stream
- * when the query clears. Stream coverage stays subscribed throughout.
+ *   refused, response still in flight): the tree adapter's own
+ *   `hide-non-matches` filter runs over the loaded rows.
  */
 type FileTreeMode = "browse" | "host-search" | "local-filter";
 
@@ -173,15 +152,11 @@ function useFileTreeSource(args: {
   /** Already debounced by the caller - this drives the host RPC. */
   readonly searchQuery: string;
 }): FileTreeSource {
-  const wsStreamClient = useWsStreamClient();
   const streamSupport = useStreamMethodSupport(WORKSPACE_FILE_LIST_METHOD);
   // The client-side compatibility mirror marks a method the host does not
   // advertise as `"unsupported"` at handshake time and closes that session, so
-  // this flag IS "the host rejected the subscribe as an unknown method". A
-  // renderer with no stream transport at all can never be served by the stream
-  // either, so it takes the same path.
-  const useUnaryFallback =
-    wsStreamClient === null || streamSupport === "unsupported";
+  // this flag IS "the host rejected the subscribe as an unknown method".
+  const streamUnsupported = streamSupport === "unsupported";
 
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
@@ -203,13 +178,13 @@ function useFileTreeSource(args: {
     hostId: args.hostId,
     runningDir: args.workspacePath,
     ignoreWhitespace,
-    enabled: !useUnaryFallback,
+    enabled: !streamUnsupported,
   });
   const stream = useWorkspaceFileListSubscription({
     epicId: args.epicId,
     hostId: args.hostId,
     workspacePath: args.workspacePath,
-    enabled: !useUnaryFallback,
+    enabled: !streamUnsupported,
     streamClient: undefined,
     expandedPathsOverride: null,
     onPrunedOverride: null,
@@ -219,39 +194,10 @@ function useFileTreeSource(args: {
     hostId: args.hostId,
     workspacePath: args.workspacePath,
     query: args.searchQuery,
-    // Host search only earns its keep against the LIVE tree, where the loaded
-    // rows are just the expanded directories. The unary snapshot already holds
-    // every path, so filtering it locally is both complete and free.
-    enabled: !useUnaryFallback,
+    enabled: !streamUnsupported,
   });
   const localFilterQuery =
     args.searchQuery.trim().length > 0 ? args.searchQuery : null;
-  // A live tree whose host cannot search: the local filter would only see the
-  // expanded rows (and the adapter shows everything when zero rows match), so
-  // the query borrows the whole-workspace snapshot for its lifetime instead.
-  const filterViaSnapshot =
-    !useUnaryFallback &&
-    localFilterQuery !== null &&
-    search.hostSearchUnavailable;
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- the sanctioned legacy call site: the old-host fallback plus the filter's whole-workspace degrade while host search is unavailable
-  const unary = useWorkspaceListFileTree({
-    hostId: args.hostId,
-    workspacePath: args.workspacePath,
-    enabled: useUnaryFallback || filterViaSnapshot,
-  });
-
-  const unaryFiles = unary.data?.files;
-  const unaryPaths = useMemo(
-    () => unaryFiles?.map((file) => file.path) ?? EMPTY_TREE_PATHS,
-    [unaryFiles],
-  );
-  const unaryFileNameByPath = useMemo(
-    () =>
-      unaryFiles === undefined
-        ? EMPTY_FILE_NAMES
-        : new Map(unaryFiles.map((file) => [file.path, file.name])),
-    [unaryFiles],
-  );
 
   const changedFiles = gitStatusSubscription.data?.files ?? EMPTY_CHANGED_FILES;
   const streamIgnoredPaths = stream.ignoredPaths;
@@ -266,43 +212,28 @@ function useFileTreeSource(args: {
     ];
   }, [changedFiles, streamIgnoredPaths]);
 
-  if (useUnaryFallback || filterViaSnapshot) {
-    return unaryFileTreeSource({
-      unary,
-      paths: unaryPaths,
-      fileNameByPath: unaryFileNameByPath,
-      localFilterQuery,
-    });
+  if (streamUnsupported) {
+    return UNAVAILABLE_FILE_TREE_SOURCE;
   }
-  if (search.result !== null) {
-    return hostSearchFileTreeSource(search.result, liveGitStatus);
+  if (search !== null) {
+    return hostSearchFileTreeSource(search, liveGitStatus);
   }
   return liveFileTreeSource(stream, liveGitStatus, localFilterQuery);
 }
 
-function unaryFileTreeSource(args: {
-  readonly unary: UseQueryResult<WorkspaceListFileTreeResponse, HostRpcError>;
-  readonly paths: ReadonlyArray<string>;
-  readonly fileNameByPath: ReadonlyMap<string, string>;
-  readonly localFilterQuery: string | null;
-}): FileTreeSource {
-  const { unary, paths, localFilterQuery } = args;
-  return {
-    mode: localFilterQuery === null ? "browse" : "local-filter",
-    paths,
-    fileNameByPath: args.fileNameByPath,
-    gitStatus: unary.data?.gitStatus ?? EMPTY_GIT_STATUS,
-    localFilterQuery,
-    searchExpandedPaths: null,
-    isLoading: unary.isLoading,
-    hasError: unary.error !== null && paths.length === 0,
-    truncationNotice:
-      unary.data?.truncated === true
-        ? `Showing the first ${paths.length.toLocaleString()} files - this folder exceeds the preview limit.`
-        : null,
-    isLive: false,
-  };
-}
+/** A host that does not serve the live listing: nothing to show, said so. */
+const UNAVAILABLE_FILE_TREE_SOURCE: FileTreeSource = {
+  mode: "browse",
+  paths: EMPTY_TREE_PATHS,
+  fileNameByPath: EMPTY_FILE_NAMES,
+  gitStatus: EMPTY_GIT_STATUS,
+  localFilterQuery: null,
+  searchExpandedPaths: null,
+  isLoading: false,
+  hasError: true,
+  truncationNotice: null,
+  isLive: false,
+};
 
 function hostSearchFileTreeSource(
   search: HostPathSearchResult,
@@ -370,17 +301,6 @@ function isHostCannotServeError(error: HostRpcError): boolean {
   );
 }
 
-interface HostPathSearch {
-  /** Ranked matches ready to become the tree, or `null` when there are none usable. */
-  readonly result: HostPathSearchResult | null;
-  /**
-   * The latched verdict that this (host, workspace) cannot serve
-   * `workspace.searchPaths` at all - as opposed to a reply merely in flight.
-   * The panel uses it to back the filter with the whole-workspace snapshot.
-   */
-  readonly hostSearchUnavailable: boolean;
-}
-
 /**
  * Host-ranked path search for the current filter query, or `null` whenever the
  * panel must keep filtering locally.
@@ -403,7 +323,7 @@ function useHostPathSearch(args: {
   readonly workspacePath: string;
   readonly query: string;
   readonly enabled: boolean;
-}): HostPathSearch {
+}): HostPathSearchResult | null {
   // The surface's host, not the app's. `args.hostId` already keys
   // `unsupportedScopeKey` below and already stamps every ref this panel opens,
   // so taking the CLIENT from anywhere else made the panel search one machine
@@ -452,13 +372,11 @@ function useHostPathSearch(args: {
     () => projectWorkspaceSearchPaths(results),
     [results],
   );
-  const result = ((): HostPathSearchResult | null => {
-    if (!args.enabled || unsupported) return null;
-    if (args.query.trim().length === 0) return null;
-    if (view === null || view.outcome !== "ready") return null;
-    return { projection, truncated: view.truncated };
-  })();
-  return { result, hostSearchUnavailable: unsupported };
+
+  if (!args.enabled || unsupported) return null;
+  if (args.query.trim().length === 0) return null;
+  if (view === null || view.outcome !== "ready") return null;
+  return { projection, truncated: view.truncated };
 }
 
 interface FileTreePanelBodyForWorkspaceProps {
@@ -869,9 +787,8 @@ function FileTreeBodyForResolvedHost(
  * unchanged value - so a filter that is active across a paths reset silently
  * stops filtering: the projection rebuilds against the stale match set from
  * the OLD store (often empty, which Pierre renders as "show everything").
- * Observed live when the whole-workspace snapshot replaced the live listings
- * mid-query. The null->value cycle forces a recomputation against the new
- * store, which also re-expands the ancestors of every hit.
+ * The null->value cycle forces a recomputation against the new store, which
+ * also re-expands the ancestors of every hit.
  */
 function reassertFilterAfterReset(
   model: PierreFileTreeModel,
@@ -1004,8 +921,7 @@ function useWorkspaceFileTreeExpansion(args: {
  * store, the store's coverage asks the host for that listing, the listing
  * re-seeds the model with the next level's rows, and this effect - keyed on
  * the listed files - opens the next folder. The file row appearing ends the
- * walk. With the unary snapshot every row is already listed, so it is one
- * pass.
+ * walk.
  *
  * A request for a file the workspace never lists (deleted, or a root that
  * stopped serving) stays pending until a newer request for the same view tab
