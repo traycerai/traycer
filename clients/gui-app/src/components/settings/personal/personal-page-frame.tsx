@@ -117,7 +117,7 @@ function teamNameOf(state: PersonalHostState): string | null {
  * a team reads the cloud; a Local row reads that computer's own pages;
  * Personal reads the cloud unless the window's host runs Personal
  * (`hostRunsPersonal`, the dropdown's own rule), when that host's pages stay;
- * Providers, Model routing, MCP servers and Skills read the cloud on Personal always.
+ * Providers, Model routing and MCP servers read the cloud on Personal always.
  *
  * Mounted once per page by `SettingsPanelForSection`, which both settings
  * surfaces render through, so neither can show a Personal page without it.
@@ -186,7 +186,6 @@ const CLOUD_ONLY_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "providers",
   "fallback",
   "mcp-servers",
-  "skills",
 ]);
 
 /**

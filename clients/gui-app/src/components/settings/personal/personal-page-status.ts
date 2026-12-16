@@ -12,7 +12,6 @@ const PAGE_ITEM_KINDS: Readonly<
   shell: new Set(["variable", "shell"]),
   agents: new Set(["agent_selection_guide"]),
   "mcp-servers": new Set(["mcp_server"]),
-  skills: new Set(["skill"]),
   "machine-setup": new Set(["setup_script"]),
 };
 

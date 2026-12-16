@@ -102,6 +102,11 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
 
+// What Settings ▸ Skills last showed skills for, for one account. Wiped on
+// sign-out with the account's other buckets.
+export const settingsSkillsPickKey = (identity: string | null): string =>
+  scopedPersistKey(STORE_KEYS.settingsSkillsPick, scopeBucket(identity));
+
 // The configuration Settings ▸ Environment shows in one window, for one
 // account: a pick names that account's computers and teams. Wiped on sign-out.
 export const settingsEnvironmentPickKey = (
@@ -314,6 +319,11 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsEnvironmentPick",
     leaf: "settings-environment-pick",
+    kind: "scoped",
+  },
+  {
+    camelName: "settingsSkillsPick",
+    leaf: "settings-skills-pick",
     kind: "scoped",
   },
 

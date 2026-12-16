@@ -31,6 +31,7 @@ export {
   scopeBucket,
   scopedPersistKey,
   settingsEnvironmentPickKey,
+  settingsSkillsPickKey,
   surfaceHostSelectionKey,
   worktreeActivityCacheKey,
   worktreeIntentMemoryKey,
