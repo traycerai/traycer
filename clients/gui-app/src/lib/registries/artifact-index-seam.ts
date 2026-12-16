@@ -22,6 +22,7 @@
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { EpicIndexStreamClientFactory } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import { EpicIndexStreamClient } from "@traycer-clients/shared/host-transport/epic-index-stream-client";
 import {
   createArtifactIndexSession,
@@ -73,6 +74,18 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
+/** Index lane subscriptions on `streamClient`. */
+export function indexLaneOn(
+  streamClient: IStreamClient<HostStreamRpcRegistry>,
+): EpicIndexStreamClientFactory {
+  return (laneEpicId, callbacks) =>
+    new EpicIndexStreamClient({
+      wsStreamClient: streamClient,
+      epicId: laneEpicId,
+      callbacks,
+    });
+}
+
 /**
  * An index session for `epicId` on `streamClient`, its rows counted in the
  * process's memory telemetry and its bytes charged to `account` (the task's
@@ -85,12 +98,7 @@ export function openArtifactIndexSession(
 ): ArtifactIndexSession {
   const session = createArtifactIndexSession({
     epicId,
-    streamClientFactory: (laneEpicId, callbacks) =>
-      new EpicIndexStreamClient({
-        wsStreamClient: streamClient,
-        epicId: laneEpicId,
-        callbacks,
-      }),
+    streamClientFactory: indexLaneOn(streamClient),
     schedule: queueMicrotask,
     now: () => performance.now(),
   });

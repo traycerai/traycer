@@ -6,6 +6,19 @@ import {
   COMPUTER_HOST_ID,
   openProofScenario,
 } from "@/lib/registries/test-support/successor-body-rig";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  indexStreamClientFactory,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { artifactReadMarksPort } from "@/stores/epics/artifact-read-marks-store";
+import {
+  createArtifactIndexSession,
+  type ArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useArtifactServerActions } from "../use-artifact-server-actions";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { useWaitRigHooks } from "@/lib/registries/test-support/epic-session-wait-rig";
@@ -95,7 +108,10 @@ describe("action admission on an authoritative deletion", () => {
 });
 
 describe("useArtifactServerActions", () => {
-  async function openReadyScenario(name: string) {
+  async function openReadyScenario(
+    name: string,
+    indexSession: ArtifactIndexSession | null,
+  ) {
     const epicId = `epic-${name}`;
     const artifactId = `spec-${name}`;
     const tabId = `tab-${name}`;
@@ -124,9 +140,11 @@ describe("useArtifactServerActions", () => {
         }),
       {
         wrapper: ({ children }) => (
-          <EpicSessionPresentationContext.Provider value={null}>
-            {children}
-          </EpicSessionPresentationContext.Provider>
+          <ArtifactIndexSessionContext.Provider value={indexSession}>
+            <EpicSessionPresentationContext.Provider value={null}>
+              {children}
+            </EpicSessionPresentationContext.Provider>
+          </ArtifactIndexSessionContext.Provider>
         ),
       },
     );
@@ -134,7 +152,7 @@ describe("useArtifactServerActions", () => {
   }
 
   it("rechecks the real store after the serving transport drops", async () => {
-    const { scenario, hook } = await openReadyScenario(NAME);
+    const { scenario, hook } = await openReadyScenario(NAME, null);
 
     expect(hook.result.current.canWriteNow()).toBe(true);
     act(() => scenario.lose(scenario.first));
@@ -145,6 +163,7 @@ describe("useArtifactServerActions", () => {
   it("denies captured actions synchronously when the published body binding changes", async () => {
     const { handle, artifactId, hook } = await openReadyScenario(
       "server-actions-display-proof-gap",
+      null,
     );
     const displayed = handle.getDisplayedBodyTarget?.(artifactId) ?? null;
     if (displayed === null) throw new Error("Expected displayed body target");
@@ -210,6 +229,7 @@ describe("useArtifactServerActions", () => {
   it("rejects a tombstone synchronously while the live row is still present", async () => {
     const { handle, artifactId, hook } = await openReadyScenario(
       "server-actions-tombstone-window",
+      null,
     );
     expect(hook.result.current.canWriteNow()).toBe(true);
 
@@ -233,5 +253,146 @@ describe("useArtifactServerActions", () => {
 
     expect(handle.store.getState().artifacts.byId[artifactId]).toBeDefined();
     expect(hook.result.current.canWriteNow()).toBe(false);
+  });
+
+  describe("through the index lane", () => {
+    const sessions: ArtifactIndexSession[] = [];
+
+    afterEach(() => {
+      for (const session of sessions.splice(0)) session.dispose();
+    });
+
+    /** A session on `lane`, which holds the scenario's document as `kind`. */
+    function laneSession(
+      lane: FakeEpicIndexLane,
+      name: string,
+      kind: "spec" | "ticket" | null,
+    ): ArtifactIndexSession {
+      if (kind !== null) lane.upsert([entryOf(`spec-${name}`, { kind })]);
+      const session = createArtifactIndexSession({
+        epicId: `epic-${name}`,
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: artifactReadMarksPort(`epic-${name}`),
+        schedule: queueMicrotask,
+        now: () => performance.now(),
+      });
+      sessions.push(session);
+      return session;
+    }
+
+    it("stands on a live pin of the body's kind, and re-checks when the pin's answer arrives", async () => {
+      const name = "server-actions-lane-live";
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const session = laneSession(lane, name, "spec");
+      const { hook } = await openReadyScenario(name, session);
+
+      await waitFor(() => expect(hook.result.current.canWrite).toBe(true));
+      expect(hook.result.current.canWriteNow()).toBe(true);
+    });
+
+    it("does not stand while the pin has no answer, and stands once it answers live", async () => {
+      const name = "server-actions-lane-pending";
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const session = laneSession(lane, name, "spec");
+      // Opens the lane's session first, so its answer can be held back.
+      session.acquirePin("warm-up", "row");
+      await waitFor(() => expect(lane.sessions).toHaveLength(1));
+      lane.session.hold();
+      const { hook } = await openReadyScenario(name, session);
+      await waitFor(() =>
+        expect(
+          lane.session
+            .sentOfKind("pin")
+            .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+        ).toContain(`spec-${name}`),
+      );
+
+      expect(hook.result.current.canWrite).toBe(false);
+      expect(hook.result.current.canWriteNow()).toBe(false);
+
+      act(() => lane.session.resume());
+
+      await waitFor(() => expect(hook.result.current.canWrite).toBe(true));
+    });
+
+    it("does not stand on a pin of another kind, and not on a deleted one", async () => {
+      const name = "server-actions-lane-kind";
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const session = laneSession(lane, name, "ticket");
+      const { hook } = await openReadyScenario(name, session);
+      await waitFor(() =>
+        expect(readArtifactPin(session, `spec-${name}`, "row").state).toBe(
+          "live",
+        ),
+      );
+      expect(hook.result.current.canWriteNow()).toBe(false);
+
+      act(() => lane.upsert([entryOf(`spec-${name}`, { kind: "spec" })]));
+      await waitFor(() => expect(hook.result.current.canWriteNow()).toBe(true));
+
+      act(() => lane.remove([markerOf(`spec-${name}`)]));
+      await waitFor(() =>
+        expect(hook.result.current.canWriteNow()).toBe(false),
+      );
+      expect(hook.result.current.canWrite).toBe(false);
+    });
+
+    it("judges a write by the pin and not by the projection", async () => {
+      const name = "server-actions-lane-not-projection";
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const session = laneSession(lane, name, "spec");
+      const { handle, artifactId, hook } = await openReadyScenario(
+        name,
+        session,
+      );
+      await waitFor(() => expect(hook.result.current.canWriteNow()).toBe(true));
+
+      // The projection says deleted; the pin, the one reader of the record, does not.
+      act(() => {
+        handle.store.setState((state) => ({
+          deletedArtifacts: {
+            byId: {
+              ...state.deletedArtifacts.byId,
+              [artifactId]: {
+                id: artifactId,
+                kind: "spec",
+                title: "Synthetic title",
+                deletedAt: "2026-12-04T00:00:00.000Z",
+                status: null,
+              },
+            },
+            allIds: [...state.deletedArtifacts.allIds, artifactId],
+          },
+        }));
+      });
+
+      expect(hook.result.current.canWriteNow()).toBe(true);
+    });
+
+    it("tells a readiness subscriber when the pin answers", async () => {
+      const name = "server-actions-lane-readiness";
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const session = laneSession(lane, name, "spec");
+      session.acquirePin("warm-up", "row");
+      await waitFor(() => expect(lane.sessions).toHaveLength(1));
+      lane.session.hold();
+      const { hook } = await openReadyScenario(name, session);
+      await waitFor(() =>
+        expect(
+          lane.session
+            .sentOfKind("pin")
+            .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+        ).toContain(`spec-${name}`),
+      );
+      const heard: string[] = [];
+      const stop = hook.result.current.subscribeReadiness(() => {
+        heard.push("changed");
+      });
+
+      act(() => lane.session.resume());
+
+      expect(heard).not.toHaveLength(0);
+      stop();
+    });
   });
 });

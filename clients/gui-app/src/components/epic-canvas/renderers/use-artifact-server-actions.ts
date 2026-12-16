@@ -8,6 +8,13 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 
 type ActionMode = "write" | "comment" | "navigate";
 
@@ -26,12 +33,46 @@ function displayIsSuspended(
   );
 }
 
+/**
+ * Where the body's artifact record is read: the task's projection, which must
+ * hold it live as the body's kind, or, where the task is read through the
+ * index lane, its pin, which stands for the body only on a current live answer
+ * of the body's kind.
+ */
+type BodyRecord =
+  | { readonly source: "projection"; readonly kind: string }
+  | { readonly source: "pin"; readonly stands: boolean };
+
+function bodyRecord(
+  view: ArtifactPinView | null,
+  artifactKind: string,
+): BodyRecord {
+  if (view === null) return { source: "projection", kind: artifactKind };
+  return {
+    source: "pin",
+    stands: view.state === "live" && view.row.artifact.kind === artifactKind,
+  };
+}
+
+function recordStands(
+  state: OpenEpicState,
+  artifactId: string,
+  record: BodyRecord,
+): boolean {
+  if (record.source === "pin") return record.stands;
+  return (
+    !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
+    Object.hasOwn(state.artifacts.byId, artifactId) &&
+    state.artifacts.byId[artifactId].kind === record.kind
+  );
+}
+
 /** Whether the server that holds the task can take a write to this body now. */
 export function serverBodyStatus(
   handle: OpenEpicStoreHandle,
   state: OpenEpicState,
   artifactId: string,
-  artifactKind: string,
+  record: BodyRecord,
 ): "ready" | "held" | "unavailable" {
   if (state.poolTaskStatus === "replace") return "held";
   const rooms = state.artifactRooms;
@@ -41,9 +82,7 @@ export function serverBodyStatus(
         ? "unavailable"
         : "held";
   }
-  return !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
-    Object.hasOwn(state.artifacts.byId, artifactId) &&
-    state.artifacts.byId[artifactId].kind === artifactKind &&
+  return recordStands(state, artifactId, record) &&
     state.hostTransportStatus === "open" &&
     !state.writeSessionEnded &&
     !state.accessLost &&
@@ -71,15 +110,18 @@ function permitsMode(
 
 function subscribeActionReadiness(
   handle: OpenEpicStoreHandle,
+  indexSession: ArtifactIndexSession | null,
   observeController: boolean,
   listener: () => void,
 ): () => void {
   const stopStore = handle.store.subscribe(listener);
+  const stopPins = indexSession?.store.subscribe(listener) ?? (() => undefined);
   const stopController = observeController
     ? getEpicSessionController().subscribe(listener)
     : () => undefined;
   return () => {
     stopStore();
+    stopPins();
     stopController();
   };
 }
@@ -108,8 +150,13 @@ export function useArtifactServerActions(args: {
     hasRole,
   } = args;
   const presentation = use(EpicSessionPresentationContext);
+  // Where the task is read through the index lane, the body holds its
+  // artifact's pin and writes only while it answers live, of this kind.
+  const indexSession = useArtifactIndexSession();
+  const view = useArtifactPinOn(indexSession, artifactId, "row");
+  const record = bodyRecord(view, artifactKind);
   const body = useStore(handle.store, (state) =>
-    serverBodyStatus(handle, state, artifactId, artifactKind),
+    serverBodyStatus(handle, state, artifactId, record),
   );
   const serverReady =
     body === "ready" &&
@@ -130,7 +177,13 @@ export function useArtifactServerActions(args: {
   const check = useCallback(
     (mode: ActionMode): boolean => {
       const state = handle.store.getState();
-      if (serverBodyStatus(handle, state, artifactId, artifactKind) !== "ready")
+      const recordNow = bodyRecord(
+        indexSession === null
+          ? null
+          : readArtifactPin(indexSession, artifactId, "row"),
+        artifactKind,
+      );
+      if (serverBodyStatus(handle, state, artifactId, recordNow) !== "ready")
         return false;
       if (presentation !== null) {
         const snapshot = getEpicSessionController().readTabSnapshot(
@@ -154,12 +207,25 @@ export function useArtifactServerActions(args: {
           state.artifactRooms.readOnlyByArtifactId?.[artifactId] !== true)
       );
     },
-    [handle, epicId, viewTabId, artifactId, artifactKind, presentation],
+    [
+      handle,
+      epicId,
+      viewTabId,
+      artifactId,
+      artifactKind,
+      presentation,
+      indexSession,
+    ],
   );
   const subscribeReadiness = useCallback(
     (listener: () => void) =>
-      subscribeActionReadiness(handle, presentation !== null, listener),
-    [handle, presentation],
+      subscribeActionReadiness(
+        handle,
+        indexSession,
+        presentation !== null,
+        listener,
+      ),
+    [handle, indexSession, presentation],
   );
   const canWriteNow = useCallback(() => check("write"), [check]);
   const canCommentNow = useCallback(() => check("comment"), [check]);

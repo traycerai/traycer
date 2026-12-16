@@ -36,6 +36,7 @@ import {
 import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   getOpenEpicRegistry,
   getEpicSessionHandleHostClient,
@@ -511,10 +512,15 @@ export function useArtifactImagePaste(
         if (!state) return null;
         if (state.accessLost)
           return new Error("You no longer have access to this task.");
-        if (
-          state.epicDeleted !== null ||
-          Object.hasOwn(state.deletedArtifacts.byId, artifactId)
-        )
+        // Where the task is read through the index lane, the artifact's pin
+        // says whether it was deleted.
+        const indexSession = controller.readArtifactIndexSession(epicId);
+        const artifactDeleted =
+          indexSession === null
+            ? Object.hasOwn(state.deletedArtifacts.byId, artifactId)
+            : readArtifactPin(indexSession, artifactId, "row").state ===
+              "deleted";
+        if (state.epicDeleted !== null || artifactDeleted)
           return new Error("The artifact was deleted.");
         return null;
       };

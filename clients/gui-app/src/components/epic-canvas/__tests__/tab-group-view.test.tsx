@@ -137,6 +137,21 @@ import {
   isChatRemoteDeleted,
   resetChatRemoteDeletionRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  indexStreamClientFactory,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  artifactReadMarksPort,
+  useArtifactReadMarksStore,
+} from "@/stores/epics/artifact-read-marks-store";
+import {
+  createArtifactIndexSession,
+  type ArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   getTileSurfaceMembership,
@@ -6142,5 +6157,132 @@ describe("<TabGroupView /> split pane tools and Close group", () => {
       secondTab.id,
     );
     expect(after.tilesByInstanceId[firstTab.instanceId]).toBeUndefined();
+  });
+});
+
+describe("<TabGroupView /> reading an artifact tab through the index lane", () => {
+  const sessions: ArtifactIndexSession[] = [];
+
+  function laneSession(lane: FakeEpicIndexLane): ArtifactIndexSession {
+    const session = createArtifactIndexSession({
+      epicId: "epic-1",
+      streamClientFactory: indexStreamClientFactory(lane),
+      readMarks: artifactReadMarksPort("epic-1"),
+      schedule: queueMicrotask,
+      now: () => performance.now(),
+    });
+    sessions.push(session);
+    return session;
+  }
+
+  function laneGroupView(session: ArtifactIndexSession): ReactNode {
+    return (
+      <ArtifactIndexSessionContext.Provider value={session}>
+        {groupView([SPEC], SPEC.instanceId, true)}
+      </ArtifactIndexSessionContext.Provider>
+    );
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useArtifactReadMarksStore.setState({ marksByEpic: {} });
+    testState.missingArtifactIds.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const session of sessions.splice(0)) session.dispose();
+    testState.missingArtifactIds.clear();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    const { container } = render(laneGroupView(laneSession(lane)));
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+
+    act(() => lane.remove([markerOf(SPEC.id)]));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(screen.getByText("This node was deleted.")).toBeTruthy();
+    expect(
+      container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+    ).toBeNull();
+  });
+
+  it("says the artifact no longer exists for an id the computer does not know, though the projection holds it", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    seedCanvas([SPEC], SPEC.instanceId);
+    const { container } = render(laneGroupView(laneSession(lane)));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="missing-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(screen.getByText("This artifact no longer exists.")).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+  });
+
+  it("draws the tile while the pin has no answer, though the projection lacks the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+    const session = laneSession(lane);
+    const { container } = render(laneGroupView(session));
+    // Before the lane answers, nothing is said about the artifact.
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="missing-node-body"]'),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+  });
+
+  it("closes the tab from the deleted body", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(laneGroupView(laneSession(lane)));
+
+    fireEvent.click(await screen.findByTestId("deleted-node-close"));
+
+    const after = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+    expect(after?.tilesByInstanceId[SPEC.instanceId]).toBeUndefined();
+  });
+
+  it("keeps the tile where this device deleted the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    act(() => useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id));
+    const { container } = render(laneGroupView(laneSession(lane)));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
   });
 });

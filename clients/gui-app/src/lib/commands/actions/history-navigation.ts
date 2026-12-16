@@ -15,6 +15,9 @@ import {
   type ClosedTilePayload,
 } from "@/stores/epics/canvas/store";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   getEpicSessionHandleHostId,
@@ -193,11 +196,23 @@ export function preservedTileRecordIsLive(
 ): boolean {
   if (preserved.pendingCreate) return true;
   const epicHandle = getOpenEpicRegistry().peek(epicId);
-  const hasLiveRecord =
-    epicHandle !== null && epicHandle.store.getState().snapshotLoaded
-      ? (id: string) =>
-          Object.hasOwn(epicHandle.store.getState().tree.nodeById, id)
-      : () => true;
+  const indexSession =
+    getEpicSessionController().readArtifactIndexSession(epicId);
+  let hasLiveRecord: (id: string) => boolean = () => true;
+  if (indexSession !== null && isEpicArtifactKind(preserved.node.type)) {
+    // Where the task is read through the index lane, an artifact's pin says
+    // whether it is gone. Only a deletion refuses the restore: refusing drops
+    // the preserved tile for good, while restoring one whose artifact no
+    // longer exists shows it saying so.
+    hasLiveRecord = (id) =>
+      readArtifactPin(indexSession, id, "row").state !== "deleted";
+  } else if (
+    epicHandle !== null &&
+    epicHandle.store.getState().snapshotLoaded
+  ) {
+    hasLiveRecord = (id) =>
+      Object.hasOwn(epicHandle.store.getState().tree.nodeById, id);
+  }
   // The host whose projection supplies `hasLiveRecord`: the Epic SESSION's
   // stamped host, falling back to the app-wide effective host only when no
   // session is live (the imperative twin of `useCanvasHostId`, and the same
