@@ -25,6 +25,7 @@ import {
 } from "../__testing__/epic-index-fixtures";
 import {
   createEpicIndexLaneAdapter,
+  type EpicIndexLaneAdapter,
   type EpicIndexLaneEvent,
   EpicIndexRange,
 } from "../epic-index-lane-adapter";
@@ -1184,6 +1185,109 @@ describe("epic index lane adapter", () => {
       expect(
         events.filter((event) => event.kind === "mark-all-answered"),
       ).toEqual([]);
+    });
+
+    /** The `standing` and answer events, as `standing 9`, `answer r1`. */
+    function sequence(events: readonly EpicIndexLaneEvent[]): string[] {
+      return events.flatMap((event) => {
+        if (event.kind === "mark-all-answered") {
+          return [`answer ${event.requestId}`];
+        }
+        if (event.kind !== "standing") return [];
+        return [
+          event.readMarks.state === "issued"
+            ? `standing ${event.readMarks.watermark}`
+            : `standing ${event.readMarks.state}`,
+        ];
+      });
+    }
+
+    it("delivers the buffered answer to the client before an epoch change its callback for the advancing standing provokes, as a held outage resumes", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      let changeAt: string | null = null;
+      const { adapter, events } = adapterReacting(lane, (watermark) => {
+        if (watermark === null || watermark !== changeAt) return;
+        changeAt = null;
+        lane.changeAuthorityEpoch("epoch-2");
+      });
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+      lane.publishCut("5");
+      adapter.pin([{ artifactId: "m1", grade: "row" }]);
+      adapter.markAllRead("r1");
+      lane.session.hold();
+      lane.publishCut("9");
+      const before = events.length;
+      changeAt = "9";
+
+      lane.session.resume();
+
+      expect(sequence(events.slice(before))).toEqual([
+        "standing 9",
+        "answer r1",
+        "standing 9",
+      ]);
+      expect(
+        events
+          .filter((event) => event.kind === "mark-all-answered")
+          .map((event) => event.outcome),
+      ).toEqual(["issued"]);
+    });
+
+    it("delivers both answers of two mark-alls before an epoch change provoked from the second's standing", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      let adapterRef: EpicIndexLaneAdapter | null = null;
+      let secondAsked = false;
+      let epochChanged = false;
+      const { adapter, events } = adapterReacting(lane, (watermark) => {
+        if (watermark === "9" && !secondAsked) {
+          secondAsked = true;
+          lane.upsert([entryOf("m2", { activity: "12" })]);
+          adapterRef?.markAllRead("r2");
+        }
+        if (watermark === "12" && !epochChanged) {
+          epochChanged = true;
+          lane.changeAuthorityEpoch("epoch-2");
+        }
+      });
+      adapterRef = adapter;
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+      const before = events.length;
+
+      adapter.markAllRead("r1");
+
+      const order = sequence(events.slice(before));
+      expect(order.slice(0, 4)).toEqual([
+        "standing 9",
+        "answer r1",
+        "standing 12",
+        "answer r2",
+      ]);
+      expect(order.slice(4)).not.toContain("answer r1");
+      expect(
+        events
+          .filter((event) => event.kind === "mark-all-answered")
+          .map((event) => [event.requestId, event.outcome]),
+      ).toEqual([
+        ["r1", "issued"],
+        ["r2", "issued"],
+      ]);
+    });
+
+    it("answers a client frame sent from outside any frame handler before the send returns", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const { adapter, events } = adapterReacting(lane, () => undefined);
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+      const before = events.length;
+
+      adapter.markAllRead("r1");
+
+      expect(sequence(events.slice(before))).toEqual([
+        "standing 9",
+        "answer r1",
+      ]);
     });
 
     it("answers a held mark-all historyMismatch at once when the lane's history changes, and ignores a later cut", () => {

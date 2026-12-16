@@ -1614,6 +1614,33 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     expect(outcome).toEqual({ kind: "issued" });
   });
 
+  it("settles a held mark-all issued on the live subscription when an epoch change is provoked from the callback for its advancing standing as a held outage resumes", async () => {
+    const r = openWithServedRowAboveCut();
+    const outcome = r.session.markAllRead();
+    r.lane.session.hold();
+    r.lane.publishCut("9");
+    let changed = false;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        changed ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      changed = true;
+      r.lane.changeAuthorityEpoch("epoch-2");
+    });
+
+    r.lane.session.resume();
+    stop();
+
+    expect(changed).toBe(true);
+    await expect(outcome).resolves.toEqual({ kind: "issued" });
+    expect(r.lane.sessions).toHaveLength(1);
+  });
+
   describe("a mark-all and a newer history", () => {
     it("settles a sent mark-all unconfirmed when a mark-all under a newer history is asked, sends the second at once with a new id, and ignores the first's late answer", async () => {
       const r = openRig([entryOf("m1", { activity: "5" })]);

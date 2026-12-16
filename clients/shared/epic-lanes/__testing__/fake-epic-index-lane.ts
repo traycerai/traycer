@@ -352,6 +352,8 @@ interface HeldMarkAll {
 interface OutboundFrame {
   readonly frame: ServerFrame;
   readonly connection: ServedConnection;
+  /** Recorded in `deliveredFrames` already: buffered in a held outage. */
+  readonly recorded: boolean;
 }
 
 /** One subscription, as the serving side holds it. */
@@ -429,9 +431,13 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   readonly queued: ClientFrame[] = [];
   /** Server frames produced during a held outage, delivered on resume. */
   private readonly outbound: OutboundFrame[] = [];
-  /** Frames sent while a batch is handed over, which wait until it is done. */
-  private readonly deferred: OutboundFrame[] = [];
-  private handingBatch = false;
+  /**
+   * Server frames waiting for the client, in the order the server sent them.
+   * One drain hands them over; a frame sent while the client handles one
+   * waits behind every frame already sent.
+   */
+  private readonly inbox: OutboundFrame[] = [];
+  private draining = false;
 
   constructor(
     private readonly lane: FakeEpicIndexLane,
@@ -551,13 +557,10 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     if (this.closed) return;
     this.status = "open";
     this.held = false;
+    // Ahead of anything the resume itself provokes.
+    this.inbox.push(...this.outbound.splice(0));
     this.statusHandler?.("open", null, null, "continued");
-    for (const buffered of this.outbound.splice(0)) {
-      // A subscription replaced from a callback of an earlier buffered frame
-      // hears nothing more of the old one.
-      if (this.connection !== buffered.connection) continue;
-      this.serverHandler?.({ ...buffered.frame }, null);
-    }
+    this.drain();
     if (this.lane.mode === "sync") this.lane.flushSession(this);
   }
 
@@ -570,39 +573,49 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   }
 
   /**
-   * Deliver `frames` as one server operation, in order: a frame the client's
-   * handling of one of them provokes on this lane goes after the last.
+   * Deliver `frames` as one server operation, in order: nothing the client's
+   * handling of them provokes on this lane goes between them. Sent from
+   * outside the client's handling of a frame, they arrive before this
+   * returns.
    */
   deliverAll(frames: readonly ServerFrame[]): void {
     const connection = this.connection;
     if (this.closed || connection === null) return;
-    // Parsed as the wire would: a frame the contract refuses is a fake defect.
-    const batch = frames.map((frame): OutboundFrame => ({
-      frame: epicIndexSubscribeServerFrameSchemaV10.parse(frame),
-      connection,
-    }));
-    if (this.handingBatch) {
-      this.deferred.push(...batch);
-      return;
+    for (const frame of frames) {
+      this.inbox.push({
+        // Parsed as the wire would: a frame the contract refuses is a fake
+        // defect.
+        frame: epicIndexSubscribeServerFrameSchemaV10.parse(frame),
+        connection,
+        recorded: false,
+      });
     }
-    if (batch.length === 1) {
-      this.handOver(batch[0]);
-      return;
-    }
-    this.handingBatch = true;
+    this.drain();
+  }
+
+  private drain(): void {
+    if (this.draining) return;
+    this.draining = true;
     try {
-      for (const next of batch) this.handOver(next);
+      for (
+        let next = this.inbox.shift();
+        next !== undefined;
+        next = this.inbox.shift()
+      ) {
+        this.handOver(next);
+      }
     } finally {
-      this.handingBatch = false;
+      this.draining = false;
     }
-    for (const next of this.deferred.splice(0)) this.handOver(next);
   }
 
   private handOver(next: OutboundFrame): void {
+    // A subscription replaced from a callback of an earlier frame hears
+    // nothing more of the old one.
     if (this.closed || this.connection !== next.connection) return;
-    this.deliveredFrames.push(next.frame);
+    if (!next.recorded) this.deliveredFrames.push(next.frame);
     if (this.held) {
-      this.outbound.push(next);
+      this.outbound.push({ ...next, recorded: true });
       return;
     }
     if (this.status !== "open") return;
