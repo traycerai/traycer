@@ -29,6 +29,7 @@ import type {
   SandboxCatalogueFetchResult,
   SandboxListFetchResult,
   SandboxCreateFetchResult,
+  SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -3126,6 +3127,269 @@ describe("retained create attempt", () => {
         else expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
       },
     );
+  });
+});
+
+describe("a retained sandbox's wake identity", () => {
+  const OPERATION_A = "550e8400-e29b-41d4-a716-446655440000";
+  const OPERATION_B = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+  const awakeWith = (wakeOperationId: string | undefined) =>
+    row({ state: "awake", guestConfigured: true, wakeOperationId });
+  const stopped = () => row({ state: "stopped" });
+  const awakeA: SandboxWakeOutcome = {
+    kind: "awake",
+    wakeOperationId: OPERATION_A,
+  };
+
+  function retainCreating(): void {
+    retainStartedAttempt(STAGED_CREATE_BUDGET_MS);
+    useStagedSandboxStore.getState().report(surfaceKey, { step: "creating" });
+  }
+
+  function supportedHarness(lists: SandboxListFetchResult[]) {
+    const built = harness({ lists }, true);
+    vi.spyOn(built.auth, "supportsCapacityWait").mockReturnValue(true);
+    return built;
+  }
+
+  it("persists the wake's operation id before the handoff when it proves A and the next read is A's Awake", async () => {
+    retainCreating();
+    const { deps } = supportedHarness([
+      listOf(stopped()),
+      listOf(awakeWith(OPERATION_A)),
+    ]);
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>(() =>
+      Promise.resolve(awakeA),
+    );
+
+    await resumeRetained({ ...deps, wake });
+
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      wakeOperationId: OPERATION_A,
+    });
+  });
+
+  it.each([
+    { name: "another wake's id", id: OPERATION_B },
+    { name: "no id", id: undefined },
+  ])(
+    "fails instead of handing off when the read after A's fast success carries $name",
+    async ({ id }) => {
+      retainCreating();
+      const { deps } = supportedHarness([
+        listOf(stopped()),
+        listOf(awakeWith(id)),
+      ]);
+      const wake = vi.fn<StagedSandboxRunDeps["wake"]>(() =>
+        Promise.resolve(awakeA),
+      );
+
+      await resumeRetained({ ...deps, wake });
+
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "failed", code: "wake" },
+      });
+    },
+  );
+
+  it("lets a nested wake outlast the Create budget, then hands off on A's Awake", async () => {
+    retainCreating();
+    const { deps, clock } = supportedHarness([
+      listOf(stopped()),
+      listOf(awakeWith(OPERATION_A)),
+    ]);
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>(() => {
+      clock.now += STAGED_CREATE_BUDGET_MS + 60_000;
+      return Promise.resolve(awakeA);
+    });
+
+    await resumeRetained({ ...deps, wake });
+
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      wakeOperationId: OPERATION_A,
+    });
+  });
+
+  it("does not persist a queue B read during the pending POST as the stage's wake", async () => {
+    retainCreating();
+    const first = supportedHarness([listOf(stopped())]);
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    const post = Promise.withResolvers<SandboxWakeOutcome | null>();
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>(() => post.promise);
+    const running = resumeRetained({ ...first.deps, queryClient, wake });
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+    expect(wake).toHaveBeenCalledWith(
+      NEW_HOST_ID,
+      expect.anything(),
+      expect.any(Function),
+    );
+
+    // Another reader sees the sandbox in B's queue while A's POST is pending.
+    vi.spyOn(first.auth, "listSandboxes").mockResolvedValue(
+      listOf(
+        row({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_B,
+          capacityWait: { operationId: OPERATION_B, since: 1_000_000 },
+        }),
+      ),
+    );
+    await queryClient.fetchQuery({
+      ...sandboxListQueryOptions(first.auth, first.deps.userId, true),
+      staleTime: 0,
+    });
+
+    expect(stageOf().wakeOperationId ?? null).toBeNull();
+    post.resolve(null);
+    await running;
+    expect(stageOf().phase).not.toBe("handoff");
+  });
+
+  it("persists a pending proof before the POST goes out, then the id it reports", async () => {
+    retainCreating();
+    const { deps } = supportedHarness([
+      listOf(stopped()),
+      listOf(awakeWith(OPERATION_A)),
+    ]);
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>(
+      (_hostId, _gesture, onIdentity) => {
+        onIdentity?.(null);
+        expect(stageOf().wakeProofPending).toBe(true);
+        onIdentity?.(OPERATION_A);
+        return Promise.resolve(awakeA);
+      },
+    );
+
+    await resumeRetained({ ...deps, wake });
+
+    expect(wake).toHaveBeenCalledWith(
+      NEW_HOST_ID,
+      expect.anything(),
+      expect.any(Function),
+    );
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      wakeOperationId: OPERATION_A,
+    });
+  });
+
+  it.each([
+    {
+      name: "queued B",
+      rows: [
+        row({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_B,
+          capacityWait: { operationId: OPERATION_B, since: 1_000_000 },
+        }),
+        awakeWith(OPERATION_B),
+      ],
+    },
+    { name: "Awake B", rows: [awakeWith(OPERATION_B)] },
+  ])(
+    "does not accept $name on a reload whose POST left a pending proof and no id",
+    async ({ rows }) => {
+      retainCreating();
+      useStagedSandboxStore
+        .getState()
+        .report(surfaceKey, { wakeProofPending: true });
+      const { deps, wake } = supportedHarness(rows.map(listOf));
+
+      await resumeRetained(deps);
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(stageOf().phase).not.toBe("handoff");
+    },
+  );
+
+  it("joins a listed queue for A after a reload without a verb, then hands off on A's Awake", async () => {
+    retainCreating();
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      wakeOperationId: OPERATION_A,
+    });
+    const { deps, wake } = supportedHarness([
+      listOf(
+        row({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          capacityWait: { operationId: OPERATION_A, since: 1_000_000 },
+        }),
+      ),
+      listOf(awakeWith(OPERATION_A)),
+    ]);
+
+    await resumeRetained(deps);
+
+    expect(wake).not.toHaveBeenCalled();
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      wakeOperationId: OPERATION_A,
+    });
+  });
+
+  it("rejects before the handoff when a newer wake B appears while the settings read is held after A's Awake", async () => {
+    retainCreating();
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      wakeOperationId: OPERATION_A,
+    });
+    const { deps, auth } = supportedHarness([]);
+    let listed = awakeWith(OPERATION_A);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve(listOf(listed)),
+    );
+    const settings = Promise.withResolvers<"unsupported">();
+    const readSettings = vi.fn(() => settings.promise);
+
+    const running = resumeRetained({ ...deps, readSettings });
+    await vi.waitFor(() => expect(readSettings).toHaveBeenCalledTimes(1));
+    listed = {
+      ...awakeWith(OPERATION_B),
+      lastTransitionAt: listed.lastTransitionAt + 1,
+    };
+    settings.resolve("unsupported");
+    await running;
+
+    expect(stageOf().phase).not.toBe("handoff");
+    expect(stageOf().failure).toMatchObject({ kind: "failed", code: "wake" });
+  });
+
+  it("does not renew the wait from a read that only answers after the deadline", async () => {
+    retainCreating();
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      wakeOperationId: OPERATION_A,
+    });
+    const { deps, auth, clock } = supportedHarness([]);
+    let reads = 0;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      reads += 1;
+      if (reads > 1) return Promise.resolve(listOf(awakeWith(OPERATION_A)));
+      clock.now += STAGED_CREATE_BUDGET_MS + 1;
+      return Promise.resolve(
+        listOf(
+          row({
+            state: "starting",
+            capacityWaitSupported: true,
+            wakeOperationId: OPERATION_A,
+            capacityWait: { operationId: OPERATION_A, since: 1_000_000 },
+          }),
+        ),
+      );
+    });
+
+    await resumeRetained(deps);
+
+    expect(stageOf()).toMatchObject({
+      phase: "creating",
+      failure: { kind: "timed-out" },
+    });
   });
 });
 

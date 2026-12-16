@@ -430,8 +430,8 @@ export async function readyTaskSandbox(
           lastState = result.state;
         return result;
       },
-      readFacts: async () => {
-        const row = await read(waiting.signal).catch((error: unknown) => {
+      readFacts: async (signal) => {
+        const row = await read(signal).catch((error: unknown) => {
           if (
             error instanceof CliError &&
             error.code === CLI_ERROR_CODES.AUTH_NETWORK
@@ -439,6 +439,7 @@ export async function readyTaskSandbox(
             return undefined;
           throw error;
         });
+        if (signal.aborted) return undefined;
         if (row === null || row === undefined) return row;
         if (row.id !== initial.id) return null;
         if (row.lastTransitionAt < last.lastTransitionAt) return undefined;

@@ -212,8 +212,21 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     : null,
                 );
             },
-            wake: (hostId: string, gesture: SandboxVerbGesture) =>
-              startSandboxWake(queryClient, binding, hostId, gesture),
+            wake: (
+              hostId: string,
+              gesture: SandboxVerbGesture,
+              onWakeIdentity: ((id: string | null) => boolean) | void,
+            ) =>
+              startSandboxWake(
+                queryClient,
+                {
+                  auth: binding.auth,
+                  directory: binding.directory,
+                  onWakeIdentity: onWakeIdentity ?? undefined,
+                },
+                hostId,
+                gesture,
+              ),
             windowSurfaceKey: () => windowSurfaceKeyRef.current,
             now: Date.now,
             sleep: (ms: number) =>

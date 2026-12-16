@@ -37,6 +37,7 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 
 const HOST_ID = "host-sbx-1";
+const OPERATION_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
 /** The wake's whole budget: the timeout its first lifecycle request is given. */
 const WAKE_BUDGET_MS = 120_000;
 
@@ -252,11 +253,24 @@ describe("wakeSandboxOnPick", () => {
       const binding = createFakeSandboxBinding();
       mocks.binding = binding;
       binding.auth.supportsCapacityWait.mockReturnValue(supported);
+      // A supported press is proved by its own reply and by the Awake after it.
+      if (supported)
+        binding.auth.runSandboxVerb.mockResolvedValue({
+          kind: "ok",
+          settled: false,
+          state: null,
+          wakeOperationId: OPERATION_A,
+        });
       binding.auth.listSandboxes
         .mockImplementationOnce(
           listOf({ state: "suspended", capacityWaitSupported: true }),
         )
-        .mockImplementation(listOf({ state: "awake" }));
+        .mockImplementation(
+          listOf({
+            state: "awake",
+            ...(supported ? { wakeOperationId: OPERATION_A } : {}),
+          }),
+        );
 
       const wake = wakeSandboxOnPickWithOutcome(
         sandboxOption("suspended", false),
@@ -264,7 +278,11 @@ describe("wakeSandboxOnPick", () => {
       );
       await settleWake();
 
-      expect(await wake).toEqual({ kind: "awake" });
+      expect(await wake).toEqual(
+        supported
+          ? { kind: "awake", wakeOperationId: OPERATION_A }
+          : { kind: "awake" },
+      );
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
         "sbx_1",
         "resume",
@@ -1229,5 +1247,85 @@ describe("wakeSandboxOnPick across accounts", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: REGISTERED_HOSTS_KEY });
     expect(mocks.toastWarning).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("startSandboxWake reporting the wake's identity", () => {
+  function supportedBinding(onWakeIdentity: (id: string | null) => boolean) {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const runtime = getHostBindingSnapshot();
+    if (runtime === null) throw new Error("Missing test host binding");
+    return { binding, wired: { ...runtime, onWakeIdentity } };
+  }
+
+  it("reports a pending proof before the supported press goes out, then the id its reply proves", async () => {
+    const events: (string | null)[] = [];
+    const { binding, wired } = supportedBinding((id) => {
+      events.push(id);
+      return true;
+    });
+    binding.auth.runSandboxVerb.mockImplementation(() => {
+      events.push("verb");
+      return Promise.resolve({
+        kind: "ok",
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      });
+    });
+    binding.auth.listSandboxes
+      .mockImplementationOnce(
+        listOf({ state: "suspended", capacityWaitSupported: true }),
+      )
+      .mockImplementation(
+        listOf({ state: "awake", wakeOperationId: OPERATION_A }),
+      );
+
+    const wake = startSandboxWake(queryClient, wired, HOST_ID, "send");
+    await settleWake();
+
+    expect(await wake).toEqual({ kind: "awake", wakeOperationId: OPERATION_A });
+    expect(events).toEqual([null, "verb", OPERATION_A]);
+  });
+
+  it("sends no verb when the pending proof cannot be saved", async () => {
+    const { binding, wired } = supportedBinding(() => false);
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended", capacityWaitSupported: true }),
+    );
+
+    void startSandboxWake(queryClient, wired, HOST_ID, "send");
+    await settleWake();
+
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
+  it("joins an active queue for A with no verb, reporting only A", async () => {
+    const reported: (string | null)[] = [];
+    const { binding, wired } = supportedBinding((id) => {
+      reported.push(id);
+      return true;
+    });
+    binding.auth.listSandboxes
+      .mockImplementationOnce(
+        listOf({
+          state: "starting",
+          capacityWaitSupported: true,
+          wakeOperationId: OPERATION_A,
+          capacityWait: { operationId: OPERATION_A, since: 1 },
+        }),
+      )
+      .mockImplementation(
+        listOf({ state: "awake", wakeOperationId: OPERATION_A }),
+      );
+
+    const wake = startSandboxWake(queryClient, wired, HOST_ID, "send");
+    await settleWake();
+
+    expect(await wake).toEqual({ kind: "awake", wakeOperationId: OPERATION_A });
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(reported).toEqual([OPERATION_A]);
   });
 });

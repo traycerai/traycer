@@ -4,10 +4,12 @@ import {
   SANDBOX_HOST,
   answerHost,
   createChatCalls,
+  deferred,
   main,
   markedRuns,
   mocks,
   mount,
+  reloadFromMain,
   seedMarkedClaim,
   servedPending,
   subsequencePrefix,
@@ -16,11 +18,21 @@ import {
   untilBoundaryPassed,
   waitForCreateChats,
   writesTo,
+  MESSAGE_CONTENT,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { SANDBOX_START_SLOT_UNAVAILABLE } from "@traycer/protocol/host/sandbox-control";
-import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  type SandboxWakeOutcome,
+  sandboxWakeCapacityRefusalMessage,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 
 describe("a marked claim whose sandbox rests, woken by the person's Retry", () => {
   it("records the rest as uncertain once, then wakes, sends once and records the receipt", async () => {
@@ -135,4 +147,140 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     expect(createChatCalls()).toHaveLength(1);
     expect(writesTo(row.pendingKey)).toEqual([]);
   });
+
+  it("holds a persisted marked Retry on bare Awake until a new press after restart", async () => {
+    const row = await seedMarkedClaim("sending", true);
+    mocks.issueRows = mocks.sandboxes;
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    expect(createChatCalls()).toEqual([]);
+    expect(servedPending(row)).toMatchObject({
+      dispatch: {
+        status: "uncertain",
+        input: { initialMessage: { content: MESSAGE_CONTENT } },
+      },
+    });
+    await untilBoundaryPassed(row);
+    fireEvent.click(retry);
+    await waitForCreateChats(1);
+    await Promise.all(markedRuns());
+    expect(createChatCalls()[0]?.input.chatId).toBe(row.chatId);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
+
+  const operationA = "550e8400-e29b-41d4-a716-446655440001";
+  const operationB = "550e8400-e29b-41d4-a716-446655440002";
+
+  async function startMarkedWake() {
+    const row = await seedMarkedClaim("sending", false);
+    const awake = mocks.sandboxes[0];
+    mocks.sandboxes = [
+      { ...awake, state: "stopped", capacityWaitSupported: true },
+    ];
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const wake = deferred<SandboxWakeOutcome | null>();
+    mocks.wake.mockReturnValue(wake.promise);
+    const view = mount();
+    const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+    await untilBoundaryPassed(row);
+    fireEvent.click(retry);
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+    expect(createChatCalls()).toEqual([]);
+    return { row, awake, wake, view };
+  }
+
+  it.each(["awake-b-first", "queued-b-first"] as const)(
+    "keeps the marked create held when wake B replaces wake A (%s), including across a remount",
+    async (order) => {
+      const { row, awake, wake, view } = await startMarkedWake();
+      if (order === "queued-b-first") {
+        mocks.sandboxes = [
+          {
+            ...awake,
+            state: "resuming",
+            wakeOperationId: operationB,
+            capacityWaitSupported: true,
+            capacityWait: { operationId: operationB, since: Date.now() },
+          },
+        ];
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        expect(createChatCalls()).toEqual([]);
+      }
+      mocks.sandboxes = [
+        { ...awake, state: "awake", wakeOperationId: operationB },
+      ];
+      act(() => {
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      expect(createChatCalls()).toEqual([]);
+      view.unmount();
+      await reloadFromMain();
+      mount();
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        wake.resolve({ kind: "failed", detail: "wake A was superseded" });
+        await wake.promise;
+      });
+      await Promise.all(markedRuns());
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+      // The original window lost its reservation, so the new owner holds the claim.
+      expect(servedPending(row)).toMatchObject({
+        dispatch: {
+          status: "uncertain",
+          input: { initialMessage: { content: MESSAGE_CONTENT } },
+        },
+      });
+      expect(writesTo(row.pendingKey)).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "checks the marked wake again at issue (replaced at issue: %s)",
+    async (replaced) => {
+      const { row, awake, wake, view } = await startMarkedWake();
+      mocks.sandboxes = [
+        { ...awake, state: "awake", wakeOperationId: operationA },
+      ];
+      mocks.issueRows = [
+        {
+          ...awake,
+          state: "awake",
+          wakeOperationId: replaced ? operationB : operationA,
+        },
+      ];
+      view.unmount();
+      await reloadFromMain();
+      mount();
+      act(() => {
+        answerHost(SANDBOX_HOST, CODEX_READY);
+      });
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        wake.resolve({ kind: "awake", wakeOperationId: operationA });
+        await wake.promise;
+      });
+      await Promise.all(markedRuns());
+      if (replaced) {
+        expect(createChatCalls()).toEqual([]);
+        expect(servedPending(row)).toMatchObject({
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      } else {
+        await waitForCreateChats(1);
+        expect(servedPending(row)).toMatchObject({
+          dispatch: null,
+          delivery: { chatId: row.chatId },
+        });
+        expect(createChatCalls()[0]?.input.initialMessage?.content).toEqual(
+          MESSAGE_CONTENT,
+        );
+      }
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -613,27 +613,33 @@ describe("readyTaskSandbox", () => {
         since: start,
       },
     };
+    // The POST is bounded even when the queue lasts an hour. Its 202
+    // names the operation the observer can follow through that wait.
     verbMock.mockResolvedValue({
       kind: "ok",
       settled: false,
       state: "resuming",
+      wakeOperationId: queued.wakeOperationId,
     });
     // Each mocked sleep moves the clock by one poll interval, so the queue
     // stays healthy and answers until an hour has passed.
-    listMock.mockImplementation(async () => ({
-      kind: "ok",
-      response: {
-        sandboxes: [
-          Date.now() - start <= 60 * 60_000
-            ? queued
-            : summary({
-                state: "awake",
-                wakeOperationId: queued.wakeOperationId,
-                lastTransitionAt: queued.lastTransitionAt + 1,
-              }),
-        ],
-      },
-    }));
+    listMock.mockImplementation(async () => {
+      const waiting = Date.now() - start <= 60 * 60_000;
+      return {
+        kind: "ok",
+        response: {
+          sandboxes: [
+            waiting
+              ? queued
+              : summary({
+                  state: "awake",
+                  wakeOperationId: queued.wakeOperationId,
+                  lastTransitionAt: queued.lastTransitionAt + 1,
+                }),
+          ],
+        },
+      };
+    });
 
     await readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), row.hostId, row, null);
 
@@ -980,6 +986,7 @@ describe("readyTaskSandbox", () => {
             kind: "ok",
             settled: false,
             state: "starting",
+            wakeOperationId: OPERATION_ID,
           });
           answerRows([
             queued,
@@ -1035,6 +1042,101 @@ describe("readyTaskSandbox", () => {
 
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(verbMock.mock.calls[0]).not.toContain(true);
+        });
+
+        describe("when another press or an unproved POST could own the Awake", () => {
+          const OTHER_OPERATION_ID = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+          const queuedB: SandboxSummary = {
+            ...queued,
+            lastTransitionAt: queued.lastTransitionAt + 1,
+            wakeOperationId: OTHER_OPERATION_ID,
+            capacityWait: { operationId: OTHER_OPERATION_ID, since: 1 },
+          };
+          const awakeB: SandboxSummary = {
+            ...supported,
+            state: "awake",
+            lastTransitionAt: queued.lastTransitionAt + 2,
+            wakeOperationId: OTHER_OPERATION_ID,
+          };
+          const awakeA: SandboxSummary = {
+            ...awakeB,
+            wakeOperationId: OPERATION_ID,
+          };
+
+          async function endsWithoutHandoff(
+            initial: SandboxSummary,
+          ): Promise<void> {
+            const error = await rejection(() =>
+              readyTaskSandbox(
+                taskCloud(TASK_CLOUD_EMAIL),
+                initial.hostId,
+                initial,
+                null,
+              ),
+            );
+            expect(error.message).toContain("couldn't wake the sandbox");
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(waitMock).not.toHaveBeenCalled();
+          }
+
+          it.each([
+            { name: "Awake B", rows: [awakeB] },
+            { name: "queued B, then Awake B", rows: [queuedB, awakeB] },
+          ])(
+            "does not hand off $name that appears before the held POST for A answers",
+            async ({ rows }) => {
+              const post = deferred<SandboxLifecycleVerbFetchResult>();
+              verbMock.mockReturnValue(post.promise);
+              answerRows(rows);
+              // The POST answers only after the list has read the rows.
+              setTimeout(
+                () =>
+                  post.resolve({
+                    kind: "ok",
+                    settled: false,
+                    state: "starting",
+                    wakeOperationId: OPERATION_ID,
+                  }),
+                0,
+              );
+
+              await endsWithoutHandoff(supported);
+            },
+          );
+
+          it.each([
+            {
+              name: "a lost POST",
+              initial: supported,
+              reply: { kind: "network-error", detail: "timeout" },
+            },
+            {
+              name: "a transition conflict",
+              initial: supported,
+              reply: refusedAnswer({
+                status: 409,
+                code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+              }),
+            },
+            {
+              name: "a stale 202 repeating the prior id",
+              initial: { ...supported, wakeOperationId: OPERATION_ID },
+              reply: {
+                kind: "ok",
+                settled: false,
+                state: "starting",
+                wakeOperationId: OPERATION_ID,
+              },
+            },
+          ] as const)(
+            "does not hand off the same queue's Awake on the list alone after $name",
+            async ({ initial, reply }) => {
+              verbMock.mockResolvedValue(reply);
+              answerRows([queued, awakeA]);
+
+              await endsWithoutHandoff(initial);
+            },
+          );
         });
 
         it("does not take an Awake that lost the operation id it bound", async () => {
@@ -1098,12 +1200,16 @@ describe("readyTaskSandbox", () => {
           async ({ withOperation }) => {
             const MARKER = "capacity-wait-cancelled";
             const at = supported.lastTransitionAt;
-            const cancelledRest = (transitionAt: number): SandboxSummary => ({
+            const OLDER_OPERATION_ID = "9d7e1c2a-3b4f-4a5d-8e6f-1a2b3c4d5e6f";
+            const cancelledRest = (
+              transitionAt: number,
+              id: string,
+            ): SandboxSummary => ({
               ...supported,
               state: "stopped",
               failureCode: MARKER,
               lastTransitionAt: transitionAt,
-              wakeOperationId: OPERATION_ID,
+              wakeOperationId: id,
               operation: withOperation
                 ? {
                     at: transitionAt,
@@ -1119,16 +1225,17 @@ describe("readyTaskSandbox", () => {
             });
             // An earlier cancellation already rests on the row before this
             // press, so its marker alone must not end this wait.
-            const earlier = cancelledRest(at);
+            const earlier = cancelledRest(at, OLDER_OPERATION_ID);
             verbMock.mockResolvedValue({
               kind: "ok",
               settled: false,
               state: "starting",
+              wakeOperationId: OPERATION_ID,
             });
             answerRows([
               earlier,
               { ...queued, lastTransitionAt: at + 1, failureCode: null },
-              cancelledRest(at + 2),
+              cancelledRest(at + 2, OPERATION_ID),
               // A regression that keeps polling past the rest ends awake
               // here, so the test fails instead of hanging.
               { ...supported, state: "awake", lastTransitionAt: at + 3 },
@@ -1146,6 +1253,9 @@ describe("readyTaskSandbox", () => {
             expect(error).not.toBeInstanceOf(CommandCancelled);
             expect(error.message).toContain("cancel");
             expect(error.message).not.toContain(MARKER);
+            // The earlier marker, the queue and the newer cancellation were
+            // read in turn; the Awake that would follow was never reached.
+            expect(listMock).toHaveBeenCalledTimes(3);
             expect(verbMock).toHaveBeenCalledTimes(1);
             expect(
               stderrMock.mock.calls.map(([x]) => x).join(""),

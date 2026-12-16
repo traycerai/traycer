@@ -168,6 +168,8 @@ export interface StagedSandbox {
   readonly rateLimit?: SandboxRateLimit | null;
   /** A reloaded send must not follow a replacement Start or Resume. */
   readonly wakeOperationId?: string | null;
+  /** An opted-in press was dispatched, but no reply has proved its operation. */
+  readonly wakeProofPending?: boolean;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -349,6 +351,7 @@ interface StagedSandboxStoreState {
         | "failure"
         | "rateLimit"
         | "wakeOperationId"
+        | "wakeProofPending"
         | "chatLaunch"
         | "openTerminal"
         | "sendTaken"
@@ -668,6 +671,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               createdHostId: fresh ? null : current.createdHostId,
               createAttempt: fresh ? null : (current.createAttempt ?? null),
               rateLimit: fresh ? null : (current.rateLimit ?? null),
+              wakeProofPending: resumed && current.wakeProofPending === true,
               wakeOperationId: resumed
                 ? (current.wakeOperationId ?? null)
                 : null,
@@ -903,6 +907,10 @@ export function holdStagedSandboxMove(
 export function stagedCreateKeySaved(
   surfaceKey: string,
   clientRequestId: string,
+  proof: void | {
+    readonly wakeProofPending: boolean;
+    readonly wakeOperationId: string | null;
+  },
 ): boolean {
   if (
     !desktopUndeliveredSends() ||
@@ -918,7 +926,12 @@ export function stagedCreateKeySaved(
       typeof stored === "object" &&
       stored !== null &&
       "clientRequestId" in stored &&
-      stored.clientRequestId === clientRequestId
+      stored.clientRequestId === clientRequestId &&
+      (proof === undefined ||
+        ("wakeProofPending" in stored &&
+          stored.wakeProofPending === proof.wakeProofPending &&
+          "wakeOperationId" in stored &&
+          stored.wakeOperationId === proof.wakeOperationId))
     );
   } catch {
     return false;

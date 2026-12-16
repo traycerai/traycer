@@ -135,6 +135,7 @@ export interface PendingSendFacts {
   readonly inFlight: boolean;
   readonly attachPending: boolean;
   readonly wakeInFlight: boolean;
+  readonly wakeReplaced?: boolean;
   readonly waitingForCapacity?: boolean;
   readonly epicConfirmed: boolean;
   readonly stageStatus: "missing" | "staged" | "creating" | "handoff";
@@ -628,8 +629,8 @@ function observe(
 ): PendingSendTransition {
   if (facts.host === "ended") return terminalObservation(state, facts);
   if (state.phase === "unconfirmed") return result(state, [], facts);
-  const atRest = endedAtRest(state, facts);
-  if (atRest !== null) return atRest;
+  const heldClaim = observeClaimOrRest(state, facts);
+  if (heldClaim !== null) return heldClaim;
   if (facts.frozen)
     return result({ ...state, blocker: "credits" }, ["poll"], facts);
   const held = heldOnPerson(state, facts);
@@ -670,10 +671,16 @@ function claimResting(
  * only the person's next message or Resume wakes it. A request that may
  * already be running cannot go back, so it says so and waits for its Retry.
  */
-function endedAtRest(
+function observeClaimOrRest(
   state: PendingSendState,
   facts: PendingSendFacts,
 ): PendingSendTransition | null {
+  // A ready client alone cannot identify the wake that a claimed Retry started.
+  if (
+    claimed(state) &&
+    (facts.wakeInFlight || (facts.wakeReplaced && facts.inFlight))
+  )
+    return result(state, ["poll"], facts);
   if (state.blocker === "stop")
     return facts.host === "resting"
       ? withdraw(state, facts)
@@ -684,7 +691,10 @@ function endedAtRest(
     withdrawalAllowed(state, facts)
   )
     return withdraw(state, facts);
-  if (claimResting(state, facts))
+  if (
+    claimResting(state, facts) ||
+    (state.phase === "sending" && facts.wakeReplaced)
+  )
     return result(
       { ...state, phase: "uncertain" },
       ["uncertain", "poll"],

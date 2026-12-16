@@ -2899,6 +2899,196 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  const operationA = "550e8400-e29b-41d4-a716-446655440001";
+  const operationB = "550e8400-e29b-41d4-a716-446655440002";
+  const supportedRest: SandboxSummary = {
+    ...rowIn("suspended"),
+    capacityWaitSupported: true,
+  };
+
+  it.each([
+    { order: "awake first", queued: false, reload: false, rejected: true },
+    { order: "queued first", queued: true, reload: false, rejected: true },
+    {
+      order: "awake before reload",
+      queued: false,
+      reload: true,
+      rejected: true,
+    },
+    {
+      order: "queued before reload",
+      queued: true,
+      reload: true,
+      rejected: true,
+    },
+    {
+      order: "awake despite success for A",
+      queued: false,
+      reload: false,
+      rejected: false,
+    },
+  ])(
+    "does not replay a claimed send for replacement B ($order)",
+    async ({ queued, reload, rejected }) => {
+      const { input, wake } = await startClaimedWake("chat", supportedRest);
+      if (queued) {
+        answerSandboxRows(
+          [
+            {
+              ...supportedRest,
+              state: "resuming",
+              wakeOperationId: operationB,
+              capacityWait: { operationId: operationB, since: FRESH },
+            },
+          ],
+          FRESH + 1,
+        );
+        expect(createChatCalls()).toEqual([]);
+      }
+      act(() => {
+        answerSandboxRows(
+          [{ ...rowIn("awake"), wakeOperationId: operationB }],
+          FRESH + 2,
+        );
+      });
+      if (reload) {
+        await reloadPendingSandboxStores();
+        mount();
+      }
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        wake.resolve(
+          rejected
+            ? { kind: "failed", detail: "wake A was superseded" }
+            : { kind: "awake", wakeOperationId: operationA },
+        );
+        await wake.promise;
+      });
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({
+        text: "fix the login bug",
+        dispatch: {
+          input,
+          ...(rejected ? { blocker: "wake" } : { status: "uncertain" }),
+        },
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "checks wake A at issue after reload (replaced at issue: %s)",
+    async (replaced) => {
+      const { input, wake } = await startClaimedWake("chat", supportedRest);
+      await reloadPendingSandboxStores();
+      mocks.issueRows = [
+        {
+          ...rowIn("awake"),
+          wakeOperationId: replaced ? operationB : operationA,
+        },
+      ];
+      mount();
+      act(() => {
+        answerSandboxRows(
+          [{ ...rowIn("awake"), wakeOperationId: operationA }],
+          FRESH + 1,
+        );
+      });
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        wake.resolve({ kind: "awake", wakeOperationId: operationA });
+        await wake.promise;
+      });
+      if (replaced) {
+        await screen.findByTestId("pending-sandbox-dispatch-retry");
+        expect(createChatCalls()).toEqual([]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      } else {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({
+          input,
+          issueGuarded: true,
+        });
+      }
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["rest", "queued B", "new sign-in"] as const)(
+    "releases the claim for explicit Retry if the proved wake is lost to %s",
+    async (next) => {
+      const { input, wake } = await startClaimedWake("chat", supportedRest);
+      if (next === "new sign-in") {
+        act(() => {
+          useAuthStore.getState().setSignedOut();
+          userSignedIn();
+        });
+      }
+      const replacement: SandboxSummary =
+        next === "queued B"
+          ? {
+              ...supportedRest,
+              state: "resuming",
+              wakeOperationId: operationB,
+              capacityWait: { operationId: operationB, since: FRESH },
+            }
+          : {
+              ...supportedRest,
+              state: next === "rest" ? "suspended" : "awake",
+              wakeOperationId: operationA,
+            };
+      answerSandboxRows([replacement], FRESH + 1);
+      await act(async () => {
+        wake.resolve({ kind: "awake", wakeOperationId: operationA });
+        await wake.promise;
+      });
+      await screen.findByTestId("pending-sandbox-dispatch-retry");
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+      ).toMatchObject({ status: "uncertain", input });
+    },
+  );
+
+  it.each(["tagged", "bare"] as const)(
+    "holds a persisted Retry without wake proof on a %s awake row until another press",
+    async (kind) => {
+      const input = await seedClaim("chat", "sending", SANDBOX_ID);
+      usePendingSandboxSendStore.setState(({ sends }) => ({
+        sends: {
+          [SEND_ID]: {
+            ...sends[SEND_ID],
+            retryHandledId: "handled-before-restart",
+          },
+        },
+      }));
+      await reloadPendingSandboxStores();
+      const awake =
+        kind === "bare"
+          ? rowIn("awake")
+          : { ...rowIn("awake"), wakeOperationId: operationB };
+      answerSandboxRows([awake], FRESH);
+      mocks.issueRows = [awake];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+      ).toMatchObject({ status: "uncertain", input });
+      fireEvent.click(retry);
+      await waitForCreateChats(1);
+      expect(createChatCalls()[0]).toMatchObject({ input, issueGuarded: true });
+      expect(mocks.wake).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(KINDS)(
     "records a Retry chosen on an uncertain %s claim in a window that does not own it on the pending record, and replays nothing here",
     async (kind) => {
@@ -3102,12 +3292,15 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   );
 
   /** Retry on an uncertain claim whose sandbox rests: the owner starts one wake we hold open. */
-  async function startClaimedWake(kind: Kind): Promise<{
+  async function startClaimedWake(
+    kind: Kind,
+    resting: SandboxSummary,
+  ): Promise<{
     readonly input: PendingSandboxSendDispatch["input"];
     readonly wake: Deferred<SandboxWakeOutcome | null>;
   }> {
     const input = await seedClaim(kind, "uncertain", SANDBOX_ID);
-    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerSandboxRows([resting], FRESH);
     answerHost(SANDBOX_HOST, CODEX_READY);
     const wake = deferred<SandboxWakeOutcome | null>();
     mocks.wake.mockReturnValue(wake.promise);
@@ -3124,7 +3317,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   it.each(KINDS)(
     "latches the wake remedy when the %s claim's own wake fails",
     async (kind) => {
-      const { wake } = await startClaimedWake(kind);
+      const { wake } = await startClaimedWake(kind, rowIn("suspended"));
 
       await act(async () => {
         wake.resolve(null);
@@ -3142,7 +3335,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   it.each(KINDS)(
     "ignores a %s claim's wake failure whose boundary a later request superseded: no wake remedy, and fresh work continues",
     async (kind) => {
-      const { input, wake } = await startClaimedWake(kind);
+      const { input, wake } = await startClaimedWake(kind, rowIn("suspended"));
       // A later accepted request moves the observation boundary on.
       const superseding = Date.now() + 60_000;
       usePendingSandboxSendStore.setState((state) => ({
@@ -3176,7 +3369,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   it.each(KINDS)(
     "issues the newer request's own wake on Retry when a superseded %s wake fails and a fresh read still shows the sandbox resting",
     async (kind) => {
-      const { input, wake } = await startClaimedWake(kind);
+      const { input, wake } = await startClaimedWake(kind, rowIn("suspended"));
       const superseding = Date.now() + 60_000;
       usePendingSandboxSendStore.setState((state) => ({
         sends: {
@@ -3441,7 +3634,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   });
 
   it("records no failure code for a wake failure whose request a later one superseded", async () => {
-    const { wake } = await startClaimedWake("chat");
+    const { wake } = await startClaimedWake("chat", rowIn("suspended"));
     usePendingSandboxSendStore.setState((state) => ({
       sends: {
         ...state.sends,

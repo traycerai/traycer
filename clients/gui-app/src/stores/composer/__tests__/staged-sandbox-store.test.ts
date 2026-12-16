@@ -3,6 +3,10 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import {
+  installDesktopUndeliveredSends,
+  resetUndeliveredSendsForTests,
+} from "@/lib/persist/undelivered-sends-port";
 import { requestPendingStageRetry } from "@/lib/sandboxes/pending-stage-storage";
 import {
   PICKED_SETTINGS,
@@ -12,10 +16,11 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   handOverStagedSandbox,
   readStagedSandbox,
+  stagedCreateKeySaved,
   stagedCreateNeedsFreshKey,
   stagedSandboxLaunchToken,
   stagedSandboxRested,
@@ -656,4 +661,61 @@ describe("a retry request written by a window that does not own the send", () =>
     });
     expect(readStagedSandbox(surface)?.step).toBe("booting");
   });
+});
+
+describe("the persisted wake-proof marker read back before a POST", () => {
+  const SEND_SURFACE = pendingSendSurfaceKey("proof-send");
+  const KEY = "create-key-1";
+  const PENDING = { wakeProofPending: true, wakeOperationId: null } as const;
+
+  /** Main answers a read of the stage key with this record, or with none. */
+  function storedRecord(record: Record<string, unknown> | null): void {
+    installDesktopUndeliveredSends({
+      call: (request) =>
+        request.kind === "get" &&
+        request.key ===
+          recordMapStorageKey(
+            persistKey(STORE_KEYS.stagedSandboxSend),
+            SEND_SURFACE,
+          )
+          ? {
+              kind: "value",
+              value: record === null ? null : JSON.stringify(record),
+              revision: 0,
+            }
+          : { kind: "unavailable", reason: "unexpected read" },
+      onChange: () => ({ dispose: () => undefined }),
+    });
+  }
+
+  afterEach(() => {
+    resetUndeliveredSendsForTests();
+  });
+
+  it("is saved only when the stored record holds the key with the pending marker and no id", () => {
+    storedRecord({ clientRequestId: KEY, ...PENDING });
+
+    expect(stagedCreateKeySaved(SEND_SURFACE, KEY, PENDING)).toBe(true);
+  });
+
+  it.each([
+    { name: "no record", record: null },
+    { name: "another key", record: { clientRequestId: "other", ...PENDING } },
+    { name: "the key without the marker", record: { clientRequestId: KEY } },
+    {
+      name: "an id already recorded",
+      record: {
+        clientRequestId: KEY,
+        wakeProofPending: true,
+        wakeOperationId: "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11",
+      },
+    },
+  ])(
+    "is not saved when the write was refused and main holds $name",
+    ({ record }) => {
+      storedRecord(record);
+
+      expect(stagedCreateKeySaved(SEND_SURFACE, KEY, PENDING)).toBe(false);
+    },
+  );
 });

@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-on-tile-open";
-import { useTileOpenRequested } from "@/lib/canvas/tile-open/tile-open-provenance";
+import {
+  tileWakeSatisfied,
+  useTileOpenRequested,
+} from "@/lib/canvas/tile-open/tile-open-provenance";
 import { useHostBinding } from "@/lib/host";
 
 /**
@@ -20,7 +23,7 @@ export function SandboxWakeOnTileOpen(props: {
   // No host runtime above the tile (a shell mounted bare, a tile under test):
   // no directory, so no sandbox to wake.
   const hasRuntime = useHostBinding() !== null;
-  return requested && hasRuntime ? (
+  return requested && hasRuntime && !tileWakeSatisfied(props.instanceId) ? (
     <SandboxWakeForOpenedTile hostId={props.hostId} gesture={props.gesture} />
   ) : null;
 }

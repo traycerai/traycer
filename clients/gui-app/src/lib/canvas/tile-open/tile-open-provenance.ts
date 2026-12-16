@@ -50,6 +50,18 @@ import { useCallback, useSyncExternalStore } from "react";
  * has decided to wake its sandbox cannot be un-decided by anything here.
  */
 const requestedInstanceIds = new Set<string>();
+// Opening a new terminal can itself have already waited for the wake.
+// A stale directory on mount must not turn that press into a second verb.
+const satisfiedWakeIds = new Set<string>();
+
+export function markTileWakeSatisfied(instanceId: string): void {
+  satisfiedWakeIds.add(instanceId);
+}
+
+export function tileWakeSatisfied(instanceId: string): boolean {
+  return satisfiedWakeIds.has(instanceId);
+}
+
 const listenersByInstanceId = new Map<string, Set<() => void>>();
 
 /**

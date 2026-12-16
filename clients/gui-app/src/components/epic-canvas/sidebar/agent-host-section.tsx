@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type RefObject, type ReactNode } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   HOST_FROZEN_WORD,
@@ -9,6 +9,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { TaskSandboxEndDetails } from "@/components/hosts/task-sandbox-end-details";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ import {
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import { markTileWakeSatisfied } from "@/lib/canvas/tile-open/tile-open-provenance";
+import { wakeSandboxForTerminal } from "@/lib/sandboxes/sandbox-wake";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { useRegionValue } from "@/lib/layout-overrides";
 import { useTaskPanelViewReachable } from "@/components/task-bots/task-panel/task-panel-open";
@@ -75,10 +78,12 @@ export function AgentHostSection(props: {
   readonly epicId: string;
   readonly nodeId: string;
   readonly ownerHostUnreachable: boolean;
+  readonly openingRef: RefObject<symbol | null>;
   readonly onKeep: (sandbox: SandboxSummary) => void;
 }): ReactNode {
   return props.projection.kind === "host" ? (
     <AuthorizedHostSection
+      openingRef={props.openingRef}
       sandbox={props.projection.sandbox}
       epicId={props.epicId}
       nodeId={props.nodeId}
@@ -166,6 +171,7 @@ function AuthorizedHostSection(props: {
   readonly epicId: string;
   readonly nodeId: string;
   readonly ownerHostUnreachable: boolean;
+  readonly openingRef: RefObject<symbol | null>;
   readonly onKeep: (sandbox: SandboxSummary) => void;
 }): ReactNode {
   const { sandbox } = props;
@@ -203,6 +209,7 @@ function AuthorizedHostSection(props: {
         />
       ) : null}
       <HostActions
+        openingRef={props.openingRef}
         sandbox={sandbox}
         epicId={props.epicId}
         ownerHostUnreachable={props.ownerHostUnreachable}
@@ -320,6 +327,7 @@ function HostActions(props: {
   readonly epicId: string;
   readonly ownerHostUnreachable: boolean;
   readonly awake: boolean;
+  readonly openingRef: RefObject<symbol | null>;
   readonly onKeep: (sandbox: SandboxSummary) => void;
 }): ReactNode {
   const { sandbox } = props;
@@ -329,6 +337,46 @@ function HostActions(props: {
     sandbox.state !== "destroying" &&
     sandbox.state !== "failed";
   const { openTile } = useEpicTileNavigation();
+  const { openingRef } = props;
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId);
+  const currentPress = (press: symbol): boolean =>
+    press === openingRef.current &&
+    viewer !== undefined &&
+    viewer === useAuthStore.getState().contextMetadata?.userId;
+  const openTerminal = async (): Promise<void> => {
+    if (openingRef.current !== null) return;
+    const press = Symbol();
+    openingRef.current = press;
+    try {
+      const wake =
+        sandbox.capacityWaitSupported === true && !props.awake
+          ? wakeSandboxForTerminal(sandbox)
+          : undefined;
+      if (wake !== undefined) {
+        const outcome = await wake;
+        if (!currentPress(press)) return;
+        if (outcome?.kind !== "awake" || outcome.wakeOperationId === undefined)
+          return;
+        if (
+          (sandbox.state === "starting" || sandbox.state === "resuming") &&
+          outcome.wakeOperationId !== sandbox.wakeOperationId
+        )
+          return;
+      }
+      const node = mintNewEpicTerminalTile({
+        hostId: sandbox.hostId,
+        epicId: props.epicId,
+        cwd: "",
+      });
+      if (wake !== undefined) markTileWakeSatisfied(node.instanceId);
+      openTile(
+        tileIntent(node, { epicId: props.epicId }, "explicit", "direct_ui"),
+        "user",
+      );
+    } finally {
+      if (openingRef.current === press) openingRef.current = null;
+    }
+  };
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Button
@@ -337,25 +385,14 @@ function HostActions(props: {
         variant="ghost"
         disabled={!canOpen || (props.awake && props.ownerHostUnreachable)}
         onClick={() => {
-          // Opened, the tile wakes a resting sandbox, and its create waits for
-          // the host's folderless cwd (the empty cwd asks for it).
-          openTile(
-            tileIntent(
-              mintNewEpicTerminalTile({
-                hostId: sandbox.hostId,
-                epicId: props.epicId,
-                cwd: "",
-              }),
-              { epicId: props.epicId },
-              "explicit",
-              "direct_ui",
-            ),
-            "user",
-          );
+          void openTerminal();
         }}
       >
         {OPEN_TERMINAL}
       </Button>
+      {sandbox.capacityWait === undefined ? null : (
+        <SandboxCapacityWait summary={sandbox} />
+      )}
       <HostFilesAction
         hostId={sandbox.hostId}
         disabled={!canOpen || props.ownerHostUnreachable}

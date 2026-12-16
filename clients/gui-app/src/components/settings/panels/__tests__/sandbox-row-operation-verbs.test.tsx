@@ -139,6 +139,17 @@ describe("sandbox row operations", () => {
       main.id,
       oldOperationId,
     );
+
+    // A second press cancels the wake that survived, and only that one.
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.cancelSandboxWake).toHaveBeenLastCalledWith(
+      main.id,
+      newOperationId,
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
   it("rereads a confirmed capacity wait after cancellation meets a transition conflict", async () => {

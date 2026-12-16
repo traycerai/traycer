@@ -90,6 +90,7 @@ import {
   markStagedSandboxInUse,
   trackStagedCreate,
   stagedSandboxMoveInFlight,
+  stagedCreateKeySaved,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -148,6 +149,7 @@ export interface StagedSandboxRunDeps {
   readonly wake: (
     hostId: string,
     gesture: SandboxVerbGesture,
+    onIdentity: ((operationId: string | null) => boolean) | void,
   ) => Promise<boolean | SandboxWakeOutcome | null>;
   /**
    * This window's composer surface key, read at the handoff: a setup draft's
@@ -498,44 +500,41 @@ function beginStageWake(
   return stillCurrent(surfaceKey, clientRequestId) ? { stage, boundary } : null;
 }
 
-/** Retain the first active operation even if the renderer reloads during the POST. */
-function observeStageWake(
+/** A concurrent LIST is enough to show Cancel, never to attribute a press. */
+function saveWakeIdentity(
   run: StageWakeRun,
-  hostId: string,
-  deps: StagedSandboxRunDeps,
-  listBoundary: number,
-): () => void {
-  const { queryClient, auth, userId } = deps;
-  const { queryKey } = sandboxListQueryOptions(auth, userId, true);
-  const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
-  return queryClient.getQueryCache().subscribe((event) => {
-    if (
-      event.query.queryHash !== queryHash ||
-      event.type !== "updated" ||
-      event.action.type !== "success"
-    )
-      return;
-    const response = queryClient.getQueryData(queryKey);
-    if (
-      response === undefined ||
-      response === null ||
-      (sandboxListReadSequence(response) ?? 0) <= listBoundary
-    )
-      return;
-    const stage = readStagedSandbox(run.surfaceKey);
-    if (stage === null || typeof stage.wakeOperationId === "string") return;
-    const row = response.sandboxes.find(
-      (item) => item.id === stage.createdSandboxId && item.hostId === hostId,
-    );
-    if (
-      row?.wakeOperationId !== undefined &&
-      (row.state === "starting" || row.state === "resuming") &&
-      stillCurrent(run.surfaceKey, run.clientRequestId)
-    )
-      useStagedSandboxStore.getState().report(run.surfaceKey, {
-        wakeOperationId: row.wakeOperationId,
-      });
-  });
+  operationId: string | null,
+): boolean {
+  const { surfaceKey, clientRequestId } = run;
+  if (!stillCurrent(surfaceKey, clientRequestId)) return false;
+  const known = readStagedSandbox(surfaceKey)?.wakeOperationId;
+  if (typeof known === "string" && known !== operationId) return false;
+  const proof = {
+    wakeProofPending: operationId === null,
+    wakeOperationId: operationId,
+  };
+  useStagedSandboxStore.getState().report(surfaceKey, proof);
+  return (
+    stillCurrent(surfaceKey, clientRequestId) &&
+    stagedCreateKeySaved(surfaceKey, clientRequestId, proof)
+  );
+}
+
+function wakeProved(
+  run: StageWakeRun,
+  answered: boolean | SandboxWakeOutcome | null,
+): boolean {
+  if (
+    typeof answered === "object" &&
+    answered?.kind === "awake" &&
+    answered.wakeOperationId !== undefined
+  )
+    return saveWakeIdentity(run, answered.wakeOperationId);
+  return (
+    (answered === true ||
+      (typeof answered === "object" && answered?.kind === "awake")) &&
+    readStagedSandbox(run.surfaceKey)?.wakeProofPending !== true
+  );
 }
 
 /** Reports a wake only for the current run, preserving its original action. */
@@ -550,14 +549,12 @@ async function wakeCurrentStage(
   const { surfaceKey, clientRequestId } = run;
   const { stage, boundary } = begun;
   const listBoundary = sandboxListReadBoundary();
-  const unsubscribe = observeStageWake(run, hostId, deps, listBoundary);
-  const answered = await deps
-    .wake(hostId, stagedWakeGesture(stage))
-    .finally(unsubscribe);
+  const gesture = stagedWakeGesture(stage);
+  const answered = deps.auth.supportsCapacityWait?.()
+    ? await deps.wake(hostId, gesture, (id) => saveWakeIdentity(run, id))
+    : await deps.wake(hostId, gesture);
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
-  const awake =
-    answered === true ||
-    (typeof answered === "object" && answered?.kind === "awake");
+  const awake = wakeProved(run, answered);
   const observed = pendingSandboxStageObservation(
     surfaceKey,
     awake ? "awake" : "waking",
@@ -703,6 +700,10 @@ async function startStagedRun(
   fresh: boolean,
   deps: StagedSandboxRunDeps,
 ): Promise<StartedSandbox | null> {
+  if (run.resume && !fresh && stage.wakeProofPending === true) {
+    fail(run.surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return null;
+  }
   const made = sandboxAlreadyMade(stage, fresh, run.resume);
   if (made === null) return startTarget(run, stage.target, deps);
   if (
@@ -1049,6 +1050,10 @@ function keepCancelledCreate(
   });
 }
 
+function stagedRenewal(deps: StagedSandboxRunDeps) {
+  return deps.auth.supportsCapacityWait?.() ? sandboxWakeRenewal() : null;
+}
+
 /**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
@@ -1060,9 +1065,7 @@ async function settle(
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   const stage = readStagedSandbox(surfaceKey);
-  const renew = deps.auth.supportsCapacityWait?.()
-    ? sandboxWakeRenewal()
-    : null;
+  const renew = stagedRenewal(deps);
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake =
     typeof stage?.wakeOperationId === "string" && renew !== null;
@@ -1071,10 +1074,12 @@ async function settle(
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    if (renew?.(row)) {
-      deadline = deps.now() + budgetMs;
-    }
-    if ((await settleRow(input, row)) === "finished") return;
+    if (deps.now() >= deadline) break;
+    const result = await settleRow(input, row);
+    if (result === "finished") return;
+    // A retained sandbox's wake owns its observation and launch intervals.
+    // The subsequent configuration read gets its own settle budget.
+    if (result === "awakened" || renew?.(row)) deadline = deps.now() + budgetMs;
     await deps.sleep(POLL_INTERVAL_MS);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1098,9 +1103,20 @@ function recordWakeObservation(
   }
   const active = row?.state === "starting" || row?.state === "resuming";
   const wakeOperationId = active ? row.wakeOperationId : undefined;
+  if (
+    wakeOperationId !== undefined &&
+    stage.wakeOperationId !== wakeOperationId &&
+    (stage.clientRequestId === null ||
+      !saveWakeIdentity(
+        { surfaceKey, clientRequestId: stage.clientRequestId },
+        wakeOperationId,
+      ))
+  ) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return false;
+  }
   useStagedSandboxStore.getState().report(surfaceKey, {
     rateLimit: row?.rateLimit ?? null,
-    ...(wakeOperationId === undefined ? {} : { wakeOperationId }),
     ...(wakeOperationId !== undefined && stage.step === "creating"
       ? { step: "booting", stepAt: deps.now() }
       : {}),
@@ -1119,7 +1135,7 @@ function stageCanWake(surfaceKey: string): boolean {
 async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "finished" | "awakened"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1135,7 +1151,7 @@ async function settleRow(
       return "finished";
     }
     const awake = await wakeCurrentStage(input, started.hostId, deps, null);
-    return awake ? "waiting" : "finished";
+    return awake ? "awakened" : "finished";
   }
   const verdict = row === undefined ? null : settleVerdict(row);
   if (verdict === null) return "waiting";
@@ -1175,6 +1191,35 @@ async function settleSettings(
       !sandboxSettingsReady(settings.items))
   )
     return "waiting";
+  return finishConfiguredStage(input);
+}
+
+async function finishConfiguredStage(
+  input: SandboxSettlement,
+): Promise<"waiting" | "finished"> {
+  const { surfaceKey, clientRequestId, deps, started } = input;
+  const operationId = readStagedSandbox(surfaceKey)?.wakeOperationId;
+  if (typeof operationId === "string") {
+    // Settings can complete after another window has cancelled or replaced
+    // the wake. Ask for a fresh row before releasing this action.
+    const row = await readRow(
+      deps,
+      started,
+      surfaceKey,
+      sandboxListReadBoundary(),
+    );
+    if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
+    if (row === undefined) return "waiting";
+    if (
+      row?.state !== "awake" ||
+      row.hostId !== started.hostId ||
+      !sandboxWakeMatches(row, operationId) ||
+      settleVerdict(row)?.kind !== "awake"
+    ) {
+      fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+      return "finished";
+    }
+  }
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";
@@ -1188,6 +1233,7 @@ async function readRow(
   deps: StagedSandboxRunDeps,
   started: StartedSandbox,
   surfaceKey: string,
+  after: number | void,
 ): Promise<SandboxSummary | null | undefined> {
   const response = await deps.queryClient
     .fetchQuery({
@@ -1196,7 +1242,7 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
-  if (!listIsCurrent(response, started)) return undefined;
+  if (!listIsCurrent(response, started, after)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   const sentAt = sandboxListReadSentAt(response);
@@ -1231,7 +1277,10 @@ async function readRow(
 function listIsCurrent(
   response: SandboxListResponse,
   started: StartedSandbox,
+  after: number | void,
 ): boolean {
+  if (after !== undefined && (sandboxListReadSequence(response) ?? 0) <= after)
+    return false;
   if (started.missingRowAfter === null) return true;
   const sequence = sandboxListReadSequence(response);
   return (

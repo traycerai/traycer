@@ -49,6 +49,12 @@ export async function finishPoolSandboxStart(
 ): Promise<void> {
   const { accepted, directory, current } = input;
   const { hostId, sandbox } = accepted;
+  const joining = sandbox.state === "starting" || sandbox.state === "resuming";
+  if (
+    joining &&
+    (sandbox.id !== accepted.sandboxId || sandbox.hostId !== hostId)
+  )
+    return;
   const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
   let expiresAt = Date.now() + budgetMs;
   const failure = Promise.withResolvers<() => void>();
@@ -70,7 +76,7 @@ export async function finishPoolSandboxStart(
       () => {
         const entry = directory.findById(hostId);
         if (entry === null) return null;
-        if (!wakeRequested && !ready(hostId)) {
+        if (!wakeRequested && (joining || !ready(hostId))) {
           const wake = wakeSandboxOnPickWithNotice(
             entry,
             sandbox,
@@ -80,14 +86,27 @@ export async function finishPoolSandboxStart(
             current,
           );
           wakeRequested = wake !== null;
-          if (wake !== null && sandbox.capacityWaitSupported === true) {
+          if (joining && wake === null) {
+            failure.resolve(toastWakeFailed);
+            return null;
+          }
+          if (
+            wake !== null &&
+            (joining || sandbox.capacityWaitSupported === true)
+          ) {
             // The wake owns the queue and launch budgets. Only start timing
             // the connection once it confirms the sandbox is awake.
             wakePending = true;
             clearTimeout(timer);
             expiresAt = Infinity;
             void wake.then((outcome) => {
-              if (!current() || outcome?.kind !== "awake") {
+              if (
+                !current() ||
+                outcome?.kind !== "awake" ||
+                (joining &&
+                  sandbox.wakeOperationId !== undefined &&
+                  outcome.wakeOperationId !== sandbox.wakeOperationId)
+              ) {
                 failure.resolve(() => undefined);
                 return;
               }

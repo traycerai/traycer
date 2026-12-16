@@ -140,6 +140,78 @@ describe("useSandboxVerb", () => {
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    {
+      name: "the stale id the row already carried at rest",
+      replied: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      carried: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+    },
+    { name: "no id", replied: undefined, carried: undefined },
+  ])(
+    "leaves a settled awake reply with $name to the list, with no synthetic settled success",
+    async ({ replied, carried }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      binding.auth.runSandboxVerb.mockResolvedValueOnce({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+        ...(replied === undefined ? {} : { wakeOperationId: replied }),
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+        ...(carried === undefined ? {} : { wakeOperationId: carried }),
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      await act(async () => {
+        expect(await result.current.mutateAsync("start")).toEqual({
+          kind: "observed",
+        });
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { name: "a starting row", state: "starting" as const },
+    { name: "a resuming row", state: "resuming" as const },
+    { name: "no state", state: null },
+  ])(
+    "leaves a settled reply that carries $name and a new id to the list for an opted-in Start",
+    async ({ state: replyState }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      binding.auth.runSandboxVerb.mockResolvedValueOnce({
+        kind: "ok",
+        settled: true,
+        state: replyState,
+        wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      });
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      await act(async () => {
+        expect(await result.current.mutateAsync("start")).toEqual({
+          kind: "observed",
+        });
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("sends the verb for its own sandbox and resolves settled on 200", async () => {
     const { wrapper } = setup();
     const { result } = renderHook(() => useSandboxVerb("sbx_1"), { wrapper });

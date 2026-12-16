@@ -233,7 +233,12 @@ async function directWake(
   try {
     const result = await Promise.race([request, ended.promise]);
     if (!current() || result === null) return null;
-    return directWakeAnswer(result, listed(), observedId);
+    return directWakeAnswer(
+      result,
+      listed(),
+      observedId,
+      initial.wakeOperationId,
+    );
   } finally {
     clearInterval(poll);
     unsubscribe();
@@ -247,10 +252,16 @@ function directWakeAnswer(
   result: SandboxLifecycleVerbFetchResult,
   row: SandboxSummary | undefined,
   observedId: string | undefined,
+  previousId: string | undefined,
 ): SandboxLifecycleVerbFetchResult | null {
   if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
   if (result.kind !== "ok") return result;
-  if (result.settled && atRest(result.state)) return null;
+  if (
+    result.wakeOperationId === undefined ||
+    result.wakeOperationId === previousId
+  )
+    return null;
+  if (result.settled && result.state !== "awake") return null;
   if (observedId !== undefined && result.wakeOperationId !== observedId)
     return null;
   return result;

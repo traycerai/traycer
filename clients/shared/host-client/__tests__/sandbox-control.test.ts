@@ -196,6 +196,55 @@ describe("runSandboxVerbViaHttp", () => {
     ).resolves.toEqual({ kind: "ok", settled: false, state: null });
   });
 
+  it.each([
+    { name: "no row", body: {}, asked: ULID },
+    {
+      name: "another sandbox's row",
+      body: { sandbox: { ...wake, state: "stopped" } },
+      asked: "sbx_other",
+    },
+    {
+      name: "a row still moving",
+      body: { sandbox: wake },
+      asked: ULID,
+    },
+  ])(
+    "does not call an opted-in Start settled on a 200 that carries $name",
+    async ({ body, asked }) => {
+      stubFetch(async () => jsonResponse(200, body));
+
+      const result = await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        asked,
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+        true,
+      );
+
+      expect(result).toMatchObject({ kind: "ok", settled: false });
+    },
+  );
+
+  it("keeps a 200 settled for a Start that did not opt in", async () => {
+    stubFetch(async () => jsonResponse(200, {}));
+
+    const result = await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      ULID,
+      "start",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+    );
+
+    expect(result).toMatchObject({ kind: "ok", settled: true });
+  });
+
   it("POSTs the verb to the sandbox's own path with the user bearer, and an empty JSON object without a gesture", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(200, { sandbox: SUMMARY }),
@@ -2372,6 +2421,39 @@ describe("ensureSandboxAwake", () => {
   });
 
   describe("capacity waiting", () => {
+    type PostReply = SandboxVerbFetchResult &
+      Pick<SandboxDialFacts, "wakeOperationId">;
+    type ClockedDeps = EnsureSandboxAwakeDeps & {
+      readonly clock: { t: number };
+    };
+
+    /**
+     * Deliver the POST on the next turn, after the observer has received
+     * its Awake row. A premature handoff would skip the identity check.
+     */
+    function heldPost(id: string | undefined) {
+      const reply = Promise.withResolvers<PostReply>();
+      const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(() => reply.promise);
+      const answerOnAwake = (base: ClockedDeps): ClockedDeps => ({
+        ...base,
+        readFacts: async (signal) => {
+          const facts = await base.readFacts(signal);
+          if (facts?.state === "awake")
+            setTimeout(
+              () =>
+                reply.resolve({
+                  kind: "ok",
+                  settled: false,
+                  wakeOperationId: id,
+                }),
+              0,
+            );
+          return facts;
+        },
+      });
+      return { wake, answerOnAwake };
+    }
+
     it.each([
       { host: false, initial: supported, expected: false },
       { host: true, initial: suspended, expected: false },
@@ -2397,7 +2479,10 @@ describe("ensureSandboxAwake", () => {
         onCapacityWait,
       });
 
-      expect(outcome).toEqual({ kind: "awake" });
+      expect(outcome).toEqual({
+        kind: "awake",
+        wakeOperationId: WAKE_OPERATION_ID,
+      });
       expect(wake).not.toHaveBeenCalled();
       expect(onCapacityWait.mock.calls).toEqual([["sbx_1", WAKE_OPERATION_ID]]);
     });
@@ -2449,26 +2534,30 @@ describe("ensureSandboxAwake", () => {
     );
 
     it("observes a queue past the launch budget while the POST is pending", async () => {
-      const reply = Promise.withResolvers<SandboxVerbFetchResult>();
-      const wake = vi.fn(() => reply.promise);
-      const base = deps({
-        initial: supported,
-        wake,
-        reads: [
-          ...Array.from({ length: 8 }, () => queued),
-          launching,
-          awakeBound,
-        ],
-      });
+      const held = heldPost(WAKE_OPERATION_ID);
+      const wake = held.wake;
+      const base = held.answerOnAwake(
+        deps({
+          initial: supported,
+          wake,
+          reads: [
+            ...Array.from({ length: 8 }, () => queued),
+            launching,
+            awakeBound,
+          ],
+        }),
+      );
       const onCapacityWait = vi.fn();
       const outcome = await ensureSandboxAwake({
         ...base,
         supportsCapacityWait: true,
         onCapacityWait,
       });
-      reply.resolve(ok);
 
-      expect(outcome).toEqual({ kind: "awake" });
+      expect(outcome).toEqual({
+        kind: "awake",
+        wakeOperationId: WAKE_OPERATION_ID,
+      });
       expect(base.clock.t).toBeGreaterThan(5_000);
       expect(onCapacityWait.mock.calls).toEqual([["sbx_1", WAKE_OPERATION_ID]]);
       expect(wake).toHaveBeenCalledTimes(1);
@@ -2518,37 +2607,91 @@ describe("ensureSandboxAwake", () => {
         onCapacityWait: (id, op) => onCapacityWait(id, op, base.clock.t),
       });
 
-      expect(outcome).toEqual({ kind: "awake" });
+      expect(outcome).toEqual({
+        kind: "awake",
+        wakeOperationId: WAKE_OPERATION_ID,
+      });
       expect(onCapacityWait.mock.calls).toEqual([
         ["sbx_1", WAKE_OPERATION_ID, 4_000],
       ]);
     });
 
-    it("joins an exact queue after a transition-conflict response", async () => {
-      const onCapacityWait = vi.fn();
-      const outcome = await ensureSandboxAwake({
-        ...deps({
-          initial: supported,
-          wake: async () => ({
-            kind: "refused",
-            status: 409,
-            code: "sandbox_transition_conflict",
-            reason: null,
-            shortfallMc: null,
-            creditSource: null,
-            newRateMcPerHour: null,
-            currentAwakeBurnMcPerHour: null,
-            message: null,
-          }),
-          reads: [queued, awakeBound],
-        }),
-        supportsCapacityWait: true,
-        onCapacityWait,
-      });
+    it.each([
+      {
+        name: "a lost POST",
+        initial: supported,
+        reply: { kind: "network-error", detail: "timeout" },
+      },
+      {
+        name: "a transition conflict",
+        initial: supported,
+        reply: {
+          kind: "refused",
+          status: 409,
+          code: "sandbox_transition_conflict",
+          reason: null,
+          shortfallMc: null,
+          creditSource: null,
+          newRateMcPerHour: null,
+          currentAwakeBurnMcPerHour: null,
+          message: null,
+        },
+      },
+      {
+        name: "a stale 202 repeating the prior id",
+        initial: { ...supported, wakeOperationId: WAKE_OPERATION_ID },
+        reply: { ...ok, settled: false, wakeOperationId: WAKE_OPERATION_ID },
+      },
+    ] as const)(
+      "joins the queue but never hands off on the list alone after $name",
+      async ({ initial, reply }) => {
+        const onCapacityWait = vi.fn();
+        const wake = vi.fn(async () => reply);
+        const outcome = await ensureSandboxAwake({
+          ...deps({ initial, wake, reads: [queued, awakeBound] }),
+          supportsCapacityWait: true,
+          onCapacityWait,
+        });
 
-      expect(outcome).toEqual({ kind: "awake" });
-      expect(onCapacityWait).toHaveBeenCalledTimes(1);
-    });
+        expect(outcome.kind).toBe("failed");
+        expect(wake).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    const wakeB = {
+      lastTransitionAt: queued.lastTransitionAt + 1,
+      wakeOperationId: replacement,
+    };
+    it.each([
+      { name: "Awake B", reads: [{ ...awake, ...wakeB }] },
+      {
+        name: "queued B, then Awake B",
+        reads: [
+          {
+            ...queued,
+            ...wakeB,
+            capacityWait: { operationId: replacement, since: 1 },
+          },
+          { ...awake, ...wakeB, lastTransitionAt: wakeB.lastTransitionAt + 1 },
+        ],
+      },
+    ])(
+      "does not hand off $name that appears before the held POST for A answers, and sends no second verb",
+      async ({ reads }) => {
+        const held = heldPost(WAKE_OPERATION_ID);
+        const base = held.answerOnAwake(
+          deps({ initial: supported, wake: held.wake, reads }),
+        );
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: true,
+        });
+
+        expect(outcome.kind).toBe("failed");
+        expect(held.wake).toHaveBeenCalledTimes(1);
+      },
+    );
 
     describe("a queue that is re-parked, and a stale reply", () => {
       const BUDGET_MS = 1_754_000; // 29m14s, a supported row's wakeBudgetMs
@@ -2592,20 +2735,20 @@ describe("ensureSandboxAwake", () => {
       ] as const)(
         "keeps an opted-in $verb past 38m29s before the first queue and while waiting for capacity",
         async ({ verb, from, state }) => {
-          const reply = Promise.withResolvers<SandboxVerbFetchResult>();
-          const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(
-            () => reply.promise,
-          );
+          const held = heldPost(WAKE_OPERATION_ID);
+          const wake = held.wake;
           const polls = Math.ceil(HEALTHY_MS / POLL_MS);
-          const base = deps({
-            initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
-            wake,
-            reads: [
-              ...repeat(polls, { ...launching, state }),
-              ...repeat(polls, { ...queued, state }),
-              awakeBound,
-            ],
-          });
+          const base = held.answerOnAwake(
+            deps({
+              initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
+              wake,
+              reads: [
+                ...repeat(polls, { ...launching, state }),
+                ...repeat(polls, { ...queued, state }),
+                awakeBound,
+              ],
+            }),
+          );
           const onCapacityWait = vi.fn();
           const outcome = await ensureSandboxAwake({
             ...base,
@@ -2613,8 +2756,10 @@ describe("ensureSandboxAwake", () => {
             supportsCapacityWait: true,
             onCapacityWait,
           });
-          reply.resolve(ok);
-          expect(outcome).toEqual({ kind: "awake" });
+          expect(outcome).toEqual({
+            kind: "awake",
+            wakeOperationId: WAKE_OPERATION_ID,
+          });
           expect(base.clock.t).toBeGreaterThan(2 * HEALTHY_MS);
           expect(wake).toHaveBeenCalledExactlyOnceWith(
             "sbx_1",
@@ -2645,7 +2790,7 @@ describe("ensureSandboxAwake", () => {
         // is parked again and stays healthy past the old deadline.
         const base = deps({
           initial: supported,
-          wake: async () => ok,
+          wake: async () => ({ ...ok, wakeOperationId: WAKE_OPERATION_ID }),
           reads: [
             queued,
             claimed,
@@ -2661,7 +2806,10 @@ describe("ensureSandboxAwake", () => {
           supportsCapacityWait: true,
         });
 
-        expect(outcome).toEqual({ kind: "awake" });
+        expect(outcome).toEqual({
+          kind: "awake",
+          wakeOperationId: WAKE_OPERATION_ID,
+        });
       });
 
       it("never renews from a replay of the prior queue's clock after a claim", async () => {
@@ -2689,7 +2837,7 @@ describe("ensureSandboxAwake", () => {
         });
       });
 
-      it("does not bind a deliberate new press to the id a stale 202 repeats from the previous wake", async () => {
+      it("does not hand off a deliberate new press that a stale 202 repeating the previous id never proved", async () => {
         const wake = vi.fn(async () => ({
           kind: "ok" as const,
           settled: false,
@@ -2722,9 +2870,8 @@ describe("ensureSandboxAwake", () => {
           onCapacityWait,
         });
 
-        expect(outcome).toEqual({ kind: "awake" });
+        expect(outcome.kind).toBe("failed");
         expect(wake).toHaveBeenCalledTimes(1);
-        expect(onCapacityWait.mock.calls).toEqual([["sbx_1", replacement]]);
       });
     });
 
@@ -2772,6 +2919,34 @@ describe("ensureSandboxAwake", () => {
       },
     );
 
+    it.each([
+      { name: "enriched", operation: cancelledOperation },
+      { name: "not enriched", operation: null },
+    ])(
+      "fails, not cancelled, for a $name cancellation without an operation id when the POST never proved the binding",
+      async ({ operation }) => {
+        const resting: SandboxDialFacts = {
+          ...supported,
+          failureCode: "capacity-wait-cancelled",
+          lastTransitionAt: queued.lastTransitionAt + 1,
+          operation,
+        };
+        const answer = await ensureSandboxAwake({
+          ...untilStopped(
+            deps({
+              initial: supported,
+              wake: async () => ({ kind: "network-error", detail: "timeout" }),
+              reads: [queued, resting, null],
+            }),
+            new AbortController().signal,
+          ),
+          supportsCapacityWait: true,
+        });
+
+        expect(answer.kind).toBe("failed");
+      },
+    );
+
     it("ignores a previous cancellation while a new wake starts", async () => {
       const old: SandboxDialFacts = {
         ...supported,
@@ -2805,7 +2980,10 @@ describe("ensureSandboxAwake", () => {
         ),
         supportsCapacityWait: true,
       });
-      expect(outcome).toEqual({ kind: "awake" });
+      expect(outcome).toEqual({
+        kind: "awake",
+        wakeOperationId: replacement,
+      });
       expect(wake).toHaveBeenCalledTimes(1);
     });
 
@@ -2850,14 +3028,55 @@ describe("ensureSandboxAwake", () => {
       });
 
       await entered.promise;
-      // Fallback so a wake that ignores the signal fails instead of hanging.
-      controller.abort();
-      controlled.spend();
+      try {
+        // Sign-out alone settles the wake; the budget is spent only afterwards.
+        controller.abort();
 
-      expect(await pending).toEqual({ kind: "stopped" });
+        expect(await pending).toEqual({ kind: "stopped" });
+      } finally {
+        controlled.spend();
+      }
     });
 
-    it("times out an until-stopped wake queued for capacity whose read is wedged", async () => {
+    it("treats one list timeout as a missed read, ignores its late result, and sends no second verb", async () => {
+      vi.useFakeTimers();
+      try {
+        const late = Promise.withResolvers<SandboxDialFacts | null>();
+        let reads = 0;
+        const wake = vi.fn(async () => ({
+          ...ok,
+          settled: false,
+          wakeOperationId: WAKE_OPERATION_ID,
+        }));
+        const base = deps({ initial: supported, wake, reads: [awakeBound] });
+        const pending = ensureSandboxAwake({
+          ...untilStopped(base, new AbortController().signal),
+          supportsCapacityWait: true,
+          readFacts: () => {
+            reads += 1;
+            return reads === 1 ? late.promise : Promise.resolve(awakeBound);
+          },
+        });
+
+        await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS);
+        // The timed-out read answers late with a rest that would end the wake.
+        late.resolve({
+          ...suspended,
+          state: "stopped",
+          lastTransitionAt: supported.lastTransitionAt + 5,
+        });
+
+        expect(await pending).toEqual({
+          kind: "awake",
+          wakeOperationId: WAKE_OPERATION_ID,
+        });
+        expect(wake).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("bounds an until-stopped wake queued for capacity whose reads keep timing out", async () => {
       vi.useFakeTimers();
       try {
         const controller = new AbortController();
@@ -2873,7 +3092,7 @@ describe("ensureSandboxAwake", () => {
             new Promise<SandboxDialFacts | null>(() => undefined),
         });
 
-        await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(SANDBOX_VERB_FETCH_TIMEOUT_MS + 1);
         // Fallback so a wake with no read timeout fails instead of hanging.
         controller.abort();
 

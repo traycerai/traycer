@@ -14,13 +14,20 @@ vi.mock("@/hooks/sandboxes/use-sandbox-wake-on-tile-open", () => ({
     gesture: SandboxVerbGesture | null,
   ) => mocks.wake(hostId, gesture),
 }));
-vi.mock("@/lib/canvas/tile-open/tile-open-provenance", () => ({
-  useTileOpenRequested: () => mocks.opened,
-}));
+vi.mock(
+  "@/lib/canvas/tile-open/tile-open-provenance",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/canvas/tile-open/tile-open-provenance")
+    >()),
+    useTileOpenRequested: () => mocks.opened,
+  }),
+);
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => (mocks.hasRuntime ? {} : null),
 }));
 
+import { markTileWakeSatisfied } from "@/lib/canvas/tile-open/tile-open-provenance";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
 
 beforeEach(() => {
@@ -68,6 +75,19 @@ describe("<SandboxWakeOnTileOpen />", () => {
 
     expect(mocks.wake).not.toHaveBeenCalled();
     expect(container.innerHTML).toBe("");
+  });
+
+  it("never wakes again on mount for a tile whose wake an earlier press already satisfied", () => {
+    markTileWakeSatisfied("tile-satisfied");
+    render(
+      <SandboxWakeOnTileOpen
+        hostId="host-sbx-1"
+        instanceId="tile-satisfied"
+        gesture={null}
+      />,
+    );
+
+    expect(mocks.wake).not.toHaveBeenCalled();
   });
 
   it("never calls the wake for a tile a layout restored, runtime or not", () => {
