@@ -1,5 +1,5 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { FileDiff, GripVertical } from "lucide-react";
+import { FileDiff, GripVertical, Sparkles } from "lucide-react";
 import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { v4 as uuidv4 } from "uuid";
 import type {
@@ -121,7 +121,7 @@ function ArtifactDiffToggle(props: {
  * nested buttons bubble here. The card stays keyboard-openable via its inner
  * buttons.
  */
-export function ArtifactCardHeaderRow(props: {
+function ArtifactCardHeaderRow(props: {
   readonly sticky: boolean;
   readonly surfaceClassName: string;
   readonly stickySurfaceClassName: string;
@@ -247,7 +247,7 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
  * delete→`−` (red). A fixed 20px badge - an inherently-sized chrome element,
  * so the literal `size-*` is intentional (not a layout surface).
  */
-export function ArtifactOperationBadge(props: {
+function ArtifactOperationBadge(props: {
   readonly operation: ArtifactOperationAction;
 }) {
   const base =
@@ -595,8 +595,8 @@ const OBJECT_KIND_HOVER_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
   canvas: "group-hover/artifact-card:bg-violet-400/[0.11]",
 };
 
-/** A changed skill's card (`SkillChangeCard`): the same card language, in teal. */
-export const SKILL_CARD_TONE: Readonly<{
+// A changed skill's card: the same card language, in teal.
+const SKILL_CARD_TONE: Readonly<{
   card: string;
   surface: string;
   icon: string;
@@ -607,6 +607,94 @@ export const SKILL_CARD_TONE: Readonly<{
   icon: "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300",
   hover: "group-hover/artifact-card:bg-teal-400/[0.11]",
 };
+
+/**
+ * The card of a skill an agent changed (`SkillChangeCard`), in the frame of
+ * an html page's or a canvas's card: its icon, name and kind line, an action
+ * beside the badge, and the badge. `onOpen` null: the name opens nothing, and
+ * a deleted skill's is struck through.
+ */
+export function SkillCardFrame(props: {
+  readonly findUnitId: string | null;
+  readonly operation: ArtifactOperationAction;
+  readonly name: string;
+  readonly deleted: boolean;
+  readonly kindLine: ReactNode;
+  readonly onOpen: (() => void) | null;
+  readonly action: ReactNode;
+}): ReactNode {
+  const summary = (
+    <>
+      <span
+        className={cn(
+          "flex size-7 shrink-0 items-center justify-center rounded-md border",
+          SKILL_CARD_TONE.icon,
+        )}
+        aria-hidden
+      >
+        <Sparkles className="size-3.5" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <TooltipWrapper
+          label={props.deleted ? "This skill was deleted." : undefined}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
+              props.deleted && "text-muted-foreground line-through",
+            )}
+          >
+            {props.name}
+          </span>
+        </TooltipWrapper>
+        <span className="truncate text-ui-xs text-muted-foreground">
+          {props.kindLine}
+        </span>
+      </span>
+    </>
+  );
+  return (
+    <div
+      data-chat-find-unit={props.findUnitId ?? undefined}
+      className={cn(
+        "group/artifact-card rounded-md border text-ui-sm transition-colors",
+        SKILL_CARD_TONE.card,
+        SKILL_CARD_TONE.surface,
+      )}
+    >
+      <ArtifactCardHeaderRow
+        sticky={false}
+        surfaceClassName={SKILL_CARD_TONE.surface}
+        stickySurfaceClassName={SKILL_CARD_TONE.surface}
+        hoverClassName={props.onOpen === null ? null : SKILL_CARD_TONE.hover}
+        dragRef={() => undefined}
+        dragListeners={undefined}
+        draggable={false}
+        isDragging={false}
+      >
+        {props.onOpen === null ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+            {summary}
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={props.onOpen}
+            aria-label={`Open ${props.name}`}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {summary}
+          </button>
+        )}
+        {props.action}
+        <ArtifactOperationBadge operation={props.operation} />
+      </ArtifactCardHeaderRow>
+    </div>
+  );
+}
 
 // A file artifact keeps the simpler visual treatment, but opening it from
 // the transcript card and dragging it to the canvas work the same as for

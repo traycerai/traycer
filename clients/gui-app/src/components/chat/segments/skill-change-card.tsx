@@ -1,12 +1,10 @@
 import type { ReactNode } from "react";
-import { Sparkles } from "lucide-react";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   openSkill,
   openSkillReview,
 } from "@/components/settings/environment/open-environment-page";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   useRereadSkillStoreOnFocus,
@@ -21,12 +19,7 @@ import {
   skillName,
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { cn } from "@/lib/utils";
-import {
-  ArtifactCardHeaderRow,
-  ArtifactOperationBadge,
-  SKILL_CARD_TONE,
-} from "./artifact-card-segment";
+import { SkillCardFrame } from "./artifact-card-segment";
 
 const SKILL_KIND = "Skill";
 
@@ -52,66 +45,37 @@ export function SkillChangeCard(props: {
   const configurationId = useConfigurationOf(change.environmentId);
   const state = skillCardState(change, list.data?.skills ?? null);
   const skill = { environmentId: change.environmentId, skillId: change.skillId };
-  const open =
-    configurationId === null || state.gone
-      ? null
-      : () => openSkill(configurationId, skill);
-  const review =
-    configurationId === null || !state.waiting || !state.reviewer
-      ? null
-      : () =>
-          openSkillReview(configurationId, {
-            ...skill,
-            version: change.version,
-          });
-  const summary = <SkillCardSummary change={change} state={state} />;
   return (
-    <div
-      data-chat-find-unit={props.findUnitId ?? undefined}
-      className={cn(
-        "group/artifact-card rounded-md border text-ui-sm transition-colors",
-        SKILL_CARD_TONE.card,
-        SKILL_CARD_TONE.surface,
-      )}
-    >
-      <ArtifactCardHeaderRow
-        sticky={false}
-        surfaceClassName={SKILL_CARD_TONE.surface}
-        stickySurfaceClassName={SKILL_CARD_TONE.surface}
-        hoverClassName={open === null ? null : SKILL_CARD_TONE.hover}
-        dragRef={() => undefined}
-        dragListeners={undefined}
-        draggable={false}
-        isDragging={false}
-      >
-        {open === null ? (
-          <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-            {summary}
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={open}
-            aria-label={`Open ${state.name}`}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {summary}
-          </button>
-        )}
-        {review === null ? null : (
+    <SkillCardFrame
+      findUnitId={props.findUnitId}
+      operation={change.operation}
+      name={state.name}
+      deleted={state.gone}
+      kindLine={<SkillKindLine change={change} state={state} />}
+      onOpen={
+        configurationId === null || state.gone
+          ? null
+          : () => openSkill(configurationId, skill)
+      }
+      action={
+        configurationId === null || !state.waiting || !state.reviewer ? null : (
           <Button
             type="button"
             variant="outline"
             size="xs"
             className="shrink-0"
-            onClick={review}
+            onClick={() =>
+              openSkillReview(configurationId, {
+                ...skill,
+                version: change.version,
+              })
+            }
           >
             Review
           </Button>
-        )}
-        <ArtifactOperationBadge operation={change.operation} />
-      </ArtifactCardHeaderRow>
-    </div>
+        )
+      }
+    />
   );
 }
 
@@ -162,47 +126,6 @@ function skillCardState(
     decided: change.waiting && !waiting,
     reviewer: listed.reviewer,
   };
-}
-
-/** The card's icon, name and kind line. */
-function SkillCardSummary(props: {
-  readonly change: ToolCallSkillChange;
-  readonly state: SkillCardState;
-}): ReactNode {
-  const { state } = props;
-  return (
-    <>
-      <span
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md border",
-          SKILL_CARD_TONE.icon,
-        )}
-        aria-hidden
-      >
-        <Sparkles className="size-3.5" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <TooltipWrapper
-          label={state.gone ? "This skill was deleted." : undefined}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
-              state.gone && "text-muted-foreground line-through",
-            )}
-          >
-            {state.name}
-          </span>
-        </TooltipWrapper>
-        <span className="truncate text-ui-xs text-muted-foreground">
-          <SkillKindLine change={props.change} state={state} />
-        </span>
-      </span>
-    </>
-  );
 }
 
 function SkillKindLine(props: {
