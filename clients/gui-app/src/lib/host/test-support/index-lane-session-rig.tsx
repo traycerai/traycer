@@ -9,12 +9,14 @@
  *
  * The suite mocks what `epic-session-provider.artifact-index.test.tsx` mocks
  * (`@/lib/host`, `useHostClientForHostId`, the durable stream transport and
- * `useEffectiveHostId`), and calls `disposeIndexLaneRig` after each test.
+ * `useEffectiveHostId`), and calls `disposeIndexLaneRig` after each test; that
+ * also drops the host connection registry's source and listeners.
  * Timers are the suite's: with fake timers, advance them to let the session
  * open.
  */
 import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
@@ -77,4 +79,6 @@ export function disposeIndexLaneRig(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   __resetEpicParkingForTests();
   useSelectionAuthorityStore.getState().reset();
+  // The fake's `setEndpoint` installs a directory source in this shared module.
+  resetHostConnectionRegistryForTest();
 }
