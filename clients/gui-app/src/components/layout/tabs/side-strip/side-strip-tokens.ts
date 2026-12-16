@@ -138,26 +138,33 @@ export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
  * an expanded row's 4px bar down its own leading edge, inside the row's own
  * padding - never tinted, never auto-hashed (`tabAutoTint` no longer
- * reaches this mark). It stacks one piece per colour with 2px between them,
- * so a tab with one colour draws one whole bar. Rendered on every row outside
+ * reaches this mark). It stacks one piece per colour with 1px between them,
+ * so a tab with one colour draws one whole bar, and three pieces in a 20px
+ * bar stay half again as tall as the bar is wide. Rendered on every row outside
  * a group's block or column; a colourless tab draws it with no pieces, so the
  * mark reserves its space without inventing a colour. A row inside a group
  * draws none: its block or column carries the group's colour.
  */
 export const SIDE_TAB_ACCENT_BAR_CLASS =
-  "pointer-events-none absolute inset-y-1.5 start-0 flex w-1 flex-col gap-0.5";
-/** One colour's share of the bar, coloured through `--side-tab-accent`. */
-export const SIDE_TAB_ACCENT_PIECE_CLASS =
-  "min-h-0 flex-1 rounded-full bg-(--side-tab-accent)";
+  "pointer-events-none absolute inset-y-1.5 start-0 flex w-1 flex-col gap-px";
 /**
- * The bar's third place when there are more colours than it draws: three 1px
- * dots, centred in a share of the bar's height like a colour piece's, so the
- * two pieces above it keep a bar's shape and the dots fit a 32px row's place.
+ * One colour's share of the bar, coloured through `--side-tab-accent`. A lone
+ * colour is the whole bar, rounded at both ends. The pieces of a split bar
+ * are only a little taller than the bar is wide, so full rounding would make
+ * them read as dots; a 1px corner keeps them bar pieces.
+ */
+export const SIDE_TAB_ACCENT_PIECE_CLASS =
+  "min-h-0 flex-1 rounded-[1px] bg-(--side-tab-accent) only:rounded-full";
+/**
+ * The bar's last place when there are more colours than it draws: three
+ * 1.5px dots, 1px apart, as tall as they need while the two colour pieces
+ * above share the rest. The largest dots that fit a 32px row and still show
+ * in a dark theme, with each piece still taller than the bar is wide.
  */
 export const SIDE_TAB_ACCENT_MORE_CLASS =
-  "flex min-h-0 flex-1 flex-col items-center justify-center gap-px";
+  "flex flex-none flex-col items-center gap-px";
 export const SIDE_TAB_ACCENT_MORE_DOT_CLASS =
-  "size-px rounded-full bg-muted-foreground";
+  "size-[1.5px] rounded-full bg-muted-foreground";
 /**
  * The first colour, as a ring around the collapsed 40px tile (no room for a left
  * bar there). `z-22` is one above the sheet-join bridge (`z-index: 21` in
