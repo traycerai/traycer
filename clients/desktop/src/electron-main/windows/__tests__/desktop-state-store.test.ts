@@ -461,6 +461,9 @@ describe("a window's projection through main to disk", () => {
     const pending = projection.update({
       landingDrafts: [draft("draft-a")],
     });
+    // The editor has already projected this edit into main's batch before Send.
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(1);
     const pendingFlush = projection.flush();
     expect(vi.getTimerCount()).toBe(0);
 
