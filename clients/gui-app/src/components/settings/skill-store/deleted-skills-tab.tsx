@@ -9,10 +9,9 @@ import {
   useSkillRestore,
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { DeletedSkill } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
 import type { DeletedSkillsView } from "./skill-list-model";
+import { ChangedBy } from "./skill-list-tab";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 export function DeletedSkillsTab(props: {
@@ -43,7 +42,7 @@ export function DeletedSkillsTab(props: {
       >
         {rows.length === 0 ? (
           <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-            Nothing deleted.
+            Nothing removed.
           </p>
         ) : (
           rows.map((row) => (
@@ -66,7 +65,6 @@ function DeletedSkillRow(props: {
   readonly waiting: boolean;
 }): ReactNode {
   const { skill } = props;
-  const age = useCompactRelativeTime(skill.deleted.at);
   return (
     // Wide, the name column leaves room for a built-in name beside its mark.
     // The author truncates in its own slot; the age does not. Under 28rem that
@@ -82,14 +80,17 @@ function DeletedSkillRow(props: {
           skill.name
         )}
       </span>
-      <span className="col-start-1 row-start-2 flex min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
-        <span className="min-w-0 truncate">{authorName(skill.deleted.by)}</span>
-        <span className="shrink-0 whitespace-nowrap"> · {age}</span>
+      <span className="col-start-1 row-start-2 flex min-w-0 @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
+        <ChangedBy
+          event="Removed"
+          by={skill.deleted.by}
+          at={skill.deleted.at}
+        />
       </span>
       {props.restore === null && !props.waiting ? null : (
         <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
           {props.restore === null ? (
-            <SkillWaitingDot />
+            <SkillWaitingDot fromTraycer={false} />
           ) : (
             <RestoreButton
               environmentId={props.environmentId}

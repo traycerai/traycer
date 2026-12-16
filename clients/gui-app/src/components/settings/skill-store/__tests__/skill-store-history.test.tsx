@@ -50,7 +50,6 @@ function skillInUse(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     ...fields,
   });
