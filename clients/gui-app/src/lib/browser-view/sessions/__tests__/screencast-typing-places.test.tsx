@@ -2709,7 +2709,11 @@ type NamedEvent =
   | "letterM"
   | "arrowLeft"
   | "accessNone"
-  | "accessAll";
+  | "accessAll"
+  | "letterX"
+  | "imeLetterX"
+  | "streamLoss"
+  | "streamOpen";
 
 type PressInput = "pressB" | "pressC";
 type PersonInput = "letter" | "nontext" | "backspace" | PressInput;
@@ -2740,12 +2744,74 @@ function isPress(input: PersonInput | null): input is PressInput {
 
 /** Whether an event is something the person did, not something the page did. */
 function personInputOf(event: NamedEvent): PersonInput | null {
-  if (event === "letter" || event === "imeLetter" || event === "letterM")
+  if (
+    event === "letter" ||
+    event === "imeLetter" ||
+    event === "letterM" ||
+    event === "letterX" ||
+    event === "imeLetterX"
+  )
     return "letter";
   if (event === "nontext" || event === "arrowLeft") return "nontext";
   if (event === "backspace") return "backspace";
   if (event === "pressB" || event === "pressC") return event;
   return null;
+}
+
+/** The character each letter event types, so a frame can be traced to its letter. */
+const LETTER_CHARACTER: Partial<Record<NamedEvent, string>> = {
+  letter: "k",
+  imeLetter: "k",
+  letterM: "m",
+  letterX: "x",
+  imeLetterX: "x",
+};
+
+/** Whether a frame carries `character`: a key with its code, or text with it. */
+function carriesCharacter(
+  frame: BrowserScreencastClientFrame,
+  character: string,
+): boolean {
+  if (frame.kind === "keyboard")
+    return frame.code === `Key${character.toUpperCase()}`;
+  if (frame.kind === "insertText" || frame.kind === "textEdit")
+    return frame.text.includes(character);
+  return false;
+}
+
+/** What a letter or Backspace is known by on the wire. */
+type TypedIdentity =
+  | { readonly kind: "character"; readonly character: string }
+  | { readonly kind: "backspace" };
+
+function codeOfTyped(typed: TypedIdentity): string {
+  return typed.kind === "backspace"
+    ? "Backspace"
+    : `Key${typed.character.toUpperCase()}`;
+}
+
+/** Whether a frame is an edit of field A that carries what `typed` stands for. */
+function editsFieldAWith(
+  frame: BrowserScreencastClientFrame,
+  typed: TypedIdentity,
+): boolean {
+  if (frame.kind !== "textEdit" || frame.targetToken !== "field-1")
+    return false;
+  return typed.kind === "backspace"
+    ? frame.text === "" && frame.deleteBefore > 0
+    : frame.text.includes(typed.character);
+}
+
+/** Whether the read at `index` was sent inside the unit of the key with `code`. */
+function readBelongsToKey(
+  wire: readonly BrowserScreencastClientFrame[],
+  index: number,
+  code: string,
+): boolean {
+  const key = wire
+    .slice(0, index)
+    .findLast((frame) => frame.kind === "keyboard");
+  return key !== undefined && key.code === code && key.type !== "keyUp";
 }
 
 /** A physical letter typed against what the proxy now holds. */
@@ -2804,6 +2870,10 @@ interface ScheduleWorld {
   resumeAnswered: boolean;
   firstSampleOwed: boolean;
   readsAnswered: number;
+  /** How many sent `textEdit` frames the host has answered. */
+  editsAnswered: number;
+  /** What the host holds in each field it has sampled. */
+  readonly fieldText: Map<string, string>;
   boundarySampled: boolean;
   /** Whether the host has sent the sample of the field a press at C focused. */
   secondBoundarySampled: boolean;
@@ -2836,6 +2906,8 @@ function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
     resumeAnswered: false,
     firstSampleOwed: false,
     readsAnswered: 0,
+    editsAnswered: 0,
+    fieldText: new Map(),
     boundarySampled: false,
     secondBoundarySampled: false,
     accessNone: false,
@@ -2886,7 +2958,33 @@ function holdsTab(world: ScheduleWorld): boolean {
 
 /** A sample reaches the viewer only while it holds the tab. */
 function deliverSample(world: ScheduleWorld, sample: TextField): void {
-  if (holdsTab(world)) world.mounted.controller.noteTextField(sample);
+  if (!holdsTab(world)) return;
+  world.fieldText.set(sample.targetToken ?? "", sample.text);
+  world.mounted.controller.noteTextField(sample);
+}
+
+/** The page's answer to a sent edit: its field after the edit, named by the edit's number. */
+function answerNextEdit(world: ScheduleWorld): boolean {
+  const edits = wireOf(world).flatMap((frame) =>
+    frame.kind === "textEdit" ? [frame] : [],
+  );
+  if (!holdsTab(world) || world.editsAnswered >= edits.length) return false;
+  const edit = edits[world.editsAnswered];
+  world.editsAnswered += 1;
+  const before =
+    world.fieldText.get(edit.targetToken) ?? BASE_TEXT[edit.targetToken];
+  const text = `${before.slice(0, before.length - edit.deleteBefore)}${edit.text}`;
+  deliverSample(
+    world,
+    samplesFor(world, {
+      targetToken: edit.targetToken,
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      appliedSeq: edit.editSeq,
+    }),
+  );
+  return true;
 }
 
 function textReadsOf(world: ScheduleWorld) {
@@ -2934,16 +3032,45 @@ function deliverAnswer(world: ScheduleWorld): void {
   );
 }
 
+/**
+ * A's field as the page holds it: its text after every key and edit the phone
+ * sent for it, and the number of the last read or edit sent.
+ */
+function fieldAAsSent(world: ScheduleWorld): {
+  readonly text: string;
+  readonly appliedSeq: number;
+} {
+  let text = "a";
+  let appliedSeq = 0;
+  for (const frame of wireOf(world)) {
+    if (frame.kind === "keyboard" && frame.type === "char")
+      text += frame.code.slice(3).toLowerCase();
+    else if (frame.kind === "textEdit" && frame.targetToken === "field-1") {
+      text = `${text.slice(0, text.length - frame.deleteBefore)}${frame.text}`;
+      appliedSeq = frame.editSeq;
+    } else if (frame.kind === "textRead" && frame.targetToken === "field-1")
+      appliedSeq = frame.editSeq;
+  }
+  return { text, appliedSeq };
+}
+
+/** A's first sample after a resume shows what reached the page. */
 function deliverFirstSample(world: ScheduleWorld): void {
   const refused = world.firstSampleOwed && world.answer === "declined";
   world.firstSampleOwed = false;
+  const { text, appliedSeq } = fieldAAsSent(world);
+  world.readsAnswered = textReadsOf(world).length;
+  world.editsAnswered = wireOf(world).filter(
+    (frame) => frame.kind === "textEdit",
+  ).length;
   deliverSample(
     world,
     samplesFor(world, {
-      text: "a",
-      selectionStart: 1,
-      selectionEnd: 1,
-      refusedSeq: refused ? 1 : null,
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      appliedSeq,
+      refusedSeq: refused ? appliedSeq + 1 : null,
     }),
   );
 }
@@ -3044,6 +3171,7 @@ function deliverOwed(world: ScheduleWorld): boolean {
     deliverAnswer(world);
     return true;
   }
+  if (answerNextEdit(world)) return true;
   if (!world.secondBoundarySampled && pressReached(world, "pressC")) {
     deliverSecondBoundarySample(world);
     return true;
@@ -3085,6 +3213,12 @@ function reopenStreamStep(world: ScheduleWorld): void {
 const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
   letter: ({ mounted }) => typeLetter(mounted, "k", "KeyK"),
   letterM: ({ mounted }) => typeLetter(mounted, "m", "KeyM"),
+  letterX: ({ mounted }) => typeLetter(mounted, "x", "KeyX"),
+  imeLetterX: ({ mounted }) => {
+    typeIme(mounted, `${mounted.imeInput.value}x`, "x");
+  },
+  streamLoss: dropStream,
+  streamOpen: reopenStreamStep,
   imeLetter: ({ mounted }) => {
     const value = `${mounted.imeInput.value}k`;
     typeIme(mounted, value, "k");
@@ -3284,12 +3418,15 @@ interface ScheduleRun {
   /** Typing made while the earliest unsent press was still unsent. */
   readonly typedWhileUnsent: ReadonlyArray<{
     readonly press: PressInput;
+    readonly typed: TypedIdentity;
     readonly wireAt: number;
   }>;
   /** Presses that had been sent when typing was made after them. */
   readonly typedAfterSent: ReadonlySet<PressInput>;
   /** Text and text-changing keys typed while a discarded press blocked text. */
   readonly typedWhileBlocked: ReadonlySet<PersonInput>;
+  /** The characters typed while a discarded press blocked text. */
+  readonly blockedCharacters: readonly string[];
   /** Input made while access was `none`: the page ignored it, and nothing is told. */
   readonly madeUnderNone: ReadonlySet<PersonInput>;
 }
@@ -3305,21 +3442,36 @@ function runSchedule(
   order: readonly NamedEvent[],
 ): ScheduleRun {
   const world = newWorld(kind, answer);
-  const typedWhileUnsent: Array<{ press: PressInput; wireAt: number }> = [];
+  const typedWhileUnsent: Array<{
+    press: PressInput;
+    typed: TypedIdentity;
+    wireAt: number;
+  }> = [];
   const typedAfterSent = new Set<PressInput>();
   const typedWhileBlocked = new Set<PersonInput>();
   const madeUnderNone = new Set<PersonInput>();
+  const blockedCharacters: string[] = [];
   for (const event of order) {
     const input = personInputOf(event);
+    const character = LETTER_CHARACTER[event];
     if (input !== null && world.accessNone) madeUnderNone.add(input);
     if (input === "letter" || input === "backspace") {
-      if (textBlocked(world)) typedWhileBlocked.add(input);
+      if (textBlocked(world)) {
+        typedWhileBlocked.add(input);
+        if (character !== undefined) blockedCharacters.push(character);
+      }
       const unsent = unsentPresses(world);
-      if (unsent.length > 0)
+      if (unsent.length > 0) {
+        const press = world.pressesMade[unsent[0]];
         typedWhileUnsent.push({
-          press: world.pressesMade[unsent[0]],
+          press,
+          typed:
+            character === undefined
+              ? { kind: "backspace" }
+              : { kind: "character", character },
           wireAt: wireOf(world).length,
         });
+      }
       const live = world.pressesMade
         .map((_, index) => index)
         .filter((index) => !world.pressesLost.has(index));
@@ -3344,6 +3496,7 @@ function runSchedule(
     typedWhileUnsent,
     typedAfterSent,
     typedWhileBlocked,
+    blockedCharacters,
     madeUnderNone,
   };
 }
@@ -3414,21 +3567,31 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
     expect(told).toBeLessThanOrEqual(droppedText.length);
   }
   for (const input of run.typedWhileBlocked) expect(dropped).toContain(input);
+  // A letter typed while a discarded press blocked text reaches the page in no form.
+  for (const character of run.blockedCharacters)
+    expect(wire.filter((frame) => carriesCharacter(frame, character))).toEqual(
+      [],
+    );
   const pageChangesTarget = order.some(
     (event) =>
-      event === "reconnect" || event === "sampleA" || event === "sampleB",
+      event === "reconnect" ||
+      event === "streamLoss" ||
+      event === "sampleA" ||
+      event === "sampleB",
   );
   if (droppedText.length === 0 && !pageChangesTarget) expect(told).toBe(0);
-  for (const { press, wireAt } of run.typedWhileUnsent) {
+  for (const { press, typed, wireAt } of run.typedWhileUnsent) {
     if (run.typedAfterSent.has(press)) continue;
     const goes = parsed.units.find((unit) => unit.input === press);
     const from = goes === undefined ? wireAt : goes.end + 1;
+    // Typing made before the press passes because its identity differs.
     expect(
       wire.filter(
         (frame, index) =>
-          index >= from &&
-          (frame.kind === "textRead" || frame.kind === "textEdit") &&
-          frame.targetToken === "field-1",
+          (index >= from && editsFieldAWith(frame, typed)) ||
+          (frame.kind === "textRead" &&
+            frame.targetToken === "field-1" &&
+            readBelongsToKey(wire, index, codeOfTyped(typed))),
       ),
     ).toEqual([]);
   }
@@ -3501,6 +3664,32 @@ function accessOrders(): NamedEvent[][] {
   });
 }
 
+/**
+ * Two letters before a press (the second while the first's read is
+ * outstanding), a stream loss, a third letter wherever it can fall after the
+ * press, and the host's answer to the redial.
+ */
+function lossOrders(third: "letterX" | "imeLetterX"): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "streamLoss",
+    "streamOpen",
+    "grant",
+    third,
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["pressB", "streamLoss"],
+    ["streamLoss", "streamOpen"],
+    ["streamOpen", "grant"],
+    ["pressB", third],
+  ];
+  return validOrders(events, before, () => true);
+}
+
 interface ScheduleRow {
   readonly name: string;
   readonly answer: HostAnswer;
@@ -3522,7 +3711,13 @@ function scheduleRows(): ScheduleRow[] {
       order,
     })),
   );
-  return [...generic, ...withAccess];
+  const withLoss = [
+    ...orderRows(lossOrders("letterX")),
+    ...orderRows(lossOrders("imeLetterX")),
+  ].flatMap(({ name, order }) =>
+    answers.map((answer) => ({ name: `${answer} · ${name}`, answer, order })),
+  );
+  return [...generic, ...withAccess, ...withLoss];
 }
 
 describe("the page receives what the person did, in the order they did it", () => {
@@ -4072,5 +4267,250 @@ describe("a word the keyboard keeps typing into after its end was refused", () =
       parseWire(wireOf(world)).units.filter((unit) => isPress(unit.input)),
     ).toHaveLength(1);
     expect(timesTold(world.mounted.fieldConflicts)).toBe(told);
+  });
+});
+
+const softInsertion =
+  (letter: string): WorldStep =>
+  ({ mounted }) => {
+    typeIme(mounted, `${mounted.imeInput.value}${letter}`, letter);
+  };
+const hardLetter =
+  (key: string, code: string): WorldStep =>
+  ({ mounted }) => {
+    typeLetter(mounted, key, code);
+  };
+/** The stream is lost; the focused mirror is kept for the redial. */
+const lostStream: WorldStep = ({ mounted }) => {
+  loseStream(mounted);
+};
+/** The host honours the resume and confirms A as `ax`. */
+const honouredResume: WorldStep = (world) => {
+  const epoch = world.resumeEpoch;
+  if (epoch === null) throw new Error("the redial made no resume arm");
+  world.resumeAnswered = true;
+  world.mounted.controller.noteArmed(epoch);
+  world.mounted.controller.noteTextFieldReady(true);
+  deliverSample(
+    world,
+    samplesFor(world, {
+      text: "ax",
+      selectionStart: 2,
+      selectionEnd: 2,
+      appliedSeq: 1,
+    }),
+  );
+};
+/** The page acknowledges every edit sent so far. */
+const acknowledgedEdits: WorldStep = (world) => {
+  while (answerNextEdit(world));
+};
+
+/** Hardware x, then y while x's read is outstanding, then a tap at B that waits behind them. */
+const TYPED_THEN_TAPPED: WorldStep[] = [
+  hardLetter("x", "KeyX"),
+  hardLetter("y", "KeyY"),
+  "pressB",
+];
+
+function framesOfLetter(
+  world: ScheduleWorld,
+  letter: string,
+  code: string,
+): BrowserScreencastClientFrame[] {
+  return wireOf(world).filter(
+    (frame) =>
+      (frame.kind === "keyboard" && frame.code === code) ||
+      (frame.kind === "insertText" && frame.text === letter) ||
+      (frame.kind === "textEdit" && frame.text === letter),
+  );
+}
+
+describe("typing after a dropped press is refused until a fresh press reaches the page", () => {
+  describe.each(PRESS_KINDS)("with $name", (kind) => {
+    const KEYS = [
+      { how: "a soft-keyboard insertion", k: softInsertion("k") },
+      { how: "a hardware key", k: hardLetter("k", "KeyK") },
+    ] as const;
+    const SIDES = [
+      {
+        side: "during the drop, then the honoured resume",
+        steps: (k: WorldStep): WorldStep[] => [
+          lostStream,
+          k,
+          reopenStreamStep,
+          honouredResume,
+        ],
+      },
+      {
+        side: "after the honoured resume, before the next tap",
+        steps: (k: WorldStep): WorldStep[] => [
+          lostStream,
+          reopenStreamStep,
+          honouredResume,
+          acknowledgedEdits,
+          k,
+        ],
+      },
+    ] as const;
+
+    describe.each(SIDES)("typed $side", ({ steps }) => {
+      it.each(KEYS)(
+        "$how: y goes once as A's edit, nothing of k reaches the wire, k is told once, and a fresh tap and a letter after it go",
+        ({ k }) => {
+          const world = playWorld(kind, "honoured", [
+            ...TYPED_THEN_TAPPED,
+            ...steps(k),
+            settle,
+          ]);
+          const wire = wireOf(world);
+          expect(
+            wire.filter(
+              (frame) =>
+                frame.kind === "textEdit" &&
+                frame.targetToken === "field-1" &&
+                frame.text === "y",
+            ),
+          ).toHaveLength(1);
+          expect(framesOfLetter(world, "k", "KeyK")).toEqual([]);
+          expect(pointersOf(world)).toEqual([]);
+          expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+
+          runSteps(world, ["pressC", settle]);
+          expect(pointersOf(world)).toEqual(["C"]);
+          const mark = world.mounted.sent.length;
+          runSteps(world, ["letterM", settle]);
+          const after = world.mounted.sent.slice(mark);
+          expect(
+            after.filter(
+              (frame) =>
+                (frame.kind === "keyboard" && frame.code === "KeyM") ||
+                (frame.kind === "insertText" && frame.text === "m"),
+            ).length,
+          ).toBeGreaterThan(0);
+          expect(aEditsOf(after)).toEqual([]);
+        },
+      );
+    });
+  });
+
+  describe("another entry point after a lost press, on a kept mirror", () => {
+    const [translatedTap] = PRESS_KINDS;
+
+    /** x and y typed, a tap waiting behind them, the stream lost, then resumed and confirmed. */
+    function afterLostPress(): ScheduleWorld {
+      return playWorld(translatedTap, "honoured", [
+        ...TYPED_THEN_TAPPED,
+        lostStream,
+        reopenStreamStep,
+        honouredResume,
+        settle,
+      ]);
+    }
+
+    const soft =
+      (inputType: string, value: string): WorldStep =>
+      ({ mounted }) => {
+        mounted.imeInput.value = value;
+        mounted.imeInput.setSelectionRange(value.length, value.length);
+        fireEvent(
+          mounted.imeInput,
+          new InputEvent("input", { bubbles: true, inputType, data: null }),
+        );
+      };
+    const word =
+      (text: string): WorldStep =>
+      ({ mounted }) => {
+        fireEvent.compositionStart(mounted.imeInput);
+        if (text !== "") wordUpdate(mounted, text);
+        fireEvent.compositionEnd(mounted.imeInput, { data: text });
+      };
+
+    const ENTRIES: ReadonlyArray<{
+      readonly name: string;
+      readonly step: WorldStep;
+      readonly told: number;
+    }> = [
+      {
+        name: "a caret move sends no selection",
+        step: ({ mounted }) => {
+          vi.spyOn(window, "requestAnimationFrame").mockImplementation(
+            (callback) => {
+              callback(0);
+              return 1;
+            },
+          );
+          mounted.imeInput.setSelectionRange(0, 0);
+          fireEvent.select(mounted.imeInput);
+        },
+        told: 0,
+      },
+      {
+        name: "a toolbar paste sends nothing and tells once",
+        step: ({ mounted }) => {
+          mounted.controller.preparePaste()("pasted");
+        },
+        told: 1,
+      },
+      {
+        name: "a soft keyboard's Enter sends nothing and tells once",
+        step: soft("insertLineBreak", "ax\n"),
+        told: 1,
+      },
+      {
+        name: "a soft keyboard's Backspace sends nothing and tells once",
+        step: soft("deleteContentBackward", "a"),
+        told: 1,
+      },
+      {
+        name: "a word that ends with text sends nothing and tells once",
+        step: word("か"),
+        told: 1,
+      },
+      {
+        name: "a word that ends empty sends nothing and tells nothing",
+        step: word(""),
+        told: 0,
+      },
+      {
+        name: "an arrow key sends nothing and tells nothing",
+        step: "arrowLeft",
+        told: 0,
+      },
+    ];
+
+    it.each(ENTRIES)("$name", ({ step, told }) => {
+      const world = afterLostPress();
+      const mark = world.mounted.sent.length;
+      const toldBefore = timesTold(world.mounted.fieldConflicts);
+      runSteps(world, [step]);
+      expect(
+        world.mounted.sent
+          .slice(mark)
+          .filter((frame) => frame.kind !== "arm" && frame.kind !== "ack"),
+      ).toEqual([]);
+      expect(timesTold(world.mounted.fieldConflicts) - toldBefore).toBe(told);
+    });
+
+    it("in keys mode a letter typed after a lost press during the drop is dropped and told", () => {
+      const keysKind: PressKind = {
+        ...translatedTap,
+        phone: () => {
+          const mounted = keysPhone();
+          mounted.controller.setVisible(true);
+          return mounted;
+        },
+      };
+      const world = newWorld(keysKind, "honoured");
+      runSteps(world, [lostStream, reopenStreamStep, "pressB", lostStream]);
+      const mark = world.mounted.sent.length;
+      runSteps(world, ["letter"]);
+      expect(
+        world.mounted.sent
+          .slice(mark)
+          .filter((frame) => frame.kind !== "arm" && frame.kind !== "ack"),
+      ).toEqual([]);
+      expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+    });
   });
 });

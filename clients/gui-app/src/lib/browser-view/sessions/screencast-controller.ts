@@ -1492,6 +1492,18 @@ export function createScreencastController(options: {
       (entry) => entry.kind !== "wheel" && entry.kind !== "claim",
     );
 
+  /**
+   * The one admission check for new typing. After a press that never reached
+   * the page (`textTargetLost`), the person's target is unknown until a fresh
+   * press does. Every way typing enters asks this before taking anything, a
+   * kept mirror included, and refuses what is made and tells once. Typing made
+   * behind input the grant queue holds is not refused here: it waits there,
+   * since a press in it may be that fresh press, and is asked in its turn
+   * (`replayHeldInput`). Typing made before the lost press is never asked:
+   * whether it still goes is its own field's check.
+   */
+  const typingTargetLost = (): boolean => textTargetLost && !grantHoldsOrder();
+
   /** Whether the field's queue holds input, or an operation not yet sent. */
   const fieldQueueHolds = (): boolean =>
     heldFieldActions.length !== 0 ||
@@ -1542,13 +1554,15 @@ export function createScreencastController(options: {
 
   /**
    * Text with no field to wait for that cannot go even while the page takes
-   * text: the press that chose its target never reached the page, or, before
-   * the grant, a same-URL reload that can report loading both before and after
-   * committing the new document could carry it across that boundary on a
-   * peer that cannot check the presented frame.
+   * text: before the grant, a same-URL reload that can report loading both
+   * before and after committing the new document could carry it across that
+   * boundary on a peer that cannot check the presented frame.
    */
-  const losesTextTarget = (): boolean =>
-    activeArmEpoch === null ? navLoading : textTargetLost;
+  const losesTextTarget = (): boolean => activeArmEpoch === null && navLoading;
+
+  /** Whether typing the page did not take still asks for a claim. */
+  const droppedTypingClaims = (): boolean =>
+    inputAccess === "all" && activeArmEpoch === null && activeDialog === null;
 
   /**
    * Refuses such typing for a focused field with no mirror. A key that
@@ -2100,8 +2114,9 @@ export function createScreencastController(options: {
       mirrorComposing
     )
       return;
-    // A caret moved after input the grant queue holds is not this field's.
-    if (grantHoldsOrder()) {
+    // A caret moved after input the grant queue holds, or after a lost press,
+    // is not this field's.
+    if (grantHoldsOrder() || typingTargetLost()) {
       keyInput()?.setSelectionRange(
         mirrorValue.selectionStart,
         mirrorValue.selectionEnd,
@@ -2272,20 +2287,24 @@ export function createScreencastController(options: {
   };
 
   /**
-   * What is typed or pasted while a page dialog is open, or after input the
-   * grant queue holds (`grantHoldsOrder`), never becomes an edit of this
-   * field, now or later: the field shows what it held and the drop is told.
-   * A word under way is not taken from here on (`tellDisplacedWord`).
+   * What is typed or pasted while a page dialog is open, after input the
+   * grant queue holds (`grantHoldsOrder`), or after a lost press
+   * (`typingTargetLost`), never becomes an edit of this field, now or later:
+   * the field shows what it held and the drop is told. A word under way is
+   * not taken from here on (`tellDisplacedWord`). Answers whether it refused.
    */
-  const refuseMirrorInput = (input: ScreencastTextControl): void => {
+  const refusesMirrorInput = (input: ScreencastTextControl): boolean => {
+    if (activeDialog === null && !grantHoldsOrder() && !typingTargetLost())
+      return false;
     if (mirrorComposing) {
       const before = beforeMirrorInput ?? mirrorValue;
       beforeMirrorInput = null;
       rejectedMark = "displaced";
       tellDisplacedWord(input, before);
-      return;
+      return true;
     }
     if (restoreMirrorControl(input)) tellTypingDropped();
+    return true;
   };
 
   /**
@@ -2312,11 +2331,7 @@ export function createScreencastController(options: {
   };
 
   const recordMirrorInput = (input: ScreencastTextControl): void => {
-    if (!inputEnabled) return;
-    if (activeDialog !== null || grantHoldsOrder()) {
-      refuseMirrorInput(input);
-      return;
-    }
+    if (!inputEnabled || refusesMirrorInput(input)) return;
     if (rejectedMark === "displaced") {
       tellDisplacedWord(input, beforeMirrorInput ?? mirrorValue);
       beforeMirrorInput = null;
@@ -3007,7 +3022,7 @@ export function createScreencastController(options: {
 
   /**
    * A key held for the grant, or its release. Typing after a press the page
-   * never received goes nowhere, as a live key does (see `textTargetLost`),
+   * never received goes nowhere, as a live key does (`typingTargetLost`),
    * and a release goes only where its key went. Held here, it names no field
    * and waits for nothing more.
    */
@@ -3016,7 +3031,7 @@ export function createScreencastController(options: {
   ): void => {
     if (entry.kind === "key") {
       const { identity, down } = entry;
-      if (!textTargetLost) {
+      if (!typingTargetLost()) {
         forwardedKeyDowns.set(identity, down);
         sendUnheld({ kind: "key", identity, frame: down.frame });
       } else if (keyChangesText(down.key)) tellTypingDropped();
@@ -3051,7 +3066,7 @@ export function createScreencastController(options: {
   ): void => {
     if (
       activeArmEpoch !== entry.armEpoch ||
-      textTargetLost ||
+      typingTargetLost() ||
       compositionCapability?.target?.targetToken !== entry.frame.targetToken
     ) {
       refused.push(entry);
@@ -3085,7 +3100,7 @@ export function createScreencastController(options: {
           sendWheel(UNAIMED_WHEEL, "input-reliable");
         break;
       case "text":
-        if (textTargetLost) tellTypingDropped();
+        if (typingTargetLost()) tellTypingDropped();
         else
           sendUnheld({ kind: "insertText", text: entry.text, ...entry.stamp });
         break;
@@ -3114,7 +3129,7 @@ export function createScreencastController(options: {
    * the finger landed on, as a stale mouse gesture is: the host refuses it
    * rather than clicking whatever moved into that spot, and the tap takes
    * control all the same. Here it is a lost press. Text typed after a press
-   * the page never received is dropped (see `textTargetLost`).
+   * the page never received is dropped (`typingTargetLost`).
    *
    * A held wheel goes reliably, unlike a live one: it asked for control, and
    * may be all there is to take it. For what it names see `mapReplayWheel`.
@@ -3288,6 +3303,13 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
+    // After a lost press it still asks for a claim, but has nothing to take
+    // control for: the next press does.
+    if (typingTargetLost()) {
+      tellTypingDropped();
+      if (droppedTypingClaims()) armForGesture();
+      return;
+    }
     const followsGrantQueue = grantHoldsOrder();
     const holds = shouldHoldFieldInput() && !followsGrantQueue;
     const drops = refusesUnchecked() || (!holds && losesTextTarget());
@@ -3300,11 +3322,7 @@ export function createScreencastController(options: {
     if (drops) {
       tellTypingDropped();
       // Typing during a load still reaches for control.
-      if (
-        inputAccess === "all" &&
-        activeArmEpoch === null &&
-        activeDialog === null
-      ) {
+      if (droppedTypingClaims()) {
         armForGesture();
         claimControl();
       }
@@ -5009,6 +5027,19 @@ export function createScreencastController(options: {
     return key === "Enter" && textField?.multiline === true;
   };
 
+  /**
+   * A key refused by the one admission check (`typingTargetLost`) is never
+   * forwarded, so neither is its release, and it tells if it changes text.
+   */
+  const refuseUntargetedKey = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+  ): boolean => {
+    if (!typingTargetLost()) return false;
+    event.preventDefault();
+    if (keyChangesText(event.key)) tellTypingDropped();
+    return true;
+  };
+
   const holdFieldKey = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): boolean => {
@@ -5018,6 +5049,7 @@ export function createScreencastController(options: {
       (!isMirroring() && event.key.length === 1)
     )
       return false;
+    if (refuseUntargetedKey(event)) return true;
     event.preventDefault();
     const { identity, down } = prepareKeyDown(event, typedStamp());
     forwardKeyDown(identity, down);
@@ -5082,6 +5114,7 @@ export function createScreencastController(options: {
       ((!event.ctrlKey && !event.metaKey) ||
         event.getModifierState("AltGraph"));
     if (activeArmEpoch === null) armForGesture();
+    if (refuseUntargetedKey(event)) return true;
     const stamp = typedStamp();
     const { identity, down } = prepareKeyDown(event, stamp);
     flushPendingKey();
@@ -5123,7 +5156,7 @@ export function createScreencastController(options: {
     if ((event.ctrlKey || event.metaKey) && !event.getModifierState("AltGraph"))
       return;
     armForGesture();
-    if (key.length === 1) return;
+    if (refuseUntargetedKey(event) || key.length === 1) return;
     event.preventDefault();
     holdKey(event);
   };
@@ -5145,12 +5178,7 @@ export function createScreencastController(options: {
       claimedLocalCodes.add(event.code);
       return;
     }
-    // Its keyup is not forwarded either: only a forwarded keydown has one.
-    if (textTargetLost) {
-      event.preventDefault();
-      if (keyChangesText(key)) tellTypingDropped();
-      return;
-    }
+    if (refuseUntargetedKey(event)) return;
     const stamp = typedStamp();
     if (!MODIFIER_KEYS.has(key)) engageControl();
     // A key still held from the keystroke before typed nothing that this
@@ -5264,7 +5292,7 @@ export function createScreencastController(options: {
       repeat: false,
     };
     // It stands for an edit the field did not make, so nothing keeps it.
-    if (refusesUnchecked()) {
+    if (refusesUnchecked() || typingTargetLost()) {
       tellTypingDropped();
       return;
     }
@@ -5275,9 +5303,7 @@ export function createScreencastController(options: {
       sendInput({ kind: "key", identity, frame: releaseOf(down.frame) });
       return;
     }
-    if (activeArmEpoch !== null && textTargetLost) {
-      tellTypingDropped();
-    } else if (activeArmEpoch === null || followsGrantQueue) {
+    if (activeArmEpoch === null || followsGrantQueue) {
       armForGesture();
       holdKey(key);
       holdKeyUp(key);
@@ -6066,9 +6092,9 @@ export function createScreencastController(options: {
         beginWord();
         composing = true;
         // A word for a field with no mirror that starts while the page cannot
-        // take it is not taken: its end types nothing, and tells only if it
-        // has text.
-        const refused = refusesUnchecked();
+        // take it, or after a lost press, is not taken: its end types nothing,
+        // and tells only if it has text.
+        const refused = refusesUnchecked() || typingTargetLost();
         const mirror =
           refused || isCoarsePointer() ? null : startMirroredComposition();
         openComposition = {
@@ -6090,9 +6116,7 @@ export function createScreencastController(options: {
         // Composing is typing into the tab: ask for control now, so the grant
         // is usually back before the text is committed.
         if (activeArmEpoch === null) armForGesture();
-        else if (compositionVoidedBy === null && !textTargetLost) {
-          engageControl();
-        }
+        else if (compositionVoidedBy === null) engageControl();
       },
       onCompositionEnd: (event) => {
         if (!inputEnabled) return;

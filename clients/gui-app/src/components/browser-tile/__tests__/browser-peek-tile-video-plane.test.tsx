@@ -3027,6 +3027,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
@@ -3152,6 +3153,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3307,6 +3309,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3422,6 +3425,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3560,6 +3564,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
