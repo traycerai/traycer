@@ -63,7 +63,7 @@ const StripControls = memo(function StripControls(
       (draftAddress === null
         ? null
         : selectComposerDraft(state.drafts, draftAddress)
-            ?.browserAnnotations) ?? EMPTY_ANNOTATIONS,
+            ?.browserAnnotations) ?? EMPTY_COMPOSER_DRAFT.browserAnnotations,
   );
   const removeBrowserAnnotation = (annotationId: string) => {
     if (draftAddress === null) return;
@@ -116,5 +116,3 @@ const StripControls = memo(function StripControls(
     </>
   );
 });
-
-const EMPTY_ANNOTATIONS: readonly never[] = [];

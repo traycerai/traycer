@@ -116,10 +116,9 @@ export function useAppMessageDraftName(
   const record = useAppMessageDraftStore(
     (state) => state.byDraft[chatDraftKey(address)] ?? null,
   );
-  const revision = useComposerDraftStore(
-    (state) => selectComposerDraft(state.drafts, address)?.revision ?? 0,
-  );
-  return record !== null && record.revision === revision
-    ? record.appName
-    : null;
+  return useComposerDraftStore((state) => {
+    if (record === null) return null;
+    const revision = selectComposerDraft(state.drafts, address)?.revision ?? 0;
+    return record.revision === revision ? record.appName : null;
+  });
 }
