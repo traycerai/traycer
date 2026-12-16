@@ -66,10 +66,12 @@ import {
   mentionProviderRegistry,
   parseGithubReferenceQuery,
   ROOT_MENTION_STEP,
+  EMPTY_STEP_CHROME,
   type ComposerMentionProviderContext,
   type MentionEpicRequest,
   type MentionFlowStep,
   type MentionStepChrome,
+  type MentionStepChromeStatus,
   type MentionStepEntries,
   type MentionWorkspaceRequest,
 } from "@/lib/composer/mentions";
@@ -752,6 +754,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     githubChrome: github.chrome,
     artifactRefetch: artifactRefresh.refetch,
     artifactFetching: artifactRefresh.fetching,
+    titleSearchFailed: indexedArtifacts.failed,
+    rowCount: items.length,
     hostId: readiness.hostId,
     epicId: epicIdOrEmpty,
   });
@@ -894,6 +898,8 @@ interface IndexedCurrentEpicArtifacts {
   readonly unanswered: boolean;
   /** Unanswered, and not because the search failed. */
   readonly waiting: boolean;
+  /** Unanswered because the search failed. */
+  readonly failed: boolean;
   readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
 }
 
@@ -963,6 +969,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
     asked,
     unanswered,
     waiting: unanswered && titleSearch.error === null,
+    failed: unanswered && titleSearch.error !== null,
     titleSearch,
   };
 }
@@ -1020,6 +1027,10 @@ interface MentionStepChromeInput {
   readonly githubChrome: MentionStepChrome | null;
   readonly artifactRefetch: () => Promise<void>;
   readonly artifactFetching: boolean;
+  /** This task's title search failed with no answer for the query. */
+  readonly titleSearchFailed: boolean;
+  /** The rows the step shows now. */
+  readonly rowCount: number;
   /**
    * The bound host, part of the refresh button's target identity beside the
    * epic. The landing composer's `epicId` is empty on EVERY host, so without
@@ -1051,6 +1062,8 @@ function useMentionStepChrome(
     githubChrome,
     artifactRefetch,
     artifactFetching,
+    titleSearchFailed,
+    rowCount,
     hostId,
     epicId,
   } = input;
@@ -1066,7 +1079,15 @@ function useMentionStepChrome(
   return useMemo<MentionStepChrome | null>(() => {
     if (!active) return null;
     if (githubChrome !== null) return githubChrome;
-    if (!isArtifactMentionStep(step)) return null;
+    // A failed search for this task's artifacts says so below the rows, in
+    // place of a settled "nothing matched": on the Artifacts step, whose list
+    // is its answer, and on a root list with nothing else to show.
+    const failedStatus = titleSearchFailed ? TITLE_SEARCH_FAILED_STATUS : null;
+    if (!isArtifactMentionStep(step)) {
+      return step.kind === "root" && rowCount === 0 && failedStatus !== null
+        ? { ...EMPTY_STEP_CHROME, appendedStatus: failedStatus }
+        : null;
+    }
     return {
       refresh: {
         onRefresh: refreshArtifacts,
@@ -1083,7 +1104,7 @@ function useMentionStepChrome(
       notice: null,
       filter: null,
       banner: null,
-      appendedStatus: null,
+      appendedStatus: failedStatus,
       emptyLabel: null,
     };
   }, [
@@ -1093,7 +1114,9 @@ function useMentionStepChrome(
     githubChrome,
     hostId,
     refreshArtifacts,
+    rowCount,
     step,
+    titleSearchFailed,
   ]);
 }
 
@@ -1186,6 +1209,10 @@ const EMPTY_ARTIFACT_ENTRIES: ReadonlyArray<EpicMentionArtifactSuggestion> = [];
 /** A title search over every kind: the contract reads an empty set as no constraint. */
 const EVERY_ARTIFACT_KIND: readonly EpicArtifactKind[] = [];
 const EMPTY_TITLE_SEARCH_RANKS: ReadonlyMap<string, number> = new Map();
+const TITLE_SEARCH_FAILED_STATUS: MentionStepChromeStatus = {
+  label: "Couldn't load artifacts.",
+  busy: false,
+};
 const EMPTY_TITLE_MAP: ReadonlyMap<string, string> = new Map();
 
 function buildChatMentionEntry(

@@ -11,6 +11,8 @@ import {
   type MentionFlowStep,
 } from "@/lib/composer/mentions";
 import { render, screen } from "@testing-library/react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { ComposerMenu } from "../../menu/composer-menu";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
@@ -583,6 +585,66 @@ describe("useMentionItems on the index lane", () => {
 
       expect(mocks.refetchCloud).not.toHaveBeenCalled();
       expect(searchTitleRequests()).toHaveLength(1);
+    });
+  });
+
+  describe("a failed title search", () => {
+    function renderMenu(): void {
+      render(
+        <ComposerMenu
+          pickerStore={pickerStore}
+          replyRow={null}
+          menuCopy={mentionProviderRegistry.menuCopy}
+          listboxId={null}
+        />,
+      );
+    }
+
+    it("says so on a typed root search with no other rows, not that nothing matched", async () => {
+      rig.questions.fail("searchTitles", "the connection dropped");
+      await openRootMenuOnceSessionIsUp("Zeta");
+      await settle(FAR_PAST_ANY_RETRY_MS);
+      renderMenu();
+
+      expect(screen.getByText("Couldn't load artifacts.")).toBeTruthy();
+      expect(screen.queryByText("No matching mentions")).toBeNull();
+    });
+
+    it("says so under the other rows on the Artifacts step", async () => {
+      mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+      rig.questions.fail("searchTitles", "the connection dropped");
+      openArtifactsStep("");
+      mount();
+      await settle(FAR_PAST_ANY_RETRY_MS);
+      renderMenu();
+
+      expect(screen.getByText("Other B1")).toBeTruthy();
+      expect(screen.getByText("Couldn't load artifacts.")).toBeTruthy();
+    });
+
+    it("says so when the one recovery ask a reader owed is refused for good", async () => {
+      const held = rig.questions.holdNext("searchTitles");
+      await openRootMenuOnceSessionIsUp("Zeta");
+      act(() => pickerStore.getState().closeSession(1));
+      await settle(0);
+      held.release({ kind: "unavailable", reason: "loading" });
+      await settle(0);
+      rig.questions.answer("searchTitles", () => {
+        const refusal = HostRpcError.fromWireEnvelope(
+          { code: "FORBIDDEN", message: "The search was refused." },
+          "search-titles-refused",
+          "epic.index.searchTitles",
+        );
+        markTargetAnswer(refusal);
+        throw refusal;
+      });
+      act(() => openPicker("Zeta"));
+      await settle(FAR_PAST_ANY_RETRY_MS);
+      renderMenu();
+
+      expect(searchTitleRequests()).toHaveLength(2);
+      expect(screen.getByText("Couldn't load artifacts.")).toBeTruthy();
+      expect(screen.queryByText("No matching mentions")).toBeNull();
     });
   });
 });

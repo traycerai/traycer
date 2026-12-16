@@ -202,6 +202,14 @@ export interface UseHostQueryWithResponseMapOptions<
    * on the retained host credential.
    */
   readonly preflight?: () => void;
+  /**
+   * Read again when the host client is about to send this dispatch, which
+   * can be after it waited in the client's queue behind another call, and
+   * before each transport retry: `false` drops it unsent. For a read whose
+   * demand can end while it waits, which neither `enabled` nor `preflight`
+   * reaches once the request has left the queryFn.
+   */
+  readonly dispatchIsCurrent?: () => boolean;
   /** Version floor checked by the connection carrying this dispatch. */
   readonly requiredHostMethodVersion?: () => RequiredHostMethodVersion | null;
   /**
@@ -245,6 +253,33 @@ export type UseHostQueryOptions<
   >,
   "mapResponse" | "poolDraftsScopeId"
 >;
+
+/** A dispatch with a response budget, a copy retry or a dispatch-time check. */
+function dispatchesWithOptions(args: {
+  readonly responseTimeoutMs?: number;
+  readonly copyReadRetryId?: string | undefined;
+  readonly dispatchIsCurrent?: () => boolean;
+}): boolean {
+  return (
+    args.responseTimeoutMs !== undefined ||
+    args.copyReadRetryId !== undefined ||
+    args.dispatchIsCurrent !== undefined
+  );
+}
+
+/** The dispatch lifetime that carries `dispatchIsCurrent`, when there is one. */
+function dispatchLifetime(
+  signal: AbortSignal,
+  dispatchIsCurrent: (() => boolean) | undefined,
+): { readonly dispatchSignal?: AbortSignal } {
+  if (dispatchIsCurrent === undefined) return {};
+  return {
+    dispatchSignal: guardHostDispatch(
+      AbortSignal.any([signal]),
+      dispatchIsCurrent,
+    ),
+  };
+}
 
 function runHostQueryPreflight(
   preflight: (() => void) | undefined,
@@ -599,18 +634,15 @@ export function useHostQueryWithResponseMap<
           cancelCurrentFetch();
           throw new HostRequestControlFlowError("authority-superseded");
         }
-        const responseTimeoutMs = args.responseTimeoutMs;
         let response: ResponseOfMethod<Registry, Method>;
-        if (
-          responseTimeoutMs !== undefined ||
-          args.copyReadRetryId !== undefined
-        ) {
+        if (dispatchesWithOptions(args)) {
           response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs: responseTimeoutMs ?? null,
+            responseTimeoutMs: args.responseTimeoutMs ?? null,
             copyReadRetryId: args.copyReadRetryId,
             idempotencyKey: null,
             requiredHostMethodVersion: requirement,
             signal,
+            ...dispatchLifetime(signal, args.dispatchIsCurrent),
           });
         } else if (requirement !== null) {
           response = await client.requestWithSignalRequiringHostMethodVersion(

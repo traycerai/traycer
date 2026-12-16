@@ -487,4 +487,99 @@ describe("an epic.index question's gate", () => {
       expect(session.store.getState().indexConfirmed).toBe(false);
     });
   });
+
+  describe("a recovery ask that Query cancels", () => {
+    function useQueryNamed(
+      query: string,
+    ): HostQueryResult<EpicIndexSearchTitlesResponse> {
+      return useEpicIndexSearchTitles({
+        session: useArtifactIndexSession(),
+        client: useEpicSessionHostClient(),
+        epicId: EPIC_ID,
+        query,
+        kinds: [],
+        limit: 25,
+        enabled: true,
+      });
+    }
+
+    function requestsFor(query: string): number {
+      return rig.questions
+        .requests("searchTitles")
+        .filter((request) => request.query === query).length;
+    }
+
+    it("leaves the entry refused when the only reader leaves the query and comes back", async () => {
+      const first = rig.questions.holdNext("searchTitles");
+      const view = renderHook(
+        (props: { readonly query: string }) => useQueryNamed(props.query),
+        { wrapper: rig.Wrapper, initialProps: { query: "q" } },
+      );
+      await settle(0);
+      const recovery = rig.questions.holdNext("searchTitles");
+      first.release({ kind: "unavailable", reason: "loading" });
+      await settle(0);
+
+      expect(requestsFor("q")).toBe(2);
+
+      rig.questions.answer("searchTitles", hitsFor(["Other"]));
+      view.rerender({ query: "other" });
+      await settle(0);
+      view.rerender({ query: "q" });
+      await settle(0);
+      recovery.release({ kind: "unavailable", reason: "loading" });
+      await settle(0);
+      createHostQueryInvalidator(rig.queryClient).invalidateHostScope(null, {
+        refetchActive: true,
+        recovery: "reconnect",
+      });
+      await settle(FAR_PAST_ANY_RETRY_MS);
+
+      expect(requestsFor("q")).toBe(2);
+    });
+  });
+
+  describe("a read queued behind an older call for the same question", () => {
+    async function queueReadBehindHeldRawCall(): Promise<{
+      readonly view: Mounted;
+      readonly releaseRawCall: () => Promise<void>;
+    }> {
+      const rawCall = rig.questions.holdNext("searchTitles");
+      void rig.questions.hostClient.requestWithSignal(
+        "epic.index.searchTitles",
+        { epicId: EPIC_ID, query: "q", kinds: [], limit: 25, cursor: null },
+        new AbortController().signal,
+      );
+      await settle(0);
+      const view = mount(true);
+      await settle(0);
+
+      expect(requestCount()).toBe(1);
+
+      return {
+        view,
+        releaseRawCall: async () => {
+          rawCall.release(hitsFor(["Raw"]));
+          await settle(FAR_PAST_ANY_RETRY_MS);
+        },
+      };
+    }
+
+    it("is sent once the older call is done, while a reader still wants it", async () => {
+      rig.questions.answer("searchTitles", hitsFor(["Alpha"]));
+      const { releaseRawCall } = await queueReadBehindHeldRawCall();
+      await releaseRawCall();
+
+      expect(requestCount()).toBe(2);
+    });
+
+    it("is dropped unsent when no reader wants it any more by then", async () => {
+      rig.questions.answer("searchTitles", hitsFor(["Alpha"]));
+      const { view, releaseRawCall } = await queueReadBehindHeldRawCall();
+      view.rerender({ enabled: false });
+      await releaseRawCall();
+
+      expect(requestCount()).toBe(1);
+    });
+  });
 });

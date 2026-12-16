@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -25,11 +26,30 @@ const EPIC_INDEX_ANSWER_STALE_MS = 5_000;
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 
 /**
- * Each cache entry's one recovery ask: `owed` while a `loading` answer came
- * in under a confirmation still in force but no reader wanted the entry, and
- * `spent` once asked. An entry absent here has not needed one.
+ * What a cache entry's replies have settled, kept beside the entry rather
+ * than in its data: Query reverts the data of a fetch it cancels, and a
+ * cancelled recovery ask must not leave the entry free to be asked again.
  */
-const RECOVERY = new WeakMap<object, "owed" | "spent">();
+interface EntryDisposition {
+  /** The last reply was `unavailable`, so the entry is not asked again. */
+  unavailable: boolean;
+  /**
+   * The entry's one recovery ask: `owed` while a `loading` answer came in
+   * under a confirmation still in force but no reader wanted the entry, and
+   * `spent` once asked.
+   */
+  recovery: "owed" | "spent" | null;
+}
+
+const DISPOSITIONS = new WeakMap<object, EntryDisposition>();
+
+function dispositionOf(entry: object): EntryDisposition {
+  const known = DISPOSITIONS.get(entry);
+  if (known !== undefined) return known;
+  const fresh: EntryDisposition = { unavailable: false, recovery: null };
+  DISPOSITIONS.set(entry, fresh);
+  return fresh;
+}
 
 /**
  * A number for each index session, so a task opened again on the same
@@ -92,11 +112,10 @@ function isLoadingAnswer(data: unknown): boolean {
  * An `unavailable` answer stays until the next confirmation moves the key,
  * unless its recovery ask is owed, which the next reader to want it sends.
  */
-function answerStaleTime(query: {
-  readonly state: { readonly data: unknown };
-}): number {
-  if (!isUnavailableAnswer(query.state.data)) return EPIC_INDEX_ANSWER_STALE_MS;
-  return RECOVERY.get(query) === "owed" ? 0 : Infinity;
+function answerStaleTime(query: object): number {
+  const disposition = DISPOSITIONS.get(query);
+  if (disposition?.unavailable !== true) return EPIC_INDEX_ANSWER_STALE_MS;
+  return disposition.recovery === "owed" ? 0 : Infinity;
 }
 
 function refused(): HostRequestControlFlowError {
@@ -127,7 +146,8 @@ export interface UseEpicIndexQuestionArgs<
  * came in, by a timer, a retry, a refetch or a recovery sweep, with one
  * exception: a `loading` answer that arrives while the lane already says that
  * same confirmation is in force is asked once more, at once or when a reader
- * next wants it. If that ask fails, the `unavailable` answer stands.
+ * next wants it. If that ask fails or is cancelled, the `unavailable` answer
+ * stands.
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
@@ -150,11 +170,16 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   });
   const queryClient = useQueryClient();
   // Read when a request is about to leave, not at render: `enabled` does not
-  // reach a `refetch()`, a retry already scheduled or a recovery sweep.
+  // reach a `refetch()`, a retry already scheduled, a recovery sweep or a
+  // request waiting in the host client's queue.
   const admits = (entry: { readonly isActive: () => boolean }): boolean =>
     confirmation !== null &&
     readConfirmation() === confirmation &&
     entry.isActive();
+  const dispatchIsCurrent = (): boolean => {
+    const entry = queryClient.getQueryCache().get(entryHash);
+    return entry !== undefined && admits(entry);
+  };
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
     Method,
@@ -171,27 +196,43 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     preflight: () => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry === undefined || !admits(entry)) throw refused();
-      if (!isUnavailableAnswer(entry.state.data)) return;
-      if (RECOVERY.get(entry) !== "owed") throw refused();
-      RECOVERY.set(entry, "spent");
+      const disposition = DISPOSITIONS.get(entry);
+      if (disposition?.unavailable !== true) return;
+      if (disposition.recovery !== "owed") throw refused();
+      disposition.recovery = "spent";
     },
+    dispatchIsCurrent,
     mapResponse: async ({ response, queryKey, signal }) => {
-      if (client === null || !isLoadingAnswer(response)) return response;
       const entry = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (entry === undefined) return response;
+      const disposition = dispositionOf(entry);
+      disposition.unavailable = isUnavailableAnswer(response);
       if (
-        entry === undefined ||
-        RECOVERY.has(entry) ||
+        client === null ||
+        !isLoadingAnswer(response) ||
+        disposition.recovery !== null ||
         readConfirmation() !== confirmation
       ) {
         return response;
       }
       if (!entry.isActive()) {
-        RECOVERY.set(entry, "owed");
+        disposition.recovery = "owed";
         return response;
       }
-      RECOVERY.set(entry, "spent");
+      disposition.recovery = "spent";
       try {
-        return await client.requestWithSignal(method, params, signal);
+        const recovered = await client.requestWithOptions(method, params, {
+          idempotencyKey: null,
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          signal,
+          dispatchSignal: guardHostDispatch(
+            AbortSignal.any([signal]),
+            dispatchIsCurrent,
+          ),
+        });
+        disposition.unavailable = isUnavailableAnswer(recovered);
+        return recovered;
       } catch (error) {
         if (signal.aborted || error instanceof HostRequestControlFlowError) {
           throw error;
