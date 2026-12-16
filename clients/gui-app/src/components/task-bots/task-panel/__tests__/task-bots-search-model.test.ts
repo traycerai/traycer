@@ -286,6 +286,47 @@ describe("taskSearchResults", () => {
     ]);
   });
 
+  it("places an archived chat whose parent's kind is unconfirmed under other chats as a plain chat, which the bot filter does not admit", () => {
+    const chats = [
+      bot("bot", { title: "Xyz" }),
+      chat("settled", { title: "Old root", archivedAt: 10 }),
+      chat("pending", {
+        title: "Old unsettled",
+        parentId: "bot",
+        parentKind: "unconfirmed",
+        archivedAt: 11,
+      }),
+    ];
+    const bots = summarizeTaskBots({
+      chats,
+      uncheckedChatIds: [],
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    const index = taskSearchIndex({
+      chats,
+      uncheckedChatIds: [],
+      bots,
+      teammates: [],
+      showArchived: true,
+    });
+
+    expect(index.subjects.get("pending")).toEqual({
+      kind: "other",
+      chatId: "pending",
+      title: "Old unsettled",
+      titleKind: "chat",
+    });
+    const result = taskSearchResults(index, {
+      query: "Old",
+      threadTitles: NO_TITLES,
+      ownWords: [],
+    });
+    expect(result.other.map(({ key }) => key)).toEqual(["settled"]);
+    expect(result.inBots).toEqual([]);
+  });
+
   it("includes archived titles only when requested and omits an empty thread title", () => {
     const search = setup(
       [

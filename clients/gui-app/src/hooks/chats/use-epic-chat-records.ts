@@ -628,6 +628,13 @@ export function useEpicSyncChatRecords(
       if (answer.chats !== null) {
         // The fence is used as captured. It was read from THIS store, because
         // the generation is in the cache key - see `ChatRecordListAnswer`.
+        //
+        // An unstamped answer (a pool's, a native host's) is ordered by that
+        // fence alone, which cannot tell apart two requests sent at one ingest
+        // position. That rests on this query: one fetch is in flight per key,
+        // and a cancelled fetch never becomes `answer`, so no two such answers
+        // both land here. A change that lets two reads of this list overlap
+        // into the store must carry its own request order.
         store.getState().applyChatRecords(answer.chats, answer.issuedAtSeq);
         // `evicted` rides beside the record table, restated by every
         // snapshot and kept across the `unchanged` arm below.

@@ -6,6 +6,7 @@ import type {
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
+  awaitsParentKind,
   botsForPane,
   censusOf,
   classifiableChat,
@@ -587,8 +588,14 @@ export function archivedTaskBots(input: {
     if (chat.archivedAt === null) continue;
     if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
-    // or not; its id stays in the census above, for its children.
-    if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
+    // or not; its id stays in the census above, for its children. Nor is a
+    // chat whose parent's kind is not confirmed yet.
+    if (
+      chat.pendingMove ||
+      awaitsParentKind(classifiableChat(chat)) ||
+      roleOf(chat, census) !== "bot"
+    )
+      continue;
     archived.push({ chat, at: chat.archivedAt });
   }
   const archivedIds = new Set(archived.map(({ chat }) => chat.id));

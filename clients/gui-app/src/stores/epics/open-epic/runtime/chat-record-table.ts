@@ -456,6 +456,34 @@ function restatesParentKind(
   );
 }
 
+function statesParentKind(row: HeldChatRecordRow): boolean {
+  return row.parentKind !== undefined && row.parentKind !== "unconfirmed";
+}
+
+/**
+ * The parent kind an admitted row lands with. At the same revision from the
+ * same computer, a row that states no kind (`unconfirmed`, or a peer below the
+ * field) keeps the stated one held, whatever admitted it. A row that states a
+ * different kind restates it only from an ordered read or frame
+ * (`ordered`): a mutation's own point read is fenced against neither the list
+ * nor the stream, so it never moves a stated kind.
+ */
+function landedParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+  ordered: boolean,
+): HeldChatRecordRow["parentKind"] {
+  if (
+    candidate.revision !== held.revision ||
+    candidate.originHostId !== held.originHostId ||
+    !statesParentKind(held)
+  )
+    return candidate.parentKind;
+  return ordered && statesParentKind(candidate)
+    ? candidate.parentKind
+    : held.parentKind;
+}
+
 /** A missing or null external fact can be filled at the same revision. */
 function fillsMissingExternal(
   candidate: HeldChatRecordRow,
@@ -523,6 +551,7 @@ function landedChatRow(
   }
   return {
     ...candidate,
+    parentKind: landedParentKind(candidate, held, true),
     chatKind:
       candidate.originHostId !== held.originHostId ||
       (external !== null &&
@@ -1157,9 +1186,15 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
+        const read = preserveEqualRevisionCreatorPointRead(
+          mutation.record,
+          held,
+        );
         return published(
           table.applyPointRead(
-            preserveEqualRevisionCreatorPointRead(mutation.record, held),
+            held === null
+              ? read
+              : { ...read, parentKind: landedParentKind(read, held, false) },
           ),
         );
       }

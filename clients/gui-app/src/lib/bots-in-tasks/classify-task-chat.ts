@@ -143,6 +143,21 @@ function readTaskChat(
   }
 }
 
+/**
+ * Whether a row's role waits on its parent's kind: no stated kind or thread,
+ * a parent, and a kind the serving computer has not confirmed. Such a row
+ * reads as a bot that is not settled ({@link readTaskChat}); a surface that
+ * lists every chat shows it as a plain chat, never as a bot.
+ */
+export function awaitsParentKind(record: ClassifiableTaskChat): boolean {
+  return (
+    record.chatKind === null &&
+    record.threadOf === null &&
+    record.parentId !== null &&
+    record.parentKind === "unconfirmed"
+  );
+}
+
 /** Classify one row against the task's own ids ({@link readTaskChat}). */
 export function classifyTaskChat(
   record: ClassifiableTaskChat,

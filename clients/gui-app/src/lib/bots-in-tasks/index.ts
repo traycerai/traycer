@@ -1,4 +1,5 @@
 export {
+  awaitsParentKind,
   botsForPane,
   censusOf,
   classifiableChat,

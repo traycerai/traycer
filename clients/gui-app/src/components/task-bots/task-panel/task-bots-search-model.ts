@@ -5,6 +5,7 @@ import {
   type ChatSearchRow,
 } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import {
+  awaitsParentKind,
   censusOf,
   classifiableChat,
   classifyTaskChat,
@@ -387,6 +388,9 @@ function subjectOf(
     kind: "other",
     chatId: chat.id,
     title: chat.title,
-    titleKind: TITLE_KIND_OF_ROLE[role],
+    // A chat whose parent's kind is not confirmed yet is no bot to name.
+    titleKind: awaitsParentKind(classifiableChat(chat))
+      ? "chat"
+      : TITLE_KIND_OF_ROLE[role],
   };
 }

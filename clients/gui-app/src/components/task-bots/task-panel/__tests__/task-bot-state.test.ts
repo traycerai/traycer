@@ -539,6 +539,23 @@ describe("a bot's archived threads", () => {
     expect(archived[0].threadIds).toEqual(["blank-bot-thread"]);
   });
 
+  it("leaves out an archived unlabelled chat whose parent's kind is unconfirmed, and lists one whose kind is settled", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("top", {}),
+        chat("settled", { archivedAt: 5 }),
+        chat("pending", {
+          parentId: "top",
+          parentKind: "unconfirmed",
+          archivedAt: 6,
+        }),
+      ],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["settled"]);
+  });
+
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {
     const found = summarizeTaskBots(
       inputOf(

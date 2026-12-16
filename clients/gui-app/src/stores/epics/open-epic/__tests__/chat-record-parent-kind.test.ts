@@ -190,3 +190,65 @@ describe("a late answer carrying the kind a newer row has replaced", () => {
     expect(parentKindOf(session)).toBe("deleted-artifact");
   });
 });
+
+describe("a full replacement at an equal revision", () => {
+  it("keeps a stated kind a stream frame seeded for a row of unknown home when the list answer says unconfirmed", () => {
+    const session = openSession();
+    applyDelta(session, row("artifact", { docResident: undefined }));
+    const issuedAtSeq = session.store.getState().peekChatIngestSeq();
+
+    session.store
+      .getState()
+      .applyChatRecords(
+        [row("unconfirmed", { docResident: false })],
+        issuedAtSeq,
+      );
+
+    const held = session.store.getState().chats.byId[CHAT_ID];
+    expect(held.docResident).toBe(false);
+    expect(held.parentKind).toBe("artifact");
+  });
+
+  it("keeps a stated kind when a row both sides hold in the document is replaced by an unconfirmed one", () => {
+    const session = openSession();
+    session.store
+      .getState()
+      .applyChatRecords([row("artifact", { docResident: true })], null);
+
+    session.store
+      .getState()
+      .applyChatRecords([row("unconfirmed", { docResident: true })], null);
+
+    expect(parentKindOf(session)).toBe("artifact");
+  });
+});
+
+describe("a confirmed mutation's point read at an equal revision", () => {
+  function confirm(
+    session: OpenedStoreForTest,
+    record: CompatibleChatRecordSummary,
+  ): void {
+    session.store
+      .getState()
+      .applyConfirmedChatMutation({ kind: "upsert", record });
+  }
+
+  it("never restates a stated kind", () => {
+    const session = openSession();
+    session.store.getState().applyChatRecords([row("artifact", {})], null);
+    applyDelta(session, row("deleted-artifact", {}));
+
+    confirm(session, row("artifact", {}));
+
+    expect(parentKindOf(session)).toBe("deleted-artifact");
+  });
+
+  it("fills a held unconfirmed kind", () => {
+    const session = openSession();
+    session.store.getState().applyChatRecords([row("unconfirmed", {})], null);
+
+    confirm(session, row("artifact", {}));
+
+    expect(parentKindOf(session)).toBe("artifact");
+  });
+});
