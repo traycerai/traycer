@@ -321,6 +321,9 @@ function preserveEqualRevisionCreatorOwnership(
     ...held,
     origin: "own",
     docResident: held.docResident ?? candidate.docResident,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       (external !== null &&
@@ -431,6 +434,72 @@ function fillsMissingKind(
   );
 }
 
+/**
+ * Whether `candidate` restates its parent's kind at the same revision. The
+ * kind is a fact about the parent, which the serving computer states again
+ * with no write to the chat (`chatParentKindSchema`), so a row from the same
+ * computer naming the same parent at an equal revision carries the newer kind;
+ * `unconfirmed` claims nothing and never replaces a stated one. Ordering is the record table's
+ * request-time fence: an answer issued before a newer row landed is held back
+ * before this test, for a list read and a stream frame alike.
+ */
+function restatesParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.parentChatId === held.parentChatId &&
+    candidate.parentKind !== undefined &&
+    candidate.parentKind !== "unconfirmed" &&
+    candidate.parentKind !== held.parentKind
+  );
+}
+
+function statesParentKind(row: HeldChatRecordRow): boolean {
+  return row.parentKind !== undefined && row.parentKind !== "unconfirmed";
+}
+
+/**
+ * The parent kind a list read or stream frame lands with when it replaces a
+ * held row. The kind belongs to the parent the row names: a row from another
+ * computer, or naming another parent, lands with its own kind, `unconfirmed`
+ * included. For the same parent, a newer revision lands with its own kind; at
+ * the same revision, a row that states no kind (`unconfirmed`, or a peer below
+ * the field) keeps the stated one held, and a row that states one restates it.
+ */
+function landedParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow["parentKind"] {
+  if (
+    candidate.originHostId !== held.originHostId ||
+    candidate.parentChatId !== held.parentChatId ||
+    !statesParentKind(held)
+  )
+    return candidate.parentKind;
+  if (candidate.revision !== held.revision) return candidate.parentKind;
+  return statesParentKind(candidate) ? candidate.parentKind : held.parentKind;
+}
+
+/**
+ * The parent kind a mutation's own point read lands with, over a held row or
+ * as a new one. The read is fenced against neither the list nor the stream, so
+ * it contributes no kind at any revision: for the same parent the held kind
+ * stays, stated or not, and a read naming any other parent, or seeding a row
+ * nothing holds, lands `unconfirmed` until the list or the stream states that
+ * parent's kind. A row with no parent has no kind to wait for.
+ */
+function pointReadParentKind(
+  read: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow["parentKind"] {
+  if (held !== null && read.parentChatId === held.parentChatId)
+    return held.parentKind;
+  return read.parentChatId === null ? read.parentKind : "unconfirmed";
+}
+
 /** A missing or null external fact can be filled at the same revision. */
 function fillsMissingExternal(
   candidate: HeldChatRecordRow,
@@ -451,6 +520,9 @@ function fillLandedChatFacts(
   const fillExternal = fillsMissingExternal(candidate, held);
   return {
     ...held,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       (held.external !== null &&
@@ -495,6 +567,7 @@ function landedChatRow(
   }
   return {
     ...candidate,
+    parentKind: landedParentKind(candidate, held),
     chatKind:
       candidate.originHostId !== held.originHostId ||
       (external !== null &&
@@ -507,7 +580,10 @@ function landedChatRow(
   };
 }
 
-/** {@link snapshotReplacesHeld}, or an equal-revision fill of a missing fact. */
+/**
+ * {@link snapshotReplacesHeld}, or an equal-revision fill of a missing fact
+ * or restatement of the parent's kind.
+ */
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -515,7 +591,8 @@ function chatRowSupersedesOnSnapshot(
   return (
     snapshotReplacesHeld(candidate, held) ||
     fillsMissingKind(candidate, held) ||
-    fillsMissingExternal(candidate, held)
+    fillsMissingExternal(candidate, held) ||
+    restatesParentKind(candidate, held)
   );
 }
 
@@ -763,13 +840,15 @@ export function createChatRecordTable(
        * waiver above survives here: both rest on "a later ANSWER is a fresher
        * read of the same map", and a delta is not a read of that map at all.
        * See {@link snapshotReplacesHeld}'s closing section. A same-revision
-       * row that fills a missing kind or external fact lands on both paths:
-       * it arrives merged into the held row and moves nothing else.
+       * row that fills a missing kind or external fact, or restates the
+       * parent's kind, lands on both paths: it arrives merged into the held
+       * row and moves nothing else.
        */
       supersedesOnUpsert: (candidate, held) =>
         upsertReplacesHeld(candidate, held) ||
         fillsMissingKind(candidate, held) ||
-        fillsMissingExternal(candidate, held),
+        fillsMissingExternal(candidate, held) ||
+        restatesParentKind(candidate, held),
       landedRow: (candidate, held, rule) => {
         const landed = landedChatRow(
           candidate,
@@ -1123,10 +1202,15 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
+        const read = preserveEqualRevisionCreatorPointRead(
+          mutation.record,
+          held,
+        );
         return published(
-          table.applyPointRead(
-            preserveEqualRevisionCreatorPointRead(mutation.record, held),
-          ),
+          table.applyPointRead({
+            ...read,
+            parentKind: pointReadParentKind(read, held),
+          }),
         );
       }
       confirmedDeletions.add(identityKey(mutation));

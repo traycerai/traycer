@@ -106,7 +106,7 @@ describe("useChatTitleKind", () => {
       chats: chatsOf([
         chat("bot", {}),
         chat("thread", { chatKind: "thread" }),
-        chat("agent", { parentId: "bot" }),
+        chat("agent", { parentId: "bot", parentKind: "chat" }),
       ]),
     });
     const read = (id: string) =>

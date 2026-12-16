@@ -1373,6 +1373,24 @@ export function useMaybeEpicArchivedNodeIds(): readonly string[] {
 }
 
 /**
+ * The ids of the task's chats, or none when there is no open-epic session:
+ * the provider-optional read for a walk that is about chats alone, so it
+ * never iterates the task's artifacts. Reference-stable while the chat set
+ * holds.
+ */
+export function useMaybeEpicChatIds(): ReadonlyArray<string> {
+  const handle = useMaybeOpenEpicHandle();
+  return useSyncExternalStore(
+    (listener) => handle?.store.subscribe(listener) ?? noopSubscribe,
+    () =>
+      handle === null
+        ? EMPTY_TREE_ID_ARRAY
+        : handle.store.getState().chats.allIds,
+    () => EMPTY_TREE_ID_ARRAY,
+  );
+}
+
+/**
  * The held chats one of `cloudRows` already stands for (see
  * {@link armRowNamesHeldChat}): a team host's chat, held as its creator's
  * untitled stand-in until it first publishes, whose environment arm row is

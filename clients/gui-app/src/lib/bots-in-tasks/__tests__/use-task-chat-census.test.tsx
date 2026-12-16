@@ -77,10 +77,10 @@ afterEach(() => {
 });
 
 describe("useTaskChatCensus", () => {
-  it("is empty outside a task session, its artifacts unknown", () => {
+  it("is empty outside a task session", () => {
     const { result } = renderHook(() => useTaskChatCensus());
     expect(result.current.chatIds.size).toBe(0);
-    expect(result.current.artifactIds).toBeNull();
+    expect(result.current.uncheckedChatIds.size).toBe(0);
   });
 
   it("keeps one empty census across renders outside a session", () => {
@@ -90,22 +90,16 @@ describe("useTaskChatCensus", () => {
     expect(result.current).toBe(first);
   });
 
-  it("reflects the store's chats and artifacts inside a session", () => {
+  it("reflects the store's chats inside a session", () => {
     const handle = openEpic();
     handle.store.setState({
       chats: chatsOf(["a", "b"]),
-      artifacts: { allIds: ["art-1"], byId: {} },
-      deletedArtifacts: { allIds: ["art-gone"], byId: {} },
     });
     const { result } = renderHook(() => useTaskChatCensus(), {
       wrapper: wrapperFor(handle),
     });
 
     expect([...result.current.chatIds].sort()).toEqual(["a", "b"]);
-    expect([...(result.current.artifactIds ?? [])].sort()).toEqual([
-      "art-1",
-      "art-gone",
-    ]);
   });
 
   it("updates when the store's chats change", () => {
@@ -120,21 +114,6 @@ describe("useTaskChatCensus", () => {
       handle.store.setState({ chats: chatsOf(["a", "b"]) });
     });
     expect([...result.current.chatIds].sort()).toEqual(["a", "b"]);
-  });
-
-  it("updates when the store's artifacts change", () => {
-    const handle = openEpic();
-    const { result } = renderHook(() => useTaskChatCensus(), {
-      wrapper: wrapperFor(handle),
-    });
-    expect(result.current.artifactIds?.has("art-new")).toBe(false);
-
-    act(() => {
-      handle.store.setState({
-        artifacts: { allIds: ["art-new"], byId: {} },
-      });
-    });
-    expect(result.current.artifactIds?.has("art-new")).toBe(true);
   });
 
   it("keeps the same census while an unrelated slice changes", () => {

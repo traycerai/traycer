@@ -2163,7 +2163,12 @@ describe("useEpicRouteSynchronization", () => {
     it("opens a chat under a parent the task does not hold once its computer names it unchecked, after its record arrived", async () => {
       await landWith({
         chats: [
-          { ...kindlessBotChat("main"), parentId: "elsewhere", updatedAt: 3 },
+          {
+            ...kindlessBotChat("main"),
+            parentId: "elsewhere",
+            parentKind: "none",
+            updatedAt: 3,
+          },
         ],
         result: {},
         cloudListed: true,
@@ -2181,7 +2186,12 @@ describe("useEpicRouteSynchronization", () => {
         chats: [
           { ...settledBotChat("bot-old"), updatedAt: 1 },
           { ...settledBotChat("set-aside"), updatedAt: 2 },
-          { ...kindlessBotChat("child"), parentId: "set-aside", updatedAt: 3 },
+          {
+            ...kindlessBotChat("child"),
+            parentId: "set-aside",
+            parentKind: "chat",
+            updatedAt: 3,
+          },
         ],
         result: {
           setAsideChatIds: [{ ownerUserId: "user-1", chatId: "set-aside" }],

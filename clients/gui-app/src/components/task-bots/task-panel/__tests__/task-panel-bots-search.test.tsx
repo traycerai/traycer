@@ -736,12 +736,14 @@ describe("TaskPanelBotsTab task search", () => {
           userId: OWNER_ID,
           hostId: HOST_ID,
           parentId: "art-1",
+          parentKind: "artifact",
         }),
         chatProjection(FAR_AGENT, {
           title: "Far agent",
           userId: OWNER_ID,
           hostId: OTHER_HOST_ID,
           parentId: BOT_ID,
+          parentKind: "chat",
           archivedAt: 9,
         }),
       ];
@@ -753,23 +755,6 @@ describe("TaskPanelBotsTab task search", () => {
               ...Object.fromEntries(added.map((row) => [row.id, row])),
             },
             allIds: [...chats.allIds, ...added.map((row) => row.id)],
-          },
-          artifacts: {
-            allIds: ["art-1"],
-            byId: {
-              "art-1": {
-                id: "art-1",
-                kind: "spec",
-                title: "Spec",
-                folderName: "spec",
-                parentId: null,
-                artifactRoomId: null,
-                createdAt: 0,
-                updatedAt: 0,
-                status: null,
-                createdManually: false,
-              },
-            },
           },
         });
       });
@@ -856,7 +841,7 @@ describe("TaskPanelBotsTab task search", () => {
       [teammateRow(BOT_ID, { chatKind: "bot" })],
       {
         statesKinds: true,
-        artifactIds: [],
+        heldParentKind: () => null,
       },
     );
     render(<SearchPanel />);
@@ -893,7 +878,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
       statesKinds: true,
-      artifactIds: [],
+      heldParentKind: () => null,
     });
 
     const result = await searchFor("their-unlabelled");
@@ -911,7 +896,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("keeps the notice for a screen reader in the result where tooltips are off", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
       statesKinds: true,
-      artifactIds: [],
+      heldParentKind: () => null,
     });
     panel.tooltipsSuppressed = true;
 
@@ -923,7 +908,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("shows the whole notice visibly under the mark in the phone drawer", async () => {
     panel.teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
       statesKinds: true,
-      artifactIds: [],
+      heldParentKind: () => null,
     });
     panel.inDrawer = true;
 
@@ -937,7 +922,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
   it("keeps a labelled teammate bot's line and gives it no mark", async () => {
     panel.teammates = teammateTaskBots(
       [teammateRow("their-labelled", { chatKind: "bot" })],
-      { statesKinds: true, artifactIds: [] },
+      { statesKinds: true, heldParentKind: () => null },
     );
 
     const result = await searchFor("their-labelled");

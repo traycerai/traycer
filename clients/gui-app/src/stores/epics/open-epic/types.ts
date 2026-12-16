@@ -24,7 +24,9 @@ import type {
   ChatKind,
   ChatOldHistory,
   ChatRecordSummary,
+  ChatParentKind,
   ChatRecordSummaryV112,
+  ChatRecordSummaryV113,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 
@@ -110,6 +112,12 @@ export interface ChatProjection {
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly chatKind?: ChatKind | undefined;
+  /**
+   * What `parentId` names, as the serving computer stated it
+   * (`chatParentKindSchema`). Absent reads as `unconfirmed`: classifying a
+   * chat with no stated kind waits for it.
+   */
+  readonly parentKind?: ChatParentKind | undefined;
   /**
    * Where a conversation from before bots in tasks ends, as the chat's host
    * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
@@ -216,7 +224,8 @@ export interface HeldChatRecordRow
       | "oldHistory"
       | "external"
       | "description"
-    > {
+    >,
+    Partial<Pick<ChatRecordSummaryV113, "parentKind">> {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

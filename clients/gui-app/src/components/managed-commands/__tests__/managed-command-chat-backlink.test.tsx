@@ -86,7 +86,7 @@ describe("ManagedCommandChatBacklink names its chat", () => {
   const untitledTask = [
     chat("bot-chat", {}),
     chat("thread-chat", { chatKind: "thread" }),
-    chat("agent-chat", { parentId: "bot-chat" }),
+    chat("agent-chat", { parentId: "bot-chat", parentKind: "chat" }),
   ];
 
   it.each([
@@ -142,7 +142,7 @@ describe("ManagedCommandChatBacklink names its chat", () => {
 
   it("keeps a muted 12px message icon for a chat whose kind is unresolved", () => {
     renderBacklink(
-      [chat("orphan-chat", { parentId: "not-yet" })],
+      [chat("orphan-chat", { parentId: "not-yet", parentKind: "none" })],
       "orphan-chat",
     );
     const icon = screen

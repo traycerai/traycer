@@ -1,11 +1,7 @@
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { chatTitleKind, type ChatTitleKind } from "./chat-title-kind";
-import {
-  censusOf,
-  taskArtifactIds,
-  type TaskChatCensus,
-} from "./classify-task-chat";
+import { censusOf, type TaskChatCensus } from "./classify-task-chat";
 
 /*
  * The open task's census, shared while its ids are unchanged, and a chat's kind
@@ -17,7 +13,7 @@ import {
 
 export type TaskChatCensusState = Pick<
   OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  "chats" | "chatMigration"
 >;
 
 const NO_UNCHECKED_CHATS: ReadonlyArray<string> = [];
@@ -64,43 +60,27 @@ export function uncheckedTaskChatIds(
 }
 
 interface CachedCensus {
-  readonly artifactIds: readonly string[];
-  readonly deletedArtifactIds: readonly string[];
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly census: TaskChatCensus;
 }
 
 /**
  * The last census built per chat id list. A census reads ids only, and each id
- * list keeps its reference until a chat or an artifact is added or removed, or
- * the unchecked chats change, so every reader of an unchanged task shares one.
+ * list keeps its reference until a chat is added or removed, or the unchecked
+ * chats change, so every reader of an unchanged task shares one.
  */
 const censusByChatIds = new WeakMap<readonly string[], CachedCensus>();
 
-/** The open task's chats and artifacts, as the task panel reads its chats. */
+/** The open task's chats, as the task panel reads them. */
 export function taskChatCensus(state: TaskChatCensusState): TaskChatCensus {
   const chatIds = state.chats.allIds;
   const uncheckedChatIds = uncheckedTaskChatIds(state);
   const cached = censusByChatIds.get(chatIds);
-  if (
-    cached !== undefined &&
-    cached.artifactIds === state.artifacts.allIds &&
-    cached.deletedArtifactIds === state.deletedArtifacts.allIds &&
-    cached.uncheckedChatIds === uncheckedChatIds
-  ) {
+  if (cached !== undefined && cached.uncheckedChatIds === uncheckedChatIds) {
     return cached.census;
   }
-  const census = censusOf({
-    chatIds,
-    artifactIds: taskArtifactIds(state),
-    uncheckedChatIds,
-  });
-  censusByChatIds.set(chatIds, {
-    artifactIds: state.artifacts.allIds,
-    deletedArtifactIds: state.deletedArtifacts.allIds,
-    uncheckedChatIds,
-    census,
-  });
+  const census = censusOf({ chatIds, uncheckedChatIds });
+  censusByChatIds.set(chatIds, { uncheckedChatIds, census });
   return census;
 }
 

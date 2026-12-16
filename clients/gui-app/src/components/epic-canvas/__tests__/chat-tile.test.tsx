@@ -1411,7 +1411,6 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
-  taskArtifactIds,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
@@ -1461,6 +1460,7 @@ import type {
   ChatKind,
   ChatRecordSummaryV17,
   ChatRecordSummaryV110,
+  ChatRecordSummaryV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
@@ -12521,7 +12521,8 @@ describe("<ChatTile />", () => {
 
     /** A chat record as the store takes it, with the kind it may state. */
     type KindedRecord = ChatRecordSummaryV17 &
-      Pick<ChatRecordSummaryV110, "chatKind">;
+      Pick<ChatRecordSummaryV110, "chatKind"> &
+      Pick<ChatRecordSummaryV113, "parentKind">;
 
     /** The tile's chat as a child of a bot, with `chatKind` as stated. */
     function publishRows(chatKind: ChatKind | null, revision: number): void {
@@ -12530,10 +12531,12 @@ describe("<ChatTile />", () => {
         chatId: BOT_ID,
         title: "The bot",
         chatKind: "bot",
+        parentKind: "none",
       };
       const child: KindedRecord = {
         ...chatStarterRecord(null),
         parentChatId: BOT_ID,
+        parentKind: "chat",
         revision,
         ...(chatKind === null ? {} : { chatKind }),
       };
@@ -12554,7 +12557,6 @@ describe("<ChatTile />", () => {
         classifiableChat(row),
         censusOf({
           chatIds: Object.keys(state.chats.byId),
-          artifactIds: taskArtifactIds(state),
           uncheckedChatIds: [],
         }),
       );

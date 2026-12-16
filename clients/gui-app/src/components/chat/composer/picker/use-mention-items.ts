@@ -1020,11 +1020,8 @@ export function epicAgentMentionEntriesFromEpic(
   const chats = state.chats;
   if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
   const epicTitle = taskMentionTitle(rawEpicTitle);
-  // The task's artifacts are not read here; the panel's own reading of a chat
-  // under an unknown parent (an artifact's) applies.
   const census = censusOf({
     chatIds: chats.allIds,
-    artifactIds: null,
     uncheckedChatIds: [],
   });
   const entries = chats.allIds.flatMap((id) => {

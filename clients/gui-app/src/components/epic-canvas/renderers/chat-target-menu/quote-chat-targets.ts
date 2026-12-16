@@ -61,11 +61,8 @@ export interface QuoteChatTargetsInput {
 export function resolveQuoteChatTargets(
   input: QuoteChatTargetsInput,
 ): ReadonlyArray<QuoteChatTarget> {
-  // The task's artifacts are not known here; the panel's own reading of a
-  // chat under an unknown parent (an artifact's) applies.
   const census = censusOf({
     chatIds: input.chats.allIds,
-    artifactIds: null,
     uncheckedChatIds: [],
   });
   const rows = input.orderedChatIds.flatMap((chatId) => {

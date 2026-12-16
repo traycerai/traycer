@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_EPIC_AGENT_ACTIVITY,
   type EpicAgentActivity,
@@ -23,10 +24,15 @@ import {
 const HOST = "host-a";
 
 function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
+  const parentKind: ChatParentKind =
+    overrides.parentId === undefined || overrides.parentId === null
+      ? "none"
+      : "chat";
   return {
     id,
     title: id,
     parentId: null,
+    parentKind,
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -72,7 +78,6 @@ function agentsOf(
 ): ReadonlyArray<TaskBotAgents> {
   const bots = summarizeTaskBots({
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
@@ -81,7 +86,6 @@ function agentsOf(
   return taskBotAgents({
     bots,
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
@@ -92,11 +96,9 @@ function agentsOf(
 function outsideOf(
   chats: ReadonlyArray<TaskChatRow>,
   reads: Reads,
-  artifactIds: ReadonlyArray<string>,
 ): ReadonlyArray<TaskAgentRow> {
   const bots = summarizeTaskBots({
     chats,
-    artifactIds,
     uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
@@ -105,7 +107,6 @@ function outsideOf(
   const placed = taskBotAgents({
     bots,
     chats,
-    artifactIds,
     uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
@@ -114,7 +115,6 @@ function outsideOf(
   return taskAgentsOutsideBots({
     placed,
     chats,
-    artifactIds,
     uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
@@ -172,7 +172,6 @@ describe("taskBotAgents: whose agent a chat is", () => {
           userId: "user-2",
         }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
       activity: NO_READS.activity,
       needsYou: NO_READS.needsYou,
@@ -207,7 +206,6 @@ describe("taskBotAgents: whose agent a chat is", () => {
           userId: null,
         }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
       archived: false,
     });
@@ -292,7 +290,11 @@ describe("taskBotAgents: whose agent a chat is", () => {
       [
         bot("bot-a", {}),
         bot("nested-bot", { parentId: "bot-a", createdAt: 3 }),
-        chat("orphan", { parentId: "not-arrived", createdAt: 4 }),
+        chat("orphan", {
+          parentId: "not-arrived",
+          parentKind: "none",
+          createdAt: 4,
+        }),
         chat("agent-a1", { parentId: "bot-a", createdAt: 5 }),
       ],
       NO_READS,
@@ -438,7 +440,6 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
         }),
       ],
       NO_READS,
-      [],
     );
 
     expect(outside.map((row) => [row.chat.id, row.depth])).toEqual([
@@ -451,19 +452,23 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
     const outside = outsideOf(
       [
         bot("bot-live", {}),
-        chat("artifact-chat", { parentId: "artifact-1", createdAt: 5 }),
+        chat("artifact-chat", {
+          parentId: "artifact-1",
+          parentKind: "artifact",
+          createdAt: 5,
+        }),
         chat("agent-of-artifact-chat", {
           parentId: "artifact-chat",
           createdAt: 10,
         }),
         chat("stated-orphan", {
           parentId: "not-arrived",
+          parentKind: "none",
           chatKind: "agent",
           createdAt: 11,
         }),
       ],
       NO_READS,
-      ["artifact-1"],
     );
 
     expect(outside.map((row) => row.chat.id)).toEqual([
@@ -477,13 +482,15 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
       [
         bot("bot-live", {}),
         thread("thread-live", "bot-live", {}),
-        chat("artifact-chat", { parentId: "artifact-1" }),
+        chat("artifact-chat", {
+          parentId: "artifact-1",
+          parentKind: "artifact",
+        }),
         chat("agent-of-bot", { parentId: "bot-live", createdAt: 10 }),
         chat("agent-of-thread", { parentId: "thread-live", createdAt: 11 }),
         chat("agent-deeper", { parentId: "agent-of-bot", createdAt: 12 }),
       ],
       NO_READS,
-      ["artifact-1"],
     );
 
     expect(outside).toEqual([]);
@@ -497,7 +504,6 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
         chat("live-agent", { parentId: "bot-gone", createdAt: 9 }),
       ],
       NO_READS,
-      [],
     );
 
     expect(outside.map((row) => row.chat.id)).toEqual(["live-agent"]);
@@ -512,7 +518,6 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
         chat("older", { parentId: "bot-gone", createdAt: 10 }),
       ],
       NO_READS,
-      [],
     );
 
     expect(outside.map((row) => [row.chat.id, row.depth])).toEqual([
@@ -536,7 +541,6 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
         needsYou: new Map([["needs", "reply" as const]]),
         failures: new Map([[chatFailureKey(HOST, "broke"), true]]),
       },
-      [],
     );
 
     expect(outside.map((row) => row.state)).toEqual([
@@ -551,7 +555,6 @@ describe("taskAgentsOutsideBots: agents under no listed bot", () => {
     const outside = outsideOf(
       [bot("bot-a", {}), chat("agent-a", { parentId: "bot-a" })],
       NO_READS,
-      [],
     );
 
     expect(outside).toEqual([]);

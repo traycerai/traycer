@@ -89,7 +89,7 @@ afterEach(() => {
 const UNTITLED_TASK = [
   chat("bot-chat", {}),
   chat("thread-chat", { chatKind: "thread" }),
-  chat("agent-chat", { parentId: "bot-chat" }),
+  chat("agent-chat", { parentId: "bot-chat", parentKind: "chat" }),
 ];
 
 const CASES: ReadonlyArray<readonly [string, string]> = [

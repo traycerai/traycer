@@ -26,7 +26,6 @@ import {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { useTaskChatIndicatorHostScopes } from "@/components/task-bots/task-panel/task-chat-indicator-host-scopes";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
@@ -145,7 +144,7 @@ function useChatWorkerRows(chatId: string, enabled: boolean): WorkerRows {
 
 /**
  * A selector of the chat's workers that answers the same object until the
- * task's chats, artifacts, chat checks or chat starters change, and while
+ * task's chats, chat checks or chat starters change, and while
  * what it would answer is equal.
  */
 function workerRowsSelector(
@@ -153,8 +152,6 @@ function workerRowsSelector(
 ): (state: OpenEpicState) => WorkerRows {
   let last: {
     readonly chats: OpenEpicState["chats"];
-    readonly artifacts: OpenEpicState["artifacts"];
-    readonly deletedArtifacts: OpenEpicState["deletedArtifacts"];
     readonly chatMigration: OpenEpicState["chatMigration"];
     readonly chatRecordStarters: OpenEpicState["chatRecordStarters"];
     readonly result: WorkerRows;
@@ -163,8 +160,6 @@ function workerRowsSelector(
     if (
       last !== null &&
       last.chats === state.chats &&
-      last.artifacts === state.artifacts &&
-      last.deletedArtifacts === state.deletedArtifacts &&
       last.chatMigration === state.chatMigration &&
       last.chatRecordStarters === state.chatRecordStarters
     ) {
@@ -178,7 +173,6 @@ function workerRowsSelector(
           ? [taskChatRowOf(byId[id], state.chatRecordStarters)]
           : [],
       ),
-      artifactIds: taskArtifactIds(state),
       uncheckedChatIds: uncheckedTaskChatIds(state),
     });
     const harnessIds = new Map<string, string>();
@@ -192,8 +186,6 @@ function workerRowsSelector(
       last !== null && sameWorkerRows(last.result, next) ? last.result : next;
     last = {
       chats: state.chats,
-      artifacts: state.artifacts,
-      deletedArtifacts: state.deletedArtifacts,
       chatMigration: state.chatMigration,
       chatRecordStarters: state.chatRecordStarters,
       result,

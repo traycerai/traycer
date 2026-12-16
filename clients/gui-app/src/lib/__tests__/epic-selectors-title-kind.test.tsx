@@ -96,9 +96,9 @@ describe("useEpicArtifactRecords names an untitled chat by its kind", () => {
         chat("bot", {}),
         chat("thread", { chatKind: "thread" }),
         chat("threadOf", { threadOf: "bot" }),
-        chat("child", { parentId: "bot" }),
+        chat("child", { parentId: "bot", parentKind: "chat" }),
         chat("stated-agent", { chatKind: "agent" }),
-        chat("orphan", { parentId: "not-in-task" }),
+        chat("orphan", { parentId: "not-in-task", parentKind: "none" }),
       ]),
     });
     const { result } = renderHook(() => useEpicArtifactRecords(), {
@@ -160,7 +160,7 @@ describe("epicTreeRecordForNodeId names an untitled chat by its kind", () => {
       chats: chatsOf([
         chat("bot", {}),
         chat("thread", { chatKind: "thread" }),
-        chat("child", { parentId: "bot" }),
+        chat("child", { parentId: "bot", parentKind: "chat" }),
       ]),
     });
     const state = handle.store.getState();
@@ -188,7 +188,10 @@ describe("epicTreeRecordForNodeId names an untitled chat by its kind", () => {
 
     // Another chat arrives; the held chat object is the same.
     handle.store.setState({
-      chats: chatsOf([held, chat("other", { parentId: "bot" })]),
+      chats: chatsOf([
+        held,
+        chat("other", { parentId: "bot", parentKind: "chat" }),
+      ]),
     });
     const second = epicTreeRecordForNodeId(
       handle.store.getState(),

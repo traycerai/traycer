@@ -33,10 +33,7 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   threads: [],
 };
 
-export type TaskChatsState = Pick<
-  OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
->;
+export type TaskChatsState = Pick<OpenEpicState, "chats" | "chatMigration">;
 
 /**
  * The open task's bots and threads, for the @-menu's Bots and Threads

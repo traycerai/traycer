@@ -831,11 +831,27 @@ export type ChatRecordSummaryV112 = z.infer<typeof chatRecordSummaryV112Schema>;
  *   yet (its index or chats are not loaded), or the row came from a peer
  *   below the minor that carries the field. Never read as `none`.
  *
- * A change to it moves with its parent alone: when the parent artifact is
- * deleted or restored and the chat itself does not change, the serving
- * computer still moves the task's list stamp, so an `unchanged` list answer
- * never hides it, and upserts the row on the stream with a new revision, so a
- * held stream state never keeps the old kind.
+ * The kind can change while the chat does not: its parent artifact is deleted
+ * or restored, or the serving computer comes to hold the index. The chat's
+ * own `revision` does not move then.
+ *
+ * The serving computer must, on such a change:
+ *
+ * - move the task's list stamp, so a `knownRevision` request is never
+ *   answered `unchanged` over the old kind. A server that sends no stamp
+ *   answers every list request with a snapshot, which carries the kind
+ *   anyway;
+ * - upsert the row on the stream under the next list revision, with the
+ *   row's own `revision` unchanged and the new kind.
+ *
+ * A client must take `parentKind`, and only that field, from a row whose
+ * `revision` equals the one it holds from the same `originHostId`, unless the
+ * row says `unconfirmed`: an `unconfirmed` row at an equal revision never
+ * replaces a stated kind. The take is ordered by request: an answer to a list
+ * request sent before the client last took that row, from a delta or another
+ * answer, does not replace it. With no list stamp, two answers are ordered by
+ * when their requests were sent, so a late answer to an older request cannot
+ * put an old kind back.
  */
 export const chatParentKindSchema = lazySchema(() =>
   z.enum(["artifact", "deleted-artifact", "chat", "none", "unconfirmed"]),

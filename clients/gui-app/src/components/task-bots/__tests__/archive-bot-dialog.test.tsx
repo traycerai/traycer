@@ -81,6 +81,7 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     title: "Notes worker",
     hostId: HOST_ID,
     parentId: THREAD_ID,
+    parentKind: "chat",
   }),
 ];
 

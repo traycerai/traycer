@@ -25,6 +25,7 @@ function childChat(
     id: title,
     title,
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 1,
     userId: null,

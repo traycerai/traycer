@@ -3,6 +3,7 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { heldParentKindIn } from "./cloud-chat-roles";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
 /**
@@ -28,28 +29,16 @@ export function useTeammateTaskBots(
     hasData: rows !== undefined,
     refetch: list.refetch,
   });
-  const artifactIds = useTaskArtifactIds();
+  const chats = useEpicStore((state) => state.chats);
   return useMemo(
     () =>
       rows === undefined
         ? []
-        : teammateTaskBots(rows, { statesKinds, artifactIds }),
-    [artifactIds, rows, statesKinds],
-  );
-}
-
-/**
- * The open task's artifact ids, deleted ones included, changing only as
- * artifacts are added or removed; `null` until the task's snapshot has
- * loaded, while an empty list would say the task has none.
- */
-export function useTaskArtifactIds(): ReadonlyArray<string> | null {
-  const loaded = useEpicStore((state) => state.snapshotLoaded);
-  const live = useEpicStore((state) => state.artifacts.allIds);
-  const deleted = useEpicStore((state) => state.deletedArtifacts.allIds);
-  return useMemo(
-    () => (loaded ? [...live, ...deleted] : null),
-    [deleted, live, loaded],
+        : teammateTaskBots(rows, {
+            statesKinds,
+            heldParentKind: heldParentKindIn(chats),
+          }),
+    [chats, rows, statesKinds],
   );
 }
 

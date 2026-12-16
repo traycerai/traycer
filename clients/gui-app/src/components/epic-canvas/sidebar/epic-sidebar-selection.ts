@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   useMaybeEpicArchivedNodeIds,
+  useMaybeEpicChatIds,
   useMaybeEpicTreeIndex,
   type EpicTreeIndex,
 } from "@/lib/epic-selectors";
@@ -305,10 +306,13 @@ export function collectArchiveHiddenIds(
 /**
  * Archived-only is a tree projection rather than a flat list: unarchived
  * ancestors remain as navigational context for archived descendants, while
- * unrelated branches and unarchived descendants are hidden.
+ * unrelated branches and unarchived descendants are hidden. Only `chatIds`
+ * can be hidden: this set feeds the chat order alone, whose tree filter
+ * prunes every other node anyway.
  */
 function collectArchivedOnlyHiddenIds(
   archivedIds: ReadonlyArray<string>,
+  chatIds: ReadonlyArray<string>,
   tree: EpicTreeIndex,
 ): ReadonlySet<string> {
   const visible = new Set<string>();
@@ -323,7 +327,7 @@ function collectArchivedOnlyHiddenIds(
     }
   }
   const hidden = new Set<string>();
-  for (const id of Object.keys(tree.nodeById)) {
+  for (const id of chatIds) {
     if (!visible.has(id)) hidden.add(id);
   }
   return hidden.size === 0 ? EMPTY_ARCHIVE_HIDDEN_IDS : hidden;
@@ -360,6 +364,7 @@ export function useSidebarArchiveHiddenIds(
   const archiveVisibility = useChatArchiveVisibility(epicId);
   const archiveSupport = useChatArchiveSupportState();
   const archivedIds = useMaybeEpicArchivedNodeIds();
+  const chatIds = useMaybeEpicChatIds();
   const tree = useMaybeEpicTreeIndex();
   return useMemo(() => {
     if (
@@ -369,10 +374,10 @@ export function useSidebarArchiveHiddenIds(
       return EMPTY_ARCHIVE_HIDDEN_IDS;
     }
     if (archiveVisibility === CHAT_ARCHIVE_VISIBILITY.Archived) {
-      return collectArchivedOnlyHiddenIds(archivedIds, tree);
+      return collectArchivedOnlyHiddenIds(archivedIds, chatIds, tree);
     }
     return collectArchiveHiddenIds(archivedIds, tree);
-  }, [archiveVisibility, archiveSupport, archivedIds, tree]);
+  }, [archiveVisibility, archiveSupport, archivedIds, chatIds, tree]);
 }
 
 /**
@@ -414,16 +419,16 @@ export function revealArchiveHiddenIds(
  * Deliberately NOT fed to `mergeForcedExpanded`: that force-expands every id in
  * a non-null set, so publishing an archive-derived set there would expand the
  * entire tree the moment anything was archived. Forced expansion stays keyed
- * off the panel filter alone.
+ * off the panel filter alone. `unfilteredIds` are the ids to keep when there
+ * is no panel filter.
  */
 export function combineSidebarVisibleIds(
   filterVisibleIds: ReadonlySet<string> | null,
   archiveHiddenIds: ReadonlySet<string>,
-  tree: EpicTreeIndex,
+  unfilteredIds: ReadonlyArray<string>,
 ): ReadonlySet<string> | null {
   if (archiveHiddenIds.size === 0) return filterVisibleIds;
-  const source =
-    filterVisibleIds === null ? Object.keys(tree.nodeById) : filterVisibleIds;
+  const source = filterVisibleIds === null ? unfilteredIds : filterVisibleIds;
   const combined = new Set<string>();
   for (const id of source) {
     if (!archiveHiddenIds.has(id)) combined.add(id);
@@ -504,6 +509,7 @@ export function collectVisibleSidebarTreeIds(args: {
  */
 export function useSidebarChatOrder(epicId: string): readonly string[] {
   const tree = useMaybeEpicTreeIndex();
+  const chatIds = useMaybeEpicChatIds();
   const sort = useChatSort(epicId);
   const archiveHiddenIds = useSidebarArchiveHiddenIds(epicId);
   // The same publication clock the rendered panel sorts by - taken from the
@@ -524,14 +530,14 @@ export function useSidebarChatOrder(epicId: string): readonly string[] {
     }).filter((id) => !archiveHiddenIds.has(id));
     return collectVisibleSidebarTreeIds({
       rootIds,
-      expandedIds: new Set(Object.keys(tree.nodeById)),
+      expandedIds: new Set(chatIds),
       tree,
       treeFilter: CHATS_TREE_FILTER,
-      visibleIds: combineSidebarVisibleIds(null, archiveHiddenIds, tree),
+      visibleIds: combineSidebarVisibleIds(null, archiveHiddenIds, chatIds),
       comparator,
       clock,
     });
-  }, [archiveHiddenIds, clock, sort, tree]);
+  }, [archiveHiddenIds, chatIds, clock, sort, tree]);
 }
 
 export function rootmostSelectedSidebarIds(args: {
