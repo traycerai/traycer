@@ -406,3 +406,60 @@ it.each([null, "ancestor"])(
     });
   },
 );
+
+it("waits for the shared row before mirroring first input over an admitted replica", async () => {
+  const { main, ledger, renderer } = await start();
+  const release = parkComposerProjection(main, "w2");
+  const editor = await openRenderer(main, ledger, "w2");
+  const host = mountEchoHost(editor, target.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.releaseDraftMirrorSession(target.hostId),
+  );
+  await host.subscribed;
+  await host.session.refresh();
+  editor.mirror.bindComposerDraftHost(address, target.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, target.hostId),
+  );
+  const store = renderer.composer;
+  store.setAuthoredComposerSnapshot(address, target.hostId, MESSAGE_CONTENT, {
+    from: 1,
+    to: 1,
+  });
+  const { draftId, generation } = store.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected shared ID");
+  store.composerDraftRememberSynced(draftId, 1, generation, target.hostId);
+  await main.flush();
+  expect(
+    store.applyComposerHostDocument({
+      ...mirroredDraft({
+        draftId,
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: MESSAGE_CONTENT,
+      }),
+      origin: "replica",
+      ownerHostId: "other-host",
+      adoption: { state: "adopted", hostId: "other-host" },
+    }),
+  ).toBe(true);
+  await main.flush();
+  expect(main.service.mirroredDraftOwner(draftId)).toBe("other-host");
+  expect(editor.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    editedContent,
+    { from: 1, to: 1 },
+  );
+  await host.session.flush(null);
+  expect(host.upserts).toEqual([]);
+  await main.flush();
+  release();
+  await main.flush();
+  await host.session.flush(null);
+  expect(host.upserts.at(-1)).toMatchObject({
+    kind: "chat-composer",
+    portable: { content: editedContent },
+  });
+});

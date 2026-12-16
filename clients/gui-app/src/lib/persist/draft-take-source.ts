@@ -187,9 +187,13 @@ export function authorComposerSnapshot(
   const stamp = rememberEdit(edit, answer.admittedId, row);
   const remapped =
     answer.admittedId !== null && answer.admittedId !== edit.draftId;
-  // A fork owes the ancestor a retract on immediate Send. Keep the
-  // local fork until projection while Send targets main's admitted slot.
-  if (remapped && typeof row.supersedes === "string")
+  // A fork owes the ancestor a retract on immediate Send. An occupied
+  // slot can also have unseen ownership. Keep the input until projection
+  // in both cases while Send targets main's admitted slot.
+  if (
+    remapped &&
+    (typeof row.supersedes === "string" || answer.maySchedule === false)
+  )
     return {
       draftId: edit.draftId,
       draftEditId: null,

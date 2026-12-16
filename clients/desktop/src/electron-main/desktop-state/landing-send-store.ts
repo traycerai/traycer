@@ -197,7 +197,7 @@ export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
     input: "snapshot" | "edit",
-  ): { readonly draftId: string } | null;
+  ): { readonly draftId: string; readonly deferMirror?: boolean } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
     address: DraftTakeAddress,
@@ -1063,7 +1063,9 @@ export class LandingSendStore {
             draftId,
             heldRevision,
             maySchedule:
-              state === "live" && !this.supersededDraftIds.has(resolved),
+              !authored?.deferMirror &&
+              state === "live" &&
+              !this.supersededDraftIds.has(resolved),
             admittedId: authored?.draftId ?? null,
           },
           changed,

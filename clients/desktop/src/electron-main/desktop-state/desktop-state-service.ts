@@ -4349,7 +4349,7 @@ export class DesktopStateService {
   admitDraftAuthorEdit(
     edit: AuthoredDraftEdit,
     input: "snapshot" | "edit",
-  ): DraftTakeSlot | null {
+  ): (DraftTakeSlot & { readonly deferMirror?: boolean }) | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
     const held = this.draftTakeSlot(address);
@@ -4389,6 +4389,11 @@ export class DesktopStateService {
       this.takenDraftAddresses.set(edit.draftId, address);
     this.admittedDraftEdits.set(writer, edit.sequence);
     this.installDraftTakeSlot(address, slot);
+    // A populated slot may be a replica the editor has never seen. Its
+    // ID orders Send, but only the record projection could make that row
+    // publishable in the editing window. An empty successor has no owner.
+    if (slot.draftId !== edit.draftId && current?.row != null)
+      return { ...slot, deferMirror: true };
     return slot;
   }
 

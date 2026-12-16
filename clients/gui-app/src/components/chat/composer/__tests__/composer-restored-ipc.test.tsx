@@ -22,11 +22,20 @@ it("submits text held during restoration in one draft call on confirmation", asy
   const view = render(restoredPlacementUi("pending", false, null));
   const editor = await screen.findByRole("textbox");
   await user.click(editor);
+  const preferences = await import("@/lib/persist/preference-storage");
+  const clear = vi.spyOn(preferences, "currentDesktopClearRevision");
+  onTestFinished(() => {
+    clear.mockRestore();
+  });
   const calls = vi.spyOn(bridge, "call");
   await user.keyboard("pending text");
   expect(calls).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
   view.rerender(restoredPlacementUi("writable", false, null));
   expect(savedText()).toContain("pending text");
+  // Confirmation still reads the desktop Clear fence before authorship.
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(clear).toHaveBeenCalledBefore(calls);
   expect(calls.mock.calls.map(([request]) => request.kind)).toEqual([
     "author-composer-draft",
   ]);
