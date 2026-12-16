@@ -545,7 +545,7 @@ describe("queue pill tooltip through the tile, routing pause", () => {
     expect(tooltipTextNear(badgeOf(rejectedRow))).toBe(ROUTING_SENTENCE);
     expect(
       within(rejectedRow).getByText(
-        "Queue paused: this message's settings are not supported on the provider the agent switched to, so it was left on the previous one. Resume it to run it anyway.",
+        "This message uses settings the agent’s new provider doesn’t support.",
       ),
     ).not.toBeNull();
     expect(rejectedRow.textContent).not.toContain("runs when routing finishes");
