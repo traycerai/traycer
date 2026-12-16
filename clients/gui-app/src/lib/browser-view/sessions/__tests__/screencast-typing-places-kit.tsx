@@ -529,6 +529,8 @@ export interface ScheduleWorld {
     readonly at: number;
     readonly applied: number;
     readonly refused: number | null;
+    /** The arm the answer arrived on: a redial starts the numbering again. */
+    readonly armEpoch: number | null;
   }>;
   readonly kind: PressKind;
   /** The presses the person made, in order. */
@@ -637,6 +639,7 @@ export function deliverSample(world: ScheduleWorld, sample: TextField): void {
     at: wireOf(world).length,
     applied: sample.appliedSeq,
     refused: sample.refusedSeq,
+    armEpoch: world.mounted.controller.activeArmEpoch(),
   });
   world.mounted.controller.noteTextField(sample);
 }
@@ -683,8 +686,10 @@ export function textAfterKeys(
   read: { readonly targetToken: string },
 ): string {
   const base = BASE_TEXT[read.targetToken] ?? "";
-  const typed = wireOf(world).flatMap((frame) =>
-    frame.kind === "keyboard" && frame.type === "char"
+  // A field B takes only the characters typed after the press that focused it.
+  const from = read.targetToken === "field-1" ? -1 : lastPressEnd(world);
+  const typed = wireOf(world).flatMap((frame, index) =>
+    index > from && frame.kind === "keyboard" && frame.type === "char"
       ? [frame.code.slice(3).toLowerCase()]
       : [],
   );
@@ -753,33 +758,138 @@ export function deliverFirstSample(world: ScheduleWorld): void {
   );
 }
 
+/** A read or edit the phone sent, where it is on the wire and how it is numbered. */
+export interface SentOperation {
+  readonly index: number;
+  readonly editSeq: number;
+  readonly armEpoch: number;
+  readonly targetToken: string;
+  /** A read that follows no key of its own: a probe of focus. */
+  readonly probe: boolean;
+}
+
+export function sentOperations(
+  wire: readonly BrowserScreencastClientFrame[],
+): SentOperation[] {
+  const probes = new Set(focusProbesOf(wire));
+  return wire.flatMap((frame, index) =>
+    frame.kind === "textRead" || frame.kind === "textEdit"
+      ? [
+          {
+            index,
+            editSeq: frame.editSeq,
+            armEpoch: frame.armEpoch,
+            targetToken: frame.targetToken,
+            probe: probes.has(frame),
+          },
+        ]
+      : [],
+  );
+}
+
 /**
- * The probe the page has not answered: the last read of A that is not a key's.
- * A sample naming another field is the page's refusal of it.
+ * Whether the page's answer credits an operation as the host does: the
+ * operation was sent before the answer, on the same arm, with no refusal in
+ * between that started the numbering again, and the answer names its number
+ * (applied up to it, or refused at it).
  */
-function unansweredProbe(world: ScheduleWorld): number | null {
-  const answered = (seq: number): boolean =>
-    world.answers.some(
-      (answer) => answer.applied >= seq || answer.refused === seq,
-    );
-  const probe = focusProbesOf(wireOf(world))
-    .flatMap((frame) => (frame.kind === "textRead" ? [frame.editSeq] : []))
-    .findLast((seq) => !answered(seq));
-  return probe ?? null;
+export function answerCovers(
+  world: ScheduleWorld,
+  answer: ScheduleWorld["answers"][number],
+  operation: SentOperation,
+): boolean {
+  if (operation.index >= answer.at) return false;
+  if (operation.armEpoch !== answer.armEpoch) return false;
+  const restarted = world.answers.some(
+    (other) =>
+      other !== answer &&
+      other.refused !== null &&
+      other.at > operation.index &&
+      other.at < answer.at,
+  );
+  if (restarted) return false;
+  return (
+    answer.applied >= operation.editSeq || answer.refused === operation.editSeq
+  );
+}
+
+function isAnswered(world: ScheduleWorld, operation: SentOperation): boolean {
+  return world.answers.some((answer) => answerCovers(world, answer, operation));
+}
+
+/** The wire index where the latest press that landed ended: -1 when none did. */
+function lastPressEnd(world: ScheduleWorld): number {
+  return parseWire(wireOf(world)).units.reduce(
+    (end, unit) =>
+      isPress(unit.input) && unit.focuses ? Math.max(end, unit.end) : end,
+    -1,
+  );
+}
+
+/**
+ * What the page refuses when focus moved to `token`: the first operation
+ * sent since the press that names another field, which nothing has answered.
+ * The host refuses that one and drops every later one until the sample.
+ */
+function firstRefusedOperation(
+  world: ScheduleWorld,
+  token: string,
+): number | null {
+  const landed = lastPressEnd(world);
+  // With no press behind it, the page's own script moved focus at a moment the
+  // wire does not show, so no operation is known to have followed it.
+  if (landed < 0) return null;
+  const first = sentOperations(wireOf(world)).find(
+    (operation) =>
+      operation.index > landed &&
+      operation.targetToken !== token &&
+      !isAnswered(world, operation),
+  );
+  return first === undefined ? null : first.editSeq;
+}
+
+/**
+ * What the page applied before the press moved its focus: the highest number
+ * sent ahead of the press since the numbering last started, on this arm.
+ */
+function appliedBeforePress(world: ScheduleWorld): number {
+  const landed = lastPressEnd(world);
+  const restart = world.answers.findLast((answer) => answer.refused !== null);
+  const from = restart === undefined ? 0 : restart.at;
+  const arm = world.mounted.controller.activeArmEpoch();
+  return sentOperations(wireOf(world)).reduce(
+    (highest, operation) =>
+      operation.index >= from &&
+      operation.index < landed &&
+      operation.armEpoch === arm
+        ? Math.max(highest, operation.editSeq)
+        : highest,
+    0,
+  );
+}
+
+function boundarySample(
+  world: ScheduleWorld,
+  token: string,
+  text: string,
+): void {
+  const refusedSeq = firstRefusedOperation(world, token);
+  deliverSample(
+    world,
+    samplesFor(world, {
+      targetToken: token,
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      appliedSeq: refusedSeq === null ? 0 : appliedBeforePress(world),
+      refusedSeq,
+    }),
+  );
 }
 
 export function deliverBoundarySample(world: ScheduleWorld): void {
   if (holdsTab(world)) world.boundarySampled = true;
-  deliverSample(
-    world,
-    samplesFor(world, {
-      targetToken: "field-2",
-      text: "z",
-      selectionStart: 1,
-      selectionEnd: 1,
-      refusedSeq: unansweredProbe(world),
-    }),
-  );
+  boundarySample(world, "field-2", "z");
 }
 
 /**
@@ -845,16 +955,7 @@ export function pressReached(world: ScheduleWorld, press: PressInput): boolean {
 
 export function deliverSecondBoundarySample(world: ScheduleWorld): void {
   if (holdsTab(world)) world.secondBoundarySampled = true;
-  deliverSample(
-    world,
-    samplesFor(world, {
-      targetToken: "field-3",
-      text: "y",
-      selectionStart: 1,
-      selectionEnd: 1,
-      refusedSeq: unansweredProbe(world),
-    }),
-  );
+  boundarySample(world, "field-3", "y");
 }
 
 /** The samples the holder is owed: A's first, a read's answer, B's after a press at B. */
@@ -2047,4 +2148,85 @@ export function runInertMix(
   );
   settle(world);
   return world;
+}
+
+/** Samples the host sends here are numbered above everything a setup sent. */
+let sampleSeq = 100;
+export function nextSample(): number {
+  sampleSeq += 1;
+  return sampleSeq;
+}
+
+/** Field B, which a tap or a Tab can move the page's focus to. */
+export function fieldB(overrides: Partial<TextField>): TextField {
+  return field({
+    targetToken: "field-2",
+    text: "z",
+    selectionStart: 1,
+    selectionEnd: 1,
+    sampleSeq: nextSample(),
+    ...overrides,
+  });
+}
+
+/** The reads of a field on the wire after `from`. */
+export function readsOf(
+  mounted: MountedController,
+  from: number,
+  token: string,
+): Extract<BrowserScreencastClientFrame, { kind: "textRead" }>[] {
+  return mounted.sent
+    .slice(from)
+    .flatMap((frame) =>
+      frame.kind === "textRead" && frame.targetToken === token ? [frame] : [],
+    );
+}
+
+/** The last read on the wire: the probe of a press or a Tab not yet answered. */
+export function lastRead(mounted: MountedController): number {
+  const read = mounted.sent.findLast((frame) => frame.kind === "textRead");
+  if (read?.kind !== "textRead") throw new Error("no read was sent");
+  return read.editSeq;
+}
+
+/** The page applies the probe: its focus stayed in A. */
+export function pageKeepsFocus(mounted: MountedController, text: string): void {
+  mounted.controller.noteTextField(
+    field({
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      appliedSeq: lastRead(mounted),
+      sampleSeq: nextSample(),
+    }),
+  );
+}
+
+/** The page refuses the probe: its focus is in B. */
+export function pageMovesFocus(mounted: MountedController): void {
+  mounted.controller.noteTextField(fieldB({ refusedSeq: lastRead(mounted) }));
+}
+
+/** A soft letter at the end of what the proxy holds. */
+export function softLetter(mounted: MountedController, letter: string): void {
+  typeIme(mounted, `${mounted.imeInput.value}${letter}`, letter);
+}
+
+export function hardLetter(
+  mounted: MountedController,
+  letter: string,
+  code: string,
+): void {
+  const value = `${mounted.imeInput.value}${letter}`;
+  physical(mounted, { key: letter, code, value, caret: value.length });
+}
+
+/** What a hardware letter puts on the wire, with the read it sends for `token` (null: none). */
+export function keyMarks(code: string, readToken: string | null): string[] {
+  return [
+    `key rawKeyDown ${code}`,
+    `key char ${code}`,
+    ...(readToken === null ? [] : [`textRead ${readToken}`]),
+    `key keyUp ${code}`,
+  ];
 }

@@ -2452,16 +2452,21 @@ describe("the press waits behind what was typed before it", () => {
     mounted.controller.noteTextField(xLandedFor(mounted));
 
     expect(traceOf(mounted)).toEqual({
-      frames: [...READ_OF_X, ...K_FRAMES, "text m"],
+      // The press's probe goes behind the sent read, ahead of the text held for it.
+      frames: [...READ_OF_X, ...K_FRAMES, "read", "text m"],
       told: 0,
     });
     const { sent } = mounted;
-    expect(indexOfKind(sent, "textRead")).toBeLessThan(
-      indexOfKind(sent, "pointer"),
-    );
-    expect(indexOfKind(sent, "pointer")).toBeLessThan(
-      sent.findIndex((frame) => frame.kind === "insertText"),
-    );
+    // x's and k's reads go before the press; its probe follows it, ahead of m.
+    const pressIndex = indexOfKind(sent, "pointer");
+    const textAt = sent.findIndex((frame) => frame.kind === "insertText");
+    expect(
+      sent.slice(0, pressIndex).filter((frame) => frame.kind === "textRead"),
+    ).toHaveLength(2);
+    expect(
+      sent.slice(pressIndex).filter((frame) => frame.kind === "textRead"),
+    ).toHaveLength(1);
+    expect(pressIndex).toBeLessThan(textAt);
   });
 
   it("still sends the release of a key whose down was sent before the read", () => {
@@ -2627,6 +2632,7 @@ describe("the named schedules", () => {
         ...pressMarks(kind),
         "text k",
         ...singlePressMarks(kind),
+        "textRead field-1",
       ]);
       expect(aEditsBesidesProbes(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
@@ -2637,16 +2643,18 @@ describe("the named schedules", () => {
     {
       name: "Tab",
       key: "nontext",
-      // The Tab's own probe of A goes before the press; the press's probe
-      // waits for B's sample and then names B, behind the text held for it.
+      // The Tab's probe of A goes behind its key down. B's sample refuses the
+      // press's probe, so m, typed once both probes are out, is its own key.
       marks: [
         "key rawKeyDown Tab",
-        "key keyUp Tab",
         "textRead field-1",
+        "key keyUp Tab",
         "pointer down",
         "pointer up",
-        "text m",
-        "textRead field-2",
+        "textRead field-1",
+        "key rawKeyDown KeyM",
+        "key char KeyM",
+        "key keyUp KeyM",
       ],
     },
     {

@@ -1,10 +1,18 @@
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
 import type { MountedController } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   PRESS_KINDS,
   SECOND_TAP,
+  fieldB,
+  hardLetter,
+  keyMarks,
+  lastRead,
+  nextSample,
+  pageKeepsFocus,
+  pageMovesFocus,
+  readsOf,
+  softLetter,
   TAP,
   carriesCharacter,
   expectFreshPressRestoresTyping,
@@ -12,7 +20,9 @@ import {
   newWorld,
   isPress,
   expectOneOrder,
+  answerCovers,
   focusProbesOf,
+  sentOperations,
   orderRows,
   parseWire,
   pointersOf,
@@ -25,75 +35,15 @@ import {
   type ScheduleWorld,
   insert,
   pageFrames,
-  physical,
   tap,
   timesTold,
-  typeIme,
   type PressKind,
-  type TextField,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-/** Samples the host sends here are numbered above everything a setup sent. */
-let sampleSeq = 100;
-function nextSample(): number {
-  sampleSeq += 1;
-  return sampleSeq;
-}
-
-/** Field B, which a tap or a Tab can move the page's focus to. */
-function fieldB(overrides: Partial<TextField>): TextField {
-  return field({
-    targetToken: "field-2",
-    text: "z",
-    selectionStart: 1,
-    selectionEnd: 1,
-    sampleSeq: nextSample(),
-    ...overrides,
-  });
-}
-
-/** The reads of a field on the wire after `from`. */
-function readsOf(
-  mounted: MountedController,
-  from: number,
-  token: string,
-): Extract<BrowserScreencastClientFrame, { kind: "textRead" }>[] {
-  return mounted.sent
-    .slice(from)
-    .flatMap((frame) =>
-      frame.kind === "textRead" && frame.targetToken === token ? [frame] : [],
-    );
-}
-
-/** The last read on the wire: the probe of a press or a Tab not yet answered. */
-function lastRead(mounted: MountedController): number {
-  const read = mounted.sent.findLast((frame) => frame.kind === "textRead");
-  if (read?.kind !== "textRead") throw new Error("no read was sent");
-  return read.editSeq;
-}
-
-/** The page applies the probe: its focus stayed in A. */
-function pageKeepsFocus(mounted: MountedController, text: string): void {
-  mounted.controller.noteTextField(
-    field({
-      text,
-      selectionStart: text.length,
-      selectionEnd: text.length,
-      appliedSeq: lastRead(mounted),
-      sampleSeq: nextSample(),
-    }),
-  );
-}
-
-/** The page refuses the probe: its focus is in B. */
-function pageMovesFocus(mounted: MountedController): void {
-  mounted.controller.noteTextField(fieldB({ refusedSeq: lastRead(mounted) }));
-}
 
 /** What the page receives for a press, without its probe. */
 function pressOnly(kind: PressKind): string[] {
@@ -103,30 +53,6 @@ function pressOnly(kind: PressKind): string[] {
 }
 
 const PROBE_A = "textRead field-1";
-
-/** A soft letter at the end of what the proxy holds. */
-function softLetter(mounted: MountedController, letter: string): void {
-  typeIme(mounted, `${mounted.imeInput.value}${letter}`, letter);
-}
-
-function hardLetter(
-  mounted: MountedController,
-  letter: string,
-  code: string,
-): void {
-  const value = `${mounted.imeInput.value}${letter}`;
-  physical(mounted, { key: letter, code, value, caret: value.length });
-}
-
-/** What a hardware letter puts on the wire, with the read it sends for `token` (null: none). */
-function keyMarks(code: string, readToken: string | null): string[] {
-  return [
-    `key rawKeyDown ${code}`,
-    `key char ${code}`,
-    ...(readToken === null ? [] : [`textRead ${readToken}`]),
-    `key keyUp ${code}`,
-  ];
-}
 
 /** An input that opens the focus window: a press of a kind, or a Tab. */
 interface Opener {
@@ -262,36 +188,40 @@ const LETTER_M = [
   {
     how: "a soft insertion",
     type: (mounted: MountedController): void => softLetter(mounted, "m"),
-    reaches: (): string[] => ["text m"],
+    reaches: ["text m"],
   },
   {
     how: "a hardware key",
     type: (mounted: MountedController): void =>
       hardLetter(mounted, "m", "KeyM"),
-    // Behind held input a hardware letter waits there as text; with nothing
-    // held ahead of it, it goes as its own key with no read.
-    reaches: (heldAhead: boolean): string[] =>
-      heldAhead ? ["text m"] : keyMarks("KeyM", null),
+    // With nothing unsent ahead of it, a hardware letter goes as its own key
+    // with no read, whether or not an earlier read of A is still unanswered.
+    reaches: keyMarks("KeyM", null),
   },
 ] as const;
 
-describe("a probe that waits behind an earlier read of A", () => {
+describe("a probe sent behind an earlier read of A", () => {
   describe.each(PRESS_KINDS)("$name", (kind) => {
     it.each(LETTER_M)(
-      "$how typed behind the press reaches the wire unbound, the probe goes once x is answered, and its refusal drops nothing and tells nothing",
+      "$how typed behind the press reaches the wire unbound, the probe is on the wire before x is answered, and its refusal drops nothing and tells nothing",
       ({ type, reaches }) => {
         const mounted = kind.phone();
         const built = mounted.sent.length;
         hardLetter(mounted, "x", "KeyX");
+        const xRead = lastRead(mounted);
         kind.press(mounted, SECOND_TAP);
         type(mounted);
+        // The probe goes behind x's sent read, ahead of the letter.
+        expect(pageFrames(mounted.sent.slice(built))).toEqual([
+          ...keyMarks("KeyX", "field-1"),
+          ...pressOnly(kind),
+          PROBE_A,
+          ...reaches,
+        ]);
+        expect(lastRead(mounted)).not.toBe(xRead);
         const beforeAnswer = mounted.sent.length;
-        pageAnswers(mounted, lastRead(mounted), "ax");
-        const afterAnswer = pageFrames(mounted.sent.slice(beforeAnswer));
-        // The text names no field and the probe only follows the press: either order.
-        expect([...afterAnswer].sort()).toEqual(
-          [PROBE_A, ...reaches(true)].sort(),
-        );
+        pageAnswers(mounted, xRead, "ax");
+        expect(mounted.sent.length).toBe(beforeAnswer);
         expect(readsOf(mounted, built, "field-1")).toHaveLength(2);
         pageMovesFocus(mounted);
         const refused = mounted.sent.length;
@@ -337,8 +267,7 @@ describe("the press then a letter, with nothing held and with a read pending", (
             type(mounted);
             if (pending) pageAnswers(mounted, lastRead(mounted), "ax");
             const afterPress = pageFrames(mounted.sent.slice(pressAt));
-            for (const mark of reaches(pending))
-              expect(afterPress).toContain(mark);
+            for (const mark of reaches) expect(afterPress).toContain(mark);
             expect(readsOf(mounted, pressAt, "field-1")).toHaveLength(1);
             expect(
               mounted.sent
@@ -584,24 +513,139 @@ describe("a press the access gate refuses is a lost press", () => {
       );
     });
 
-    it.each(NEXT_LETTERS)(
-      "a second finger down and up during the hold records nothing more: $how is told once, and one fresh press restores typing",
-      ({ type }) => {
-        const [, , , entry] = ENTRIES;
+    describe.each([ENTRIES[2], ENTRIES[3]])("$name", (entry) => {
+      it.each(NEXT_LETTERS)(
+        "a second finger down and up during the hold is no tap: $how after access returns reaches the page and nothing is told",
+        ({ type }) => {
+          const world = newWorld(entry.kind, "honoured");
+          const { mounted } = world;
+          mounted.controller.setInputAccess(access);
+          contact(mounted, entry, "down", entry.id);
+          contact(mounted, entry, "down", entry.id + 1);
+          contact(mounted, entry, "up", entry.id + 1);
+          contact(mounted, entry, "up", entry.id);
+          mounted.controller.setInputAccess("all");
+          type(mounted);
+          settle(world);
+          expect(pointersOf(world)).toEqual([]);
+          expect(
+            wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+          ).not.toEqual([]);
+          expect(timesTold(mounted.fieldConflicts)).toBe(0);
+        },
+      );
+    });
+  });
+});
+
+/** The entry's finger, already down, travels past the tap slop and lifts there. */
+function swipeAndLift(mounted: MountedController, entry: Entry): void {
+  const init = {
+    pointerId: entry.id,
+    pointerType: entry.pointerType,
+    isPrimary: true,
+    clientX: TAP.clientX + 40,
+    clientY: TAP.clientY,
+    button: 0,
+    detail: 1,
+  };
+  fireEvent.pointerMove(mounted.overlay, { ...init, buttons: 1 });
+  fireEvent.pointerUp(mounted.overlay, { ...init, buttons: 0 });
+}
+
+describe("a touch the access gate refuses is judged at its lift", () => {
+  const TOUCHES = [ENTRIES[2], ENTRIES[3]] as const;
+  const GESTURES = [
+    {
+      gesture: "a swipe",
+      play: (mounted: MountedController, entry: Entry): void => {
+        contact(mounted, entry, "down", entry.id);
+        swipeAndLift(mounted, entry);
+      },
+    },
+    {
+      gesture: "a cancel",
+      play: (mounted: MountedController, entry: Entry): void => {
+        contact(mounted, entry, "down", entry.id);
+        fireEvent.pointerCancel(mounted.overlay, {
+          pointerId: entry.id,
+          pointerType: entry.pointerType,
+          isPrimary: true,
+        });
+      },
+    },
+  ] as const;
+
+  describe.each(ACCESS_HOLDS)("access %s", (access) => {
+    describe.each(TOUCHES)("$name", (entry) => {
+      it.each(GESTURES)(
+        "$gesture during the hold is no tap: k after access returns reaches the page and nothing is told",
+        ({ play }) => {
+          const world = newWorld(entry.kind, "honoured");
+          const { mounted } = world;
+          mounted.controller.setInputAccess(access);
+          play(mounted, entry);
+          mounted.controller.setInputAccess("all");
+          softLetter(mounted, "k");
+          settle(world);
+          expect(pointersOf(world)).toEqual([]);
+          expect(
+            wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+          ).not.toEqual([]);
+          expect(timesTold(mounted.fieldConflicts)).toBe(0);
+        },
+      );
+
+      it("a finger refused at the down whose lift comes after access returned is judged at its lift: in place it is a lost press, told once", () => {
         const world = newWorld(entry.kind, "honoured");
         const { mounted } = world;
         mounted.controller.setInputAccess(access);
         contact(mounted, entry, "down", entry.id);
+        mounted.controller.setInputAccess("all");
+        contact(mounted, entry, "up", entry.id);
+        softLetter(mounted, "k");
+        settle(world);
+        expectLetterRefusedOnce(world);
+      });
+
+      it("a finger refused at the down that swipes after access returned and then lifts is no tap: k reaches the page and nothing is told", () => {
+        const world = newWorld(entry.kind, "honoured");
+        const { mounted } = world;
+        mounted.controller.setInputAccess(access);
+        contact(mounted, entry, "down", entry.id);
+        mounted.controller.setInputAccess("all");
+        swipeAndLift(mounted, entry);
+        softLetter(mounted, "k");
+        settle(world);
+        expect(
+          wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+        ).not.toEqual([]);
+        expect(timesTold(mounted.fieldConflicts)).toBe(0);
+      });
+
+      it("a second finger landing after access returned, while the refused first is still down, is refused too: the page gets no touch and nothing is told", () => {
+        const world = newWorld(entry.kind, "honoured");
+        const { mounted } = world;
+        mounted.controller.setInputAccess(access);
+        contact(mounted, entry, "down", entry.id);
+        mounted.controller.setInputAccess("all");
         contact(mounted, entry, "down", entry.id + 1);
         contact(mounted, entry, "up", entry.id + 1);
         contact(mounted, entry, "up", entry.id);
-        mounted.controller.setInputAccess("all");
-        type(mounted);
+        softLetter(mounted, "k");
         settle(world);
-        expectLetterRefusedOnce(world);
-        expectFreshPressRestoresTyping(world);
-      },
-    );
+        expect(pointersOf(world)).toEqual([]);
+        expect(
+          wireOf(world).filter(
+            (frame) => frame.kind === "pointer" && frame.type !== "wheel",
+          ),
+        ).toEqual([]);
+        expect(
+          wireOf(world).filter((frame) => carriesCharacter(frame, "k")),
+        ).not.toEqual([]);
+        expect(timesTold(mounted.fieldConflicts)).toBe(0);
+      });
+    });
   });
 });
 
@@ -668,12 +712,13 @@ function expectProbeWindowsQuiet(world: ScheduleWorld): void {
     );
     // A press that landed or a Tab on a mirrored field is always probed.
     expect(probeAt).toBeGreaterThanOrEqual(0);
-    const probe = wire[probeAt];
-    if (probe.kind !== "textRead") throw new Error("a probe is a read");
-    const answer = world.answers.find(
-      (reply) =>
-        reply.at > probeAt &&
-        (reply.applied >= probe.editSeq || reply.refused === probe.editSeq),
+    const operation = sentOperations(wire).find(
+      (sent) => sent.index === probeAt,
+    );
+    if (operation === undefined) throw new Error("a probe is a sent read");
+    // An answer credits the probe only as the host would.
+    const answer = world.answers.find((reply) =>
+      answerCovers(world, reply, operation),
     );
     const window = wire.slice(input.end + 1, answer?.at ?? wire.length);
     expect(
@@ -707,38 +752,48 @@ describe("the focus window across orders of presses, Tabs, typing and a held pic
   });
 });
 
-describe("a probe held behind a read the page then refuses", () => {
+describe("a probe on the wire when the page refuses the read ahead of it", () => {
   describe.each(PRESS_KINDS)("$name", (kind) => {
     it.each(LETTER_M)(
-      "$how typed behind the held probe reaches the wire unbound, never an edit or read of A, a fresh probe goes after the refusal, and its answer closes the window",
-      ({ type }) => {
+      "$how typed behind the probe reaches the wire at once, never an edit or read of A, a fresh probe goes after the refusal, and its answer closes the window",
+      ({ type, reaches }) => {
         const mounted = kind.phone();
         const built = mounted.sent.length;
         hardLetter(mounted, "x", "KeyX");
         const xRead = lastRead(mounted);
         kind.press(mounted, SECOND_TAP);
-        // The probe waits behind x's read; m waits behind the probe.
         type(mounted);
-        const held = pageFrames(mounted.sent.slice(built));
-        expect(held).toEqual([
+        const sentSoFar = mounted.sent.length;
+        expect(pageFrames(mounted.sent.slice(built))).toEqual([
           ...keyMarks("KeyX", "field-1"),
           ...pressOnly(kind),
+          PROBE_A,
+          ...reaches,
         ]);
-        // The page's script moved focus before the press: x's read is refused.
+        // The page's script moved focus before the press: x's read is refused,
+        // which drops the probe behind it at the host.
         mounted.controller.noteTextField(fieldB({ refusedSeq: xRead }));
-        const refused = pageFrames(mounted.sent.slice(built + held.length));
-        // m goes as text, and the first probe's replacement names B.
-        expect(refused).toEqual(["text m", "textRead field-2"]);
-        expect(readsOf(mounted, built + held.length, "field-1")).toEqual([]);
+        expect(pageFrames(mounted.sent.slice(sentSoFar))).toEqual([
+          "textRead field-2",
+        ]);
+        // After the press, A saw its probe and nothing else.
+        const pressAt = mounted.sent.findLastIndex(
+          (frame) => frame.kind === "pointer",
+        );
         expect(
           mounted.sent
-            .slice(built + held.length)
-            .filter((frame) => frame.kind === "textEdit"),
-        ).toEqual([]);
+            .slice(pressAt)
+            .filter(
+              (frame) =>
+                frame.kind === "textEdit" ||
+                (frame.kind === "textRead" && frame.targetToken === "field-1"),
+            ),
+        ).toHaveLength(1);
         expect(timesTold(mounted.fieldConflicts)).toBe(0);
         // The page answers the fresh probe from B: the window closes and typing names B.
-        const probe = lastRead(mounted);
-        mounted.controller.noteTextField(fieldB({ appliedSeq: probe }));
+        mounted.controller.noteTextField(
+          fieldB({ appliedSeq: lastRead(mounted) }),
+        );
         const answered = mounted.sent.length;
         softLetter(mounted, "n");
         expect(pageFrames(mounted.sent.slice(answered))).toEqual([
