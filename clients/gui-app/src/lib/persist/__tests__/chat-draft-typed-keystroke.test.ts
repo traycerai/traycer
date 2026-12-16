@@ -136,7 +136,7 @@ async function openTypingWindow(
     ).length;
   await main.flush();
   composerWrites.length = 0;
-  return { renderer, composerWrites, authoredEdits, publishes };
+  return { renderer, composerWrites, authoredEdits, publishes, calls };
 }
 
 async function openAuthedTypingWindow() {
@@ -238,7 +238,7 @@ it("can use the first typed ID during a ledger hold even before its retirement n
 });
 
 it("mirrors the final edit after main accepts it but its reply is lost", async () => {
-  const { main, ledger, renderer } = await openAuthedTypingWindow();
+  const { main, ledger, renderer, calls } = await openAuthedTypingWindow();
   const host = mountEchoHost(renderer, identity.hostId);
   harness.cleanup.push(() =>
     renderer.mirror.releaseDraftMirrorSession(identity.hostId),
@@ -250,8 +250,11 @@ it("mirrors the final edit after main accepts it but its reply is lost", async (
   await main.flush();
   ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
   composer.type("b");
-  await main.flush();
-  await act(() => host.session.flush(null));
+  calls.mockClear();
+  const pass = host.session.flush(null);
+  const immediate = calls.mock.calls.map(([request]) => request.kind);
+  await act(() => pass);
+  expect(immediate).not.toContain("check-draft");
   expect(host.upserts.at(-1)).toMatchObject({
     draftId: composer.row().draftId,
     portable: { content: typed("ab") },
@@ -521,4 +524,43 @@ it("keeps the base stamp if a declined edit also loses its reply", async () => {
     content: typed("ab"),
     draftEditId: original,
   });
+});
+
+it("detaches a declined edit after a lost reply while its host delete is pending", async () => {
+  const { main, ledger, renderer } = await openAuthedTypingWindow();
+  const { deleteComposerDraftRow } =
+    await import("@/lib/drafts/draft-inventory-actions");
+  const host = mountEchoHost(renderer, identity.hostId);
+  await host.subscribed;
+  const composer = await mountComposer(renderer);
+  composer.type("a");
+  await act(() => host.session.flush(null));
+  await main.flush();
+  const { draftId, ownerHostId } = composer.row();
+  if (draftId === null) throw new Error("missing first ID");
+  expect(ownerHostId).toBe(identity.hostId);
+  renderer.mirror.releaseDraftMirrorSession(identity.hostId);
+  main.setSigningIn();
+  ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
+  composer.type("b");
+  await main.flush();
+  main.setSignedIn("account-a", "a@example.test");
+  act(() => {
+    deleteComposerDraftRow(
+      { ...address, draftId, ownerHostId, foreign: false },
+      null,
+    );
+  });
+  await main.flush();
+  const sibling = await openRenderer(main, ledger, "reopened");
+  expect(
+    sibling.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  composer.type("fresh");
+  await main.flush();
+  expect(composer.row().draftId).toEqual(expect.any(String));
+  expect(composer.row().draftId).not.toBe(draftId);
+  expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    composer.row().draftId,
+  );
 });

@@ -394,15 +394,23 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     const requested =
       draftIds === null ? [...this.pending.keys()] : [...draftIds];
-    const ids = requested.filter((id) => this.canFlush(id));
-    for (const draftId of ids) {
-      this.clearTimer(draftId);
-    }
-    await this.upsertDirty(ids, signal);
+    // Snapshot the flags before removing timers. A later edit can schedule
+    // its own timer while collection or dispatch is awaiting a reply.
+    const unconfirmed = new Set(
+      requested.filter((id) => this.pending.get(id)?.unconfirmed),
+    );
+    for (const draftId of requested) this.clearTimer(draftId);
+    await this.upsertDirty(requested, signal);
+    if (!draftMirrorWriteIsCurrent(signal)) return;
+    // Upserts guard dispatch independently. Check uncertain IDs for the
+    // flush frame here so blur and pagehide do not wait on desktop IPC.
+    const ids = requested.filter(
+      (id) => !unconfirmed.has(id) || !this.writeIsRetired(id),
+    );
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
-    if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
+    if (ids.length === 0) return;
     this.sendFlushFrame(ids, signal);
   }
 
@@ -819,16 +827,6 @@ export class DraftMirrorSession {
       Number.POSITIVE_INFINITY,
       null,
     );
-  }
-
-  private canFlush(draftId: string): boolean {
-    if (
-      !this.pending.get(draftId)?.unconfirmed ||
-      !this.writeIsRetired(draftId)
-    )
-      return true;
-    this.clearTimer(draftId);
-    return false;
   }
 
   private schedule(draftId: string): PendingFlush {

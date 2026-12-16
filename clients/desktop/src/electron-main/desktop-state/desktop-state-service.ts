@@ -5216,6 +5216,15 @@ function resolvePendingComposerWrite(
 ): Record<string, unknown> | null {
   const { pendingComposerEditId, ...row } = written;
   if (slot === undefined) return row;
+  // A detach intentionally has no ID. It can stand on the observed
+  // stamp if main declined the edit, or on the proposal if admitted.
+  // Never move its empty payload back onto the ID being deleted.
+  if (row.draftId === null) {
+    if (slot.editId === null || slot.editId === row.draftEditId) return row;
+    return slot.editId === pendingComposerEditId
+      ? { ...row, draftEditId: slot.editId }
+      : null;
+  }
   const confirmed =
     slot.draftId === row.draftId && slot.editId === row.draftEditId;
   if (
