@@ -291,15 +291,23 @@ export function useHostCompatibilityProbeForClient(
   client: HostRequester<HostRpcRegistry> | null,
   probedHostId: string | null,
 ): HostCompatibility {
+  // Fetch state only matters while retrying a failure without held data.
+  // TanStack's automatic property tracking remembers past reads even after
+  // recovery. Keep the notification policy tied to the last committed verdict.
+  const observed = useRef<{
+    sessionId: string | null;
+    failedWithoutData: boolean;
+  } | null>(null);
+  const successSession = () =>
+    probedHostId === null
+      ? null
+      : (compatAnchorAtSuccess.get(probedHostId) ?? null);
   const probe = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "host.status",
     ResponseOfMethod<HostRpcRegistry, "host.status">,
     undefined,
-    {
-      readonly hostStatus: HostStatusSnapshot | null;
-      readonly sessionId: string | null;
-    }
+    HostStatusSnapshot | null
   >({
     cacheKeyIdentity: undefined,
     client,
@@ -323,21 +331,24 @@ export function useHostCompatibilityProbeForClient(
       return args.response;
     },
     options: {
-      // Only this observer narrows the answer. Structural sharing keeps
-      // memory and progress updates out of the provider. A repeated verdict
-      // from a newer session still has to reach the authority report.
-      select: (answer) => ({
-        hostStatus: hostStatusSnapshot(
+      // Keep the full response in the shared cache. This observer only
+      // needs the four fields the compatible verdict carries.
+      select: (answer) =>
+        hostStatusSnapshot(
           answer.busy,
           answer.busySessionCount,
           answer.busyBreakdown,
           answer.hostVersion,
         ),
-        sessionId:
-          probedHostId === null
-            ? null
-            : (compatAnchorAtSuccess.get(probedHostId) ?? null),
-      }),
+      // An identical response can reuse the previous object and skip select.
+      // In that case the end of a fetch is still significant if the probe
+      // captured a new session. The authority must hear that verdict too.
+      notifyOnChangeProps: () => {
+        const last = observed.current;
+        return last?.failedWithoutData || last?.sessionId !== successSession()
+          ? ["data", "error", "isError", "isFetching"]
+          : ["data", "error", "isError"];
+      },
       // Retry a transient failure a couple of times so a momentary blip never
       // reads as incompatible, but fail fast on a terminal compat verdict
       // (retrying an INCOMPATIBLE handshake cannot change the answer) and on a
@@ -409,10 +420,12 @@ export function useHostCompatibilityProbeForClient(
     },
   });
   const { data, error, isError, refetch } = probe;
-  // Session changes only affect reporting. The verdict exposed to
-  // consumers depends on fetch state only after a failure.
-  const hostStatus = data?.hostStatus ?? null;
-  const retrying = data === undefined && isError && probe.isFetching;
+  const hostStatus = data ?? null;
+  const failedWithoutData = data === undefined && isError;
+  useEffect(() => {
+    observed.current = { sessionId: successSession(), failedWithoutData };
+  });
+  const retrying = failedWithoutData && probe.isFetching;
   return useMemo(
     () =>
       compatibilityVerdict({

@@ -615,6 +615,69 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     queryClient.clear();
   });
 
+  it("reports a new session even when the entire host.status payload repeats", async () => {
+    const hostId = "desktop-identical";
+    transportEvidenceRelay.sessionEstablished(
+      hostId,
+      "s-A",
+      "local-ws",
+      undefined,
+    );
+    const { queryClient, reportSpy } = mount(hostId, () => ({
+      ...compatibleHostStatus,
+    }));
+    await waitFor(() => {
+      expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-A");
+    });
+    const renders = renderedVerdicts.length;
+    act(() => {
+      transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
+      transportEvidenceRelay.sessionEstablished(
+        hostId,
+        "s-B",
+        "local-ws",
+        undefined,
+      );
+    });
+    await askAgain(queryClient);
+    await waitFor(() => {
+      expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-B");
+    });
+    expect(renderedVerdicts).toHaveLength(renders);
+    queryClient.clear();
+  });
+
+  it("stops committing on healthy poll activity after an initial failure recovers", async () => {
+    const hostId = "desktop-recovered";
+    let recovered = false;
+    let recordsHub = false;
+    const { queryClient } = mount(hostId, () => {
+      if (!recovered) throw new Error("host did not answer");
+      return { ...compatibleHostStatus, recordsHub };
+    });
+    await waitFor(() => {
+      expect(getCompatibilityStatusText()).toBe("failed");
+    });
+    recovered = true;
+    await askAgain(queryClient);
+    await waitFor(() => {
+      expect(getCompatibilityDetailText()).toBe("live");
+    });
+    providerCommits = 0;
+    recordsHub = true;
+    await askAgain(queryClient);
+    await act(async () => {
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+    expect(
+      queryClient.getQueryData<HostStatusResponse>(
+        hostStatusProbeQueryKey(hostId),
+      )?.recordsHub,
+    ).toBe(true);
+    expect(providerCommits).toBe(0);
+    queryClient.clear();
+  });
+
   it("hands its consumers one new verdict for each change to a field the verdict carries", async () => {
     let answer: HostStatusResponse = {
       ...compatibleHostStatus,
