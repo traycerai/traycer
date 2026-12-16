@@ -7,16 +7,13 @@ import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import type { TabKindModule } from "@/stores/tabs/types";
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
 import { deferredComponent } from "@/lib/deferred-component";
-import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 
 // Deferred rather than `lazy`: once the idle warm-up has loaded them
 // (`lib/warm-route-chunks.ts`), a Start Page renders in the commit that opens
-// it, with no Suspense fallback and no reveal throttle. A Start Page loads with
-// the task surface its Send opens, so its Send can be pressed only once that
-// task can draw in the frame after the press.
+// it, with no Suspense fallback and no reveal throttle.
 const landingDraftSurface = deferredComponent(() =>
-  import("@/components/home/landing-draft-surface").then((module) =>
-    preloadEpicSurface().then(() => module.LandingDraftSurface),
+  import("@/components/home/landing-draft-surface").then(
+    (module) => module.LandingDraftSurface,
   ),
 );
 

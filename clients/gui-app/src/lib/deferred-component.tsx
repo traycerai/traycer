@@ -28,14 +28,15 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   again when the code arrives;
  * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
  *   is thrown from the render waiting for it to the nearest error boundary, as
- *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
- *   for the window's life, unless the slow load later succeeds.
+ *   a failed `React.lazy` import is. The failure stays until a load succeeds:
+ *   the slow load itself, late, or the new one the next `preload()` starts.
  */
 export interface DeferredComponent<Props extends object> {
   readonly Component: (props: Props) => ReactNode;
   /**
-   * Starts the load if it has not started. Every call returns the same
-   * promise; it rejects when the load fails or times out.
+   * Starts the load if none is under way or done, so a call after a failure
+   * tries again. Calls while a load is under way return its promise, which
+   * rejects when that load fails or times out.
    */
   readonly preload: () => Promise<void>;
   /**
@@ -74,6 +75,7 @@ export function deferredComponent<Props extends object>(
     loading ??= new Promise<void>((resolve, reject) => {
       const fail = (error: unknown): void => {
         if (state.component !== null) return;
+        loading = null;
         publish({ component: null, failure: { error } });
         reject(
           error instanceof Error
@@ -96,11 +98,10 @@ export function deferredComponent<Props extends object>(
       }).then(
         (component) => {
           if (timer !== null) window.clearTimeout(timer);
-          const timedOut = state.failure !== null;
           publish({ component, failure: null });
-          // A load that succeeds after its timeout clears the failure, and
-          // `preload` answers as for any loaded view from then on.
-          if (timedOut) loading = Promise.resolve();
+          // Any success clears a failure, a late one after its timeout
+          // included, and `preload` answers as for a loaded view from then on.
+          loading = Promise.resolve();
           resolve();
         },
         (error: unknown) => {

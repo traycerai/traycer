@@ -46,7 +46,10 @@ declare global {
     __newTaskRealScreen?: {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
+      readonly answered: () => boolean;
+      readonly grantOwnership: () => void;
       readonly deliverSnapshot: () => void;
+      readonly taskSurfaceLoaded: () => Promise<void>;
     };
     __newTaskRecorder?: Recorder;
   }
@@ -194,6 +197,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.type("Fix the flaky upload test");
+  await page.evaluate(() => window.__newTaskRealScreen?.taskSurfaceLoaded());
   await startRecording(page);
   await page.keyboard.press("Enter");
   await expect
@@ -205,12 +209,29 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   const slot = await page.getByTestId("tile-surface-slot").elementHandle();
   await nextFrames(page, 2);
 
-  // The host registers the task's session as it answers, so the shell is
-  // ready from the acknowledgement.
+  // The host answers, and the main process holds the window's ownership
+  // claim: the controller acquires nothing until it is granted, and the task
+  // looks as it did before the answer.
   await page.evaluate(() => {
     if (window.__newTaskRecorder !== undefined)
       window.__newTaskRecorder.stage = "acknowledged";
     window.__newTaskRealScreen?.acknowledge();
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newTaskRealScreen?.answered() ?? false),
+    )
+    .toBe(true);
+  await nextFrames(page, 4);
+  await expect(page.getByTestId("epic-shell")).toHaveAttribute(
+    "data-session-ready",
+    "false",
+  );
+
+  await page.evaluate(() => {
+    if (window.__newTaskRecorder !== undefined)
+      window.__newTaskRecorder.stage = "granted";
+    window.__newTaskRealScreen?.grantOwnership();
   });
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
@@ -227,7 +248,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   );
   await nextFrames(page, 2);
 
-  expect(await slot.evaluate((node) => node.isConnected)).toBe(true);
+  const slotConnected = await slot.evaluate((node) => node.isConnected);
   const frames = await page.evaluate(() => {
     window.__newTaskRecorder?.stop();
     return window.__newTaskRecorder?.frames ?? [];
@@ -239,12 +260,13 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   expect(first).toBeGreaterThanOrEqual(0);
   // The frame after the press is the first with the shell.
   expect(frames[first].stage).toBe("pre-ack");
-  expect(frames.slice(0, first).every((frame) => frame.stage === "draft")).toBe(
-    true,
-  );
+  expect(
+    frames.slice(0, first).map((frame) => frame.stage),
+    "frames before the first with the shell",
+  ).toEqual(Array<string>(first).fill("draft"));
   const drawn = frames.slice(first);
   expect(new Set(drawn.map((frame) => frame.stage))).toEqual(
-    new Set(["pre-ack", "acknowledged", "snapshot"]),
+    new Set(["pre-ack", "acknowledged", "granted", "snapshot"]),
   );
   const [reference] = drawn;
   for (const frame of drawn) {
@@ -262,7 +284,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
     expect(frame.tabLabels.join("|"), `the chat's tab ${where}`).toMatch(
       /New bot|Inspect project/,
     );
-    if (frame.stage === "pre-ack") {
+    if (frame.stage === "pre-ack" || frame.stage === "acknowledged") {
       expect(frame.sessionReady, `epic shell ${where}`).toBe("false");
     } else {
       expect(frame.sessionReady, `epic shell ${where}`).toBe("true");
@@ -278,7 +300,7 @@ test("a new task's sidebar and tab strip never show a loading state or move from
       reference.addTerminal,
       `Terminals add button ${where}`,
     );
-    // Off while the task has no session handle; on from the acknowledgement.
+    // Off while the task has no session handle; on from the ownership grant.
     expect(
       frame.addTerminalDisabled,
       `Terminals add button disabled ${where}`,
@@ -303,4 +325,5 @@ test("a new task's sidebar and tab strip never show a loading state or move from
   expect(drawn.some((frame) => frame.botRowText?.includes("New bot"))).toBe(
     true,
   );
+  expect(slotConnected, "the tile slot is still in the page").toBe(true);
 });

@@ -56,7 +56,10 @@ declare global {
     __newTaskRealScreen?: {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
+      readonly answered: () => boolean;
+      readonly grantOwnership: () => void;
       readonly deliverSnapshot: () => void;
+      readonly taskSurfaceLoaded: () => Promise<void>;
     };
     __sendFrames?: FrameRecord;
   }
@@ -220,6 +223,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
     .poll(() => page.evaluate(() => window.__instantTaskSend?.uploads() ?? 0))
     .toBeGreaterThan(0);
 
+  await page.evaluate(() => window.__newTaskRealScreen?.taskSurfaceLoaded());
   await watchFramesFromEnter(page, PARTS);
   await editor.click();
   await page.keyboard.press("Enter");
@@ -261,6 +265,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
     )
     .not.toBeNull();
   await nextFrames(page, 2);
+  await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
     "true",

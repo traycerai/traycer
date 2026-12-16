@@ -67,20 +67,22 @@ export interface TaskReservationStores {
   /** Reserves the task's tab record, its names being made. */
   readonly reserveTab: (ids: TaskLaunchIds) => EpicViewTab;
   /**
-   * Takes out what was typed in the task meanwhile, queued or not. The record
-   * of a task that certainly does not exist is withdrawn, with its names'
-   * marks; one that may exist keeps its record, minus the queue.
+   * Takes out what this window typed in the task meanwhile: its queue and
+   * `held`, the box's text. A stored chat draft is not this window's and is
+   * left alone. The record of a task that certainly does not exist is
+   * withdrawn, with its names' marks; one that may exist keeps its record,
+   * minus the queue.
    */
   readonly takeBack: (
     task: ReservedTask,
     taskMayExist: boolean,
     held: JsonContent | null,
   ) => JsonContent[];
-  /** Makes `typed`, held in the box until the answer, the chat's draft. */
+  /** Adds `typed`, held in the box until the answer, below the chat's draft. */
   readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
   /**
-   * Moves what was typed in `task` meanwhile to the task under `ids`, whose
-   * record is saved, and withdraws `task`'s record and its names' marks.
+   * Moves `task`'s queue to the task under `ids`, whose record is saved, and
+   * withdraws `task`'s record and its names' marks.
    */
   readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
   /** Ends the window's "just sent" presentation of the task. */
