@@ -1340,6 +1340,69 @@ function seedScopedSandboxList(client: QueryClient): void {
   scopedListClient = client;
 }
 
+/**
+ * What a Retry pressed on a bare active row finds once the list names queued wake
+ * A: the Awake rows shown and issued after it, and how the list got there.
+ */
+export const RETRY_LEARNS_WAKE_CASES = [
+  {
+    variant: "mounted jump to Awake B",
+    shown: "B",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "matching Awake A",
+    shown: "A",
+    issued: "A",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "Awake B after a remount",
+    shown: "B",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: true,
+  },
+  {
+    variant: "a bare Awake after a remount",
+    shown: "bare",
+    issued: "bare",
+    coalesced: false,
+    partial: false,
+    remount: true,
+  },
+  {
+    variant: "Awake B at issue while A is shown",
+    shown: "A",
+    issued: "B",
+    coalesced: false,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "scoped queue A then active B coalesced",
+    shown: "B",
+    issued: "B",
+    coalesced: true,
+    partial: false,
+    remount: false,
+  },
+  {
+    variant: "a partial active row after A, then matching Awake A",
+    shown: "A",
+    issued: "A",
+    coalesced: false,
+    partial: true,
+    remount: false,
+  },
+] as const;
+
 /** A newer read of the scoped list than the one mounted with: the rows a dispatch finds at the frame from now on. */
 export function answerScopedSandboxRows(rows: SandboxSummary[]): void {
   if (scopedListClient === null)

@@ -3209,16 +3209,112 @@ function answeredWakeReplaced(
   );
 }
 
+// The first named wake after a bare Retry owns that Retry. Listen to each
+// successful list update because React can render only the last of several.
+function useListedRetryWake(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  facts: PendingSandboxRowFacts,
+  auth: AuthService | undefined,
+): DispatchWakeProof | undefined {
+  const proof = useStore(dispatchWakes, (state) => state.get(send.id));
+  const client = useQueryClient();
+  useLayoutEffect(() => {
+    const { id, userId, retryHandledId } = send;
+    const { observation, row } = facts;
+    if (
+      auth === undefined ||
+      userId === null ||
+      observation.kind !== "list" ||
+      dispatch.status !== "sending" ||
+      proof === undefined ||
+      proof.retryId !== retryHandledId ||
+      (proof.wake !== "direct" &&
+        !(typeof proof.wake === "object" && proof.wake.kind === "listed")) ||
+      !wakeProofCurrent(proof, auth, send)
+    )
+      return;
+
+    const observe = (listed: SandboxSummary) => {
+      const current = dispatchWakes.getState().get(id);
+      if (
+        current?.retryId !== proof.retryId ||
+        !wakeProofCurrent(current, auth, send)
+      )
+        return;
+      const { wake } = current;
+      if (typeof wake === "object" && wake.kind === "listed") {
+        if (
+          listed.hostId !== dispatch.input.hostId ||
+          answeredWakeReplaced(wake, listed)
+        )
+          recordDispatchWake(id, proof.retryId, null, auth);
+        return;
+      }
+      if (wake !== "direct") return;
+      const operationId = listed.wakeOperationId;
+      // A bare legacy launch can finish bare. An already awake machine
+      // cannot establish which named operation this Retry joined.
+      if (
+        listed.hostId === dispatch.input.hostId &&
+        sandboxWakeMatches(listed, operationId)
+      ) {
+        if (operationId === undefined) return;
+        if (listed.state === "starting" || listed.state === "resuming") {
+          recordDispatchWake(
+            id,
+            proof.retryId,
+            { kind: "listed", wakeOperationId: operationId },
+            auth,
+          );
+          return;
+        }
+      }
+      recordDispatchWake(id, proof.retryId, null, auth);
+    };
+    if (row !== null) observe(row);
+    const queryKey = sandboxQueryKeys.list(auth, userId);
+    const { queryHash } = client.defaultQueryOptions({ queryKey });
+    const read = () => {
+      const list = client.getQueryState<SandboxListResponse | null>(queryKey);
+      if (list?.status !== "success") return;
+      const listed = list.data?.sandboxes.find(
+        (item) => item.id === dispatch.delivery.sandboxId,
+      );
+      if (listed === undefined) return;
+      const sentAt = sandboxListReadSentAt(list.data);
+      if (
+        decodePendingSandboxObservation(send, pendingRowHost(listed), {
+          ...observation,
+          sentAt,
+        }) !== "unknown"
+      )
+        observe(listed);
+    };
+    read();
+    return client.getQueryCache().subscribe((event) => {
+      if (
+        event.query.queryHash === queryHash &&
+        event.type === "updated" &&
+        event.action.type === "success"
+      )
+        read();
+    });
+  }, [auth, client, dispatch, facts, proof, send]);
+  return proof;
+}
+
 function useDispatchWake(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  row: SandboxSummary | null,
+  facts: PendingSandboxRowFacts,
 ): {
   readonly wakeInFlight: boolean;
   readonly wakeReplaced: boolean;
   readonly setWake: PendingDispatchPolicy["setWake"];
 } {
   const { id, retryHandledId } = send;
+  const { row } = facts;
   const auth = useHostBinding()?.auth;
   const retryId = send.retryRequest?.id;
   // Retry can join a listed wake without posting a verb. A missing or malformed row
@@ -3241,7 +3337,7 @@ function useDispatchWake(
     },
     [auth, id, listedWake, retryId],
   );
-  const proof = useStore(dispatchWakes, (state) => state.get(id));
+  const proof = useListedRetryWake(send, dispatch, facts, auth);
   useEffect(
     () => () => {
       if (retryHandledId === undefined) return;
@@ -3276,6 +3372,15 @@ function useDispatchWake(
   };
 }
 
+function retryWakeMatches(
+  wake: DispatchWakeProof["wake"],
+  operationId: string | undefined,
+): boolean {
+  if (typeof wake === "object") return wake.wakeOperationId === operationId;
+  if (wake === "direct") return operationId === undefined;
+  return wake === "superseded";
+}
+
 function dispatchClaimCurrent(
   send: PendingSandboxSend,
   auth: AuthService,
@@ -3300,9 +3405,7 @@ function dispatchClaimCurrent(
   const proof = dispatchWakes.getState().get(send.id);
   return (
     proof?.retryId === send.retryHandledId &&
-    proof.wake !== "pending" &&
-    (typeof proof.wake !== "object" ||
-      proof.wake.wakeOperationId === operationId) &&
+    retryWakeMatches(proof.wake, operationId) &&
     wakeProofCurrent(proof, auth, send)
   );
 }
@@ -3424,7 +3527,7 @@ function usePendingDispatchLifecycle(
   const { wakeInFlight, wakeReplaced, setWake } = useDispatchWake(
     send,
     dispatch,
-    row.row,
+    row,
   );
   const handoff = useDispatchHandoff(send, dispatch, row.row);
   const wakeCurrent = useDispatchWakeCurrent(send, row, handoff.operationId);

@@ -25,7 +25,12 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { sandboxListState, userSignedIn } from "./pending-sandbox-send-fixture";
+import {
+  RETRY_LEARNS_WAKE_CASES,
+  answerScopedSandboxRows,
+  sandboxListState,
+  userSignedIn,
+} from "./pending-sandbox-send-fixture";
 import {
   act,
   fireEvent,
@@ -634,6 +639,100 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(mocks.stopSandbox).not.toHaveBeenCalled();
       expect(syncCount("retry-driver")).toBe(1);
+    },
+  );
+
+  it.each(RETRY_LEARNS_WAKE_CASES)(
+    "Retry learns a wake from the listed row and sends only for its own Awake ($variant)",
+    async ({ shown, issued, coalesced, partial, remount }) => {
+      const row = await seedMarkedClaim("uncertain", false);
+      const awake = mocks.sandboxes[0];
+      const awakeOf = (which: "A" | "B" | "bare") => ({
+        ...awake,
+        state: "awake" as const,
+        ...(which === "bare"
+          ? {}
+          : { wakeOperationId: which === "A" ? operationA : operationB }),
+      });
+      const queued = (id: string) => ({
+        ...awake,
+        state: "resuming" as const,
+        wakeOperationId: id,
+        capacityWaitSupported: true as const,
+        capacityWait: { operationId: id, since: Date.now() },
+      });
+      // A supported active row that names its queue but not its wake.
+      const partialA = {
+        ...awake,
+        state: "resuming" as const,
+        capacityWaitSupported: true as const,
+        capacityWait: { operationId: operationA, since: Date.now() },
+      };
+      const bare = { ...awake, state: "resuming" as const };
+      const show = (rows: Array<typeof awake>) => {
+        mocks.sandboxes = rows;
+        act(() => {
+          answerHost(SANDBOX_HOST, CODEX_READY);
+        });
+      };
+      mocks.sandboxes = [bare];
+      mocks.issueRows = [bare];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
+      await untilBoundaryPassed(row);
+      fireEvent.click(retry);
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: { status: "sending" },
+        });
+      });
+      expect(syncCount("retry-driver")).toBe(1);
+
+      if (coalesced) {
+        // Neither queue is rendered: the scoped list moves A to B first.
+        act(() => {
+          answerScopedSandboxRows([queued(operationA)]);
+          answerScopedSandboxRows([queued(operationB)]);
+        });
+      } else {
+        answerScopedSandboxRows([queued(operationA)]);
+        show([queued(operationA)]);
+        if (partial) {
+          answerScopedSandboxRows([partialA]);
+          show([partialA]);
+        }
+      }
+      if (remount) view.unmount();
+      answerScopedSandboxRows([awakeOf(issued)]);
+      if (remount) {
+        mocks.sandboxes = [awakeOf(shown)];
+        await reloadFromMain();
+        mount();
+      } else {
+        show([awakeOf(shown)]);
+      }
+
+      if (shown === "A" && issued === "A" && !partial) {
+        await waitForCreateChats(1);
+        await Promise.all(markedRuns());
+        expect(createChatCalls()).toHaveLength(1);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: {
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          },
+        });
+      });
+      await Promise.all(markedRuns());
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
     },
   );
 });

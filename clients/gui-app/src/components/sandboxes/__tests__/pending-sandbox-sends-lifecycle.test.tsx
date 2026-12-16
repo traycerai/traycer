@@ -17,6 +17,8 @@ import {
   RESUME_TARGET,
   answerHost,
   answerSandboxRows,
+  answerScopedSandboxRows,
+  RETRY_LEARNS_WAKE_CASES,
   CODEX_DOWNLOADING,
   CODEX_READY,
   CODEX_UNAVAILABLE,
@@ -3335,6 +3337,78 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toMatchObject({ text: "fix the login bug" });
+    },
+  );
+
+  it.each(RETRY_LEARNS_WAKE_CASES)(
+    "Retry learns a wake from the listed row and sends only for its own Awake ($variant)",
+    async ({ shown, issued, coalesced, partial, remount }) => {
+      const input = await seedClaim("chat", "uncertain", SANDBOX_ID);
+      const awakeOf = (which: "A" | "B" | "bare"): SandboxSummary => ({
+        ...rowIn("awake"),
+        ...(which === "bare"
+          ? {}
+          : { wakeOperationId: which === "A" ? operationA : operationB }),
+      });
+      const queuedB: SandboxSummary = {
+        ...queuedA,
+        wakeOperationId: operationB,
+        capacityWait: { operationId: operationB, since: FRESH },
+      };
+      // A supported active row that names its queue but not its wake.
+      const partialA: SandboxSummary = {
+        ...supportedRest,
+        state: "resuming",
+        capacityWait: { operationId: operationA, since: FRESH },
+      };
+      const bare: SandboxSummary = { ...rowIn("awake"), state: "resuming" };
+      answerSandboxRows([bare], FRESH);
+      mocks.issueRows = [bare];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const view = mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+        ).toBeDefined();
+      });
+
+      if (coalesced) {
+        // Neither queue is rendered: the scoped list moves A to B first.
+        act(() => {
+          answerScopedSandboxRows([queuedA]);
+          answerScopedSandboxRows([queuedB]);
+        });
+      } else {
+        answerScopedSandboxRows([queuedA]);
+        answerSandboxRows([queuedA], FRESH + 1);
+        if (partial) {
+          answerScopedSandboxRows([partialA]);
+          answerSandboxRows([partialA], FRESH + 2);
+        }
+      }
+      if (remount) view.unmount();
+      answerScopedSandboxRows([awakeOf(issued)]);
+      answerSandboxRows([awakeOf(shown)], FRESH + 3);
+      if (remount) mount();
+
+      if (shown === "A" && issued === "A" && !partial) {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ input });
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain", input });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.stopSandbox).not.toHaveBeenCalled();
     },
   );
 

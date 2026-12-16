@@ -25,6 +25,7 @@ import {
   answerSandboxRows,
   sandboxListState,
   answerScopedSandboxRows,
+  RETRY_LEARNS_WAKE_CASES,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
   CODEX_READY,
@@ -3811,6 +3812,72 @@ describe("a message for an existing chat whose sandbox rests", () => {
             input: { initialMessage: { content: MESSAGE_CONTENT } },
           },
         });
+      },
+    );
+
+    it.each(RETRY_LEARNS_WAKE_CASES)(
+      "Retry learns a wake from the listed row and sends only for its own Awake ($variant)",
+      async ({ shown, issued, coalesced, partial, remount }) => {
+        const awakeOf = (which: "A" | "B" | "bare"): SandboxSummary => ({
+          ...rowIn("awake"),
+          ...(which === "bare"
+            ? {}
+            : { wakeOperationId: which === "A" ? OPERATION_A : OPERATION_B }),
+        });
+        const queued = (id: string): SandboxSummary => ({
+          ...rowIn("awake"),
+          state: "resuming",
+          wakeOperationId: id,
+          capacityWaitSupported: true,
+          capacityWait: { operationId: id, since: FRESH },
+        });
+        // A supported active row that names its queue but not its wake.
+        const partialA: SandboxSummary = {
+          ...rowIn("awake"),
+          state: "resuming",
+          capacityWaitSupported: true,
+          capacityWait: { operationId: OPERATION_A, since: FRESH },
+        };
+        await retryMessageOn({ ...rowIn("awake"), state: "resuming" });
+
+        if (coalesced) {
+          // Neither queue is rendered: the scoped list moves A to B first.
+          act(() => {
+            answerScopedSandboxRows([queued(OPERATION_A)]);
+            answerScopedSandboxRows([queued(OPERATION_B)]);
+          });
+        } else {
+          answerScopedSandboxRows([queued(OPERATION_A)]);
+          answerSandboxRows([queued(OPERATION_A)], FRESH + 1);
+          if (partial) {
+            answerScopedSandboxRows([partialA]);
+            answerSandboxRows([partialA], FRESH + 2);
+          }
+        }
+        if (remount) cleanup();
+        answerScopedSandboxRows([awakeOf(issued)]);
+        answerSandboxRows([awakeOf(shown)], FRESH + 3);
+        if (remount) mountInChat();
+
+        if (shown === "A" && issued === "A" && !partial) {
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          expect(mocks.wake).not.toHaveBeenCalled();
+          expect(mocks.stopSandbox).not.toHaveBeenCalled();
+          return;
+        }
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({
+            status: "uncertain",
+            input: { initialMessage: { content: MESSAGE_CONTENT } },
+          });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.stopSandbox).not.toHaveBeenCalled();
       },
     );
 
