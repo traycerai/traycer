@@ -6,7 +6,7 @@
  * `chat-tile-startup-handoff-test-support.tsx`.
  */
 import type { ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -54,8 +54,9 @@ function doc(text: string): JsonContent {
 function unsentDraft(
   start: JsonContent | null,
   hold: (content: JsonContent) => void,
+  onConfirmation: RestoredChatDraft["onConfirmation"],
 ): RestoredChatDraft {
-  return { mayEdit: () => true, unsent: { start, hold } };
+  return { mayEdit: () => true, onConfirmation, unsent: { start, hold } };
 }
 
 /** The new task's box before its chat draws its own, as the opening record mounts it. */
@@ -97,7 +98,35 @@ async function mountUnsent(
   start: JsonContent | null,
   hold: (content: JsonContent) => void,
 ) {
-  return render(await openingBox(unsentDraft(start, hold)));
+  return render(await openingBox(unsentDraft(start, hold, undefined)));
+}
+
+/** The box with its confirmation held, as the owner holds it until the create is answered. */
+async function mountConfirmable(): Promise<{ readonly confirm: () => void }> {
+  const held: { confirm: (() => void) | null } = { confirm: null };
+  render(
+    await openingBox(
+      unsentDraft(null, vi.fn(), (confirm) => {
+        held.confirm = confirm;
+        return () => {
+          held.confirm = null;
+        };
+      }),
+    ),
+  );
+  await waitFor(() => expect(held.confirm).not.toBeNull());
+  return {
+    confirm: () => {
+      held.confirm?.();
+    },
+  };
+}
+
+function storedRow() {
+  return draftStore.selectComposerDraft(
+    draftStore.useComposerDraftStore.getState().drafts,
+    address,
+  );
 }
 
 describe("an unsent chat's message box", () => {
@@ -178,5 +207,49 @@ describe("an unsent chat's message box", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "sonnet" })).toBeNull(),
     );
+  });
+});
+
+describe("an unsent chat's box at the create's answer", () => {
+  it("leaves a row that holds text from elsewhere below the person's own, instead of writing the box over it", async () => {
+    const { confirm } = await mountConfirmable();
+    await userEvent.type(await screen.findByRole("textbox"), "mine");
+    const both: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "earlier" }] },
+        { type: "paragraph", content: [{ type: "text", text: "mine" }] },
+      ],
+    };
+
+    // The ack appends the held text below the row's, before the box takes it.
+    act(() => {
+      draftStore.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, both, null);
+      confirm();
+    });
+
+    const stored = JSON.stringify(storedRow()?.content);
+    expect(stored).toContain("earlier");
+    expect(stored).toContain("mine");
+  });
+
+  it("writes the box's selection when the row already holds all of its text", async () => {
+    const { confirm } = await mountConfirmable();
+    await userEvent.type(await screen.findByRole("textbox"), "mine");
+    act(() => {
+      draftStore.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, doc("mine"), null);
+    });
+    expect(storedRow()?.selection ?? null).toBeNull();
+
+    act(() => {
+      confirm();
+    });
+
+    expect(JSON.stringify(storedRow()?.content)).toContain("mine");
+    expect(storedRow()?.selection ?? null).not.toBeNull();
   });
 });
