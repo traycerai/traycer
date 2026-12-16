@@ -5078,7 +5078,11 @@ export class DesktopStateService {
         if (kind === "chat-composer" && written.composerMetadataOnly === true) {
           // A quote or annotation does not change the typing stamp.
           // Never let a caret, title, host echo or upload ACK put an older body back.
-          const { composerMetadataOnly: _hint, ...metadata } = written;
+          const {
+            composerMetadataOnly: _hint,
+            hostRefreshBefore,
+            ...metadata
+          } = written;
           if (
             current === null ||
             current.draftId !== metadata.draftId ||
@@ -5088,7 +5092,10 @@ export class DesktopStateService {
                 (slot.editId !== null &&
                   slot.editId !== current.draftEditId))) ||
             retirements.retiredState(current.draftId) === "retired" ||
-            !jsonValuesEqual(current.content, metadata.content) ||
+            !jsonValuesEqual(
+              current.content,
+              hostRefreshBefore ?? metadata.content,
+            ) ||
             !jsonValuesEqual(
               current.browserAnnotations ?? [],
               metadata.browserAnnotations ?? [],
@@ -5096,6 +5103,23 @@ export class DesktopStateService {
           )
             return [];
           return [{ ...field, value: JSON.stringify(metadata) }];
+        }
+        if (
+          kind === "chat-composer" &&
+          isFieldRecord(written.composerNoteChange)
+        ) {
+          // Only apply the note delta. The text in this window may be older.
+          if (
+            current === null ||
+            current.draftId !== written.draftId ||
+            retirements.retiredState(current.draftId) === "retired"
+          )
+            return [];
+          const { added, removed } = written.composerNoteChange;
+          const merged = withProjectedNoteChanges(current, added, removed);
+          return merged === null
+            ? []
+            : [{ ...field, value: JSON.stringify(merged) }];
         }
         if (
           kind === "chat-composer" &&

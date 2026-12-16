@@ -428,6 +428,8 @@ export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
     draftEditId: _edit,
     pendingReplacement: _replacement,
     composerMetadataOnly: _metadata,
+    hostRefreshBefore: _refresh,
+    composerNoteChange: _notes,
     afterProjectedClear: _clear,
     ...draft
   } = row;

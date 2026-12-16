@@ -530,6 +530,58 @@ function metadataUpdate(draft: DraftState): DraftState {
   return draft;
 }
 
+// A host refresh is based on the clean document this window last saw.
+// Another window can change that document without changing its typing stamp.
+function hostRefresh(current: DraftState, next: DraftState): DraftState {
+  if (draftHome.kind === "desktop" && current.draftId === next.draftId)
+    savedRows.set(
+      next,
+      JSON.stringify({
+        ...persistedDraftRow(next),
+        composerMetadataOnly: true,
+        hostRefreshBefore: persistedDraftRow(current).content,
+      }),
+    );
+  return next;
+}
+
+function noteUpdate(
+  current: DraftState,
+  browserAnnotations: DraftState["browserAnnotations"],
+  removed: string | null,
+): DraftState {
+  const clear = current[projectedClear];
+  const next: DraftState = {
+    ...current,
+    ...(clear === undefined || removed === null
+      ? {}
+      : {
+          [projectedClear]: { token: clear.token, removed },
+        }),
+    browserAnnotations,
+    revision: current.revision + 1,
+  };
+  if (draftHome.kind === "desktop" && current.draftId !== null) {
+    const before = new Set(
+      current.browserAnnotations.map((note) => note.annotationId),
+    );
+    const row = persistedDraftRow(next);
+    savedRows.set(
+      next,
+      JSON.stringify({
+        ...row,
+        composerNoteChange: {
+          added: row.browserAnnotations.filter(
+            (note) => !before.has(note.annotationId),
+          ),
+          removed,
+        },
+      }),
+    );
+  }
+  return next;
+}
+
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
@@ -633,11 +685,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [key]: {
-                ...current,
-                browserAnnotations: next,
-                revision: current.revision + 1,
-              },
+              [key]: noteUpdate(current, next, null),
             },
           };
         });
@@ -654,19 +702,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [key]: {
-                ...current,
-                ...(current[projectedClear] === undefined
-                  ? {}
-                  : {
-                      [projectedClear]: {
-                        token: current[projectedClear].token,
-                        removed: annotationId,
-                      },
-                    }),
-                browserAnnotations: next,
-                revision: current.revision + 1,
-              },
+              [key]: noteUpdate(current, next, annotationId),
             },
           };
         });
@@ -684,11 +720,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [key]: {
-                ...current,
-                browserAnnotations: next,
-                revision: current.revision + 1,
-              },
+              [key]: noteUpdate(current, next, null),
             },
           };
         });
@@ -1898,25 +1930,29 @@ function draftsWithHostDocument(
   }
   return {
     key,
-    drafts: withRowAt(drafts, key, {
-      ...current,
-      content: document.portable.content,
-      selection: document.portable.selection,
-      draftId: document.draftId,
-      hostRevision: document.revision,
-      lastTouchedAt: document.lastTouchedAt,
-      resetEpoch: current.resetEpoch + 1,
-      [COMPOSER_HOST_REFRESH_EPOCH]:
-        current.draftId === document.draftId
-          ? current.resetEpoch + 1
-          : undefined,
-      revision: current.revision + 1,
-      generation: current.generation,
-      syncedGeneration: current.generation,
-      ownerHostId: document.ownerHostId,
-      origin: document.origin,
-      publication: document.publication,
-    }),
+    drafts: withRowAt(
+      drafts,
+      key,
+      hostRefresh(current, {
+        ...current,
+        content: document.portable.content,
+        selection: document.portable.selection,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+        lastTouchedAt: document.lastTouchedAt,
+        resetEpoch: current.resetEpoch + 1,
+        [COMPOSER_HOST_REFRESH_EPOCH]:
+          current.draftId === document.draftId
+            ? current.resetEpoch + 1
+            : undefined,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        ownerHostId: document.ownerHostId,
+        origin: document.origin,
+        publication: document.publication,
+      }),
+    ),
   };
 }
 

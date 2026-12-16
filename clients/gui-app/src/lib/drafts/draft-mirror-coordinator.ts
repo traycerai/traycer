@@ -759,6 +759,11 @@ function observeRetiredUpsert(document: DraftDocument): void {
     );
 }
 
+function completeComposerDelete(hostId: string, draftId: string): void {
+  if (pendingSubmittedDraftDeleteHostId(draftId) === hostId)
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+}
+
 const sink: DraftMirrorSink = {
   heldDraftIds() {
     return collectHeldDraftIds();
@@ -786,11 +791,9 @@ const sink: DraftMirrorSink = {
     ];
   },
   settleDelete(hostId, draftId, outcome) {
-    // Landing: only while the receipt still names this host. Composer: a
-    // retired submitted id is done once the host has answered anything but
-    // a failure.
+    // Only the host named by the receipt can settle its delete.
     settleLandingDeleteOutcome(draftId, hostId, outcome);
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    completeComposerDelete(hostId, draftId);
   },
   observeRetiredUpsert,
   async applyUpsert(document, stillCurrent) {
@@ -843,7 +846,7 @@ const sink: DraftMirrorSink = {
     if (knownLanding && !desktopLandingSends())
       retireLandingDraft(draftId, null);
     completeLandingDraftDelete(draftId);
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    completeComposerDelete(hostId, draftId);
     if (
       !desktopLandingSends() ||
       knownLanding ||
@@ -2486,9 +2489,7 @@ export async function retrySubmittedDraftDelete(
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
   const outcome = await session.removePendingDraft({ draftId, ...pending });
-  if (outcome !== "failed") {
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-  }
+  if (outcome !== "failed") completeComposerDelete(pending.hostId, draftId);
 }
 
 export function collectDraftMirrorDirtyWrites(

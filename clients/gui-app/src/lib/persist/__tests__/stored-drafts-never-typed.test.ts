@@ -1921,7 +1921,7 @@ it("saves a new annotation after a host delete without another keystroke", async
   ).toMatchObject([{ annotationId: "new-note" }]);
 });
 
-it.each(["caret", "ack", "echo"])(
+it.each(["caret", "ack", "echo", "refresh", "annotation"])(
   "keeps a sibling quote across stale %s metadata before cloning",
   async (kind) => {
     const { main, ledger, renderer } = await openChatWithMainAuth(harness);
@@ -1931,7 +1931,7 @@ it.each(["caret", "ack", "echo"])(
     await main.flush();
     const before = renderer.composer.readComposerDraftSnapshot(address);
     expect(before.draftEditId).toBeDefined();
-    if (kind === "echo") {
+    if (kind === "echo" || kind === "refresh") {
       renderer.composer.composerDraftRememberSynced(
         id,
         1,
@@ -1954,7 +1954,7 @@ it.each(["caret", "ack", "echo"])(
       renderer.composer.useComposerDraftStore
         .getState()
         .setSelection(address, { from: 3, to: 3 }, identity.hostId);
-    else if (kind === "echo") {
+    else if (kind === "echo" || kind === "refresh") {
       const { composerDocument } =
         await import("../../drafts/__tests__/draft-listing-test-support");
       const echo = composerDocument(id, 2, address);
@@ -1962,12 +1962,19 @@ it.each(["caret", "ack", "echo"])(
       await renderer.mirror.applyIncomingDraftDocument({
         ...echo,
         ownerHostId: identity.hostId,
-        portable: { ...echo.portable, content: before.content },
+        portable: {
+          ...echo.portable,
+          content:
+            kind === "refresh"
+              ? typedDocument("older host text")
+              : before.content,
+        },
       });
       expect(
         renderer.composer.readComposerDraftSnapshot(address).hostRevision,
       ).toBe(2);
-    } else
+    } else if (kind === "annotation") addNote(renderer);
+    else
       renderer.composer.composerDraftRememberSynced(
         id,
         1,
@@ -1981,6 +1988,10 @@ it.each(["caret", "ack", "echo"])(
     expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
       quoted,
     );
+    if (kind === "annotation")
+      expect(
+        reader.composer.readComposerDraftSnapshot(address).browserAnnotations,
+      ).toMatchObject([{ annotationId: "new-note" }]);
     expect(reader.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
       false,
     );
@@ -2194,3 +2205,68 @@ it.each(["account", "host"])(
     );
   },
 );
+
+it("does not settle a carry on another host's tombstone", async () => {
+  const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+  bindSource(renderer);
+  const id = authorSource(renderer);
+  await main.flush();
+  await renderer.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(renderer.composer.pendingSubmittedDraftDelete(id)?.hostId).toBe(
+    identity.hostId,
+  );
+  const other = mountEchoHost(renderer, "other-host");
+  harness.cleanup.push(() =>
+    renderer.mirror.releaseDraftMirrorSession("other-host"),
+  );
+  await other.subscribed;
+  await other.session.refresh();
+  other.emitDelete(id, 5);
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w2");
+  expect(reader.composer.pendingSubmittedDraftDelete(id)?.hostId).toBe(
+    identity.hostId,
+  );
+  const owner = await connectedHost(renderer);
+  expect(owner.deletes).toEqual([id]);
+});
+
+it("publishes the restored sibling quote after an earlier upload was dispatched", async () => {
+  const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+  const host = await connectedHost(renderer);
+  bindSource(renderer);
+  // Park before typing, since the test host uses a zero-delay debounce.
+  const pending = host.parkUpsert();
+  const id = authorSource(renderer);
+  const upload = host.session.flush([id]);
+  await pending.sent;
+  expect(host.upserts).toHaveLength(1);
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const quoted = typedDocument("typed with a quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  await renderer.mirror.submitComposerDraft(address);
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  pending.finish();
+  await upload;
+  await main.flush();
+  expect(renderer.composer.composerDraftIsDirty(id)).toBe(true);
+  await host.session.flush(null);
+  expect(host.upserts.at(-1)).toMatchObject({
+    draftId: id,
+    portable: { content: quoted },
+  });
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  expect(reader.composer.composerDraftIsDirty(id)).toBe(false);
+});
