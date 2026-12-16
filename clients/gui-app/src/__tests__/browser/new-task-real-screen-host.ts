@@ -16,6 +16,7 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
@@ -35,8 +36,11 @@ import { fixtureTreeSlice } from "./chat-tree-fixture-session";
  *   task's session with no snapshot yet just before it answers, as a host that
  *   opened the task would;
  * - `grantOwnership()` answers the desktop ownership claim the placed tab
- *   sends to the main process. Until then the app's session controller
- *   acquires nothing, and once it is granted it adopts the warm handle;
+ *   sends to the main process. Every claim is recorded (`claimsFor`) and every
+ *   other task's is answered at once; the reserved task's is held, so until it
+ *   is granted the app's session controller acquires nothing, and once it is
+ *   it adopts the warm handle. It refuses to grant a claim that has not
+ *   arrived, so an early claim cannot be answered ahead of its time;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
  *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`;
  *
@@ -51,6 +55,10 @@ export interface NewTaskRealScreenApi {
   readonly acknowledge: () => void;
   /** Whether the held `epic.create` has been answered. */
   readonly answered: () => boolean;
+  /** Claims the window has made for `tabId` and `epicId`, held or not. */
+  readonly claimsFor: (tabId: string, epicId: string) => number;
+  /** The task the Send reserved: its epic and its tab. */
+  readonly reserved: () => { epicId: string; tabId: string } | null;
   readonly grantOwnership: () => void;
   readonly deliverSnapshot: () => void;
   /**
@@ -116,20 +124,28 @@ export function installNewTaskRealScreen(input: {
   const acknowledged = Promise.withResolvers<void>();
   const granted = Promise.withResolvers<void>();
   let answered = false;
+  let heldClaim = false;
+  let created: { epicId: string; chatId: string } | null = null;
+  const claims: string[] = [];
   // On desktop the controller acquires a tab's session only once the main
-  // process grants the window its claim; the spec holds that grant.
+  // process grants the window its claim; the spec holds the reserved task's
+  // grant and every other claim is answered at once.
   setDesktopEpicOwnershipBridge(
     createDesktopWindowsBridgeForTests(
       {
-        claims: [],
+        claims,
         releases: [],
         focusRequests: [],
         perWindowUpdates: [] as DesktopPerWindowStatePatch[],
       },
-      () => granted.promise.then(() => ({ ok: true as const })),
+      (_tabId, epicId) => {
+        if (created === null || epicId !== created.epicId)
+          return Promise.resolve({ ok: true as const });
+        heldClaim = true;
+        return granted.promise.then(() => ({ ok: true as const }));
+      },
     ),
   );
-  let created: { epicId: string; chatId: string } | null = null;
   let session: {
     readonly handle: OpenEpicStoreHandle;
     readonly callbacks: EpicStreamCallbacks;
@@ -207,7 +223,17 @@ export function installNewTaskRealScreen(input: {
       acknowledged.resolve();
     },
     answered: () => answered,
+    reserved: () => {
+      const [reservation = null] = taskReservationsSnapshot().values();
+      return reservation === null
+        ? null
+        : { epicId: reservation.epicId, tabId: reservation.tabId };
+    },
+    claimsFor: (tabId, epicId) =>
+      claims.filter((claim) => claim === `${tabId}:${epicId}`).length,
     grantOwnership: () => {
+      if (!heldClaim)
+        throw new Error("the reserved task's ownership claim has not arrived");
       granted.resolve();
     },
     taskSurfaceLoaded: preloadEpicSurface,

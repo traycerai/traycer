@@ -240,6 +240,135 @@ describe("deferredComponent", () => {
     });
   });
 
+  /** Loads the test settles one by one, in the order they were started. */
+  function settledLoads(): {
+    readonly load: () => Promise<typeof Hello>;
+    readonly resolve: (index: number) => void;
+    readonly reject: (index: number, error: Error) => void;
+  } {
+    const attempts: {
+      resolve: () => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    return {
+      load: vi.fn(
+        () =>
+          new Promise<typeof Hello>((resolve, reject) => {
+            attempts.push({
+              resolve: () => {
+                resolve(Hello);
+              },
+              reject,
+            });
+          }),
+      ),
+      resolve: (index) => {
+        attempts[index].resolve();
+      },
+      reject: (index, error) => {
+        attempts[index].reject(error);
+      },
+    };
+  }
+
+  describe("a retry after a failure", () => {
+    it("renders as loading, not as the failure, and draws when the retry resolves", async () => {
+      const loads = settledLoads();
+      const { Component, preload } = deferredComponent(loads.load);
+      const first = preload();
+      const failed = expect(first).rejects.toThrow("chunk missing");
+      loads.reject(0, new Error("chunk missing"));
+      await failed;
+
+      const retry = preload();
+      const { container } = render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+
+      expect(container.innerHTML).toBe("");
+      expect(screen.queryByText(/Failed/)).toBeNull();
+      // The mounted component asked for a load and was given the retry's.
+      expect(loads.load).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        loads.resolve(1);
+        await retry;
+      });
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
+      expect(loads.load).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("overlapping load attempts in a built app", () => {
+    /** Attempt A has timed out and attempt B has started. */
+    async function aTimedOutAndBStarted() {
+      vi.stubEnv("DEV", false);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const loads = settledLoads();
+      const loaded = deferredComponent(loads.load);
+      const a = loaded.preload();
+      const aOutcome = expect(a).rejects.toThrow(/10000 ms/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await aOutcome;
+      const b = loaded.preload();
+      return { ...loaded, loads, b };
+    }
+
+    it.each([
+      { how: "rejects", settleB: "reject" },
+      { how: "times out", settleB: "timeout" },
+    ])(
+      "settles B's promise and keeps a mounted component drawing when A's code arrives late and B then $how",
+      async ({ settleB }) => {
+        const { Component, loads, b } = await aTimedOutAndBStarted();
+        await act(async () => {
+          loads.resolve(0);
+          await Promise.resolve();
+        });
+        render(
+          <Boundary>
+            <Component name="Ada" />
+          </Boundary>,
+        );
+        expect(screen.getByText("Hello Ada")).toBeTruthy();
+
+        await act(async () => {
+          if (settleB === "reject") loads.reject(1, new Error("late failure"));
+          else await vi.advanceTimersByTimeAsync(10_000);
+        });
+
+        await expect(b).resolves.toBeUndefined();
+        expect(screen.getByText("Hello Ada")).toBeTruthy();
+        expect(screen.queryByText(/Failed/)).toBeNull();
+      },
+    );
+
+    it("keeps B as the current attempt when A's load rejects late, and shows no failure until B fails", async () => {
+      const { Component, preload, loads, b } = await aTimedOutAndBStarted();
+      await act(async () => {
+        loads.reject(0, new Error("late failure of A"));
+        await Promise.resolve();
+      });
+
+      expect(preload()).toBe(b);
+      expect(loads.load).toHaveBeenCalledTimes(2);
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+      expect(screen.queryByText(/Failed/)).toBeNull();
+
+      const failed = expect(b).rejects.toThrow("B failed");
+      await act(async () => {
+        loads.reject(1, new Error("B failed"));
+        await failed;
+      });
+      expect(screen.getByText("Failed: B failed")).toBeTruthy();
+    });
+  });
+
   describe("preload", () => {
     it("returns the same promise on every call and loads once, even with a mounted component", async () => {
       const controlled = controlledLoad();
