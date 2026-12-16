@@ -28,6 +28,12 @@ import type { EpicCanvasState, EpicNodeRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  PendingTask,
+  clearTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import { pendingTaskStores } from "@/stores/home/pending-task-stores";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 import {
@@ -930,6 +936,90 @@ describe("tile surface membership - live store integration", () => {
     const membership = getTileSurfaceMembership();
     expect(membership.has("chat-a")).toBe(true);
     expect(membership.has("chat-b")).toBe(true);
+  });
+});
+
+describe("a sending draft's reserved task tab", () => {
+  beforeEach(() => resetAll());
+  afterEach(() => {
+    clearTaskReservations();
+    resetAll();
+  });
+
+  it("holds its chat tile while the draft is retained, and through adoption", () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const draftRef: TabRef = { kind: "draft", id: draftId };
+    seedSingleTabStrip([draftRef], draftRef);
+    const pending = new PendingTask(draftId, () => undefined);
+    const attempt = {
+      id: "attempt-1",
+      draftId,
+      content: { type: "doc" as const, content: [] },
+      contentRevision: 1,
+      placement: {
+        refKey: `draft:${draftId}`,
+        activeItemId: null,
+        focusedRefKey: null,
+        layoutRevision: "test",
+      },
+      attachmentRoots: new Set<string>(),
+      abortController: new AbortController(),
+      settlementGeneration: 0,
+      onSettled: null,
+      createStarted: true,
+    };
+    const taken = { epicId: "epic-sent", chatId: "chat-sent" };
+    expect(
+      pending.begin({
+        content: attempt.content,
+        hostId: TEST_HOST_ID,
+        account: { type: "PERSONAL" },
+        userId: null,
+        launch: {
+          target: { kind: "new_task" },
+          settings: {
+            ultracode: false,
+            harnessId: "codex",
+            model: "gpt-5-codex",
+            permissionMode: "supervised",
+            reasoningEffort: null,
+            serviceTier: null,
+            agentMode: "regular",
+            profileId: null,
+          },
+          workspaceMode: "inherit",
+          worktreeIntent: null,
+          workspaceFolders: [],
+        },
+        takeLaunchIds: () => ({ ...taken, close: () => undefined }),
+        saveHandoff: () => true,
+        stores: pendingTaskStores,
+      }),
+    ).toBe(true);
+    pending.attach(attempt, TEST_HOST_ID);
+    const reservation = taskReservationsSnapshot().get(draftId);
+    if (reservation === undefined) throw new Error("expected a reservation");
+    const ids = { tabId: reservation.tabId };
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [ids.tabId]: canvasWithChat("chat-sent", "p1"),
+      },
+    }));
+    expect(getTileSurfaceMembership().has("chat-sent")).toBe(true);
+
+    const landed = pending.landed(attempt);
+    expect(
+      landed !== null &&
+        useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab),
+    ).toBe(true);
+    seedSingleTabStrip([{ kind: "epic", id: ids.tabId }], {
+      kind: "epic",
+      id: ids.tabId,
+    });
+    pending.settleLanded();
+
+    expect(getTileSurfaceMembership().has("chat-sent")).toBe(true);
   });
 });
 

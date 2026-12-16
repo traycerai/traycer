@@ -30,7 +30,6 @@ import {
   LANDING_SURFACE,
   editComposerContent,
   mountComposer,
-  mountComposerWithPendingFrame,
   payloadAt,
   prepareComposerContent,
   sharedComposerMocks,
@@ -56,7 +55,12 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -184,6 +188,56 @@ async function advance(ms: number): Promise<void> {
   });
 }
 
+function textDoc(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+/** The task the press reserved for the draft, with the scope of its record. */
+function reservedTask() {
+  const reservation = taskReservationsSnapshot().get(DRAFT_ID);
+  if (reservation === undefined) throw new Error("expected a reservation");
+  return {
+    reservation,
+    scope: {
+      hostId: reservation.hostId,
+      userId: reservation.userId,
+      epicId: reservation.epicId,
+    },
+    address: { epicId: reservation.epicId, chatId: reservation.chatId },
+  };
+}
+
+/** What the person did in the task's chat while its create was unanswered. */
+function typeInTask(queued: readonly string[], unfinished: string): void {
+  const { reservation, scope, address } = reservedTask();
+  act(() => {
+    useInitialChatHandoffStore.getState().attachFollowUps(
+      scope,
+      reservation.chatId,
+      reservation.messageId,
+      queued.map((text, index) => ({
+        text,
+        messageId: `follow-up-${String(index)}`,
+        clientActionId: `follow-up-action-${String(index)}`,
+      })),
+    );
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address, textDoc(unfinished), null);
+  });
+}
+
+function draftText(): string {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === DRAFT_ID);
+  if (draft === undefined) throw new Error("expected the draft");
+  return extractPlainTextFromComposerJSONContent(draft.content);
+}
+
 function sentOwner(): unknown {
   return payloadAt(createEpic.mock.calls[0]?.[0], ["owner"]);
 }
@@ -256,7 +310,7 @@ describe("a pending new task across draft and chat transitions", () => {
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
     publish(PERSONAL, true);
     markNewDraftAsNewTask(DRAFT_ID);
-    mountComposerWithPendingFrame(DRAFT_ID);
+    mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
     const answer = Promise.withResolvers<unknown>();
@@ -264,14 +318,7 @@ describe("a pending new task across draft and chat transitions", () => {
     press();
     await advance(0);
     expect(createEpic).toHaveBeenCalledTimes(1);
-    const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "Write a follow-up",
-    });
-    fireEvent.change(followUp, { target: { value: "first follow-up" } });
-    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
-    fireEvent.change(followUp, { target: { value: "second follow-up" } });
-    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
-    fireEvent.change(followUp, { target: { value: "unfinished thought" } });
+    typeInTask(["first follow-up", "second follow-up"], "unfinished thought");
     act(() => {
       useAccountContextStore.setState({
         accountContext: { type: "TEAM", teamId: "org-acme" },
@@ -310,7 +357,7 @@ describe("an unanswered create", () => {
       useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
       publish(PERSONAL, true);
       markNewDraftAsNewTask(DRAFT_ID);
-      mountComposerWithPendingFrame(DRAFT_ID);
+      mountComposer(DRAFT_ID, null);
       await prepareComposerContent();
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -343,7 +390,6 @@ describe("an unanswered create", () => {
       if (recovery === "retry") {
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       } else {
-        fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
         press();
       }
       await advance(0);
@@ -365,7 +411,7 @@ it.each(["exists", "absent", "unknown"] as const)(
     useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
     publish(PERSONAL, true);
     markNewDraftAsNewTask(DRAFT_ID);
-    mountComposerWithPendingFrame(DRAFT_ID);
+    mountComposer(DRAFT_ID, null);
     await prepareComposerContent();
     vi.useFakeTimers();
     createEpic.mockRejectedValueOnce(
@@ -384,17 +430,7 @@ it.each(["exists", "absent", "unknown"] as const)(
     const first = createEpic.mock.calls[0]?.[0];
     const originalEpic = structuredClone(payloadAt(first, ["epic"]));
     await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
-    fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
-    const edited: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "hello with edits" }],
-        },
-      ],
-    };
-    editComposerContent(edited);
+    editComposerContent(textDoc("hello with edits"));
     act(() => {
       draftRuntimeRegistry.flush(DRAFT_ID);
     });
@@ -431,87 +467,23 @@ it.each(["exists", "absent", "unknown"] as const)(
   },
 );
 
-it("returns queued and unfinished text to the chat when follow-up persistence fails", async () => {
-  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
-  mountComposerWithPendingFrame(DRAFT_ID);
-  await prepareComposerContent();
-  vi.useFakeTimers();
-  const answer = Promise.withResolvers<unknown>();
-  createEpic.mockImplementation(() => answer.promise);
-  press();
-  await advance(0);
-  const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
-    name: "Write a follow-up",
-  });
-  fireEvent.change(followUp, { target: { value: "queued words" } });
-  fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
-  fireEvent.change(followUp, { target: { value: "unfinished typing" } });
-  const setItem = Storage.prototype.setItem.bind(window.localStorage);
-  let refused = 0;
-  const storage = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementation((key, value) => {
-      if (/"followUps":\s*\[\s*\{/u.test(value)) {
-        refused += 1;
-        throw new DOMException("Storage full", "QuotaExceededError");
-      }
-      setItem(key, value);
-    });
-  try {
-    await act(async () => {
-      answer.resolve({ roomInfo: null });
-      await answer.promise;
-    });
-    await advance(0);
-    expect(refused).toBeGreaterThan(0);
-    const handoff = Object.values(
-      useInitialChatHandoffStore.getState().handoffs,
-    ).at(0);
-    if (handoff === undefined || handoff.chatId === null)
-      throw new Error("expected the created chat");
-    expect(handoff.followUps).toBeUndefined();
-    const content = readComposerDraftSnapshot({
-      epicId: handoff.epicId,
-      chatId: handoff.chatId,
-    }).content;
-    expect(extractPlainTextFromComposerJSONContent(content)).toBe(
-      "queued words\nunfinished typing",
-    );
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.some((entry) => entry.id === DRAFT_ID),
-    ).toBe(false);
-  } finally {
-    storage.mockRestore();
-  }
-});
-
 it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   publish(PERSONAL, true);
   markNewDraftAsNewTask(DRAFT_ID);
-  const view = mountComposerWithPendingFrame(DRAFT_ID);
+  const view = mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
   const answer = Promise.withResolvers<unknown>();
   createEpic.mockImplementation(() => answer.promise);
   press();
   await advance(0);
-  const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
-    name: "Write a follow-up",
-  });
-  fireEvent.change(followUp, { target: { value: "queued words" } });
-  fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
-  fireEvent.change(followUp, { target: { value: "unfinished words" } });
+  typeInTask(["queued words"], "unfinished words");
   await act(async () => {
     answer.resolve({ refusal: { message: "not now" } });
     await answer.promise;
   });
   await advance(0);
-  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
   act(() => {
     draftRuntimeRegistry.flush(DRAFT_ID);
     useLandingDraftStore.getState().closeDraft(DRAFT_ID);
@@ -520,7 +492,7 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
   act(() => {
     useLandingDraftStore.getState().openDraft(DRAFT_ID);
   });
-  mountComposerWithPendingFrame(DRAFT_ID);
+  mountComposer(DRAFT_ID, null);
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((entry) => entry.id === DRAFT_ID);
@@ -532,94 +504,67 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
       content: [{ type: "text", text }],
     })),
   });
-  expect(
-    screen.queryByRole("region", { name: "Task conversation" }),
-  ).toBeNull();
+  expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
   expect(createEpic).toHaveBeenCalledTimes(1);
 });
 
-describe("the pending conversation opened by Send", () => {
-  it("shows the message and accepts a follow-up while the environment is unresolved", async () => {
-    world.owner = TEAM_OWNER;
-    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, false);
-    markNewDraftAsNewTask(DRAFT_ID);
-    mountComposerWithPendingFrame(DRAFT_ID);
-    await prepareComposerContent();
-    vi.useFakeTimers();
-    createEpic.mockImplementation(() => new Promise(() => undefined));
+it("retries a refused create, and the draft stays editable with its text after another refusal", async () => {
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  mountComposer(DRAFT_ID, null);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  createEpic.mockResolvedValue({ refusal: { message: "not now" } });
 
-    press();
-    expect(
-      screen.getByRole("region", { name: "Task conversation" }).textContent,
-    ).toContain("hello");
-    expect(createEpic).not.toHaveBeenCalled();
-    const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
-      name: "Write a follow-up",
-    });
-    const conversation = screen.getByRole("region", {
-      name: "Task conversation",
-    });
-    const queuedCount = (): number =>
-      within(conversation).queryAllByText("Queued").length;
+  press();
+  await advance(0);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Couldn’t confirm delivery",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await advance(0);
+  expect(createEpic).toHaveBeenCalledTimes(2);
+  expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
+      .disabled,
+  ).toBe(false);
+  expect(draftText()).toBe("hello");
+});
 
-    fireEvent.change(followUp, { target: { value: "another detail" } });
-    fireEvent.keyDown(followUp, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(followUp, { key: "Enter", keyCode: 229 });
-    fireEvent.keyDown(followUp, { key: "Enter", shiftKey: true });
-    expect(followUp.value).toBe("another detail");
-    expect(queuedCount()).toBe(0);
+it("reserves the task's tab at the press and releases it with the draft back when the create is refused", async () => {
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  mountComposer(DRAFT_ID, null);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  createEpic.mockImplementation(() => answer.promise);
 
-    fireEvent.keyDown(followUp, { key: "Enter" });
-    expect(screen.getByText("another detail")).toBeTruthy();
-    expect(queuedCount()).toBe(1);
-    expect(followUp.value).toBe("");
+  press();
+  await advance(0);
+  const { reservation } = reservedTask();
+  const canvas = useEpicCanvasStore.getState();
+  expect(canvas.tabsById[reservation.tabId]?.epicId).toBe(reservation.epicId);
+  expect(canvas.openTabOrder).not.toContain(reservation.tabId);
+  expect(payloadAt(createEpic.mock.calls[0]?.[0], ["epic", "id"])).toBe(
+    reservation.epicId,
+  );
 
-    fireEvent.keyDown(followUp, { key: "Enter" });
-    expect(queuedCount()).toBe(1);
-
-    act(() => {
-      publish(TEAM, true);
-    });
-    await advance(0);
-    expect(createEpic).toHaveBeenCalledTimes(1);
-    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
-    expect(screen.getByText("another detail")).toBeTruthy();
+  await act(async () => {
+    answer.resolve({ refusal: { message: "not now" } });
+    await answer.promise;
   });
-
-  it("retries a refused create and can return to editing after another refusal", async () => {
-    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-    publish(PERSONAL, true);
-    markNewDraftAsNewTask(DRAFT_ID);
-    mountComposerWithPendingFrame(DRAFT_ID);
-    await prepareComposerContent();
-    vi.useFakeTimers();
-    createEpic.mockResolvedValue({ refusal: { message: "not now" } });
-
-    press();
-    await advance(0);
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Couldn’t confirm delivery",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await advance(0);
-    expect(createEpic).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
-    expect(
-      screen.queryByRole("region", { name: "Task conversation" }),
-    ).toBeNull();
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
-        .disabled,
-    ).toBe(false);
-    const draft = useLandingDraftStore
-      .getState()
-      .drafts.find((entry) => entry.id === DRAFT_ID);
-    if (draft === undefined) throw new Error("expected the retained draft");
-    expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
-      "hello",
-    );
-  });
+  await advance(0);
+  expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
+  expect(useEpicCanvasStore.getState().tabsById[reservation.tabId]).toBe(
+    undefined,
+  );
+  expect(useEpicCanvasStore.getState().canvasByTabId[reservation.tabId]).toBe(
+    undefined,
+  );
 });
 
 describe("the Send of a new task whose environment is provisional", () => {

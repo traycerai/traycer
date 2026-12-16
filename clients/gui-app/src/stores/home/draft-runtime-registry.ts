@@ -1,4 +1,8 @@
-import { PendingTask, pendingTasks } from "./pending-task";
+import {
+  clearTaskReservations,
+  PendingTask,
+  pendingTasks,
+} from "./pending-task";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
@@ -1169,6 +1173,7 @@ export class DraftRuntimeRegistry {
    */
   clearAll(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1183,6 +1188,7 @@ export class DraftRuntimeRegistry {
 
   teardown(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1220,6 +1226,7 @@ export class DraftRuntimeRegistry {
 
   resetForTesting(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousRetired = [...this.retiredRuntimes];
     const previousLeaseController = this.displacedLeaseController;

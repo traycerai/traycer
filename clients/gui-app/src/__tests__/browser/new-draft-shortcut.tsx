@@ -58,6 +58,8 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -196,20 +198,58 @@ if (ownerTeam) {
 }
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
+/** Every messenger the app built: their request logs are the page's own. */
+const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
 
 const pendingMode =
   new URLSearchParams(window.location.search).get("pending") === "1";
 const heldUploads = Promise.withResolvers<void>();
 let uploadCount = 0;
 let uploadReleased = false;
+/** The held `epic.create`'s answer, settled by the spec. */
+const heldCreate = Promise.withResolvers<{
+  readonly roomInfo: null;
+  readonly refusal?: {
+    readonly kind: "local-store-unavailable";
+    readonly message: string;
+    readonly remedy: string;
+  };
+}>();
+let createSettled = false;
+interface InstantTaskSendApi {
+  readonly uploads: () => number;
+  readonly released: () => boolean;
+  readonly release: () => void;
+  /** Answers the held `epic.create` as the host does once the task exists. */
+  readonly resolveCreate: () => void;
+  /** Answers the held `epic.create` with a refusal. */
+  readonly failCreate: () => void;
+  /** The draft's task reservation, as its Send fixed it. */
+  readonly reservation: () => {
+    readonly draftId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly tabId: string;
+    readonly state: "reserved" | "adopted";
+  } | null;
+  /** Requests of `method` whose params name `epicId`, over every messenger. */
+  readonly requestsFor: (method: string, epicId: string) => number;
+  /** Every method requested for `epicId`, in order. */
+  readonly methodsFor: (epicId: string) => readonly string[];
+  /** The name the strip would draw for the tab of `ref` (`draft:<id>`, `epic:<id>`). */
+  readonly headerTabName: (ref: string) => string | null;
+}
 declare global {
   interface Window {
-    __instantTaskSend?: {
-      readonly uploads: () => number;
-      readonly released: () => boolean;
-      readonly release: () => void;
-    };
+    __instantTaskSend?: InstantTaskSendApi;
   }
+}
+function callsFor(epicId: string): readonly string[] {
+  return messengers.flatMap((messenger) =>
+    messenger.calls
+      .filter((call) => JSON.stringify(call.params).includes(epicId))
+      .map((call) => call.method),
+  );
 }
 if (pendingMode) {
   window.__instantTaskSend = {
@@ -219,6 +259,39 @@ if (pendingMode) {
       uploadReleased = true;
       heldUploads.resolve();
     },
+    resolveCreate: () => {
+      createSettled = true;
+      heldCreate.resolve({ roomInfo: null });
+    },
+    failCreate: () => {
+      createSettled = true;
+      heldCreate.resolve({
+        roomInfo: null,
+        refusal: {
+          kind: "local-store-unavailable",
+          message: "Unable to create epic.",
+          remedy: "Retry.",
+        },
+      });
+    },
+    reservation: () => {
+      const [reservation = null] = taskReservationsSnapshot().values();
+      return reservation === null
+        ? null
+        : {
+            draftId: reservation.draftId,
+            epicId: reservation.epicId,
+            chatId: reservation.chatId,
+            tabId: reservation.tabId,
+            state: reservation.state,
+          };
+    },
+    requestsFor: (method, epicId) =>
+      callsFor(epicId).filter((candidate) => candidate === method).length,
+    methodsFor: (epicId) => callsFor(epicId),
+    headerTabName: (ref) =>
+      getHeaderTabs().find((tab) => `${tab.kind}:${tab.id}` === ref)?.name ??
+      null,
   };
 }
 
@@ -263,16 +336,20 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
   "epic.create": () => {
     createRequests += 1;
+    if (pendingMode && !createSettled) return heldCreate.promise;
     return new Promise<never>(() => undefined);
   },
 };
 
-const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
-  new MockHostMessenger<HostRpcRegistry>({
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `new-draft-shortcut-${String(++requestCounter)}`,
     handlers,
   });
+  messengers.push(messenger);
+  return messenger;
+};
 
 export function SignedIn(props: {
   readonly children: ReactNode;
@@ -590,8 +667,13 @@ function buildRouter() {
     path: "/draft/$draftId",
     component: () => null,
   });
+  const epicRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId/$tabId",
+    component: () => null,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, draftRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, draftRoute, epicRoute]),
     history: createMemoryHistory({
       initialEntries: [`/draft/${firstDraftId}`],
     }),

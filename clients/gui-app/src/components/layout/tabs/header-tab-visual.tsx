@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { useDraftTaskReservation } from "@/stores/home/pending-task";
 import type { ReactNode } from "react";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { HoverCard } from "@/components/ui/hover-card";
@@ -72,10 +73,20 @@ interface HeaderTabVisualProps {
   readonly pairPreview: ReactNode | null;
 }
 
+/** The task whose title a tab shows: its own, or the one its draft's Send opens. */
+function useTitleTaskId(tab: HeaderTab): string | null {
+  const sendingTask = useDraftTaskReservation(
+    tab.kind === "draft" ? tab.id : null,
+  );
+  return tab.kind === "epic" ? tab.epicId : (sendingTask?.epicId ?? null);
+}
+
 /** Shared tab paint; activation, drag registration and controls belong to callers. */
 export function HeaderTabVisual(props: HeaderTabVisualProps) {
   const epicId = props.tab.kind === "epic" ? props.tab.epicId : null;
-  const titleGenerationPending = useRegisteredEpicTitleGenerating(epicId);
+  const titleGenerationPending = useRegisteredEpicTitleGenerating(
+    useTitleTaskId(props.tab),
+  );
   const activityStatus = useEpicActivityStatus(epicId);
   const color = props.appearance?.color ?? null;
   const sessionColor = props.tab.kind === "sample-workspace" ? color : null;

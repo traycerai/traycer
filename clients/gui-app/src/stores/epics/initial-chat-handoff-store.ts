@@ -16,7 +16,10 @@ import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingSelectorRowV12,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
@@ -71,6 +74,12 @@ export interface InitialChatHandoff {
    */
   readonly worktreeIntent: WorktreeIntent | null;
   /**
+   * The folders a new task's Send picked, as the rows its create seeds into
+   * the task's `worktree.listBindingsForEpic` listing; shown until that
+   * listing answers. Absent when the sender seeds none.
+   */
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /**
    * Explicit placement for the eager-opened chat tile, or `null` to let the
    * conversation tile-placement setting decide. Only the in-pane
    * PaneOpener names a pane; the sidebar `+`, the landing composer and the
@@ -106,6 +115,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
   readonly placement: ExplicitTilePlacement | null;
   readonly opensNewTask: boolean;
   readonly taskEnvironment?: TaskSyncTarget;
@@ -328,6 +338,9 @@ const handoffState: StateCreator<
                 : { accountContext: input.accountContext }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
+              ...(input.workspaceBindings === undefined
+                ? {}
+                : { workspaceBindings: input.workspaceBindings }),
               placement: input.placement,
               opensNewTask: input.opensNewTask,
               ...(input.taskEnvironment === undefined
@@ -338,6 +351,13 @@ const handoffState: StateCreator<
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              // The same message registered again (a new task's record is
+              // saved at its press and again at its create) keeps the
+              // follow-ups queued behind it meanwhile, and its first date.
+              ...sameMessageCarryOver(
+                Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null,
+                input,
+              ),
               ...(input.draftDeliveries === undefined
                 ? {}
                 : { draftDeliveries: input.draftDeliveries }),
@@ -738,6 +758,53 @@ function updateHandoff(
     };
   });
   return updated;
+}
+
+function sameMessageCarryOver(
+  previous: InitialChatHandoff | null,
+  input: RegisterInitialChatHandoffInput,
+): {
+  readonly followUps?: readonly TaskFollowUp[];
+  readonly createdAt?: number;
+} {
+  if (
+    previous === null ||
+    previous.status === "failed" ||
+    previous.chatId !== input.chatId ||
+    previous.messageId !== input.messageId ||
+    previous.clientActionId !== input.clientActionId
+  )
+    return {};
+  return previous.followUps === undefined
+    ? { createdAt: previous.createdAt }
+    : { followUps: previous.followUps, createdAt: previous.createdAt };
+}
+
+/**
+ * Deletes the record of a first message whose create was never sent: no task
+ * exists for it to open, and its text is back in the draft. Only the exact,
+ * still-pending record is deleted.
+ */
+export function withdrawUnsentInitialChatHandoff(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+): void {
+  useInitialChatHandoffStore.setState((state) => {
+    const handoff = selectInitialChatHandoff(state, scope);
+    if (
+      handoff === null ||
+      handoff.hostId !== scope.hostId ||
+      handoff.status !== "pending" ||
+      handoff.importedPending === true ||
+      handoff.chatId !== chatId ||
+      handoff.clientActionId !== clientActionId
+    )
+      return state;
+    const next = { ...state.handoffs };
+    delete next[handoff.key];
+    return { handoffs: next };
+  });
 }
 
 /** Fail only the still-pending handoff for a create that was never sent. */
