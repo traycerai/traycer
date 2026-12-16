@@ -102,6 +102,7 @@ function isChatUsageRequest(value: unknown): boolean {
 }
 
 let queryClient: QueryClient | null = null;
+let idleQueryClient: QueryClient | null = null;
 
 beforeEach(() => {
   requestCounts.usageSummary = 0;
@@ -127,6 +128,11 @@ afterEach(async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
     queryClient = null;
+  }
+  if (idleQueryClient !== null) {
+    await idleQueryClient.cancelQueries();
+    idleQueryClient.clear();
+    idleQueryClient = null;
   }
   vi.unstubAllGlobals();
 });
@@ -211,6 +217,22 @@ describe("startup-controlled dialog work", () => {
     const queriesAfterClose = client.getQueryCache().getAll();
     const requestsAfterClose = { ...requestCounts };
 
+    const idleClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: Infinity },
+        mutations: { retry: false },
+      },
+    });
+    idleQueryClient = idleClient;
+    render(
+      <QueryClientProvider client={idleClient}>
+        <ChatUsageDialog />
+      </QueryClientProvider>,
+    );
+    expect(activeObserverCount(idleClient)).toBe(0);
+    expect(idleClient.getQueryCache().getAll()).toHaveLength(0);
+    expect(requestCounts).toEqual(requestsAfterClose);
+
     const idleCallback = idleCallbacks.shift();
     if (idleCallback === undefined)
       throw new Error("expected the idle callback");
@@ -247,5 +269,17 @@ describe("startup-controlled dialog work", () => {
     expect(client.isFetching()).toBe(0);
     expect(usageQuery?.state.status).toBe("error");
     expect(idleCallbacks).toHaveLength(0);
+    expect(activeObserverCount(idleClient)).toBe(1);
+    expect(
+      idleClient
+        .getQueryCache()
+        .getAll()
+        .some(
+          (query) =>
+            query.queryKey.includes("host.usage.summary") &&
+            query.getObserversCount() === 1,
+        ),
+    ).toBe(true);
+    expect(requestCounts).toEqual(requestsAfterClose);
   });
 });

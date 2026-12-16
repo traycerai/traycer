@@ -741,7 +741,7 @@ function dispatchTombstoneClose(args: {
  * strand an offline-close shell until the user happens to return home.
  */
 export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
-  const directory = useHostDirectoryList();
+  const { data: directoryEntries } = useHostDirectoryList();
   // Subscribed to the WHOLE tombstone set, then narrowed at each use. The
   // subscription has to stay the store's own array: this bridge re-examines the
   // set on every write to it, including a write that removed nothing, and a
@@ -780,7 +780,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
   return (
     <TombstoneDrain
       allPendingKills={allPendingKills}
-      entries={directory.data}
+      entries={directoryEntries}
       fleetSettled={fleetSettled}
     />
   );
