@@ -18,22 +18,19 @@ const submenu: MentionFlowStep = {
 afterEach(cleanup);
 
 describe("host mention entries", () => {
-  it("finds the one root category by host name or id", () => {
+  it("shows all matching hosts at the root and filters by id", () => {
     const { result, rerender } = renderHook(
       ({ query }) =>
         useHostMentionEntries(root, query, empty, { hosts, answered: true }),
-      { initialProps: { query: "studio" } },
+      { initialProps: { query: "off" } },
     );
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "provider:hosts",
+      "host:other-1",
+      "host:offline-42",
     ]);
-    expect(result.current.entries[0]?.action).toMatchObject({
-      kind: "navigate",
-      step: submenu,
-    });
     rerender({ query: "OFFLINE-42" });
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
-      "provider:hosts",
+      "host:offline-42",
     ]);
     rerender({ query: "unrelated" });
     expect(result.current.entries).toEqual([]);
