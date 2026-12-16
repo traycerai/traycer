@@ -2032,7 +2032,7 @@ const EDGE_ACTIONS: Record<EdgeName, (mounted: MountedController) => void> = {
     controller.noteStreamOpened(true);
     controller.noteArmed(2);
   },
-  newArm: ({ controller }) => controller.noteArmDisplaced("stolen"),
+  newArm: ({ controller }) => controller.noteArmDisplaced(),
   firstSample: ({ controller }) => controller.noteTextField(FIRST_MIRRORED),
   modeBecomesMirrored: ({ controller }) =>
     controller.noteTextField({ ...KEYS_FIELD, mode: "mirrored", sampleSeq: 4 }),
@@ -2703,7 +2703,13 @@ type ScheduleEvent =
   | "reconnect";
 
 /** Events only the named schedules use. */
-type NamedEvent = ScheduleEvent | "imeLetter" | "letterM" | "arrowLeft";
+type NamedEvent =
+  | ScheduleEvent
+  | "imeLetter"
+  | "letterM"
+  | "arrowLeft"
+  | "accessNone"
+  | "accessAll";
 
 type PressInput = "pressB" | "pressC";
 type PersonInput = "letter" | "nontext" | "backspace" | PressInput;
@@ -2752,16 +2758,20 @@ function typeLetter(
   physical(mounted, { key, code, value, caret: value.length });
 }
 
-/** The stream is lost and redialled; returns the arm that resumes the field. */
-function reconnectAndPaint(
-  mounted: MountedController,
-): ScreencastArmRequest | null {
-  const { controller } = mounted;
-  controller.noteStreamLost(true);
-  controller.retirePresentedFrame();
-  const resume = controller.noteStreamOpened(true);
-  const run = controller.noteFrameArrived(2, FRAME_METADATA);
-  controller.notePresentedFrame({ sequence: 2, run });
+function loseStream(mounted: MountedController): void {
+  mounted.controller.noteStreamLost(true);
+  mounted.controller.retirePresentedFrame();
+}
+
+function presentFrame(mounted: MountedController, sequence: number): void {
+  const run = mounted.controller.noteFrameArrived(sequence, FRAME_METADATA);
+  mounted.controller.notePresentedFrame({ sequence, run });
+}
+
+/** The stream is redialled and paints; returns the arm that resumes the field. */
+function reopenStream(mounted: MountedController): ScreencastArmRequest | null {
+  const resume = mounted.controller.noteStreamOpened(true);
+  presentFrame(mounted, 2);
   return resume;
 }
 
@@ -2795,6 +2805,20 @@ interface ScheduleWorld {
   firstSampleOwed: boolean;
   readsAnswered: number;
   boundarySampled: boolean;
+  /** Whether the host has sent the sample of the field a press at C focused. */
+  secondBoundarySampled: boolean;
+  /** Input access is `none` until it returns. */
+  accessNone: boolean;
+  readonly kind: PressKind;
+  /** The presses the person made, in order. */
+  readonly pressesMade: PressInput[];
+  /** Indexes into `pressesMade` of presses dropped when their claim ended. */
+  readonly pressesLost: Set<number>;
+  /**
+   * How many presses the person had made when a claim end dropped one that
+   * had not reached the page: text typed until the next press is made is dropped.
+   */
+  textBlockedAt: number | null;
 }
 
 function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
@@ -2813,6 +2837,12 @@ function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
     firstSampleOwed: false,
     readsAnswered: 0,
     boundarySampled: false,
+    secondBoundarySampled: false,
+    accessNone: false,
+    kind,
+    pressesMade: [],
+    pressesLost: new Set(),
+    textBlockedAt: null,
   };
 }
 
@@ -2825,6 +2855,29 @@ function samplesFor(world: ScheduleWorld, overrides: Partial<TextField>) {
   const sampleSeq = world.nextSample;
   world.nextSample += 1;
   return field({ ...overrides, sampleSeq });
+}
+
+/** The made presses not yet sent and not dropped, earliest first. */
+function unsentPresses(world: ScheduleWorld): number[] {
+  const live = world.pressesMade
+    .map((_, index) => index)
+    .filter((index) => !world.pressesLost.has(index));
+  return live.slice(pressesSentOf(world));
+}
+
+/** A claim ended: what was held for it is dropped. */
+function endClaim(world: ScheduleWorld): void {
+  const unsent = unsentPresses(world);
+  if (unsent.length > 0) world.textBlockedAt = world.pressesMade.length;
+  for (const index of unsent) world.pressesLost.add(index);
+}
+
+/** Whether text typed now is dropped: a press that never reached the page was discarded. */
+function textBlocked(world: ScheduleWorld): boolean {
+  return (
+    world.textBlockedAt !== null &&
+    world.pressesMade.length === world.textBlockedAt
+  );
 }
 
 function holdsTab(world: ScheduleWorld): boolean {
@@ -2842,12 +2895,18 @@ function textReadsOf(world: ScheduleWorld) {
   );
 }
 
+const BASE_TEXT: Readonly<Record<string, string>> = {
+  "field-1": "a",
+  "field-2": "z",
+  "field-3": "y",
+};
+
 /** The text a field holds once every key sent before `read` has landed in it. */
 function textAfterKeys(
   world: ScheduleWorld,
   read: { readonly targetToken: string },
 ): string {
-  const base = read.targetToken === "field-1" ? "a" : "z";
+  const base = BASE_TEXT[read.targetToken] ?? "";
   const typed = wireOf(world).flatMap((frame) =>
     frame.kind === "keyboard" && frame.type === "char"
       ? [frame.code.slice(3).toLowerCase()]
@@ -2915,8 +2974,10 @@ function answerResume(world: ScheduleWorld): boolean {
     if (
       controller.activeArmEpoch() === epoch ||
       controller.desiredArmEpoch() === epoch
-    )
-      controller.noteArmDisplaced("stolen");
+    ) {
+      endClaim(world);
+      controller.noteArmDisplaced();
+    }
     return true;
   }
   controller.noteArmed(epoch);
@@ -2955,8 +3016,21 @@ function takeTab(world: ScheduleWorld): boolean {
   return true;
 }
 
-function pressAtBReached(world: ScheduleWorld): boolean {
-  return parseWire(wireOf(world)).units.some((unit) => unit.input === "pressB");
+function pressReached(world: ScheduleWorld, press: PressInput): boolean {
+  return parseWire(wireOf(world)).units.some((unit) => unit.input === press);
+}
+
+function deliverSecondBoundarySample(world: ScheduleWorld): void {
+  if (holdsTab(world)) world.secondBoundarySampled = true;
+  deliverSample(
+    world,
+    samplesFor(world, {
+      targetToken: "field-3",
+      text: "y",
+      selectionStart: 1,
+      selectionEnd: 1,
+    }),
+  );
 }
 
 /** The samples the holder is owed: A's first, a read's answer, B's after a press at B. */
@@ -2970,7 +3044,11 @@ function deliverOwed(world: ScheduleWorld): boolean {
     deliverAnswer(world);
     return true;
   }
-  if (!world.boundarySampled && pressAtBReached(world)) {
+  if (!world.secondBoundarySampled && pressReached(world, "pressC")) {
+    deliverSecondBoundarySample(world);
+    return true;
+  }
+  if (!world.boundarySampled && pressReached(world, "pressB")) {
     deliverBoundarySample(world);
     return true;
   }
@@ -2991,6 +3069,19 @@ function settle(world: ScheduleWorld): void {
   throw new Error("the host never went quiet");
 }
 
+function dropStream(world: ScheduleWorld): void {
+  endClaim(world);
+  loseStream(world.mounted);
+}
+
+/** The stream redials; another viewer holds the tab when the host's answer is a revocation. */
+function reopenStreamStep(world: ScheduleWorld): void {
+  const resume = reopenStream(world.mounted);
+  world.resumeEpoch = resume === null ? null : resume.armEpoch;
+  world.resumeAnswered = false;
+  if (world.answer === "revoked") world.holder = "another viewer";
+}
+
 const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
   letter: ({ mounted }) => typeLetter(mounted, "k", "KeyK"),
   letterM: ({ mounted }) => typeLetter(mounted, "m", "KeyM"),
@@ -3009,11 +3100,17 @@ const SCHEDULE_ACTIONS: Record<NamedEvent, (world: ScheduleWorld) => void> = {
   grant: (world) => {
     answerResume(world);
   },
+  accessNone: (world) => {
+    world.accessNone = true;
+    world.mounted.controller.setInputAccess("none");
+  },
+  accessAll: (world) => {
+    world.accessNone = false;
+    world.mounted.controller.setInputAccess("all");
+  },
   reconnect: (world) => {
-    const resume = reconnectAndPaint(world.mounted);
-    world.resumeEpoch = resume === null ? null : resume.armEpoch;
-    world.resumeAnswered = false;
-    if (world.answer === "revoked") world.holder = "another viewer";
+    dropStream(world);
+    reopenStreamStep(world);
   },
 };
 
@@ -3040,8 +3137,26 @@ function inputOfCode(code: string): PersonInput | null {
 interface WireReading {
   readonly units: WireUnit[];
   readonly faults: string[];
-  readonly keysDown: Set<string>;
+  /** The keys held down, each with how many `char` frames it has sent. */
+  readonly keysDown: Map<string, number>;
+  /** The last control sequence number seen for each arm epoch. */
+  readonly lastSeq: Map<number, number>;
+  readonly editSeqs: Set<string>;
   open: { readonly input: PressInput; readonly start: number } | null;
+}
+
+/** Control frames count up within one arm: a repeat or a step back is a fault. */
+function readSequence(
+  reading: WireReading,
+  frame: { readonly armEpoch: number; readonly seq: number },
+  index: number,
+): void {
+  const last = reading.lastSeq.get(frame.armEpoch);
+  if (last !== undefined && frame.seq <= last)
+    reading.faults.push(
+      `sequence ${frame.seq} repeated or reversed at ${index}`,
+    );
+  reading.lastSeq.set(frame.armEpoch, frame.seq);
 }
 
 function readPointer(
@@ -3072,39 +3187,70 @@ function readKey(
   frame: Extract<BrowserScreencastClientFrame, { kind: "keyboard" }>,
   index: number,
 ): void {
+  const chars = reading.keysDown.get(frame.code);
   if (frame.type === "rawKeyDown") {
-    if (reading.keysDown.has(frame.code))
-      reading.faults.push(`${frame.code} down twice`);
-    reading.keysDown.add(frame.code);
+    if (chars !== undefined) reading.faults.push(`${frame.code} down twice`);
+    reading.keysDown.set(frame.code, 0);
     const input = inputOfCode(frame.code);
     if (input !== null) reading.units.push({ input, start: index, end: index });
-  } else if (frame.type === "keyUp") {
-    if (!reading.keysDown.delete(frame.code))
-      reading.faults.push(`${frame.code} released with no down at ${index}`);
+  } else if (frame.type === "char") {
+    if (chars === undefined)
+      reading.faults.push(`${frame.code} char with no down at ${index}`);
+    else if (chars > 0) reading.faults.push(`${frame.code} char twice`);
+    else reading.keysDown.set(frame.code, chars + 1);
+  } else if (!reading.keysDown.delete(frame.code)) {
+    reading.faults.push(`${frame.code} released with no down at ${index}`);
   }
+}
+
+/** A numbered edit is one input: its text is a letter, its deletion a Backspace. */
+function readEdit(
+  reading: WireReading,
+  frame: Extract<BrowserScreencastClientFrame, { kind: "textEdit" }>,
+  index: number,
+): void {
+  const identity = `${frame.documentToken}/${frame.targetToken}/${frame.editSeq}`;
+  if (reading.editSeqs.has(identity))
+    reading.faults.push(`edit ${frame.editSeq} sent twice at ${index}`);
+  reading.editSeqs.add(identity);
+  if (frame.text !== "")
+    reading.units.push({ input: "letter", start: index, end: index });
+  else if (frame.deleteBefore > 0)
+    reading.units.push({ input: "backspace", start: index, end: index });
 }
 
 /**
  * Reads every frame the wire carries as the inputs the person made: a press
- * is a pointer open and its release, a key is its down and its up, a text
- * insertion is one letter. A second open, a release with no open, and an open
- * left at the end are faults.
+ * is a pointer open and its release, a key is its down, at most one char and
+ * its up, a text insertion or a numbered edit is one letter or Backspace. A
+ * second open, a release with no open, an open left at the end, a repeated
+ * edit number and a control sequence that does not count up are faults.
  */
 function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
   const reading: WireReading = {
     units: [],
     faults: [],
-    keysDown: new Set(),
+    keysDown: new Map(),
+    lastSeq: new Map(),
+    editSeqs: new Set(),
     open: null,
   };
   for (const [index, frame] of wire.entries()) {
+    if (
+      frame.kind === "pointer" ||
+      frame.kind === "keyboard" ||
+      frame.kind === "insertText" ||
+      frame.kind === "textEdit"
+    )
+      readSequence(reading, frame, index);
     if (frame.kind === "pointer") readPointer(reading, frame, index);
     else if (frame.kind === "keyboard") readKey(reading, frame, index);
+    else if (frame.kind === "textEdit") readEdit(reading, frame, index);
     else if (frame.kind === "insertText")
       reading.units.push({ input: "letter", start: index, end: index });
   }
   if (reading.open !== null) reading.faults.push("a press never released");
-  for (const code of reading.keysDown)
+  for (const code of reading.keysDown.keys())
     reading.faults.push(`${code} never released`);
   return { units: reading.units, faults: reading.faults };
 }
@@ -3115,15 +3261,15 @@ function parseWire(wire: readonly BrowserScreencastClientFrame[]): ParsedWire {
  */
 function matchMade(
   made: readonly PersonInput[],
-  units: readonly WireUnit[],
+  units: readonly PersonInput[],
 ): { readonly unmatched: PersonInput[]; readonly reached: Set<number> } {
   const unmatched: PersonInput[] = [];
   const reached = new Set<number>();
   let from = 0;
   for (const unit of units) {
-    const at = made.indexOf(unit.input, from);
+    const at = made.indexOf(unit, from);
     if (at < 0) {
-      unmatched.push(unit.input);
+      unmatched.push(unit);
     } else {
       reached.add(at);
       from = at + 1;
@@ -3135,8 +3281,6 @@ function matchMade(
 /** What a schedule recorded while it ran. */
 interface ScheduleRun {
   readonly world: ScheduleWorld;
-  /** Presses made but not yet sent when a reconnect discarded what was held. */
-  readonly lostToReconnect: readonly PressInput[];
   /** Typing made while the earliest unsent press was still unsent. */
   readonly typedWhileUnsent: ReadonlyArray<{
     readonly press: PressInput;
@@ -3144,6 +3288,10 @@ interface ScheduleRun {
   }>;
   /** Presses that had been sent when typing was made after them. */
   readonly typedAfterSent: ReadonlySet<PressInput>;
+  /** Text and text-changing keys typed while a discarded press blocked text. */
+  readonly typedWhileBlocked: ReadonlySet<PersonInput>;
+  /** Input made while access was `none`: the page ignored it, and nothing is told. */
+  readonly madeUnderNone: ReadonlySet<PersonInput>;
 }
 
 function pressesSentOf(world: ScheduleWorld): number {
@@ -3157,39 +3305,78 @@ function runSchedule(
   order: readonly NamedEvent[],
 ): ScheduleRun {
   const world = newWorld(kind, answer);
-  const pressesMade: PressInput[] = [];
-  const lostToReconnect: PressInput[] = [];
   const typedWhileUnsent: Array<{ press: PressInput; wireAt: number }> = [];
   const typedAfterSent = new Set<PressInput>();
+  const typedWhileBlocked = new Set<PersonInput>();
+  const madeUnderNone = new Set<PersonInput>();
   for (const event of order) {
     const input = personInputOf(event);
-    const sentCount = pressesSentOf(world);
+    if (input !== null && world.accessNone) madeUnderNone.add(input);
     if (input === "letter" || input === "backspace") {
-      if (sentCount < pressesMade.length)
+      if (textBlocked(world)) typedWhileBlocked.add(input);
+      const unsent = unsentPresses(world);
+      if (unsent.length > 0)
         typedWhileUnsent.push({
-          press: pressesMade[sentCount],
+          press: world.pressesMade[unsent[0]],
           wireAt: wireOf(world).length,
         });
-      for (const sentPress of pressesMade.slice(0, sentCount))
-        typedAfterSent.add(sentPress);
+      const live = world.pressesMade
+        .map((_, index) => index)
+        .filter((index) => !world.pressesLost.has(index));
+      for (const sentIndex of live.slice(0, pressesSentOf(world)))
+        typedAfterSent.add(world.pressesMade[sentIndex]);
     }
-    if (event === "reconnect")
-      lostToReconnect.push(...pressesMade.slice(sentCount));
-    if (isPress(input)) pressesMade.push(input);
+    if (isPress(input)) {
+      world.pressesMade.push(input);
+      // Input made while access is `none` never reaches the page.
+      if (world.accessNone) world.pressesLost.add(world.pressesMade.length - 1);
+    }
     SCHEDULE_ACTIONS[event](world);
   }
   settle(world);
-  return { world, lostToReconnect, typedWhileUnsent, typedAfterSent };
+  // Access returns once the page has been quiet, so what it held can settle.
+  if (world.accessNone) {
+    SCHEDULE_ACTIONS.accessAll(world);
+    settle(world);
+  }
+  return {
+    world,
+    typedWhileUnsent,
+    typedAfterSent,
+    typedWhileBlocked,
+    madeUnderNone,
+  };
+}
+
+/** A tap made once the host is quiet, well away from the earlier ones. */
+const FRESH_TAP = { clientX: 700, clientY: 300 } as const;
+
+/**
+ * With access returned, the stream open and a picture live, a fresh tap
+ * reaches the wire after at most one new arm, as exactly its own frames:
+ * anything still held for an ended claim would leave with or before it.
+ */
+function expectFreshTapGoes(world: ScheduleWorld): void {
+  const before = world.mounted.sent.length;
+  world.press(world.mounted, FRESH_TAP);
+  settle(world);
+  const after = world.mounted.sent.slice(before);
+  expect(
+    after.filter((frame) => frame.kind === "arm").length,
+  ).toBeLessThanOrEqual(1);
+  expect(pageFrames(after.filter((frame) => frame.kind !== "arm"))).toEqual(
+    singlePressMarks(world.kind),
+  );
 }
 
 /**
  * Every frame the wire carries is an input the person made, in the order they
  * made it, once, and every press and key that opened released. Dropped text (a
  * letter, Backspace) is told once; a Tab or an arrow may be dropped silently.
- * With the stream open and the picture live, every press the person made
- * reaches the wire, except one a reconnect discarded while it was held. Typing
- * made while a press was unsent never becomes a read or an edit of the field
- * the press left.
+ * A press the person made reaches the wire unless the claim it was held for
+ * ended first, and nothing held for an ended claim is left: a fresh tap at the
+ * end sends one arm at most and its own frames. Typing made while a press was
+ * unsent never becomes a read or an edit of the field the press left.
  */
 function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
   const { world } = run;
@@ -3202,21 +3389,31 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
   expect(parsed.faults).toEqual([]);
   const { unmatched, reached } = matchMade(
     made,
-    parsed.units.filter((unit) => made.includes(unit.input)),
+    parsed.units.map((unit) => unit.input),
   );
   expect(unmatched).toEqual([]);
   const dropped = made.filter((_, index) => !reached.has(index));
+  const droppedPresses = made.flatMap((input, index) =>
+    isPress(input) && !reached.has(index)
+      ? [world.pressesMade.indexOf(input)]
+      : [],
+  );
   expect(
-    dropped.filter(
-      (input): input is PressInput =>
-        isPress(input) && !run.lostToReconnect.includes(input),
-    ),
+    droppedPresses.filter((index) => !world.pressesLost.has(index)),
   ).toEqual([]);
   const droppedText = dropped.filter(
-    (input) => input === "letter" || input === "backspace",
+    (input) =>
+      (input === "letter" || input === "backspace") &&
+      !run.madeUnderNone.has(input),
   );
   const told = timesTold(world.mounted.fieldConflicts);
-  if (droppedText.length > 0) expect(told).toBe(1);
+  // Each loss is told; a notice already shown is cleared by the next typing, so
+  // separate losses may give separate notices.
+  if (droppedText.length > 0) {
+    expect(told).toBeGreaterThanOrEqual(1);
+    expect(told).toBeLessThanOrEqual(droppedText.length);
+  }
+  for (const input of run.typedWhileBlocked) expect(dropped).toContain(input);
   const pageChangesTarget = order.some(
     (event) =>
       event === "reconnect" || event === "sampleA" || event === "sampleB",
@@ -3235,6 +3432,7 @@ function expectOneOrder(order: readonly NamedEvent[], run: ScheduleRun): void {
       ),
     ).toEqual([]);
   }
+  expectFreshTapGoes(world);
 }
 
 /** Every subset of `events` of `size`, as the order they appear in `events`. */
@@ -3277,18 +3475,54 @@ function scheduleOrders(): ScheduleEvent[][] {
     );
 }
 
-/** The host's three answers matter only to an order that reconnects. */
-function scheduleRows(): Array<{
+/**
+ * Orders where access falls to `none` and may return, with a reconnect and the
+ * host's answer to it somewhere among them, so a revocation can arrive while
+ * access is `none`.
+ */
+function accessOrders(): NamedEvent[][] {
+  const required: NamedEvent[] = ["pressB", "reconnect", "grant", "accessNone"];
+  const pool: NamedEvent[] = ["letter", "nontext", "pressC", "accessAll"];
+  const extras = [
+    ...[0, 1].flatMap((size) => subsetsOf(pool, size)),
+    ["accessAll", "letter"] satisfies NamedEvent[],
+  ];
+  return extras.flatMap((extra) => {
+    const events = [...required, ...extra];
+    const before: Array<readonly [NamedEvent, NamedEvent]> = [
+      ["reconnect", "grant"],
+      ["accessNone", "accessAll"],
+      ["pressB", "pressC"],
+    ];
+    const kept = before.filter(
+      ([earlier, later]) => events.includes(earlier) && events.includes(later),
+    );
+    return validOrders(events, kept, () => true);
+  });
+}
+
+interface ScheduleRow {
   readonly name: string;
   readonly answer: HostAnswer;
-  readonly order: readonly ScheduleEvent[];
-}> {
+  readonly order: readonly NamedEvent[];
+}
+
+/** The host's three answers matter only to an order that reconnects. */
+function scheduleRows(): ScheduleRow[] {
   const answers: readonly HostAnswer[] = ["honoured", "declined", "revoked"];
-  return orderRows(scheduleOrders()).flatMap(({ name, order }) =>
+  const generic = orderRows(scheduleOrders()).flatMap(({ name, order }) =>
     (order.includes("reconnect") ? answers : answers.slice(0, 1)).map(
       (answer) => ({ name: `${answer} · ${name}`, answer, order }),
     ),
   );
+  const withAccess = orderRows(accessOrders()).flatMap(({ name, order }) =>
+    (["honoured", "revoked"] as const).map((answer) => ({
+      name: `${answer} · ${name}`,
+      answer,
+      order,
+    })),
+  );
+  return [...generic, ...withAccess];
 }
 
 describe("the page receives what the person did, in the order they did it", () => {
@@ -3346,6 +3580,23 @@ function aEditsOf(
       frame.targetToken === "field-1",
   );
 }
+
+describe("the order check", () => {
+  const order = ["letter", "pressB"] as const;
+
+  it("passes a recorded schedule and fails the same trace with a duplicate char frame appended", () => {
+    const run = runSchedule(PRESS_KINDS[0], "honoured", order);
+    const { sent } = run.world.mounted;
+    const char = sent.findLast(
+      (frame) => frame.kind === "keyboard" && frame.type === "char",
+    );
+    if (char === undefined) throw new Error("the schedule sent no char frame");
+    expect(parseWire(wireOf(run.world)).faults).toEqual([]);
+    sent.push(char);
+    expect(parseWire(wireOf(run.world)).faults).not.toEqual([]);
+    expect(() => expectOneOrder(order, run)).toThrow();
+  });
+});
 
 describe("the named schedules", () => {
   describe.each(PRESS_KINDS)("with $name", (kind) => {
@@ -3467,9 +3718,20 @@ function playWorld(
   return world;
 }
 
-const answerArmsStep = (world: ScheduleWorld): void => {
-  answerArms(world);
+const requestReload = ({ mounted }: ScheduleWorld): void => {
+  mounted.controller.requestNav({ kind: "reload" });
 };
+const tabStep = SCHEDULE_ACTIONS.nontext;
+const freshFrame = ({ mounted }: ScheduleWorld): void => {
+  presentFrame(mounted, 3);
+};
+
+/** The presses that reached the wire, named by where they landed. */
+function pointersOf(world: ScheduleWorld): string[] {
+  return parseWire(wireOf(world)).units.flatMap((unit) =>
+    isPress(unit.input) ? [unit.input.slice(-1)] : [],
+  );
+}
 const beginWordWith =
   (text: string) =>
   ({ mounted }: ScheduleWorld): void => {
@@ -3514,18 +3776,19 @@ describe("a press gets through while the picture is live", () => {
         expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
       });
 
-      it("a tap made while the resume waits goes through the revocation: the new arm, then the tap, once", () => {
+      it("a tap made while the resume waits is dropped at the revocation, and the next tap arms and lands once", () => {
         const world = playWorld(kind, "revoked", [
           "reconnect",
           "pressB",
           "grant",
           settle,
         ]);
-        expect(armsOf(world)).toHaveLength(1);
-        const [arm] = armsOf(world);
-        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
-        expect(arm.armEpoch).toBeGreaterThan(world.resumeEpoch ?? Infinity);
+        expect(pageFrames(wireOf(world))).toEqual([]);
         expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+        runSteps(world, ["pressC", settle]);
+        expect(armsOf(world)).toHaveLength(1);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(pointersOf(world)).toEqual(["C"]);
       });
 
       it("a key, then a tap at another field, reach the wire in that order after one new arm, telling nothing", () => {
@@ -3540,7 +3803,7 @@ describe("a press gets through while the picture is live", () => {
         expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
       });
 
-      it("a key held for the first sample is told once and the tap behind it goes, with no read or edit of the old field", () => {
+      it("a key and a tap both made before the revocation: the key is told once, the tap is dropped, and the next tap arms and lands", () => {
         const world = playWorld(kind, "revoked", [
           "reconnect",
           "letter",
@@ -3548,36 +3811,83 @@ describe("a press gets through while the picture is live", () => {
           "grant",
           settle,
         ]);
+        expect(pageFrames(wireOf(world))).toEqual([]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+        runSteps(world, ["pressC", settle]);
         expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
         expect(aEditsOf(wireOf(world))).toEqual([]);
-        expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+        expect(pointersOf(world)).toEqual(["C"]);
       });
 
-      it("a tap kept through the revocation goes before the second tap made after the new arm is granted", () => {
+      it("a tap held at the revocation is dropped, and a second tap made after it arms and goes alone", () => {
         const world = playWorld(kind, "revoked", [
           "reconnect",
           "pressB",
           "grant",
-          answerArmsStep,
           "pressC",
           settle,
         ]);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(pointersOf(world)).toEqual(["C"]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+      });
+
+      it("a letter typed after a revocation that dropped a tap is dropped and told, a fresh tap goes, and a letter after it is text", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "pressB",
+          "grant",
+          "letter",
+          settle,
+        ]);
+        expect(pageFrames(wireOf(world))).toEqual(["arm"]);
+        expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+        runSteps(world, ["pressC", settle, "letter", settle]);
         expect(pageFrames(wireOf(world))).toEqual([
           "arm",
           ...single,
-          ...single,
+          "key rawKeyDown KeyK",
+          "key char KeyK",
+          "textRead field-3",
+          "key keyUp KeyK",
         ]);
-        expect(
-          wireOf(world).flatMap((frame) =>
-            frame.kind === "pointer" &&
-            frame.type !== "down" &&
-            frame.type !== "touchStart"
-              ? [frame.normalizedX < 0.5 ? "B" : "C"]
-              : [],
-          ),
-        ).toEqual(["B", "C"]);
-        expect(timesTold(world.mounted.fieldConflicts)).toBe(0);
+        expect(pointersOf(world)).toEqual(["C"]);
       });
+
+      it("reconnecting with the tab held elsewhere, a tap, access falling and the stolen reply sends nothing, and a fresh tap arms and lands alone", () => {
+        const world = playWorld(kind, "revoked", [
+          "reconnect",
+          "pressB",
+          "accessNone",
+          "grant",
+          "accessAll",
+          freshFrame,
+          settle,
+        ]);
+        expect(pageFrames(wireOf(world))).toEqual([]);
+        runSteps(world, ["pressC", settle]);
+        expect(armsOf(world)).toHaveLength(1);
+        expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+        expect(pointersOf(world)).toEqual(["C"]);
+      });
+
+      it.each([
+        { name: "Reload", before: requestReload },
+        { name: "Tab", before: tabStep },
+      ])(
+        "text typed during the drop is told once and $name then a tap are dropped at the stolen reply, and a fresh tap arms and lands alone",
+        ({ before }) => {
+          const world = newWorld(kind, "revoked");
+          runSteps(world, [dropStream, "letter", reopenStreamStep, before]);
+          runSteps(world, ["pressB", "grant", settle]);
+          expect(pageFrames(wireOf(world))).toEqual([]);
+          expect(timesTold(world.mounted.fieldConflicts)).toBe(1);
+          runSteps(world, ["pressC", settle]);
+          expect(armsOf(world)).toHaveLength(1);
+          expect(pageFrames(wireOf(world))).toEqual(["arm", ...single]);
+          expect(pointersOf(world)).toEqual(["C"]);
+        },
+      );
     },
   );
 

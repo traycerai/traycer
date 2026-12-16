@@ -1849,7 +1849,7 @@ function applyArmRevocation(
   // tile's own state - only that someone else is driving.
   if (frame.cause === "denied") controller.notePreArmDenied();
   if (frame.cause === "disarmed") controller.clearLocalArm(false);
-  else controller.noteArmDisplaced(frame.cause);
+  else controller.noteArmDisplaced();
 }
 
 /**

@@ -370,12 +370,12 @@ export interface ScreencastController {
   readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
   /**
-   * The host revoked the arm this tile holds or waits for. `stolen`: another
-   * viewer took the tab or holds it, and input held for a claim never granted
-   * goes with a fresh claim. `denied`: a pre-arm or a claim over its rate was
-   * refused, and what was held for it is dropped rather than asked again.
+   * The host revoked the arm this tile holds or waits for, granted or not,
+   * whatever the cause. Everything held for that claim is dropped, and typing
+   * that held text is told once. Nothing asks for another claim: the next
+   * thing the person does starts one.
    */
-  readonly noteArmDisplaced: (cause: "stolen" | "denied") => void;
+  readonly noteArmDisplaced: () => void;
   /**
    * The host refused a pre-arm (another viewer is driving). Latches hover
    * pre-arm off for the rest of this transport's life so a pointer crossing a
@@ -516,11 +516,7 @@ type PointerPress = Omit<PointerClickCount, "count">;
 
 type TextFocus = Extract<BrowserScreencastServerFrame, { kind: "textFocus" }>;
 type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
-/**
- * Why the local arm ends. `refused`: another viewer holds the tab, so the host
- * turned down the claim this tile was waiting on and nothing went under it.
- */
-type ArmReset = "disarm" | "displaced" | "refused" | "reconnect";
+type ArmReset = "disarm" | "displaced" | "reconnect";
 type HeldFieldAction =
   | { readonly kind: "edit"; readonly seq: number }
   | { readonly kind: "wait"; readonly seq: number }
@@ -2711,6 +2707,7 @@ export function createScreencastController(options: {
         (entry) =>
           entry.kind === "tap" ||
           (entry.kind === "pointer" && entry.frame.type === "down") ||
+          (entry.kind === "touch" && entry.frame.type === "touchStart") ||
           entry.kind === "lostPress",
       )
     ) {
@@ -2764,8 +2761,7 @@ export function createScreencastController(options: {
     cancelFieldSelection();
     // A legacy keyboard can request a new arm with the next keystroke.
     // resetTextFocus already closes keyboards following page focus.
-    const keepLegacyFocus =
-      (reason === "displaced" || reason === "refused") && !textFieldSupported;
+    const keepLegacyFocus = reason === "displaced" && !textFieldSupported;
     if (reason !== "reconnect" && !keepLegacyFocus && isCoarsePointer())
       closeTextKeyboard(null);
     const legacyReady = !textFieldSupported || textField?.mode === "keys";
@@ -2784,9 +2780,6 @@ export function createScreencastController(options: {
 
   const resetLocalArmRefs = (reason: ArmReset): number | null => {
     const preserveKeyboard = reason === "reconnect";
-    // Presses, keys and touches held for a refused claim were never sent:
-    // they keep their order and go with the next claim.
-    const keepsHeldInput = reason === "refused";
     const typingRetired = settleTyping({
       kind: "retire",
       why: {
@@ -2795,7 +2788,7 @@ export function createScreencastController(options: {
         keepsWord: preserveKeyboard,
       },
     });
-    if (!keepsHeldInput) cancelNativeTouch(performance.now());
+    cancelNativeTouch(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
@@ -2826,20 +2819,17 @@ export function createScreencastController(options: {
     }
     if (!preserveKeyboard && !endsMirroredWord && !preserveFieldOnLoss)
       composing = false;
-    if (!keepsHeldInput) resetTransientInput();
+    resetTransientInput();
     for (const [identity, down] of heldKeys)
       forwardedKeyDowns.set(identity, down);
     if (!preserveKeyboard && endsMirroredWord)
       resetMirroredComposition(composition);
-    const heldFocusTap = pendingFocusTap;
     if (preserveKeyboard) {
       pendingFocusTap = null;
       textFocusEditable = null;
     } else {
       resetTextFocus();
     }
-    // A held tap still waits for the answer to the focus it asks for.
-    if (keepsHeldInput) pendingFocusTap = heldFocusTap;
     resetFieldAfterArmLoss(reason, typingRetired);
     settlePressWaiters();
     return armEpoch;
@@ -5672,14 +5662,9 @@ export function createScreencastController(options: {
       resumeField = null;
     },
     noteArmed,
-    noteArmDisplaced: (cause) => {
-      const refused = activeArmEpoch === null && cause === "stolen";
-      resetLocalArmRefs(refused ? "refused" : "displaced");
+    noteArmDisplaced: () => {
+      resetLocalArmRefs("displaced");
       listeners.onLocalArmCleared();
-      // What was held for the refused claim, or is still being pressed, asks
-      // for a claim of its own, and the first press in it takes the tab.
-      if (refused && (pendingInput.length !== 0 || pressOutstanding()))
-        armForGesture();
     },
     cancelTouchForPinch,
     afterPressReachesHost: (run) => {
