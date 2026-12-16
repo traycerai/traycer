@@ -48,7 +48,7 @@ describe("openOneShotStreamTransport", () => {
     // Both fields pinned together: `auth: null` makes UNAUTHORIZED terminal,
     // and `proactiveWakeEligible: false` bars the process-wide sweep from
     // force-dropping a healthy mux whose reconnect would REPLAY the
-    // destructive `worktree.deleteByPath` subscribe. Flipping either one
+    // destructive `worktree.deleteBatchByPath` subscribe. Flipping either one
     // re-opens a real replay path, so this assertion must fail for either.
     expect(mocks.buildHostStreamClient).toHaveBeenCalledWith(
       expect.objectContaining({ auth: null, proactiveWakeEligible: false }),

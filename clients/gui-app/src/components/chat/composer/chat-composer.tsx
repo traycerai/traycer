@@ -1168,15 +1168,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
   const tileChatKind = useTileChatTitleKind();
 
-  // A snapshot can replace the submit handler without changing which
-  // commands the picker and the raw-text converter should offer.
-  const canStartSideChat = onSideChat !== null;
+  // The side-chat command is offered exactly where it can be honored: stamped
+  // with the current harness so its chip matches a provider command's.
   const localSlashCommands = useMemo(
     () =>
-      canStartSideChat
-        ? sideChatSlashCommands(harnessId, tileChatKind)
-        : NO_LOCAL_SLASH_COMMANDS,
-    [canStartSideChat, harnessId, tileChatKind],
+      onSideChat === null
+        ? NO_LOCAL_SLASH_COMMANDS
+        : sideChatSlashCommands(harnessId, tileChatKind),
+    [harnessId, onSideChat, tileChatKind],
   );
   useComposerPickerItems({
     pickerStore,

@@ -850,7 +850,7 @@ export async function settleSharedSessionAttempt(
  * per-tab host binding) WITHOUT touching the app-wide active-host stream
  * transport (`HostStreamProvider`). Powers the durable per-tab chat and
  * terminal streams as well as the transient Settings ▸ Worktrees
- * `worktree.deleteByPath` stream.
+ * `worktree.deleteBatchByPath` stream.
  *
  * `auth` is the stream-side recovery that durable consumers MUST pass (via
  * `useStreamAuthRevalidator`): on an `UNAUTHORIZED` open-frame rejection the

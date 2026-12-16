@@ -68,6 +68,7 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createPackagingWorkspace } from "./packaging-workspace";
 
@@ -269,6 +270,46 @@ describe.skipIf(process.platform !== "darwin")(
       expect(packagedApps().map(appArchOf).sort()).toEqual(
         [...MAC_PACK_ARCHES].sort(),
       );
+    }, 30_000);
+
+    it("ships the verified main companion in the native app archive", () => {
+      const native = packagedApps().find(
+        (app) => appArchOf(app) === process.arch,
+      );
+      if (!native) throw new Error("Missing native app");
+      // Use the same ASAR reader as the pinned packager. A cross-arch
+      // target may lack a runnable Electron, so only check the native app.
+      const load = createRequire(import.meta.url);
+      const builder = createRequire(load.resolve("electron-builder"));
+      const packager = createRequire(builder.resolve("app-builder-lib"));
+      const { extractFile, statFile } = packager("@electron/asar") as {
+        statFile: (
+          archive: string,
+          file: string,
+          followLinks: boolean,
+        ) => {
+          offset?: string;
+          unpacked?: boolean;
+        };
+        extractFile: (archive: string, file: string) => Buffer;
+      };
+      const archive = path.join(native, "Contents", "Resources", "app.asar");
+      const read = (file: string) => {
+        const member = "dist/main/" + file;
+        // extractFile alone also reads from app.asar.unpacked.
+        const entry = statFile(archive, member, false);
+        expect(entry.offset, member).toBeTypeOf("string");
+        expect(entry.unpacked, member).toBeFalsy();
+        return extractFile(archive, member);
+      };
+      expect(read("index.js").toString()).toContain("main-code-cache.cjs");
+      expect(read("main-code-cache.cjs").length).toBeGreaterThan(0);
+      expect(
+        read("main.source").equals(
+          readFileSync(path.join(DESKTOP_ROOT, "dist/main/index.js")),
+        ),
+      ).toBe(true);
+      expect(read("main.v8cache").length).toBeGreaterThan(64);
     }, 30_000);
 
     // The arch-blind `resources/cli` -> `cli` mapping this replaced put BOTH

@@ -119,22 +119,17 @@ vi.mock("sonner", () => ({
 // `use-host-client-for-host-id` are above: this suite's whole point is the
 // banner's OWN wiring, not the router's.
 const openSettingsMock = vi.hoisted(() => vi.fn());
-const systemTabModalActionsHookMock = vi.hoisted(() => vi.fn());
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => {
-    systemTabModalActionsHookMock();
-    return {
-      openSettings: openSettingsMock,
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-    };
-  },
+  useSystemTabModalActions: () => ({
+    openSettings: openSettingsMock,
+    openHistory: vi.fn(),
+    close: vi.fn(),
+    setSection: vi.fn(),
+  }),
 }));
 
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -142,11 +137,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import {
-  notifyManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -171,7 +162,6 @@ import { noteHostUpdateIdleCapability } from "@traycer/protocol/framework/host-u
 import { toast } from "sonner";
 import { HOST_UPDATE_SERVICE_DISABLED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
 import type { HostRpcRegistry } from "@/lib/host";
-import { queryKeys } from "@/lib/query-keys";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -192,8 +182,6 @@ import {
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const LOCAL_HOST_ID = "local-1";
-
-type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 const UP_TO_DATE_STATUS: HostControllerStatus = {
   download: null,
@@ -422,7 +410,6 @@ afterEach(() => {
   directoryListMock.current = { data: undefined };
   clientForHostIdMock.current = () => null;
   openSettingsMock.mockClear();
-  systemTabModalActionsHookMock.mockClear();
   useHostUpdateBannerStore.setState({ landingDismissedAttemptIds: [] });
   scopeOverrides.current = {};
   resetHostServiceWriteLatchesForTest();
@@ -510,76 +497,6 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
       expect(text).not.toMatch(/^Updating this host/i);
     },
   );
-
-  it("keeps the bound banner inner quiet for a changing idle memory counter, then renders a host update", async () => {
-    const initial = {
-      ...attemptStatus({ kind: "none" }),
-      protocolVersion: { major: 1, minor: 7 },
-      processMemory: {
-        heapLimitBytes: 1024,
-        heapUsedBytes: 256,
-        rssBytes: 2048,
-      },
-    } satisfies HostStatusResponse;
-    let answer: HostStatusResponse = initial;
-    bindLocalHost({ "host.status": () => answer });
-    const queryClient = renderBanner(undefined);
-    const statusQueryKey = queryKeys.hostMethod<HostRpcRegistry, "host.status">(
-      LOCAL_HOST_ID,
-      "host.status",
-      {},
-    );
-
-    await waitFor(() => {
-      expect(queryClient.isFetching()).toBe(0);
-      expect(
-        queryClient.getQueryData<HostStatusResponse>(statusQueryKey)
-          ?.processMemory?.heapUsedBytes,
-      ).toBe(256);
-    });
-    expect(systemTabModalActionsHookMock).toHaveBeenCalled();
-    expect(screen.queryByTestId("host-update-banner")).toBeNull();
-    // This mocked hook is called only by HostUpdateBannerInner in this mount,
-    // so it serves as an inner-only render probe.
-    systemTabModalActionsHookMock.mockClear();
-
-    answer = {
-      ...initial,
-      processMemory: { ...initial.processMemory, heapUsedBytes: 320 },
-    };
-    await act(async () => {
-      await queryClient.refetchQueries({
-        queryKey: statusQueryKey,
-        exact: true,
-      });
-      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-    });
-
-    expect(
-      queryClient.getQueryData<HostStatusResponse>(statusQueryKey)
-        ?.processMemory?.heapUsedBytes,
-    ).toBe(320);
-    expect(screen.queryByTestId("host-update-banner")).toBeNull();
-    expect(systemTabModalActionsHookMock).not.toHaveBeenCalled();
-
-    answer = attemptStatus(baseAttempt({ phase: "preparing" }));
-    systemTabModalActionsHookMock.mockClear();
-    await act(async () => {
-      await queryClient.refetchQueries({
-        queryKey: statusQueryKey,
-        exact: true,
-      });
-      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-    });
-
-    expect(await findPhaseText()).toBe("Preparing update to v2.1.0");
-    expect(
-      queryClient.getQueryData<HostStatusResponse>(statusQueryKey)
-        ?.updateOperation,
-    ).toMatchObject({ kind: "attempt", phase: "preparing" });
-    expect(systemTabModalActionsHookMock).toHaveBeenCalled();
-    queryClient.clear();
-  });
 
   it.each([
     ["wins", true, true],

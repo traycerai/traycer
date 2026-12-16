@@ -95,7 +95,7 @@ export interface AssetStreamClientOptions<Method extends AssetStreamMethod> {
  * `sizeBytes`, and settles exactly once via `onReady` or `onFailure`.
  *
  * Unlike the long-lived typed wrappers in this directory
- * (`TerminalStreamClient`, `WorktreeDeleteStreamClient`, ...), this one is a
+ * (`TerminalStreamClient`, `WorktreeDeleteBatchStreamClient`, ...), this one is a
  * single fetch: nothing more is ever expected once it settles, so it closes
  * its own session on every terminal path (success or failure) instead of
  * leaving an idle subscription - and the host resolver behind it - alive for

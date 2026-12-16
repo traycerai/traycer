@@ -30,12 +30,14 @@ const pending = new Map<string, NewTaskBot>();
  */
 const keysByEpic = new Map<string, Map<string, string>>();
 const listeners = new Set<() => void>();
+let version = 0;
 
 function keyOf(hostId: string, epicId: string, chatId: string): string {
   return sessionKeyOf([hostId, epicId, chatId]);
 }
 
 function notify(): void {
+  version += 1;
   for (const listener of listeners) listener();
 }
 
@@ -122,17 +124,7 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/**
- * Recheck the surrounding task's selectors only when this chat's note changes.
- * The selectors themselves still read the live note alongside the current row.
- */
-export function useNewTaskBotSubscription(
-  hostId: string | null,
-  epicId: string | null,
-  chatId: string,
-): void {
-  useSyncExternalStore(
-    subscribe,
-    () => epicId !== null && isNewTaskBotPending(hostId, epicId, chatId),
-  );
+/** Changes whenever a first chat is noted or retired, for readers to re-read. */
+export function useNewTaskBotsVersion(): number {
+  return useSyncExternalStore(subscribe, () => version);
 }
