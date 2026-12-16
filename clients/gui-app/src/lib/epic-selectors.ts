@@ -2415,7 +2415,7 @@ const registeredLiveAgentIdsCache = new WeakMap<
  * The set of agents currently "working" (executing right now) anywhere in the
  * epic, unioned across every host publishing into the user's notification room
  * - so it is cross-host and reactive (re-renders when any host's working set
- * changes). Replaces the `agent.list` 2s poll for the Active Agents / stop
+ * changes). Replaces the `agent.list` 2s poll for the Workers / stop
  * panels.
  */
 export function useEpicActiveAgentIds(): ReadonlySet<string> {

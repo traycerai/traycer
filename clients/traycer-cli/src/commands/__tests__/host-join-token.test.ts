@@ -1,7 +1,11 @@
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
-import { MAX_INSTALL_TOKEN_LENGTH, readInstallToken } from "../host-join-token";
+import {
+  MAX_INSTALL_TOKEN_LENGTH,
+  readHiddenLine,
+  readInstallToken,
+} from "../host-join-token";
 
 // `readInstallToken` is read against real streams: a PassThrough that says it
 // is a terminal and records raw-mode switches, or a plain one for a pipe.
@@ -231,5 +235,41 @@ describe("readInstallToken past the cap", () => {
 
     expect(token.length).toBeGreaterThan(MAX_INSTALL_TOKEN_LENGTH);
     expect(token.length).toBeLessThan(2 * MAX_INSTALL_TOKEN_LENGTH);
+  });
+});
+
+describe("hidden terminal approvals", () => {
+  it("reads the full candidate length without echoing a split paste", async () => {
+    const input = new FakeTerminal();
+    const prompt = new PromptSink();
+    const result = readHiddenLine(
+      input,
+      prompt,
+      "check",
+      "Approval ",
+      6460,
+      null,
+    );
+    input.write("A".repeat(4096));
+    input.write("B".repeat(2364) + "\r");
+    expect(await result).toHaveLength(6460);
+    expect(prompt.text).toBe("Approval \n");
+    expect(input.rawModes).toEqual([true, false]);
+  });
+  it("restores the terminal on an access confirmation deadline", async () => {
+    const input = new FakeTerminal();
+    const deadline = new AbortController();
+    const result = readHiddenLine(
+      input,
+      new PromptSink(),
+      "check",
+      "Confirm ",
+      4,
+      deadline.signal,
+    );
+    deadline.abort();
+    await expect(result).rejects.toThrow("cancelled");
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.rawModes).toEqual([true, false]);
   });
 });

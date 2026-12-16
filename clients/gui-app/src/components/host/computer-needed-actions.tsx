@@ -140,7 +140,7 @@ interface PlacementWatch {
 }
 
 // The flight belongs to the button, but an unavailable chat places its
-// sandbox in New agent. A named landing draft also shares the window's pin.
+// sandbox in New bot. A named landing draft also shares the window's pin.
 function watchSandboxPlacement(
   placement: ComposerSandboxPlacement,
   windowId: string | undefined,

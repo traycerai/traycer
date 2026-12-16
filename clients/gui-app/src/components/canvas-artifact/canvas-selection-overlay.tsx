@@ -81,7 +81,7 @@ function SelectionActionBar(props: {
   readonly frame: HTMLIFrameElement;
   readonly box: CanvasBox;
   /**
-   * Painted invisible rather than unmounted: the Send to chat action inside
+   * Painted invisible rather than unmounted: the Send to button inside
    * owns the capture in flight, and unmounting it would drop that mutation's
    * completion on the floor.
    */

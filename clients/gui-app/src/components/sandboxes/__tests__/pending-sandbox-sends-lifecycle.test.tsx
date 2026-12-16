@@ -481,7 +481,7 @@ describe("a pending chat create", () => {
         await waitFor(() => {
           expect(
             screen.getByTestId("pending-sandbox-dispatch").textContent,
-          ).toContain("Couldn't confirm the agent was created.");
+          ).toContain("Couldn't confirm the bot was created.");
         });
       }
       const firstCalls = createChatCalls();
@@ -2431,6 +2431,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     teamName: "Acme",
     environmentId: "env-acme",
   };
+  // The host makes every chat it creates here a bot, a fork included.
+  const CREATING_LINE = "Creating bot…";
+  const UNCERTAIN_LINE = "Couldn't confirm the bot was created.";
   const RESTING = ["suspended", "stopped"] as const;
   const GONE = ["failed", "destroying", "destroyed", "gone"] as const;
   const byKind = <T,>(values: ReadonlyArray<T>) =>
@@ -2743,7 +2746,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   /** The claim ends: a chat's message waits in a closed Draft, a fork just ends. */
   function expectClaimReleased(kind: Kind): void {
-    expect(screen.queryByText("Creating agent…")).toBeNull();
+    expect(screen.queryByText(CREATING_LINE)).toBeNull();
     expect(mocks.wake).not.toHaveBeenCalled();
     expectSendRecovered(kind);
   }
@@ -2816,7 +2819,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain(UNCERTAIN_LINE);
       await waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -2855,7 +2858,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain("Couldn't confirm the bot was created.");
     });
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -3839,9 +3842,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         mount();
 
         const line = await screen.findByTestId("pending-sandbox-dispatch");
-        expect(line.textContent).toContain(
-          "Couldn't confirm the agent was created.",
-        );
+        expect(line.textContent).toContain(UNCERTAIN_LINE);
         answerSandboxRows([rowIn("awake")], FRESH + 1);
         expect(createChatCalls()).toEqual([]);
         expect(mocks.wake).not.toHaveBeenCalled();
@@ -4576,7 +4577,7 @@ it("shows refusal and keeps the picked destination when dispatch Retry cannot be
   await waitFor(() => {
     expect(
       screen.getByTestId("pending-sandbox-dispatch").textContent,
-    ).toContain("Couldn't confirm the agent was created.");
+    ).toContain("Couldn't confirm the bot was created.");
   });
   const retryKeyPrefix = recordMapStoragePrefix(
     persistKey(STORE_KEYS.pendingSandboxSend),
@@ -5010,9 +5011,9 @@ describe("the record of an accepted create and the row it was seen as", () => {
 describe("a task with no chat whose message came back to its own composer on a sandbox at rest", () => {
   const FRESH = Date.now() + 60_000;
   const EXACT_SUSPENDED =
-    "build-box is suspended. Your message wasn't sent; it's in Add agent.";
+    "build-box is suspended. Your message wasn't sent; it's in Add bot.";
   const EXACT_STOPPED =
-    "build-box is stopped. Your message wasn't sent; it's in Add agent.";
+    "build-box is stopped. Your message wasn't sent; it's in Add bot.";
   const LINE = "rested-task-message-line";
 
   afterEach(() => {
@@ -5044,7 +5045,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     ["suspended", EXACT_SUSPENDED],
     ["stopped", EXACT_STOPPED],
   ] as const)(
-    "says the message is in Add agent on a %s sandbox, with the action and no toast",
+    "says the message is in Add bot on a %s sandbox, with the action and no toast",
     async (state, exact) => {
       openTask(true, []);
       messageBackOn(RESUME_TARGET);
@@ -5054,7 +5055,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       const line = await screen.findByTestId(LINE);
       expect(line.textContent).toContain(exact);
       expect(
-        within(line).getByRole("button", { name: "Add agent" }),
+        within(line).getByRole("button", { name: "Add bot" }),
       ).toBeDefined();
       expect(toastSpies.show).not.toHaveBeenCalled();
     },
@@ -5071,7 +5072,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     expect(line.textContent).toContain(EXACT_SUSPENDED);
   });
 
-  it("opens this task's new-conversation modal on Add agent, unnamed, with the message in place", async () => {
+  it("opens this task's new-conversation modal on Add bot, unnamed, with the message in place", async () => {
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");
@@ -5079,7 +5080,7 @@ describe("a task with no chat whose message came back to its own composer on a s
 
     fireEvent.click(
       within(await screen.findByTestId(LINE)).getByRole("button", {
-        name: "Add agent",
+        name: "Add bot",
       }),
     );
 

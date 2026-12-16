@@ -532,7 +532,7 @@ describe("choosing Stop on an unclaimed send", () => {
 
   describe("on a task whose composer stages the message's own sandbox", () => {
     const ADD_AGENT_RECEIPT =
-      "Stopped api-refactor. Your message wasn't sent; it's in Add agent.";
+      "Stopped api-refactor. Your message wasn't sent; it's in Add bot.";
 
     afterEach(() => {
       __getOpenEpicRegistryForTests().disposeAll();
@@ -550,11 +550,11 @@ describe("choosing Stop on an unclaimed send", () => {
       });
     }
 
-    function expectAddAgentReceipt(): void {
+    function expectAddBotReceipt(): void {
       const line = screen.getByTestId("sandbox-stopped-line");
       expect(line.textContent).toContain(ADD_AGENT_RECEIPT);
       expect(
-        within(line).getByRole("button", { name: "Add agent" }),
+        within(line).getByRole("button", { name: "Add bot" }),
       ).toBeDefined();
       expect(within(line).getByRole("button", { name: "Start" })).toBeDefined();
       expect(
@@ -564,15 +564,15 @@ describe("choosing Stop on an unclaimed send", () => {
       expect(screen.queryByTestId("rested-task-message-line")).toBeNull();
     }
 
-    it("keeps the Stopped line, saying the message is in Add agent, once the composer stages its sandbox", async () => {
+    it("keeps the Stopped line, saying the message is in Add bot, once the composer stages its sandbox", async () => {
       await stopWithOpenComposer([]);
-      expectAddAgentReceipt();
+      expectAddBotReceipt();
       expect(
         useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
       ).toBeDefined();
     });
 
-    it("keeps the line, with its two actions, after the person closes Add agent", async () => {
+    it("keeps the line, with its two actions, after the person closes Add bot", async () => {
       await stopWithOpenComposer([]);
 
       act(() => {
@@ -580,16 +580,16 @@ describe("choosing Stop on an unclaimed send", () => {
       });
 
       expect(useNewConversationModalOpenStore.getState().request).toBeNull();
-      expectAddAgentReceipt();
+      expectAddBotReceipt();
     });
 
-    it("reopens the composer with the message in it on Add agent, keeping the line", async () => {
+    it("reopens the composer with the message in it on Add bot, keeping the line", async () => {
       await stopWithOpenComposer([]);
       act(() => {
         useNewConversationModalOpenStore.getState().close();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add bot" }));
 
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         {
@@ -601,16 +601,16 @@ describe("choosing Stop on an unclaimed send", () => {
       expect(
         useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
       ).toMatchObject({ content: MESSAGE_CONTENT });
-      expectAddAgentReceipt();
+      expectAddBotReceipt();
     });
 
-    it("says the message is back in the composer, with no Add agent, on a task that has a chat", async () => {
+    it("says the message is back in the composer, with no Add bot, on a task that has a chat", async () => {
       await stopWithOpenComposer(["chat-1"]);
 
       const line = screen.getByTestId("sandbox-stopped-line");
       expect(line.textContent).toContain(BACK_IN_COMPOSER_RECEIPT);
       expect(
-        within(line).queryByRole("button", { name: "Add agent" }),
+        within(line).queryByRole("button", { name: "Add bot" }),
       ).toBeNull();
       expect(
         useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
@@ -641,7 +641,7 @@ describe("choosing Stop on an unclaimed send", () => {
         .stage(newConversationSurfaceKey("epic-1"), START_TARGET);
       await chooseStopAndConfirmRest();
 
-      expectAddAgentReceipt();
+      expectAddBotReceipt();
       expect(
         useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
       ).toBeDefined();

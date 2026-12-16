@@ -1157,7 +1157,7 @@ function NewConversationModalDialog(props: {
             <XIcon className="size-3.5" />
           </Button>
         </DialogClose>
-        <DialogTitle className="sr-only">New agent</DialogTitle>
+        <DialogTitle className="sr-only">New bot</DialogTitle>
         {open ? (
           <div
             ref={attachBody}
@@ -1172,7 +1172,7 @@ function NewConversationModalDialog(props: {
 
 function NewConversationModalHeader() {
   return (
-    <div className="text-sm font-medium text-foreground">Start a new agent</div>
+    <div className="text-sm font-medium text-foreground">Start a new bot</div>
   );
 }
 
@@ -2167,7 +2167,7 @@ function ComputerNewConversationModalBody(
       if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
         raiseHostNotice({
           kind: "refused",
-          message: "Update the host to start an agent with this capture.",
+          message: "Update the host to start a bot with this capture.",
           action: null,
         });
         return null;
@@ -2419,7 +2419,7 @@ function ComputerNewConversationModalBody(
                   { hostId: activeHostId, userId, epicId },
                   chatId,
                   clientActionId,
-                  "Couldn't create the agent.",
+                  "Couldn't create the bot.",
                 );
               return;
             }
@@ -2476,7 +2476,7 @@ function ComputerNewConversationModalBody(
                 { hostId: activeHostId, userId, epicId },
                 chatId,
                 clientActionId,
-                "Couldn't create the agent.",
+                "Couldn't create the bot.",
               );
           });
         // The toast (with the host's reason) is the shared create hook's, which

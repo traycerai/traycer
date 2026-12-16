@@ -30,8 +30,6 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 });
 
 const SNAPSHOT: ArtifactQuoteSnapshot = {
-  from: 1,
-  to: 10,
   blocks: [
     { type: "paragraph", content: [{ type: "text", text: "Step one" }] },
   ],

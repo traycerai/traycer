@@ -744,7 +744,7 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "reachable",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or continue here as a new bot.`,
     ],
     [
       "a remote host the directory still checks",
@@ -753,7 +753,7 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "checking",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or continue here as a new bot.`,
     ],
     [
       "a remote host the directory calls unreachable",
@@ -762,7 +762,18 @@ describe("arm 3: the host is gone", () => {
         reachabilityStatus: "unreachable",
         hostKind: "remote",
       },
-      `Open Traycer on "${LABEL}", or continue here as a new agent.`,
+      `Open Traycer on "${LABEL}", or continue here as a new bot.`,
+    ],
+    [
+      // Clone makes a bot, whatever the chat it clones.
+      "a remote host the directory still calls reachable, for a worker",
+      {
+        lease: DEAD_OFFLINE,
+        reachabilityStatus: "reachable",
+        hostKind: "remote",
+        chatKind: "agent",
+      },
+      `Open Traycer on "${LABEL}", or continue here as a new bot.`,
     ],
     [
       // The session proves the machine is on and running Traycer.
@@ -783,7 +794,7 @@ describe("arm 3: the host is gone", () => {
         hostKind: "remote",
         hostLabel: null,
       },
-      "Open Traycer on the host, or continue here as a new agent.",
+      "Open Traycer on the host, or continue here as a new bot.",
     ],
     [
       "this machine's own host",
@@ -1234,7 +1245,7 @@ describe("negative controls over every input", () => {
   it("points at continuing here only where the strip above draws Clone", () => {
     let pointing = 0;
     for (const value of inputs) {
-      if (!bodyText(value).includes("continue here as a new agent")) continue;
+      if (!bodyText(value).includes("continue here as a new bot")) continue;
       pointing += 1;
       expect(
         chatPreContentStrip(
