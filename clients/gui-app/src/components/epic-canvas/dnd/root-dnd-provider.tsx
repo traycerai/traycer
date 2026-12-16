@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 /**
  * THE single DndContext for the app. Mounted once in `app-shell.tsx`,
  * wrapping the header tab strip and every route surface, so canvas tiles,
@@ -109,6 +110,7 @@ import { v4 as uuidv4 } from "uuid";
 import {
   DndContext,
   DragOverlay,
+  useDndContext,
   KeyboardSensor,
   useSensor,
   useSensors,
@@ -1968,6 +1970,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
 
 function RootDragOverlay() {
   const headerTab = useEpicDndStore((state) => state.activeHeaderTab);
+  const { active } = useDndContext();
+  if (!useStartupSurface(active !== null || headerTab !== null)) return null;
   const host =
     headerTab === null
       ? null

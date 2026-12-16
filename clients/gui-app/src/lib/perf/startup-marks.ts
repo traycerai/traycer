@@ -1,3 +1,4 @@
+import { scheduleStartupSurfaces } from "./startup-idle";
 import { appLogger } from "@/lib/logger";
 
 /**
@@ -32,4 +33,5 @@ export function markStartupComposerReady(): void {
   appLogger.info("[startup] first composer ready", {
     atMs: Math.round(performance.now()),
   });
+  scheduleStartupSurfaces();
 }

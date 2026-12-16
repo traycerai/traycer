@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -42,6 +43,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
     };
   }, [epicId, onWait]);
 
+  if (!useStartupSurface(open)) return null;
   return (
     <Dialog
       open={open}

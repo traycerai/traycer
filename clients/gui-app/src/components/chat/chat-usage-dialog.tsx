@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { use, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
@@ -66,6 +67,15 @@ const FILLER_WINDOW_DAYS = 30;
  */
 export function ChatUsageDialog(): ReactNode {
   const target = useChatUsageDialogStore((s) => s.target);
+  if (!useStartupSurface(target !== null)) return null;
+  return <ChatUsageSurface target={target} />;
+}
+
+function ChatUsageSurface({
+  target,
+}: {
+  readonly target: ChatUsageDialogTarget | null;
+}): ReactNode {
   const close = useChatUsageDialogStore((s) => s.close);
   const client = useHostClientForHostId(target?.hostId ?? null);
   // A stable, harmless placeholder request while `target` is null - never

@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useCallback, useEffect } from "react";
 import {
   Dialog,
@@ -38,6 +39,7 @@ export function ChatSearchDialogHost() {
     [],
   );
 
+  if (!useStartupSurface(open)) return null;
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent

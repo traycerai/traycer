@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import type { DesktopSupportSnapshot } from "@/lib/windows/types";
 import type { AboutDetailsDialogProps } from "./types";
 
 export function AboutDetailsDialog(props: AboutDetailsDialogProps): ReactNode {
+  if (!useStartupSurface(props.open)) return null;
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <AboutDetailsDialogContent

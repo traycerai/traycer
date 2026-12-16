@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { toast } from "sonner";
 import type {
   ActivateInstalledOk,
@@ -54,6 +55,7 @@ export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
   const { busy, onActivateOutcome, onDefer } = props;
   const whenIdle = useRunnerActivateInstalled();
   const activatePending = busy?.continuation === "activate";
+  if (!useStartupSurface(busy !== null)) return null;
   return (
     <HostBusyForceDeferDialog
       purpose="update"

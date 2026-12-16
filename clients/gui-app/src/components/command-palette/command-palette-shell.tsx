@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 /**
  * Modal command palette (⌘K). Presentational shell - dialog, input, grouped
  * list, sub-page stack, dispatch wiring. Items + context come in as props so
@@ -108,6 +109,29 @@ export interface CommandPaletteShellProps {
 }
 
 export function CommandPaletteShell(props: CommandPaletteShellProps) {
+  // Another window took the last pin slot first: main refused this one.
+  useEffect(
+    () =>
+      preferenceStorage.subscribeRefusals(
+        COMMAND_PALETTE_PERSIST_KEY,
+        (operation, reason) => {
+          if (
+            reason === LIST_FULL &&
+            operation.kind === "list-add" &&
+            operation.list === "palette-pins"
+          )
+            toast(PIN_LIMIT_MESSAGE);
+        },
+      ),
+    [],
+  );
+
+  const open = useCommandPaletteStore((state) => state.open);
+  if (!useStartupSurface(open)) return null;
+  return <PaletteSurface {...props} />;
+}
+
+function PaletteSurface(props: CommandPaletteShellProps) {
   const { ctx, RootList } = props;
   const browserHostGuard = useBrowserHostCommandGuard("palette");
 
@@ -127,23 +151,6 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
     },
     [togglePinInStore],
   );
-  // Another window took the last pin slot first: main refused this one.
-  useEffect(
-    () =>
-      preferenceStorage.subscribeRefusals(
-        COMMAND_PALETTE_PERSIST_KEY,
-        (operation, reason) => {
-          if (
-            reason === LIST_FULL &&
-            operation.kind === "list-add" &&
-            operation.list === "palette-pins"
-          )
-            toast(PIN_LIMIT_MESSAGE);
-        },
-      ),
-    [],
-  );
-
   const parsedPrefix = parseScopePrefix(query);
   const effectiveScope: CommandScope | null = parsedPrefix?.scope ?? null;
   const effectiveQuery = parsedPrefix?.restQuery ?? query;

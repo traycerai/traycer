@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { useRef, useState, type ReactNode } from "react";
@@ -543,8 +544,10 @@ function CooperativeFirstRestartFlow(
     );
   };
 
+  const forcing = forceRestart.isPending || respawnInFlight;
   const confirmOpen = props.requested && forceOffer === null;
   const busyOpen = props.requested && forceOffer !== null;
+  if (!useStartupSurface(props.requested)) return null;
   return (
     <>
       <RestartHostConfirmDialog
@@ -601,7 +604,7 @@ function CooperativeFirstRestartFlow(
         open={busyOpen}
         title="Host is busy"
         message={forceOffer?.message ?? ""}
-        isForcing={forceRestart.isPending || respawnInFlight}
+        isForcing={forcing}
         forceLabel="Force restart"
         forceDestructive
         onForce={() => {
@@ -617,7 +620,7 @@ function CooperativeFirstRestartFlow(
         {busyOpen ? (
           <HostRestartSessions
             hostId={forceOffer.hostId}
-            disabled={forceRestart.isPending || respawnInFlight}
+            disabled={forcing}
             onNavigate={close}
           />
         ) : null}

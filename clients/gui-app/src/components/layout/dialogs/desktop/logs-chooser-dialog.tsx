@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, FolderOpen } from "lucide-react";
@@ -26,6 +27,7 @@ import type { DesktopSupportDialogProps } from "./types";
 const SUPPORT_LOG_TAIL_LINES = 100;
 
 export function LogsChooserDialog(props: DesktopSupportDialogProps): ReactNode {
+  if (!useStartupSurface(props.open)) return null;
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <LogsChooserDialogContent

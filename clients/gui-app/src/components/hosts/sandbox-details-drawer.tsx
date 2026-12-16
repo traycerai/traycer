@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -65,6 +66,7 @@ import {
  */
 export function SandboxDetailsDrawerHost(): ReactNode {
   const sandboxId = useSandboxDetailsStore((s) => s.sandboxId);
+  if (!useStartupSurface(sandboxId !== null)) return null;
   return (
     <Sheet
       open={sandboxId !== null}

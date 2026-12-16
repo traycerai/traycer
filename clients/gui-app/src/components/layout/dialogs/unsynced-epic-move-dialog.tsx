@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useEffect, useRef } from "react";
 import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -37,6 +38,7 @@ export function UnsyncedEpicMoveDialog(props: {
     };
   }, [epicId, props.flow]);
 
+  if (!useStartupSurface(request !== null)) return null;
   return (
     <Dialog
       open={request !== null}

@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   useMemo,
@@ -98,6 +99,7 @@ export function RemoteFolderPickerDialog(): ReactNode {
   const open = useRemoteFolderPickerStore((state) => state.open);
   const requestId = useRemoteFolderPickerStore((state) => state.requestId);
   const settle = useRemoteFolderPickerStore((state) => state.settle);
+  if (!useStartupSurface(open)) return null;
   return (
     <Dialog
       open={open}

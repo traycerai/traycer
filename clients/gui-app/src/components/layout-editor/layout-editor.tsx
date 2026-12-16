@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { LayoutUsageProvider } from "@/components/layout-editor/inspector/provider-limit-windows";
 import {
   useCallback,
@@ -56,29 +57,9 @@ interface LayoutEditorProps {
  * the editor should be open, only what being open looks like.
  */
 export function LayoutEditor(props: LayoutEditorProps): ReactNode {
-  const { column } = props;
-  const live = useLayoutEditorStore((state) => state.session !== null);
-  const dockMode = useLayoutEditorStore((state) => state.dockMode);
   const windowId = useDesktopWindowId();
-  const [inspector, setInspector] = useState<HTMLDivElement | null>(null);
-  const floatPosition = useFloatingDock(inspector);
-  useLayoutEffect(() => {
-    if (column === null || !live) return;
-    column.setAttribute("data-inspector-dock", dockMode);
-    return () => column.removeAttribute("data-inspector-dock");
-  }, [column, live, dockMode]);
-
-  // The panel is this file's markup, so the door is HANDED it rather than
-  // going looking for it: `editor-motion.ts` animates the exit on this node.
-  const bindInspector = useCallback((node: HTMLDivElement | null) => {
-    setInspector(node);
-    setLayoutInspectorNode(node);
-  }, []);
-
-  // Unconditional, with the column: the hook sets and removes
-  // `data-layout-editing` itself, so the attribute can never outlive a session.
-  useLayoutCanvas(column);
-
+  const live = useLayoutEditorStore((state) => state.session !== null);
+  const floating = useLayoutEditorStore((state) => state.dockMode === "float");
   useEffect(() => {
     initializeLayoutEditorWindow(windowId);
   }, [windowId]);
@@ -103,6 +84,35 @@ export function LayoutEditor(props: LayoutEditorProps): ReactNode {
     },
     [],
   );
+
+  // A floating dock already tracks viewport changes before opening.
+  if (!useStartupSurface(live || floating)) return null;
+  return <LayoutEditorSurface {...props} live={live} />;
+}
+
+function LayoutEditorSurface({
+  column,
+  live,
+}: LayoutEditorProps & { readonly live: boolean }): ReactNode {
+  const dockMode = useLayoutEditorStore((state) => state.dockMode);
+  const [inspector, setInspector] = useState<HTMLDivElement | null>(null);
+  const floatPosition = useFloatingDock(inspector);
+  useLayoutEffect(() => {
+    if (column === null || !live) return;
+    column.setAttribute("data-inspector-dock", dockMode);
+    return () => column.removeAttribute("data-inspector-dock");
+  }, [column, live, dockMode]);
+
+  // The panel is this file's markup, so the door is HANDED it rather than
+  // going looking for it: `editor-motion.ts` animates the exit on this node.
+  const bindInspector = useCallback((node: HTMLDivElement | null) => {
+    setInspector(node);
+    setLayoutInspectorNode(node);
+  }, []);
+
+  // Unconditional, with the column: the hook sets and removes
+  // `data-layout-editing` itself, so the attribute can never outlive a session.
+  useLayoutCanvas(column);
 
   useEffect(() => {
     if (!live || column === null || inspector === null) return;

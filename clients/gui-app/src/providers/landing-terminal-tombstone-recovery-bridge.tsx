@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import {
   useCallback,
   useEffect,
@@ -16,6 +17,7 @@ import {
   absentListingProvesDeath,
   useLandingPanelStore,
   type LandingTerminalPendingKill,
+  type LandingPanelPendingKill,
 } from "@/stores/home/landing-panel-store";
 import {
   useLandingTerminalKill,
@@ -740,7 +742,6 @@ function dispatchTombstoneClose(args: {
  */
 export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
   const directory = useHostDirectoryList();
-  const binding = useHostBinding();
   // Subscribed to the WHOLE tombstone set, then narrowed at each use. The
   // subscription has to stay the store's own array: this bridge re-examines the
   // set on every write to it, including a write that removed nothing, and a
@@ -751,6 +752,25 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
   // `terminal.kill`, neither of which can serve a browser tab; the browser arm
   // drains through its own device coordinator.
   const allPendingKills = useLandingPanelStore((state) => state.pendingKills);
+  // The directory also feeds the visible host picker. Keep its observer
+  // live and wake the drain synchronously on the first pending request.
+  if (!useStartupSurface(allPendingKills.length > 0)) return null;
+  return (
+    <TombstoneDrain
+      allPendingKills={allPendingKills}
+      entries={directory.data}
+    />
+  );
+}
+
+function TombstoneDrain({
+  allPendingKills,
+  entries: directoryEntries,
+}: {
+  readonly allPendingKills: readonly LandingPanelPendingKill[];
+  readonly entries: readonly HostDirectoryEntry[] | undefined;
+}): ReactNode {
+  const binding = useHostBinding();
   const kill = useLandingTerminalKill();
   const killRef = useRef(kill);
   const inFlightRef = useRef<ReadonlySet<string>>(new Set());
@@ -848,8 +868,8 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
     new Map(),
   );
   const directoryHostIds = useMemo(
-    () => (directory.data ?? []).map((entry) => entry.hostId),
-    [directory.data],
+    () => (directoryEntries ?? []).map((entry) => entry.hostId),
+    [directoryEntries],
   );
   // Which hosts get an authority probe mounted below. A tombstone names the one
   // host that can drain it, so ordinarily that is simply "every host with a
@@ -915,7 +935,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
    */
   const browserCandidateHostIds = useMemo(() => {
     const routable = new Map(
-      (directory.data ?? []).map((entry) => [
+      (directoryEntries ?? []).map((entry) => [
         entry.hostId,
         landingTombstoneRouteReady(entry, hasReadySessionFor(entry.hostId)),
       ]),
@@ -927,7 +947,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
       candidates.push(pending.hostId);
     }
     return candidates;
-  }, [browserPendingKills, directory.data, hasReadySessionFor]);
+  }, [browserPendingKills, directoryEntries, hasReadySessionFor]);
   /**
    * Which of those actually hold a stream, capped and rotated.
    *
@@ -1146,7 +1166,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
   }, []);
 
   useEffect(() => {
-    const entries = directory.data ?? [];
+    const entries = directoryEntries ?? [];
     const currentDrainable = new Map(
       entries.map((entry) => [
         entry.hostId,
@@ -1226,7 +1246,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
     }
   }, [
     authorityEntries,
-    directory.data,
+    directoryEntries,
     allPendingKills,
     hasReadySessionFor,
     retryGeneration,

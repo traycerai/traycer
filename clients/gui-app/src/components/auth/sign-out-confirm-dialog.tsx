@@ -1,3 +1,4 @@
+import { useStartupSurface } from "@/lib/perf/startup-idle";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode } from "react";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -26,6 +27,7 @@ export function SignOutConfirmDialog(): ReactNode {
   const operation = useSignOutConfirmStore((state) => state.operation);
   const signOut = useSignOutConfirmStore((state) => state.signOut);
 
+  if (!useStartupSurface(open)) return null;
   return (
     <ConfirmDestructiveDialog
       blockedReason={null}
