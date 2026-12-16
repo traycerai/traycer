@@ -12,6 +12,7 @@ import {
   type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { threadWritten } from "@/components/task-bots/chat-rows";
 import {
   sameChatIdentity,
   tileChatIdentity,
@@ -318,11 +319,10 @@ function useOpenTaskBotSummaries(
           needsYou,
         ],
         () => {
-          const anchoredIds = new Set(
+          const writtenIds = new Set(
             chats.allIds.filter(
               (id) =>
-                Object.hasOwn(chats.byId, id) &&
-                (chats.byId[id].anchorMessageId ?? "").length > 0,
+                Object.hasOwn(chats.byId, id) && threadWritten(chats.byId[id]),
             ),
           );
           const summaries = summarizeTaskBots({
@@ -333,7 +333,7 @@ function useOpenTaskBotSummaries(
             needsYou,
             failures,
           });
-          return writtenThreadsOnly(summaries, anchoredIds);
+          return writtenThreadsOnly(summaries, writtenIds);
         },
       ),
     [

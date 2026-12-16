@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SendToButton } from "@/components/task-bots/send-to-button";
@@ -69,8 +68,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     epicId: scope.epicId,
     sha256: props.selection.servedSha256,
   });
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuClosed = useSendToMenuClosed(setMenuOpen);
+  const menuClosed = useSendToMenuClosed();
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
     mutationFn: async (chatId: string | null) => {
@@ -103,12 +101,10 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
       return chatId;
     },
     onSuccess: (chatId) => {
-      setMenuOpen(false);
       props.onSent();
       if (chatId !== null) revealChat(chatId);
     },
     onError: (error: Error) => {
-      setMenuOpen(false);
       props.onFailure(error.message);
     },
   });
@@ -123,7 +119,6 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
       variant="ghost"
       disabled={props.disabled}
       pending={send.isPending}
-      menuOpen={menuOpen}
       onMenuOpenChange={menuClosed.onOpenChange}
       onMenuClosed={menuClosed.onClosed}
       menuContainer={null}
