@@ -389,13 +389,13 @@ function toolDraws(block: ToolCallBlock): boolean {
   if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
     return block.status === "completed" && block.error === null;
   }
-  return (block.artifact ?? null) !== null;
+  return (block.artifact ?? null) !== null || block.skillChange !== undefined;
 }
 
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact.
+ * call stamped with an artifact or a skill change.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {
@@ -405,7 +405,10 @@ function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
     if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
       return toolDraws(child.block) ? [child.id] : [];
     }
-    return (child.block.artifact ?? null) === null ? [] : [child.id];
+    return (child.block.artifact ?? null) === null &&
+      child.block.skillChange === undefined
+      ? []
+      : [child.id];
   });
 }
 

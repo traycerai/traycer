@@ -20,6 +20,7 @@ import type {
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
+  ToolCallSkillChange,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -166,6 +167,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     externalReply: undefined,
     connectorProposal: undefined,
     nextSteps: undefined,
+    skillChange: undefined,
   };
   return copy;
 }
@@ -174,9 +176,15 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
  * The one card a tool call draws in the bots view (`projectToolSegment`'s
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
- * else an artifact; `null` for a call that draws no card.
+ * else an artifact, else a skill change; `null` for a call that draws no card.
  */
-type ToolCallPayload = "request" | "send" | "failedSend" | "artifact" | null;
+type ToolCallPayload =
+  | "request"
+  | "send"
+  | "failedSend"
+  | "artifact"
+  | "skill"
+  | null;
 
 function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   const request = block.request ?? null;
@@ -189,7 +197,8 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
       ? "send"
       : "failedSend";
   }
-  return (block.artifact ?? null) === null ? null : "artifact";
+  if ((block.artifact ?? null) !== null) return "artifact";
+  return block.skillChange === undefined ? null : "skill";
 }
 
 /**
@@ -204,19 +213,21 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  *   that it was one and that it failed, so the call still draws nothing; a
  *   send to anyone else is the agent's private work;
  * - an artifact: the artifact card's stamp;
+ * - a skill change: the skill change card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
  *   on).
  *
  * A stamp a call carries but does not draw is not sent, so nothing hides
  * under the card the app draws: a displaced send to the person leaves an
- * empty send, and a displaced artifact an empty stamp, the markers the app's
- * nesting reads to lift a nested call out of its card.
+ * empty send, and a displaced artifact or skill change an empty stamp, the
+ * markers the app's nesting reads to lift a nested call out of its card.
  */
 export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const payload = toolCallPayload(block);
   const request = block.request ?? null;
   const send = block.agentMessageSend ?? null;
   const artifact = block.artifact ?? null;
+  const skillChange = block.skillChange;
   const reaction = block.personReaction ?? null;
   const quoted = block.quotedPersonMessage;
   return {
@@ -249,6 +260,12 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
         : payload === "artifact"
           ? artifactStampCopy(artifact)
           : artifactMarker(),
+    skillChange:
+      skillChange === undefined
+        ? undefined
+        : payload === "skill"
+          ? skillChangeCopy(skillChange)
+          : skillChangeMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
   };
 }
@@ -256,8 +273,8 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
 /**
  * What a displaced artifact stamp leaves: that the call carried one, and
  * nothing of it. The app's nesting reads only that a nested call carries an
- * artifact or a send to lift it out of its card; the card it draws is still
- * the one the copy carries.
+ * artifact, a skill change or a send to lift it out of its card; the card it
+ * draws is still the one the copy carries.
  */
 function artifactMarker(): ToolCallArtifactStamp {
   const manifest: Every<ArtifactManifest> = { files: {}, capturedAt: 0 };
@@ -266,6 +283,32 @@ function artifactMarker(): ToolCallArtifactStamp {
     title: "",
     manifest,
     originChatId: NEUTRAL_ID,
+  };
+  return copy;
+}
+
+/** What a displaced skill change leaves, as {@link artifactMarker} does. */
+function skillChangeMarker(): ToolCallSkillChange {
+  const copy: Every<ToolCallSkillChange> = {
+    operation: "update",
+    environmentId: NEUTRAL_ID,
+    skillId: NEUTRAL_ID,
+    version: NEUTRAL_ID,
+    name: NEUTRAL_ID,
+    waiting: false,
+  };
+  return copy;
+}
+
+/** The skill change card's stamp: the change, and where to read the skill. */
+function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
+  const copy: Every<ToolCallSkillChange> = {
+    operation: stamp.operation,
+    environmentId: stamp.environmentId,
+    skillId: stamp.skillId,
+    version: stamp.version,
+    name: stamp.name,
+    waiting: stamp.waiting,
   };
   return copy;
 }
