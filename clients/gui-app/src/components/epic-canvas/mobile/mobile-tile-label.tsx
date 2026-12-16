@@ -259,6 +259,7 @@ function MobileChatTileIcon(props: {
       tab={props.chat}
       worker={props.worker}
       fallback={props.icon}
+      botStateMark={false}
     />
   );
 }

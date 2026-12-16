@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
+import { BotTabMascot } from "@/components/task-bots/bot-tab-state-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
@@ -54,6 +55,11 @@ export function TaskChatTabIcon(props: {
    * tab-icon surface has a smaller existing icon slot.
    */
   readonly mascotSize?: BotMascotSize;
+  /**
+   * Whether a bot's live chat tab wears its state on the mascot's corner
+   * ({@link BotTabMascot}): the desktop canvas strip only.
+   */
+  readonly botStateMark: boolean;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
@@ -61,14 +67,22 @@ export function TaskChatTabIcon(props: {
   switch (mark.kind) {
     case "thread":
       return <ThreadMark className="size-3.5" />;
-    case "bot":
-      return (
+    case "bot": {
+      const mascot = (
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
           size={props.mascotSize ?? "xs"}
         />
       );
+      // A published copy names its owner and wears no state.
+      if (!props.botStateMark || props.tab.ownerUserId !== null) return mascot;
+      return (
+        <BotTabMascot chatId={mark.chatId} tabHostId={props.tab.hostId}>
+          {mascot}
+        </BotTabMascot>
+      );
+    }
     case "agent":
       return props.worker;
   }
