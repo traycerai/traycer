@@ -190,13 +190,6 @@ describe("startup-controlled dialog work", () => {
     expect(activeObserverCount(client)).toBeGreaterThan(1);
     expect(idleCallbacks).toHaveLength(1);
 
-    act(() => {
-      useChatUsageDialogStore.getState().close();
-      useRemoteFolderPickerStore.getState().settle(null);
-    });
-    await expect(pickResult).resolves.toBeNull();
-    expect(activeObserverCount(client)).toBe(1);
-
     const usageQuery = client
       .getQueryCache()
       .getAll()
@@ -205,6 +198,15 @@ describe("startup-controlled dialog work", () => {
           query.queryKey.includes("host.usage.summary") &&
           query.queryKey.some(isChatUsageRequest),
       );
+    expect(usageQuery?.getObserversCount()).toBe(1);
+
+    act(() => {
+      useChatUsageDialogStore.getState().close();
+      useRemoteFolderPickerStore.getState().settle(null);
+    });
+    await expect(pickResult).resolves.toBeNull();
+    expect(activeObserverCount(client)).toBe(1);
+    expect(usageQuery?.getObserversCount()).toBe(0);
     expect(usageQuery?.state.status).toBe("error");
     const queriesAfterClose = client.getQueryCache().getAll();
     const requestsAfterClose = { ...requestCounts };
@@ -212,15 +214,25 @@ describe("startup-controlled dialog work", () => {
     const idleCallback = idleCallbacks.shift();
     if (idleCallback === undefined)
       throw new Error("expected the idle callback");
+    const observerEvents: Array<"observerAdded" | "observerRemoved"> = [];
+    const unsubscribeCache = client.getQueryCache().subscribe((event) => {
+      if (event.type !== "observerAdded" && event.type !== "observerRemoved") {
+        return;
+      }
+      observerEvents.push(event.type);
+    });
     act(() => {
       idleCallback({ didTimeout: false, timeRemaining: () => 50 });
     });
+    unsubscribeCache();
 
     expect(useChatUsageDialogStore.getState().target).toBeNull();
     expect(useRemoteFolderPickerStore.getState().open).toBe(false);
     expect(screen.queryByTestId("chat-usage-dialog")).toBeNull();
     expect(screen.queryByTestId("remote-folder-picker-dialog")).toBeNull();
     expect(requestCounts).toEqual(requestsAfterClose);
+    expect(observerEvents).toEqual([]);
+    expect(usageQuery?.getObserversCount()).toBe(0);
     const queriesAfterIdle = client.getQueryCache().getAll();
     for (const query of queriesAfterClose) {
       expect(queriesAfterIdle).toContain(query);

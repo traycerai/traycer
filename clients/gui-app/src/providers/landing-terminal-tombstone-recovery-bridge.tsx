@@ -752,6 +752,28 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
   // `terminal.kill`, neither of which can serve a browser tab; the browser arm
   // drains through its own device coordinator.
   const allPendingKills = useLandingPanelStore((state) => state.pendingKills);
+  const binding = useHostBinding();
+  const [fleetSettled, setFleetSettled] = useState(false);
+  // Settlement has to be SUBSCRIBED, not read during render. The flag flips on
+  // a committed listing, and the service emits for exactly that reason - but
+  // the rows it emits can be deeply equal to the previous ones (a desktop whose
+  // one local host is the whole snapshot, with an empty remote listing), and
+  // TanStack's structural sharing then hands back the SAME `data` array. A
+  // derivation keyed on the rows would never see the flag move, and would keep
+  // probing departed hosts for the rest of the session.
+  useEffect(() => {
+    const directoryService = binding?.directory ?? null;
+    if (directoryService === null) return;
+    const syncFleetSettled = (): void => {
+      setFleetSettled(directoryService.hasSettledFleet());
+    };
+    syncFleetSettled();
+    const subscription = directoryService.onChange(syncFleetSettled);
+    return () => {
+      subscription.dispose();
+    };
+  }, [binding]);
+
   // The directory also feeds the visible host picker. Keep its observer
   // live and wake the drain synchronously on the first pending request.
   if (!useStartupSurface(allPendingKills.length > 0)) return null;
@@ -759,6 +781,7 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
     <TombstoneDrain
       allPendingKills={allPendingKills}
       entries={directory.data}
+      fleetSettled={fleetSettled}
     />
   );
 }
@@ -766,11 +789,12 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
 function TombstoneDrain({
   allPendingKills,
   entries: directoryEntries,
+  fleetSettled,
 }: {
   readonly allPendingKills: readonly LandingPanelPendingKill[];
   readonly entries: readonly HostDirectoryEntry[] | undefined;
+  readonly fleetSettled: boolean;
 }): ReactNode {
-  const binding = useHostBinding();
   const kill = useLandingTerminalKill();
   const killRef = useRef(kill);
   const inFlightRef = useRef<ReadonlySet<string>>(new Set());
@@ -790,7 +814,6 @@ function TombstoneDrain({
   const retriesRef = useRef<Map<string, CapableCloseRetry>>(new Map());
   const mountedRef = useRef(true);
   const [retryGeneration, setRetryGeneration] = useState(0);
-  const [fleetSettled, setFleetSettled] = useState(false);
   const [authorityEntries, setAuthorityEntries] =
     useState<LandingTerminalAuthorityEntries>({});
   const handleAuthorityEntry = useCallback(
@@ -1128,26 +1151,6 @@ function TombstoneDrain({
   useEffect(() => {
     killRef.current = kill;
   }, [kill]);
-
-  // Settlement has to be SUBSCRIBED, not read during render. The flag flips on
-  // a committed listing, and the service emits for exactly that reason - but
-  // the rows it emits can be deeply equal to the previous ones (a desktop whose
-  // one local host is the whole snapshot, with an empty remote listing), and
-  // TanStack's structural sharing then hands back the SAME `data` array. A
-  // derivation keyed on the rows would never see the flag move, and would keep
-  // probing departed hosts for the rest of the session.
-  useEffect(() => {
-    const directoryService = binding?.directory ?? null;
-    if (directoryService === null) return;
-    const syncFleetSettled = (): void => {
-      setFleetSettled(directoryService.hasSettledFleet());
-    };
-    syncFleetSettled();
-    const subscription = directoryService.onChange(syncFleetSettled);
-    return () => {
-      subscription.dispose();
-    };
-  }, [binding]);
 
   useEffect(() => {
     authorityEntriesRef.current = authorityEntries;

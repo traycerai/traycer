@@ -29,6 +29,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   readHeaderTabDragGhost,
+  useEpicDndInteractionLocked,
   useEpicDndStore,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import { EpicRootDragOverlayContent } from "@/components/epic-canvas/dnd/drag-overlay-chip";
@@ -110,7 +111,6 @@ import { v4 as uuidv4 } from "uuid";
 import {
   DndContext,
   DragOverlay,
-  useDndContext,
   KeyboardSensor,
   useSensor,
   useSensors,
@@ -1970,8 +1970,8 @@ export function RootDndProvider(props: RootDndProviderProps) {
 
 function RootDragOverlay() {
   const headerTab = useEpicDndStore((state) => state.activeHeaderTab);
-  const { active } = useDndContext();
-  if (!useStartupSurface(active !== null || headerTab !== null)) return null;
+  const dragging = useEpicDndInteractionLocked();
+  if (!useStartupSurface(dragging || headerTab !== null)) return null;
   const host =
     headerTab === null
       ? null
