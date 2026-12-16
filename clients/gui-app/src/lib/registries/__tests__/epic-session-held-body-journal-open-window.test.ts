@@ -126,7 +126,7 @@ describe("a restore into a task already open", () => {
     });
     // Both batches' records are still on the device, until the pool confirms.
     expect(await journalKeys()).toHaveLength(recordsBefore + 1);
-    await second.rig.poolAnswers(undefined, undefined);
+    await second.rig.poolAnswersUntilSettled();
     const end = second.rig.snapshot();
     expect(second.occurrences(end.pool, WORDS)).toBe(1);
     expect(second.occurrences(end.pool, MORE)).toBe(1);

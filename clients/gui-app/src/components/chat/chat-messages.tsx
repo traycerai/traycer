@@ -137,6 +137,10 @@ import {
   type SaveChatTabStateInput,
 } from "@/stores/chats/chat-tab-state-cache";
 import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
+import {
+  ChatEvictionContext,
+  type ChatEvictionReader,
+} from "@/components/chat/chat-eviction-context";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import {
   CHAT_TRANSCRIPT_RAIL_ROOM_CLASS,
@@ -3663,6 +3667,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // show that finds the list where the reader left it - see
   // `closeKeptConcealment`. Open from that hide to its show.
   const keptBoxHasArea = use(ConcealmentKeepsBoxContext);
+  const evictionReaders = use(ChatEvictionContext);
   const keptConcealmentRef = useRef<KeptConcealment | null>(null);
   // The open-as-chat view's scroll area while a card is open (`null` while the
   // transcript shows): the scroll keys and chat find address it instead of the
@@ -5291,6 +5296,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // one and only chance this closing view's position reaches durable
   // storage at all).
   useLayoutEffect(() => {
+    const readPosition = (): SavedChatTabScrollState | null => {
+      // A still-mounted tile whose top-level pane is currently
+      // hidden/zero-sized (concealed via the geometry coordinator, not
+      // unmounted) reports zeroed geometry here just like it would to any
+      // other live read - sampling it would overwrite the already-published
+      // `lastVisibleScrollSnapshotRef` value (published by the
+      // visibility-handoff effect on the earlier hide transition) with
+      // row-zero/clamped garbage. Fall back to that already-known-good
+      // mirror instead of a live read whenever the surface cannot be
+      // measured right now.
+      // Following the end has no anchor or offset. When both sources
+      // agree on it, neither a collapsed box nor a live read can change
+      // the saved position. Free readers still need the latest DOM scroll,
+      // which may have moved before the browser dispatched a scroll event.
+      const mirror = lastVisibleScrollSnapshotRef.current;
+      return timelineScrollModeRef.current === "following-end" &&
+        mirror?.mode === "following-end"
+        ? mirror
+        : (captureLiveChatTabScrollSnapshot() ?? mirror);
+    };
+    const reader: ChatEvictionReader = {
+      instanceId,
+      snapshot: undefined,
+      read: () =>
+        !wasSurfaceVisibleRef.current && keptBoxHasArea?.()
+          ? readPosition()
+          : undefined,
+    };
+    evictionReaders?.add(reader);
     const persistCurrentScroll = (): void => {
       const isLive = isEpicCanvasTileInstanceLive(instanceId);
       if (
@@ -5309,31 +5343,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         return;
       }
-      // A still-mounted tile whose top-level pane is currently
-      // hidden/zero-sized (concealed via the geometry coordinator, not
-      // unmounted) reports zeroed geometry here just like it would to any
-      // other live read - sampling it would overwrite the already-published
-      // `lastVisibleScrollSnapshotRef` value (published by the
-      // visibility-handoff effect on the earlier hide transition) with
-      // row-zero/clamped garbage. Fall back to that already-known-good
-      // mirror instead of a live read whenever the surface cannot be
-      // measured right now.
-      // Following the end has no anchor or offset. When both sources
-      // agree on it, neither a collapsed box nor a live read can change
-      // the saved position. Free readers still need the latest DOM scroll,
-      // which may have moved before the browser dispatched a scroll event.
-      const mirror = lastVisibleScrollSnapshotRef.current;
       const snapshot =
-        timelineScrollModeRef.current === "following-end" &&
-        mirror?.mode === "following-end"
-          ? mirror
-          : (captureLiveChatTabScrollSnapshot() ?? mirror);
+        reader.snapshot === undefined ? readPosition() : reader.snapshot;
       if (snapshot === null) return;
       const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
       commit({ identity, ...snapshot });
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
     return (): void => {
+      evictionReaders?.delete(reader);
       if (persistCurrentScrollRef.current === persistCurrentScroll) {
         persistCurrentScrollRef.current = () => undefined;
       }
@@ -5341,6 +5359,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
   }, [
     captureLiveChatTabScrollSnapshot,
+    evictionReaders,
+    keptBoxHasArea,
     identity,
     instanceId,
     holdsSavedCoordinate,

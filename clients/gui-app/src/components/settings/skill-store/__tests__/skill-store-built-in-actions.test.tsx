@@ -1,9 +1,11 @@
 import {
   RELEASE,
+  SHIPPED,
   changedSkill,
   shellWith,
   deletedBuiltIn,
   setAdoptedCopy,
+  hostQueryKey,
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   openBuiltIn,
@@ -799,7 +801,10 @@ describe("the Built-in tab", () => {
         version: "gone-v1",
       });
     };
-    mountBuiltInPage(shell, true, "admin");
+    const catalog = { failed: false, release: RELEASE, skills: SHIPPED };
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      catalog,
+    });
     const user = userEvent.setup();
     await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
@@ -834,9 +839,27 @@ describe("the Built-in tab", () => {
     expect(screen.getByLabelText("Deleted skills").textContent).toContain(
       "traycer-new",
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull(),
+    catalog.release = "app-v2";
+    catalog.skills = SHIPPED.map((skill) =>
+      skill.name === "traycer-changed"
+        ? { ...skill, description: "Still shipped in the next release." }
+        : skill,
     );
+    await openBuiltIn(user);
+    const queryKey = hostQueryKey(harness, "environment.builtInSkills.list");
+    await act(async () => {
+      await harness.queryClient.refetchQueries(
+        { queryKey, exact: true },
+        { cancelRefetch: false, throwOnError: true },
+      );
+    });
+    const builtIn = within(screen.getByRole("tabpanel", { name: "Built-in" }));
+    expect(
+      await builtIn.findByRole("button", {
+        name: /^traycer-changed.*Still shipped in the next release/,
+      }),
+    ).toBeTruthy();
+    expect(builtIn.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
   });
 
   it("does not remove a built-in if a waiting change appears while its first adoption settles", async () => {
