@@ -1,3 +1,4 @@
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -62,9 +63,18 @@ function MoveDialog(props: MoveProps & { readonly targetHostId: string }) {
           </Button>
           <Button
             disabled={targetHostId === null || continuing}
+            aria-busy={continuing}
             onClick={continueHere}
           >
-            {continuing ? "Moving…" : "Move"}
+            {continuing ? (
+              <AgentSpinningDots
+                className="shrink-0"
+                testId="chat-move-spinner"
+                variant={undefined}
+                tone={undefined}
+              />
+            ) : null}
+            Move
           </Button>
         </DialogFooter>
       </DialogContent>

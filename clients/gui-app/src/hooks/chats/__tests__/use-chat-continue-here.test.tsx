@@ -270,7 +270,9 @@ describe("continuing a live chat", () => {
     ui.rerender(<LiveChatMove {...args} enabled />);
     expect(request).not.toHaveBeenCalled();
     fireEvent.click(ui.getByRole("button", { name: "Move" }));
-    await ui.findByRole("button", { name: "Moving…" });
+    const pending = await ui.findByRole("button", { name: "Move", busy: true });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.contains(ui.getByTestId("chat-move-spinner"))).toBe(true);
     ui.unmount();
     reply.resolve({
       kind: "accepted",
