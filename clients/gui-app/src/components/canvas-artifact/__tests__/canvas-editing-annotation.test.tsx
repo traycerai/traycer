@@ -798,7 +798,7 @@ describe("sending a selected range to a new bot", () => {
     select(LITERAL);
 
     expect(
-      await screen.findByText("Create an agent to attach this selection."),
+      await screen.findByText("Create a bot to attach this selection."),
     ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "New bot" }).hasAttribute("disabled"),

@@ -143,7 +143,7 @@ export function CanvasAnnotationAction(props: {
       </div>
       {recipients.sendTo === null && !newChat.supported ? (
         <span className="rounded bg-popover p-1 text-ui-xs text-popover-foreground">
-          Create an agent to attach this selection.
+          Create a bot to attach this selection.
         </span>
       ) : null}
       {mutation.error === null ? null : (
