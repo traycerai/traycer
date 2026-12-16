@@ -107,6 +107,7 @@ final class PushInstallationSecret {
         int failures;
         int repairStreak;
         String staged;
+        int stagedStreak;
 
         ReadBudget(PushBindingStore.Disk disk) throws PushBindingStore.BindingException {
             this.disk = disk;
@@ -119,7 +120,9 @@ final class PushInstallationSecret {
                 // Keep the stored field name so a pending repair survives an upgrade.
                 repairStreak = status.getInt("ambiguous");
                 staged = status.optString("staged", null);
+                stagedStreak = status.has("stagedStreak") ? status.getInt("stagedStreak") : 0;
                 if (failures < 0 || failures > READ_LIMIT || repairStreak < 0 || repairStreak > failures ||
+                    stagedStreak < 0 || stagedStreak > READ_LIMIT || (staged == null && stagedStreak != 0) ||
                     (item != null && !item.matches("[0-9a-f]{32}")) ||
                     (staged != null && (item == null || repairStreak != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
                     throw new ReadPausedException(false);
@@ -136,10 +139,17 @@ final class PushInstallationSecret {
                 status.put("failures", failures);
                 status.put("ambiguous", repairStreak);
                 status.put("staged", staged);
+                status.put("stagedStreak", stagedStreak);
                 disk.write(status.toString().getBytes(StandardCharsets.UTF_8));
             } catch (IOException | JSONException error) {
                 throw new ReadPausedException(false);
             }
+        }
+
+        void recordStagedStreak(int next) throws ReadPausedException {
+            if (stagedStreak == next) return;
+            stagedStreak = next;
+            save();
         }
 
         void clear() throws ReadPausedException {
@@ -156,18 +166,20 @@ final class PushInstallationSecret {
         ReadBudget reads = new ReadBudget(disks.forScope("reads-" + scope));
         // The durable pointer is the commit point. A crash can leave the previous
         // item's exhausted budget behind after the confirmed successor went live.
-        if (reads.staged != null) {
+        if (reads.failures >= READ_LIMIT && reads.item != null) {
             String id;
             try {
                 id = pointer(scope);
             } catch (PushBindingStore.BindingException error) {
+                if (reads.staged == null) return reads;
                 throw new ReadPausedException(false);
             }
-            if (reads.staged.equals(id)) {
+            if (reads.item.equals(id)) return reads;
+            if (reads.staged != null && !reads.staged.equals(id)) throw new ReadPausedException(false);
+            if (id != null) {
                 reads.clear();
                 return new ReadBudget(reads.disk);
             }
-            if (!reads.item.equals(id)) throw new ReadPausedException(false);
         }
         return reads;
     }
@@ -187,22 +199,27 @@ final class PushInstallationSecret {
         LOCK.lock();
         try {
             String scope = scope(origin, installationId);
-            return readCurrent(origin, installationId, scope, reads(scope), run, false);
+            // Eligibility, preparation and the final scan must agree even if
+            // persisting a failure changed its disposition to paused.
+            if (run != null) {
+                PushBindingStore.BindingException prior = run.failedReads.get(scope);
+                if (prior != null) throw prior;
+            }
+            try {
+                return readCurrent(origin, installationId, scope, reads(scope), run == null, false);
+            } catch (PushBindingStore.BindingException error) {
+                if (run != null) run.failedReads.put(scope, error);
+                throw error;
+            }
         } finally {
             LOCK.unlock();
         }
     }
 
-    private Item readCurrent(String origin, String installationId, String scope, ReadBudget reads, PushBindingStore.Run run,
+    private Item readCurrent(String origin, String installationId, String scope, ReadBudget reads, boolean registration,
             boolean probe) throws PushBindingStore.BindingException {
         if (reads.failures >= READ_LIMIT && (!probe || reads.staged != null)) {
             throw new ReadPausedException(reads.repairStreak == READ_LIMIT);
-        }
-        // Eligibility, preparation and the final due check can visit the same
-        // item for several rows. Use a single failure classification per run.
-        if (run != null) {
-            PushBindingStore.BindingException prior = run.failedReads.get(scope);
-            if (prior != null) throw prior;
         }
         String id = null;
         Item item;
@@ -210,22 +227,43 @@ final class PushInstallationSecret {
             id = pointer(scope);
             item = id == null ? null : openItem(origin, installationId, scope, id);
         } catch (PushBindingStore.BindingException error) {
-            if (run != null) run.failedReads.put(scope, error);
             if (id != null && reads.item != null && !id.equals(reads.item)) {
                 reads.failures = 0;
                 reads.repairStreak = 0;
             }
             reads.item = id;
             reads.failures = Math.min(READ_LIMIT, reads.failures + 1);
-            boolean qualifies = error instanceof PushBindingStore.AmbiguousKeyException ||
-                error instanceof PushBindingStore.DefinitiveKeyException;
-            reads.repairStreak = qualifies ? Math.min(READ_LIMIT, reads.repairStreak + 1) : 0;
+            reads.repairStreak = nextStreak(reads.repairStreak, error);
             reads.save();
-            if (run == null && error instanceof PushBindingStore.UnusableSecretException) throw error;
+            if (registration && error instanceof PushBindingStore.UnusableSecretException) throw error;
             if (reads.failures >= READ_LIMIT) throw new ReadPausedException(reads.repairStreak == READ_LIMIT);
             throw error;
         }
         reads.clear();
+        return item;
+    }
+
+    private static int nextStreak(int streak, PushBindingStore.BindingException error) {
+        return error instanceof PushBindingStore.AmbiguousKeyException || error instanceof PushBindingStore.DefinitiveKeyException
+            ? Math.min(READ_LIMIT, streak + 1) : 0;
+    }
+
+    /** A candidate has its own streak. Neither its recovery nor its loss unpauses the live item. */
+    private Item openStaged(String origin, String installationId, String scope, ReadBudget reads)
+            throws PushBindingStore.BindingException {
+        if (reads.stagedStreak == READ_LIMIT) {
+            // The last failure may have been observed during acknowledgement.
+            throw new PushBindingStore.UnusableSecretException("installation candidate is unavailable");
+        }
+        Item item;
+        try {
+            item = openItem(origin, installationId, scope, reads.staged);
+        } catch (PushBindingStore.BindingException error) {
+            reads.recordStagedStreak(nextStreak(reads.stagedStreak, error));
+            if (reads.stagedStreak < READ_LIMIT) throw error;
+            throw new PushBindingStore.UnusableSecretException("installation candidate is unavailable");
+        }
+        reads.recordStagedStreak(0);
         return item;
     }
 
@@ -263,14 +301,14 @@ final class PushInstallationSecret {
             boolean stage = reads.staged != null;
             if (stage) {
                 try {
-                    return openItem(origin, installationId, scope, reads.staged);
-                } catch (PushBindingStore.UnusableSecretException | PushBindingStore.DefinitiveKeyException lost) {
+                    return openStaged(origin, installationId, scope, reads);
+                } catch (PushBindingStore.UnusableSecretException lost) {
                     // Keep the repair pending even for an explicit probe. Replace
                     // the dead candidate's id only once its successor is durable.
                 }
             } else {
                 try {
-                    Item current = readCurrent(origin, installationId, scope, reads, null, probe);
+                    Item current = readCurrent(origin, installationId, scope, reads, true, probe);
                     if (current != null) return current;
                 } catch (ReadPausedException error) {
                     if (!error.repair || reads.item == null || !reads.item.equals(pointer(scope))) throw error;
@@ -287,6 +325,7 @@ final class PushInstallationSecret {
             if (stage) {
                 // Retain both candidates across a lost response. Only an exact echo moves the pointer.
                 reads.staged = id;
+                reads.stagedStreak = 0;
                 reads.save();
             } else {
                 promote(scope, id, reads);
@@ -313,8 +352,8 @@ final class PushInstallationSecret {
         try {
             String scope = scope(origin, installationId);
             ReadBudget reads = reads(scope);
-            return reads.staged == null ? readCurrent(origin, installationId, scope, reads, null, false) :
-                openItem(origin, installationId, scope, reads.staged);
+            return reads.staged == null ? readCurrent(origin, installationId, scope, reads, true, false) :
+                openStaged(origin, installationId, scope, reads);
         } finally {
             LOCK.unlock();
         }
@@ -327,8 +366,8 @@ final class PushInstallationSecret {
             if (sentHash == null || !sentHash.equals(echoedHash)) return false;
             String scope = scope(origin, installationId);
             ReadBudget reads = reads(scope);
-            Item current = reads.staged == null ? readCurrent(origin, installationId, scope, reads, null, false) :
-                openItem(origin, installationId, scope, reads.staged);
+            Item current = reads.staged == null ? readCurrent(origin, installationId, scope, reads, true, false) :
+                openStaged(origin, installationId, scope, reads);
             if (current == null || !sentHash.equals(current.hash())) return false;
             Item confirmed = new Item(current.secret, true);
             if (reads.staged != null) {

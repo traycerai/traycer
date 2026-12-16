@@ -233,9 +233,8 @@ export class MobilePushRegistration {
   private started = false;
   private state: PushRegistrationState = "pending";
   private readonly registrationHandlers = new Set<() => void>();
-  private providerRegistrationTimer: number | null = null;
+  private providerRegistration: { timer: number; probe: boolean } | null = null;
   private registrationRevision = 0;
-  private probeOnRegister = false;
   private lastResumeRevalidationAt: number | null = null;
   /** Provider token from the plugin's `registration` event. */
   private deviceToken: string | null = null;
@@ -268,11 +267,16 @@ export class MobilePushRegistration {
    */
   private lastRegisteredKey: string | null = null;
   /** At most one registration request on the wire at a time. */
-  private registrationInFlight = false;
+  private registrationInFlight: {
+    readonly bearer: string;
+    readonly token: string;
+    readonly revision: number;
+    probe: boolean;
+  } | null = null;
   /** A registration asked for while one was in flight; sent once it settles. */
   private registrationDeferred = false;
   /** Provider or credential notifications that a confirmed native write can satisfy. */
-  private coalescibleRegistrationDeferred = false;
+  private coalescibleRegistrationDeferred: "ordinary" | "probe" | null = null;
   /**
    * Sends between their start and their request (the permission and
    * credential checks of a scheduled send, a resume, a Retry or a credential
@@ -415,10 +419,11 @@ export class MobilePushRegistration {
                 .catch(() => null) ?? Promise.resolve(null),
           };
         }
+        const probe = this.providerRegistration?.probe ?? false;
         this.clearProviderRegistrationTimer();
         this.deviceToken = token.value;
         this.cleanupToken = token.value;
-        void this.registerCurrentToken("coalescible");
+        void this.registerCurrentToken("coalescible", probe);
       })
       .catch(() => this.failProviderRegistration("listener-error"));
     void this.options.plugin
@@ -434,14 +439,13 @@ export class MobilePushRegistration {
 
     tokenStore.subscribe((change) => {
       if (change.present) {
-        this.probeOnRegister = true;
-        void this.ensureRegistered(tokenStore);
+        void this.ensureRegistered(tokenStore, true);
       } else {
         this.unregisterAfterSignOut();
       }
     });
     // App start while already signed in: same path as a sign-in event.
-    void this.ensureRegistered(tokenStore);
+    void this.ensureRegistered(tokenStore, false);
     systemResume.onSystemResumed(() => {
       if (binding !== null && this.failedCommit !== null) {
         this.commitRetryAttempt = 0;
@@ -578,7 +582,11 @@ export class MobilePushRegistration {
       this.lastRegisteredKey = null;
       this.clearNativeRetry();
       if (credentials !== null)
-        this.scheduleRegistration(0, recovered ? "strict" : "coalescible");
+        this.scheduleRegistration(
+          0,
+          recovered ? "strict" : "coalescible",
+          false,
+        );
     }
   }
 
@@ -738,6 +746,7 @@ export class MobilePushRegistration {
     this.scheduleRegistration(
       COMMIT_RETRY_FIRST_DELAY_MS * 2 ** episode.attempts,
       "retry",
+      false,
     );
   }
 
@@ -764,7 +773,7 @@ export class MobilePushRegistration {
    */
   private askNativeRegistration(): void {
     if (!this.nativeAskSends()) return;
-    this.scheduleRegistration(0, "native-ask");
+    this.scheduleRegistration(0, "native-ask", false);
   }
 
   /**
@@ -844,8 +853,7 @@ export class MobilePushRegistration {
   }
 
   async retryRegistration(): Promise<void> {
-    this.probeOnRegister = true;
-    await this.registerIfGranted(false, "refresh");
+    await this.registerIfGranted(false, "refresh", true);
   }
 
   private async revalidateOnResume(): Promise<void> {
@@ -859,7 +867,7 @@ export class MobilePushRegistration {
       reportPushRegistrationFailure("registration-error");
       return;
     }
-    if (this.providerRegistrationTimer !== null) return;
+    if (this.providerRegistration !== null) return;
     const now = Date.now();
     if (
       this.lastResumeRevalidationAt !== null &&
@@ -867,7 +875,7 @@ export class MobilePushRegistration {
     )
       return;
     this.lastResumeRevalidationAt = now;
-    await this.registerIfGranted(true, "refresh");
+    await this.registerIfGranted(true, "refresh", false);
   }
 
   private setRegistrationState(state: PushRegistrationState): void {
@@ -877,9 +885,9 @@ export class MobilePushRegistration {
   }
 
   private clearProviderRegistrationTimer(): void {
-    if (this.providerRegistrationTimer === null) return;
-    window.clearTimeout(this.providerRegistrationTimer);
-    this.providerRegistrationTimer = null;
+    if (this.providerRegistration === null) return;
+    window.clearTimeout(this.providerRegistration.timer);
+    this.providerRegistration = null;
   }
 
   private failProviderRegistration(reason: PushRegistrationFailure): void {
@@ -891,18 +899,22 @@ export class MobilePushRegistration {
     reportPushRegistrationFailure(reason);
   }
 
-  private async registerWithProvider(): Promise<void> {
-    // Do not spend another provider request while its callback is pending.
-    if (this.providerRegistrationTimer !== null) return;
+  private async registerWithProvider(probe: boolean): Promise<void> {
+    // A credential change can join a pending request for this address.
+    if (this.providerRegistration !== null) {
+      this.providerRegistration.probe ||= probe;
+      return;
+    }
     this.registrationRevision += 1;
     this.lastRegisteredKey = null;
     this.deviceToken = null;
     // A repair or a person's retry: native's register tries start over.
     this.clearNativeRetry();
     this.setRegistrationState("pending");
-    this.providerRegistrationTimer = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       this.failProviderRegistration("provider-timeout");
     }, PROVIDER_REGISTRATION_TIMEOUT_MS);
+    this.providerRegistration = { timer, probe };
     try {
       await this.options.plugin.register();
     } catch {
@@ -924,7 +936,7 @@ export class MobilePushRegistration {
     const permission = await this.options.plugin.requestPermissions();
     const state = toPushPermissionState(permission.receive);
     if (state === "granted") {
-      await this.registerIfGranted(true, "refresh");
+      await this.registerIfGranted(true, "refresh", false);
     }
     return state;
   }
@@ -1025,7 +1037,7 @@ export class MobilePushRegistration {
       // Native holds the edit durably; the cache only feeds sync reads.
       this.rememberMuted(userId, normalized);
     }
-    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, "strict");
+    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, "strict", false);
   }
 
   /**
@@ -1072,7 +1084,10 @@ export class MobilePushRegistration {
     this.userId = credentials.user.id;
   }
 
-  private async ensureRegistered(tokenStore: PushTokenSource): Promise<void> {
+  private async ensureRegistered(
+    tokenStore: PushTokenSource,
+    probe: boolean,
+  ): Promise<void> {
     this.registrationsStarting += 1;
     try {
       const credentials = await tokenStore.get();
@@ -1103,9 +1118,9 @@ export class MobilePushRegistration {
       // initialized, so the call REJECTS rather than reporting through
       // `registrationError`, and the catch below logs it.
       if (this.deviceToken === null) {
-        await this.registerWithProvider();
+        await this.registerWithProvider(probe);
       } else {
-        await this.registerCurrentToken("coalescible");
+        await this.registerCurrentToken("coalescible", probe);
       }
     } catch {
       this.setRegistrationState("failed");
@@ -1126,6 +1141,7 @@ export class MobilePushRegistration {
   private async registerIfGranted(
     permissionKnownGranted: boolean,
     reason: RegistrationReason | "refresh",
+    probe: boolean,
   ): Promise<void> {
     const wantedKey = this.wantedRegistrationKey();
     if (
@@ -1179,9 +1195,9 @@ export class MobilePushRegistration {
       // A repair asks the provider again too: an address pruned after
       // BadDeviceToken may need replacing, not just uploading again.
       if (reason === "refresh" || this.deviceToken === null) {
-        await this.registerWithProvider();
+        await this.registerWithProvider(probe);
       } else {
-        await this.registerCurrentToken(reason);
+        await this.registerCurrentToken(reason, probe);
       }
     } catch {
       this.setRegistrationState("failed");
@@ -1227,6 +1243,7 @@ export class MobilePushRegistration {
    */
   private async registerCurrentToken(
     reason: RegistrationReason,
+    probe: boolean,
   ): Promise<void> {
     // An unstamped sign-out remove still out would delete the row this writes,
     // or close its binding, if it landed later. Its request has its own
@@ -1238,7 +1255,20 @@ export class MobilePushRegistration {
       if (reason === "native-ask") {
         this.nativeAskDeferred = true;
       } else if (reason === "coalescible" && this.bindingMode === "native") {
-        this.coalescibleRegistrationDeferred = true;
+        // A provider callback can already be waiting for this same login
+        // to settle. A different login gets its own deferred attempt.
+        const pending = this.registrationInFlight;
+        if (
+          probe &&
+          (pending.bearer !== this.bearerToken ||
+            pending.token !== this.deviceToken ||
+            pending.revision !== this.registrationRevision)
+        ) {
+          this.coalescibleRegistrationDeferred = "probe";
+        } else {
+          pending.probe ||= probe;
+          this.coalescibleRegistrationDeferred ??= "ordinary";
+        }
       } else if (reason !== "retry") {
         this.registrationDeferred = true;
       }
@@ -1270,7 +1300,7 @@ export class MobilePushRegistration {
       // carries only native's own request stays one.
       const remainingMs = this.expiredBearerHold.graceEndsAt - now;
       if (remainingMs > 0) {
-        this.scheduleRegistration(remainingMs, reason);
+        this.scheduleRegistration(remainingMs, reason, false);
         return;
       }
     }
@@ -1280,7 +1310,8 @@ export class MobilePushRegistration {
     const revision = this.registrationRevision;
     this.lastRegisteredKey = null;
     this.setRegistrationState("pending");
-    this.registrationInFlight = true;
+    const attempt = { bearer, token, revision, probe };
+    this.registrationInFlight = attempt;
     const binding = this.options.binding ?? null;
     let nativeRegister: NativeRegisterResult | null = null;
     let nativeConfirmedApplied = false;
@@ -1360,14 +1391,12 @@ export class MobilePushRegistration {
             return;
           }
           const mutedBefore = this.nativeMuted.get(userId);
-          const probe = this.probeOnRegister;
-          this.probeOnRegister = false;
           try {
             nativeRegister = await binding.register({
               incarnation,
               generation,
               bearer,
-              ...(probe ? { probe: true } : {}),
+              ...(attempt.probe ? { probe: true } : {}),
             });
           } catch (error) {
             // Native can fail preparing the request or recording its answer.
@@ -1393,7 +1422,7 @@ export class MobilePushRegistration {
             this.incarnation = nativeRegister.incarnation;
             this.lastRegisteredKey = null;
             this.clearNativeRetry();
-            this.scheduleRegistration(0, "strict");
+            this.scheduleRegistration(0, "strict", false);
             return;
           }
           if (!stillCurrent()) return;
@@ -1486,7 +1515,7 @@ export class MobilePushRegistration {
       reportPushRegistrationFailure("upload-error");
       return;
     } finally {
-      this.registrationInFlight = false;
+      this.registrationInFlight = null;
       const nativeAsk = this.nativeAskDeferred;
       this.nativeAskDeferred = false;
       // Native's own request made during this one follows as any other ask
@@ -1498,9 +1527,9 @@ export class MobilePushRegistration {
       this.registrationDeferred = false;
       const answered =
         nativeConfirmedApplied || nativeRetryFor?.answer?.terminal === true;
-      const retryCoalescible =
-        this.coalescibleRegistrationDeferred && !answered;
-      this.coalescibleRegistrationDeferred = false;
+      const coalescible = this.coalescibleRegistrationDeferred;
+      const retryCoalescible = coalescible !== null && !answered;
+      this.coalescibleRegistrationDeferred = null;
       const wantedKey = this.wantedRegistrationKey();
       const unmoved =
         wantedKey === key &&
@@ -1521,6 +1550,7 @@ export class MobilePushRegistration {
         this.scheduleRegistration(
           SCHEDULED_REGISTRATION_DELAY_MS,
           nativeAskOnly ? "native-ask" : deferred ? "strict" : "coalescible",
+          coalescible === "probe",
         );
       } else if (
         answered &&
@@ -1583,7 +1613,11 @@ export class MobilePushRegistration {
     }
     const wantedKey = this.wantedRegistrationKey();
     if (wantedKey !== null && wantedKey !== this.lastRegisteredKey) {
-      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, "coalescible");
+      this.scheduleRegistration(
+        SCHEDULED_REGISTRATION_DELAY_MS,
+        "coalescible",
+        false,
+      );
     }
   }
 
@@ -1638,6 +1672,7 @@ export class MobilePushRegistration {
   private scheduleRegistration(
     delayMs: number,
     reason: RegistrationReason,
+    probe: boolean,
   ): void {
     const pending = this.scheduledRegistration?.reason;
     const merged =
@@ -1647,9 +1682,17 @@ export class MobilePushRegistration {
         ? "strict"
         : reason;
     this.cancelScheduledRegistration();
+    const revision = this.registrationRevision;
+    const bearer = probe ? this.bearerToken : null;
     const timer = window.setTimeout(() => {
       this.scheduledRegistration = null;
-      void this.registerIfGranted(false, merged);
+      void this.registerIfGranted(
+        false,
+        merged,
+        bearer !== null &&
+          bearer === this.bearerToken &&
+          revision === this.registrationRevision,
+      );
     }, delayMs);
     this.scheduledRegistration = { timer, reason: merged };
   }
@@ -1664,9 +1707,9 @@ export class MobilePushRegistration {
     const bearer = this.bearerToken;
     const token = this.cleanupToken;
     this.registrationRevision += 1;
+    this.coalescibleRegistrationDeferred = null;
     this.clearProviderRegistrationTimer();
     this.lastResumeRevalidationAt = null;
-    this.probeOnRegister = false;
     this.setRegistrationState("pending");
     this.bearerToken = null;
     this.expiredBearerHold = null;

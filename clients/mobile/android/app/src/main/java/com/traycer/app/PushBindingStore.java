@@ -68,8 +68,9 @@ import org.json.JSONObject;
  * superseded or closed (preferencesInTransaction). An answer settles only what
  * its own request id, or incarnation and prefSeq, still names here. Each send
  * is charged on its own, once its request is ready and right before it goes.
- * The eight count charged sends: one whose charge cannot be saved goes anyway,
- * uncharged, so a store that cannot be written does not stop a sign-out.
+ * While item reads are paused, a failed attempt to open a cleanup bearer
+ * also spends one of the eight. A prepared send whose charge cannot be saved
+ * goes anyway, so a store that cannot be written does not stop a sign-out.
  */
 final class PushBindingStore {
 
@@ -83,7 +84,7 @@ final class PushBindingStore {
     private static final Logger LOG = Logger.getLogger("PushBindingStore");
     private static final int MAX_PENDING_REGISTERS = 32;
     /**
-     * The sends a request gets; once spent, no job sends it until a lifecycle
+     * The attempts a request gets; once spent, no job sends it until a lifecycle
      * reset. A remove whose last one had its kept bearer rejected gets one
      * more, for the signature alone (settle).
      */
@@ -955,13 +956,16 @@ final class PushBindingStore {
             installationSecret.paused(trustedOrigin, s.optString("installationId"));
     }
 
-    private boolean bearerReadable(JSONObject remove) {
+    private boolean canTryBearer(JSONObject remove) {
         if (remove.isNull("origin") || !remove.has("bearer") ||
             retryBearerless.contains(REMOVE_KEY + remove.optString("requestId"))) return false;
         try {
             return keys.open(remove.optString("bearer")) != null;
-        } catch (BindingException error) {
+        } catch (UnusableSecretException error) {
             return false;
+        } catch (BindingException error) {
+            // A transient lookup failure during a rescan must not cancel a retry.
+            return true;
         }
     }
 
@@ -972,7 +976,7 @@ final class PushBindingStore {
         if (readsPaused(s)) {
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
-                if (trustedOrigin.equals(row.optString("origin", trustedOrigin)) && !bearerReadable(row)) continue;
+                if (trustedOrigin.equals(row.optString("origin", trustedOrigin)) && !canTryBearer(row)) continue;
                 jobs.schedule(REMOVE_JOB_ID, null);
                 return;
             }
@@ -1136,7 +1140,7 @@ final class PushBindingStore {
             if (nativeRecoveryActive(s.optString("origin", null)) && !scopedBearer) return false;
             if (uncertain403Held.containsKey(key) && !scopedBearer && !hasNewConfirmedItem(s, key, run)) return false;
             if (oldIssuer) return true;
-            if (scopedBearer) return !readsPaused(s) || bearerReadable(remove);
+            if (scopedBearer) return !readsPaused(s) || canTryBearer(remove);
         } else if ((uncertain403Held.containsKey(key) && !hasNewConfirmedItem(s, key, run)) ||
             !snapshotDue(s, snapshot) || s.optInt("prefsAttempts") >= MAX_ATTEMPTS) {
             return false;
@@ -1178,6 +1182,10 @@ final class PushBindingStore {
             try {
                 if (run.stopped || !sendable(state(), key, snapshot, run)) return false;
                 request = prepare(key, run);
+                // While the item is paused, the bearer is this row's only
+                // independent way out. Bound failed opens by its attempts too.
+                // An unsavable charge must not keep this run rescheduling.
+                if (request == null) return !run.stopped && !charge(key);
                 // Keep eligibility, the charge and the confirmation it uses
                 // together. A concurrent refusal must not consume an attempt
                 // by making a charged request ineligible before dispatch.
@@ -1267,7 +1275,7 @@ final class PushBindingStore {
         );
     }
 
-    /** The request `key` names, ready to send. */
+    /** Null if a transient bearer failure left a paused row without a fallback. */
     private Outgoing prepare(String key, Run run) throws BindingException {
         JSONObject s = state();
         String origin = s.optString("origin");
@@ -1299,6 +1307,7 @@ final class PushBindingStore {
                 remove.remove("bearer");
                 save(s);
             } catch (BindingException error) {
+                if (target.equals(origin) && readsPaused(s)) return null;
                 bearerHeld = true;
             }
         }

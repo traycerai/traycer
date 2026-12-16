@@ -5350,7 +5350,9 @@ public class PushBindingStoreTest {
         twoRetainedRemovesAndAnOpenLogin();
         failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
         store.stageCleanup("user-c", "family-c", "synthetic-bearer-c");
+        int scheduled = jobs.count(PushBindingStore.REMOVE_JOB_ID);
         store.transition(budgetBootId, 6, false, null, null);
+        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > scheduled);
         transport.answer = answer("applied");
 
         runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
@@ -5358,6 +5360,71 @@ public class PushBindingStoreTest {
         assertEquals(1, transport.sent.size());
         assertEquals("synthetic-bearer-c", transport.sent.get(0).bearer);
         assertEquals(2, rowCount());
+    }
+
+    /** A parked item, a row with its own bearer that got a 503, and then `openFailure` on that bearer. Returns the 503 run's result. */
+    private boolean bearerRowThatGot503ThenFailsToOpen(PushBindingStore.BindingException openFailure) throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
+        store.stageCleanup("user-c", "family-c", "synthetic-bearer-c");
+        store.transition(budgetBootId, 6, false, null, null);
+        transport.status = 503;
+        transport.duringNextPost = () -> keys.openFailure = openFailure;
+        boolean again = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        assertEquals(1, transport.sent.size());
+        assertEquals(3, rowCount());
+        return again;
+    }
+
+    @Test
+    public void aTransientBearerOpenAfterA503OnAParkedItemKeepsAskingForARerunUntilTheEighthRun() throws Exception {
+        assertTrue(bearerRowThatGot503ThenFailsToOpen(new PushBindingStore.BindingException("synthetic transient bearer failure")));
+
+        for (int run = 2; run <= READ_BUDGET; run++) {
+            assertEquals(run < READ_BUDGET, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        }
+
+        assertEquals(1, transport.sent.size());
+        assertEquals(3, rowCount());
+    }
+
+    @Test
+    public void anUnusableBearerOpenAfterA503OnAParkedItemAsksForNoRerun() throws Exception {
+        assertFalse(bearerRowThatGot503ThenFailsToOpen(new PushBindingStore.UnusableSecretException("synthetic permanently unusable bearer")));
+    }
+
+    @Test
+    public void aFailedReadBudgetWriteEndsTheJobInsteadOfAskingForAnotherRun() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        secretDisks.byScope.computeIfAbsent("reads-" + secretDisks.scope(ORIGIN, installationId()), ignored -> new MemoryDisk())
+            .failWrites = 1;
+        keys.installationOpenFailure = ordinary();
+        int opens = keys.installationOpens;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(opens + 1, keys.installationOpens);
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(2, rowCount());
+    }
+
+    @Test
+    public void aCrashAfterAnOrdinaryReplacementIsPromotedDoesNotParkTheNewItem() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        String oldHash = currentInstallationSecret().hash();
+        failedItemReadRuns(repeated(READ_BUDGET - 1, ordinary()));
+        keys.installationOpenFailure = new PushBindingStore.UnusableSecretException("synthetic permanently unusable");
+        // The pointer moves to the replacement, then the process dies as the old item's budget is cleared.
+        MemoryDisk status = readStatusDisk();
+        status.duringNextWrite = () -> status.duringNextWrite = () -> {
+            throw new Error("synthetic crash while clearing the read budget");
+        };
+        assertThrows(Error.class, () -> new PushInstallationSecret(secretDisks, keys).getOrCreate(ORIGIN, installationId(), false));
+        keys.installationOpenFailure = null;
+        PushInstallationSecret restarted = new PushInstallationSecret(secretDisks, keys);
+
+        assertFalse(restarted.paused(ORIGIN, installationId()));
+        assertFalse(oldHash.equals(restarted.read(ORIGIN, installationId()).hash()));
     }
 
     @Test
@@ -5559,8 +5626,7 @@ public class PushBindingStoreTest {
         return secretDisks.byScope.get("reads-" + secretDisks.scope(ORIGIN, installationId()));
     }
 
-    /** Two retained removes, eight ambiguous runs, then a register stamped on a staged candidate whose reply is lost. */
-    /** `failures` are the item's failed runs; the login opens before them, or only after (the later sign-in). */
+    /** `failures` are the item's failed runs, then a register is stamped on a staged candidate whose reply is lost. The login opens before them, or only after. */
     private Staged candidateStaged(boolean signInAfterTheReads, PushBindingStore.BindingException... failures) throws Exception {
         Staged staged = new Staged();
         if (signInAfterTheReads) twoRetainedRemoves();
@@ -5575,6 +5641,63 @@ public class PushBindingStoreTest {
         assertFalse(staged.oldHash.equals(staged.candidateHash));
         assertTrue(Arrays.equals(staged.pointer, currentSecretPointer().bytes));
         return staged;
+    }
+
+    private void failedStagedRegister(PushBindingStore on, Staged staged, PushBindingStore.BindingException failure) {
+        keys.installationOpenFailure = failure;
+        assertThrows(PushBindingStore.BindingException.class, () -> on.stampRegister(staged.incarnation, staged.generation, false));
+    }
+
+    private String stagedId() throws Exception {
+        return new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).getString("staged");
+    }
+
+    @Test
+    public void aStagedCandidateReadingDoubleNullEightTimesGetsASuccessorDespiteATransientBreakAndARestart() throws Exception {
+        Staged first = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        String firstId = stagedId();
+        keys.failureExempt.clear();
+        for (int i = 0; i < 4; i++) failedStagedRegister(store, first, doubleNull());
+        PushBindingStore reopened = restart(new RecordingJobs());
+        reopened.boot(ORIGIN, "android", "production");
+        failedStagedRegister(reopened, first, ordinary());
+        for (int i = 0; i < READ_BUDGET - 1; i++) failedStagedRegister(reopened, first, doubleNull());
+        assertEquals(firstId, stagedId());
+
+        String secondId = reopened.stampRegister(first.incarnation, first.generation, false).getString("requestId");
+        String secondHash = new PushInstallationSecret(secretDisks, keys).read(ORIGIN, installationId()).hash();
+
+        assertFalse(firstId.equals(stagedId()));
+        assertFalse(secondHash.equals(first.candidateHash) || secondHash.equals(first.oldHash));
+        assertTrue(Arrays.equals(first.pointer, currentSecretPointer().bytes));
+        assertEquals(2, rowCount());
+        assertFalse((Boolean) store.ack(first.requestId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(first.incarnation, first.candidateHash)))[2]);
+        assertTrue((Boolean) reopened.ack(secondId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(first.incarnation, secondHash)))[2]);
+        assertEquals(secondHash, currentInstallationSecret().hash());
+    }
+
+    @Test
+    public void aSuccessfulStagedReadResetsItsStreakSoSevenFailuresAcrossARestartKeepItAndTheEighthReplacesIt() throws Exception {
+        Staged first = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        String firstId = stagedId();
+        keys.failureExempt.clear();
+        for (int i = 0; i < READ_BUDGET - 1; i++) failedStagedRegister(store, first, doubleNull());
+        // One good read of the staged candidate starts the count again.
+        keys.installationOpenFailure = null;
+        assertNotNull(store.stampRegister(first.incarnation, first.generation, false));
+        for (int i = 0; i < 3; i++) failedStagedRegister(store, first, doubleNull());
+        PushBindingStore reopened = restart(new RecordingJobs());
+        reopened.boot(ORIGIN, "android", "production");
+        for (int i = 0; i < 4; i++) failedStagedRegister(reopened, first, doubleNull());
+        assertEquals(firstId, stagedId());
+
+        assertNotNull(reopened.stampRegister(first.incarnation, first.generation, false));
+
+        assertFalse(firstId.equals(stagedId()));
+        assertTrue(Arrays.equals(first.pointer, currentSecretPointer().bytes));
+        assertEquals(2, rowCount());
     }
 
     @Test
