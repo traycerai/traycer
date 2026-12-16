@@ -1,19 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import type {
-  ChatRequestStamp,
-  ChatRequestSettlement,
-} from "@traycer/protocol/persistence/epic/content-blocks";
-import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import {
-  CourierChatScopeContext,
-  type CourierChatScope,
-} from "@/components/courier/courier-chat-scope";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import {
   chatProjection,
   coolAllEpics,
@@ -21,16 +9,25 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   __getOpenEpicRegistryForTests,
-  EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import {
   requestAnswerPlacements,
   withoutHiddenRequestAnswers,
 } from "@/components/chat/segments/request-answer-links";
-import { readCourierReply } from "@/stores/courier/courier-reply-store";
+import {
+  clearCourierReply,
+  readCourierReply,
+} from "@/stores/courier/courier-reply-store";
+import {
+  answerRow,
+  askingRow,
+  row,
+  seatAskingBlock,
+  withScope,
+  type RequestAnswerScope,
+} from "@/components/chat/__tests__/request-answer-fixtures";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   choiceField,
   OWNER_ACCESS,
@@ -104,131 +101,36 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearCourierReply({ hostId: SCOPE.hostId, chatId: SCOPE.chatId });
   coolAllEpics();
   session.handle.dispose();
   mockSession.handle = null;
   vi.useRealTimers();
 });
 
-function withScope(children: ReactNode, courier: boolean): ReactNode {
+function answerActionScope(courier: boolean): RequestAnswerScope {
   const handle = __getOpenEpicRegistryForTests().peek(REQUEST_IDS.epicId);
   if (handle === null) throw new Error("The answer action task is not open");
-  return (
-    <TooltipProvider>
-      <EpicSessionContext value={handle}>
-        <CourierChatScopeContext value={SCOPE}>
-          <CourierSkinContext value={courier}>{children}</CourierSkinContext>
-        </CourierChatScopeContext>
-      </EpicSessionContext>
-    </TooltipProvider>
-  );
-}
-
-function seatAskingBlock(stamp: ChatRequestStamp): void {
-  const message: OpenMessage = {
-    role: "assistant",
-    messageId: "turn-1",
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "agent-1",
-      displayName: "Helper",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [
-      {
-        type: "approval",
-        blockId: "ask-block",
-        status: "completed",
-        timestamp: NOW,
-        toolName: "bash",
-        description: null,
-        inputSummary: null,
-        inputDetail: null,
-        decision: null,
-        request: stamp,
-      },
-    ],
-    startedAt: NOW,
-    timestamp: NOW,
-    turnId: "turn-1",
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  };
-  session.handle.store.setState({ messages: [message] });
-}
-
-function row(id: string, role: ChatMessage["role"]): ChatMessage {
   return {
-    id,
-    role,
-    content: "agent-only words",
-    segments: [],
-    structuredContent: null,
-    attachments: [],
-    settings: null,
-    createdAt: NOW,
-    sentAt: NOW + 10,
-    completedAt: null,
-    stopped: null,
-    persistentMessageId: id,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo:
-      role === "user"
-        ? {
-            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-            senderTitle: null,
-            expectReply: false,
-            responseId: null,
-          }
-        : null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
-  };
-}
-
-function answerRow(id: string): ChatMessage {
-  return row(`request-answer:${id}`, "user");
-}
-
-function askingRow(id: string, settled: ChatRequestSettlement): ChatMessage {
-  return {
-    ...row(`asking-${id}`, "assistant"),
-    segments: [
-      {
-        id: `segment-${id}`,
-        kind: "approval",
-        toolName: "bash",
-        description: null,
-        inputSummary: null,
-        inputDetail: null,
-        decision: null,
-        request: stampOf(id, QUESTION, settled),
-      },
-    ],
+    kind: "courier",
+    value: SCOPE,
+    skin: courier,
+    epicSession: handle,
   };
 }
 
 function renderAnswer(id: string, courier: boolean): void {
   render(
     withScope(
-      <UserMessageBody actions={null} message={answerRow(id)} />,
-      courier,
+      <UserMessageBody actions={null} message={answerRow(id, NOW + 10)} />,
+      answerActionScope(courier),
     ),
   );
 }
 
 describe("question answer bubble actions", () => {
   it("offers Reply, Create thread and Copy text without edit, reaction or details", () => {
-    seatAskingBlock(ANSWERED_STAMP);
+    seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", true);
 
     expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -242,7 +144,7 @@ describe("question answer bubble actions", () => {
   });
 
   it("arms a reply with the answer words and answer message quote", () => {
-    seatAskingBlock(ANSWERED_STAMP);
+    seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", true);
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
 
@@ -256,7 +158,7 @@ describe("question answer bubble actions", () => {
   });
 
   it("starts a thread at the answer message with its displayed words and sent time", () => {
-    seatAskingBlock(ANSWERED_STAMP);
+    seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", true);
     fireEvent.click(screen.getByRole("button", { name: "Create thread" }));
 
@@ -285,16 +187,19 @@ describe("question answer bubble actions", () => {
         byId: { ...state.chats.byId, [THREAD_ID]: thread },
       },
     }));
-    seatAskingBlock(ANSWERED_STAMP);
+    seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", true);
 
     expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
+    expect(screen.getByTestId("courier-thread-chip")).toBeTruthy();
   });
 
   it("uses the unanswered verdict as the reply text", () => {
     seatAskingBlock(
+      session,
       stampOf("q1", QUESTION, settlement({ outcome: "skipped" })),
+      null,
     );
     renderAnswer("q1", true);
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
@@ -317,11 +222,11 @@ describe("answers without question actions", () => {
         },
       ],
     ] as const) {
-      seatAskingBlock(stamp);
+      seatAskingBlock(session, stamp, null);
       const { unmount } = render(
         withScope(
-          <UserMessageBody actions={null} message={answerRow(id)} />,
-          true,
+          <UserMessageBody actions={null} message={answerRow(id, NOW + 10)} />,
+          answerActionScope(true),
         ),
       );
       expect(document.querySelector("[data-courier-bubble-box]")).toBeNull();
@@ -342,7 +247,7 @@ describe("answers without question actions", () => {
   });
 
   it("offers no actions in detailed view", () => {
-    seatAskingBlock(ANSWERED_STAMP);
+    seatAskingBlock(session, ANSWERED_STAMP, null);
     renderAnswer("q1", false);
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
@@ -350,7 +255,7 @@ describe("answers without question actions", () => {
   });
 
   it("does not render an answer bubble immediately after its request", () => {
-    const rows = [askingRow("q1", USD_ANSWER), answerRow("q1")];
+    const rows = [askingRow("q1", "q1", USD_ANSWER), answerRow("q1", NOW + 10)];
     const visible = withoutHiddenRequestAnswers(
       rows,
       requestAnswerPlacements(rows, null),
@@ -368,7 +273,7 @@ describe("answers without question actions", () => {
               />
             ))}
           </>,
-          true,
+          answerActionScope(true),
         ),
       ),
     ).not.toThrow();
