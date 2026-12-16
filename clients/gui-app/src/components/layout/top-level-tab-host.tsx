@@ -36,12 +36,6 @@ import { useDraftTaskReservations } from "@/stores/home/pending-task";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
-import {
-  isEpicSurfaceLoaded,
-  preloadEpicSurface,
-  useEpicSurfaceLoaded,
-} from "@/stores/tabs/kinds/epic";
-import { installTaskSurfaceWait } from "@/stores/home/task-surface-wait";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
@@ -182,22 +176,6 @@ export function TopLevelTabHost() {
   );
   const activateSurface = useTopLevelSurfaceActivator();
   const pendingTaskTabs = usePendingTaskTabs();
-  const taskSurfaceLoaded = useEpicSurfaceLoaded();
-  // A Send's task takes its draft's slot once the task surface's code is
-  // here. Each Send that waits for it tries a load that failed again.
-  const waitingForTaskSurface = pendingTaskTabs.size > 0 && !taskSurfaceLoaded;
-  useEffect(() => {
-    if (waitingForTaskSurface) preloadEpicSurface().catch(() => undefined);
-  }, [waitingForTaskSurface]);
-  // So does an answered create's placement, which would otherwise swap the
-  // draft for a task that cannot draw yet.
-  useEffect(
-    () =>
-      installTaskSurfaceWait(() =>
-        isEpicSurfaceLoaded() ? null : preloadEpicSurface(),
-      ),
-    [],
-  );
   // A hosted tile resolves the surface it is in; a pending task's surface is
   // selected as its draft.
   const ownersBySurfaceKey = useMemo(() => {
@@ -222,10 +200,7 @@ export function TopLevelTabHost() {
     // From its Send until its create is answered, a draft's slot shows the
     // task under the tab it will become, keyed by that tab, so the answer
     // swaps the strip's ref under a surface that stays mounted. The draft
-    // stays mounted, hidden, for a Send that ends unsent. Until the task
-    // surface's code is here the draft keeps the slot and the task is not
-    // mounted, so the slot is never blank and a failed load throws nowhere.
-    if (!taskSurfaceLoaded) return [{ tab, owner: tab, placement, activity }];
+    // stays mounted, hidden, for a Send that ends unsent.
     return [
       {
         tab,

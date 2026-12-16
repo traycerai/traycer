@@ -20,7 +20,6 @@ import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
-import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -61,12 +60,6 @@ export interface NewTaskRealScreenApi {
   readonly reserved: () => { epicId: string; tabId: string } | null;
   readonly grantOwnership: () => void;
   readonly deliverSnapshot: () => void;
-  /**
-   * Resolves once the task surface's code is here, as it is on a Start Page
-   * that has been open a moment. A Send before then keeps the draft until it
-   * is (`TopLevelTabHost`).
-   */
-  readonly taskSurfaceLoaded: () => Promise<void>;
 }
 
 /**
@@ -236,8 +229,6 @@ export function installNewTaskRealScreen(input: {
         throw new Error("the reserved task's ownership claim has not arrived");
       granted.resolve();
     },
-    taskSurfaceLoaded: preloadEpicSurface,
-
     deliverSnapshot: () => {
       const { epicId, chatId } = requireCreated();
       if (session === null) throw new Error("the session is not open");

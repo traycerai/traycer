@@ -62,6 +62,7 @@ declare global {
       readonly storeChatDraft: (text: string) => void;
     };
     __allHostCalls?: () => readonly string[];
+    __hostReadsInFlight?: () => number;
     __sendToSnapshot?: SendFrames;
   }
 }
@@ -73,9 +74,6 @@ async function openDraftWithText(page: Page, text: string, query: string) {
     '[data-visible="true"] [data-testid="composer-editor"]',
   );
   await expect(editor).toBeVisible();
-  // As on a Start Page open a moment: a Send before the task's code is here
-  // keeps the draft.
-  await page.evaluate(() => window.__newTaskRealScreen?.taskSurfaceLoaded());
   await editor.click();
   await page.keyboard.type(text);
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
@@ -182,12 +180,25 @@ async function pressSend(page: Page, editor: Locator) {
   return reservation;
 }
 
-/** Answers the create and opens the task's session. */
-async function acknowledge(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    window.__newTaskRealScreen?.acknowledge();
-    window.__newTaskRealScreen?.grantOwnership();
-  });
+/** Ownership claims the window has made for a task's tab and epic. */
+function claimsForTask(
+  page: Page,
+  task: { readonly tabId: string; readonly epicId: string },
+): Promise<number> {
+  return page.evaluate(
+    (ids) => window.__newTaskRealScreen?.claimsFor(ids.tabId, ids.epicId) ?? -1,
+    task,
+  );
+}
+
+/** Answers the create and, once the task's tab claims it, opens its session. */
+async function acknowledge(
+  page: Page,
+  task: { readonly tabId: string; readonly epicId: string },
+): Promise<void> {
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await expect.poll(() => claimsForTask(page, task)).toBe(1);
+  await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
     "true",
@@ -202,15 +213,12 @@ async function hostCalls(page: Page): Promise<Record<string, number>> {
   return tally;
 }
 
-/** {@link hostCalls} once nothing new has gone out for a while. */
+/** {@link hostCalls} once every read the app started has finished. */
 async function settledHostCalls(page: Page): Promise<Record<string, number>> {
-  let calls = await hostCalls(page);
-  for (;;) {
-    await nextFrames(page, 30);
-    const next = await hostCalls(page);
-    if (JSON.stringify(next) === JSON.stringify(calls)) return next;
-    calls = next;
-  }
+  await expect
+    .poll(() => page.evaluate(() => window.__hostReadsInFlight?.() ?? -1))
+    .toBe(0);
+  return hostCalls(page);
 }
 
 /** The calls in `after` beyond those in `before`. */
@@ -355,8 +363,9 @@ test("a new task's box takes text only before the host answers, nothing it does 
     ),
   ).toEqual(["epic.create"]);
   expect(await composerRowsNaming(page, ids)).toEqual([]);
+  expect(await claimsForTask(page, reservation)).toBe(0);
 
-  await acknowledge(page);
+  await acknowledge(page, reservation);
   await nextFrames(page, 5);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
   await expect(page.getByTestId("task-panel-bot-row")).toContainText(
@@ -411,7 +420,7 @@ test("the answer keeps a draft the chat already holds, with the box's text below
   page,
 }) => {
   const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
-  await pressSend(page, draft);
+  const reservation = await pressSend(page, draft);
   const box = taskBox(page);
   await expect(box).toBeFocused();
   await page.keyboard.type(UNSENT);
@@ -420,7 +429,7 @@ test("the answer keeps a draft the chat already holds, with the box's text below
     window.__newTaskChat?.storeChatDraft("Earlier note"),
   );
 
-  await acknowledge(page);
+  await acknowledge(page, reservation);
   await nextFrames(page, 10);
 
   await expect(box).toHaveText(`Earlier note${UNSENT}`);
@@ -461,9 +470,9 @@ test("a task's first snapshot that holds an artifact lists it in the frame it la
     PROMPT,
     "ack=held&pending=1&artifact=1",
   );
-  await pressSend(page, draft);
+  const reservation = await pressSend(page, draft);
   await expect(page.getByTestId("epic-artifact-sidebar-empty")).toBeVisible();
-  await acknowledge(page);
+  await acknowledge(page, reservation);
   await nextFrames(page, 5);
 
   // Sampled in the frame the snapshot is painted in.

@@ -16,8 +16,9 @@ import {
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
 
 // Deferred rather than `lazy`: a Send shows its task in the frame after the
-// press, which a Suspense fallback would hold back. Once loaded (the idle
-// warm-up, or a Start Page's composer) it renders in the commit that mounts it.
+// press, which a Suspense fallback would hold back. A Start Page's module
+// carries this code and loads it here (`landing-draft-surface.tsx`), so once a
+// draft can be sent the task renders in the commit that mounts it.
 const epicSurface = deferredComponent(() =>
   import("@/components/epic-tabs/epic-surface").then(
     (module) => module.EpicSurface,
@@ -25,8 +26,6 @@ const epicSurface = deferredComponent(() =>
 );
 
 export const preloadEpicSurface = epicSurface.preload;
-export const useEpicSurfaceLoaded = epicSurface.useLoaded;
-export const isEpicSurfaceLoaded = epicSurface.isLoaded;
 
 /**
  * `build()`'s input: the epic-canvas source record plus the `hostId` the

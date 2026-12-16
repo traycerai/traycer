@@ -265,9 +265,12 @@ declare global {
   interface Window {
     __recordedStreams?: () => readonly StreamOpen[];
     __allHostCalls?: () => readonly string[];
+    __hostReadsInFlight?: () => number;
   }
 }
 window.__recordedStreams = () => streamOpens;
+/** The app's reads still running, a retry's wait included. */
+window.__hostReadsInFlight = () => queryClient.isFetching();
 /** Every request (`method`) and stream (`stream:method`) the app has made, over every messenger. */
 window.__allHostCalls = () => [
   ...messengers.flatMap((messenger) =>
