@@ -2847,6 +2847,21 @@ describe("chat session viewport hydration: a read made while the client holds an
           expect((next.held ?? []).map(({ id }) => id)).toContain("old-turn");
       }
       answerOldTurnAsks(harness, host, deliveries);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+
+      // A fresh read of the unchanged turn still declares it.
+      const late = deliveries.length;
+      reindexTo(harness, host, 3);
+      rebuildAt(harness, host, 3, OLD_TURN_ROWS.fromOrdinal);
+      answerOldTurnAsks(harness, host, deliveries);
+      const fresh = deliveries.slice(late);
+      expect(fresh.length).toBeGreaterThan(0);
+      for (const read of fresh)
+        expect(read).toMatchObject({
+          declaredTag: hostTag(oldTurnOf(host)),
+          carried: false,
+          omitted: true,
+        });
 
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
       expect(deliveries.filter(({ carried }) => carried)).toEqual([
@@ -2889,11 +2904,18 @@ describe("chat session viewport hydration: a read made while the client holds an
         ],
       });
 
+      const answered = harness.handle.store
+        .getState()
+        .transcriptWindow.records.messages.get("old-turn")?.record;
+      expect(answered).not.toBe(seated);
       expect(
-        harness.handle.store
-          .getState()
-          .transcriptWindow.records.messages.get("old-turn")?.record,
-      ).not.toBe(seated);
+        answered?.role === "assistant" ? answered.blocks : [],
+      ).toContainEqual(
+        expect.objectContaining({
+          blockId: PENDING_QUESTION,
+          answers: [expect.objectContaining({ values: ["PostgreSQL"] })],
+        }),
+      );
       expect(chatWindows.rawOwnedStateBytes() - before).toBeGreaterThanOrEqual(
         OVER_ONE_FRAME,
       );
@@ -3076,9 +3098,17 @@ describe("chat session viewport hydration: a read made while the client holds an
       );
 
       const { transcriptWindow } = harness.handle.store.getState();
+      const resolved =
+        transcriptWindow.records.messages.get("old-turn")?.record;
+      expect(resolved).not.toBe(seated);
       expect(
-        transcriptWindow.records.messages.get("old-turn")?.record,
-      ).not.toBe(seated);
+        resolved?.role === "assistant" ? resolved.imageResolutions : [],
+      ).toContainEqual(
+        expect.objectContaining({
+          state: "resolved",
+          attachmentHash: "b".repeat(64),
+        }),
+      );
       expect(transcriptWindow.hydratedBytes).toBeLessThan(
         TRANSCRIPT_WINDOW_MAX_BYTES,
       );
