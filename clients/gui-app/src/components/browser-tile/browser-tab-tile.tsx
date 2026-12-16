@@ -17,7 +17,10 @@ import {
 import { X } from "lucide-react";
 import { toast } from "sonner";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
+import {
+  browserSessionsRefusal,
+  type BrowserViewViewportPresetId,
+} from "@traycer-clients/shared/platform/browser-view";
 import { ElectronTabSurface } from "./agent-browser-tile";
 import {
   BrowserNativeElsewhereNote,
@@ -186,6 +189,12 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
   readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
   readonly binding: ElectronTabBinding | null;
   readonly inventoryReady: boolean;
+  /**
+   * Why this host serves no browser tabs at all (the stream's `unsupported`
+   * lifecycle), or `null`. It stands in for the loading state, which would
+   * otherwise wait on an inventory the host will never send.
+   */
+  readonly unsupportedReason: string | null;
   /**
    * Whether THIS client could place a native tab on the session's host
    * (`BrowserSessionsState.canMaterializeElectron`). Every other input here is
@@ -535,6 +544,17 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
         node={props.node}
         hostLabel={props.hostLabel}
       />
+    );
+  }
+  if (props.unsupportedReason !== null) {
+    return (
+      <div
+        role="status"
+        data-testid="browser-tab-unsupported"
+        className="flex h-full w-full items-center justify-center px-4 text-center text-ui-sm text-muted-foreground"
+      >
+        {props.unsupportedReason}
+      </div>
     );
   }
   if (!props.inventoryReady) {
@@ -1546,6 +1566,11 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           tab={tab}
           binding={binding}
           inventoryReady={sessions.inventoryReady}
+          unsupportedReason={
+            sessions.lifecycle === "unsupported"
+              ? browserSessionsRefusal(sessions)
+              : null
+          }
           hostUnreachable={reachability.status === "unreachable"}
           hostLabel={reachability.hostLabel}
           frameGeneration={frameGeneration}

@@ -1695,3 +1695,102 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(sentAtMinor(7)).toEqual([PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL]);
   });
 });
+
+describe("a host offering the browser streams only at @1", () => {
+  const V1_ONLY_HOST: ServedMajorsByMethod = {
+    "browser.sessions": [1],
+    "browser.screencast": [1],
+  };
+
+  /** Opens the handshake against a @1-only host and reports what the client sent and how its session read. */
+  function refusedAgainstV1Only(socket: StubStreamWebSocket): {
+    readonly advertised: Record<string, unknown>;
+    readonly sentKinds: readonly unknown[];
+  } {
+    socket.fireOpen();
+    const open = parseSent(socket.textSent[0]);
+    socket.fireText({
+      kind: "openAck",
+      manifest: buildStreamManifest(hostStreamRpcRegistry, V1_ONLY_HOST),
+    });
+    return {
+      advertised: open,
+      sentKinds: socket.textSent.map((raw) => parseSent(raw).kind),
+    };
+  }
+
+  function advertisedMajor(
+    open: Record<string, unknown>,
+    method: string,
+  ): unknown {
+    const manifest = open.manifest as Record<string, { major: number }>;
+    return manifest[method].major;
+  }
+
+  it("reads browser.sessions as unsupported and sends no subscribe", () => {
+    const { factory, sockets } = makeFactory();
+    const statuses: Array<{
+      readonly status: StreamConnectionStatus;
+      readonly reason: StreamCloseReason | null;
+    }> = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: (status, reason) => {
+          statuses.push({ status, reason });
+        },
+      },
+    });
+
+    const { advertised, sentKinds } = refusedAgainstV1Only(sockets[0]);
+
+    expect(advertisedMajor(advertised, "browser.sessions")).toBe(2);
+    expect(advertisedMajor(advertised, "browser.screencast")).toBe(2);
+    expect(sentKinds).not.toContain("subscribe");
+    const last = statuses[statuses.length - 1];
+    expect(browserSessionsLifecycle(last.status, last.reason)).toBe(
+      "unsupported",
+    );
+    stream.close();
+  });
+
+  it("reads browser.screencast as unsupported and sends no subscribe", () => {
+    const { factory, sockets } = makeFactory();
+    const statuses: Array<{
+      readonly status: StreamConnectionStatus;
+      readonly reason: StreamCloseReason | null;
+    }> = [];
+    const stream = new BrowserScreencastStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "independent" },
+      viewerId: "viewer-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      format: "jpeg",
+      role: "tile",
+      handoffToken: null,
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: (status, reason) => {
+          statuses.push({ status, reason });
+        },
+      },
+    });
+
+    const { advertised, sentKinds } = refusedAgainstV1Only(sockets[0]);
+
+    expect(advertisedMajor(advertised, "browser.sessions")).toBe(2);
+    expect(advertisedMajor(advertised, "browser.screencast")).toBe(2);
+    expect(sentKinds).not.toContain("subscribe");
+    const last = statuses[statuses.length - 1];
+    expect(browserSessionsLifecycle(last.status, last.reason)).toBe(
+      "unsupported",
+    );
+    stream.close();
+  });
+});

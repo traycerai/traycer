@@ -51,6 +51,7 @@ const harness = vi.hoisted(() => ({
   binding: null as ElectronTabBinding | null,
   items: [] as BrowserSessionInfo[],
   lifecycle: "live",
+  errorMessage: null as string | null,
   inventoryReady: true,
   // Defaults to the Electron-capable client these cases were written for: a
   // desktop co-located with the tile's host. A viewer-only client sets it
@@ -215,7 +216,7 @@ function sessionsContextValue() {
     viewports: {},
     setViewport: harness.setViewport,
     reportViewport: harness.reportViewport,
-    errorMessage: null,
+    errorMessage: harness.errorMessage,
     retry: vi.fn(),
     openTab: harness.openTab,
     prepareOpenTab: harness.prepareOpenTab,
@@ -499,6 +500,7 @@ describe("BrowserSessionTile lifecycle projection", () => {
     harness.inventoryReady = true;
     harness.canMaterializeElectron = true;
     harness.connectionGeneration = 0;
+    harness.errorMessage = null;
     harness.closeCanvasTile.mockClear();
     harness.openTab.mockClear();
     harness.closeTab.mockClear();
@@ -627,6 +629,21 @@ describe("BrowserSessionTile lifecycle projection", () => {
     expect(
       screen.queryByText("Browser tab is no longer available."),
     ).toBeNull();
+  });
+
+  it("shows the host's refusal instead of Loading when the browser stream is unsupported", () => {
+    harness.items = [];
+    harness.inventoryReady = false;
+    harness.lifecycle = "unsupported";
+    harness.errorMessage = "This host doesn't support browsers. Update it.";
+
+    renderTile();
+
+    const note = screen.getByTestId("browser-tab-unsupported");
+    expect(note.textContent).toBe(
+      "This host doesn't support browsers. Update it.",
+    );
+    expect(screen.queryByText("Loading browser session…")).toBeNull();
   });
 
   it("does not start a headless projection while an Electron binding is reconnecting", () => {
