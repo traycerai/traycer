@@ -204,11 +204,12 @@ const EMPTY_DESCENDANT_ENTRIES: ReadonlyArray<ArtifactDescendantEntry> = [];
 const NO_PENDING_CHILDREN: ReadonlyMap<string, string> = new Map();
 
 /**
- * A row's seed height before it is measured: `h-7` and the `0.125rem` gap
- * below it, at the default 16px root size. Every mounted row is measured, so
- * this only places rows that have not been drawn yet.
+ * A row's seed height before it is measured, at the default 16px root size:
+ * `h-7`, and the `0.125rem` gap above a row that is not its group's first.
+ * Every mounted row is measured, so this only places rows not drawn yet.
  */
-const ARTIFACT_ROW_ESTIMATE_PX = 30;
+const ARTIFACT_ROW_HEIGHT_PX = 28;
+const ARTIFACT_ROW_GAP_PX = 2;
 
 interface ArtifactReadSeedEntry {
   readonly id: string;
@@ -672,7 +673,13 @@ function renderArtifactTreeRow(
 ): ReactNode {
   switch (row.kind) {
     case "pending":
-      return <PendingCreateRow depth={row.depth} name={row.name} />;
+      return (
+        <PendingCreateRow
+          depth={row.depth}
+          gapAbove={row.gapAbove}
+          name={row.name}
+        />
+      );
     case "folder":
       return (
         <ArtifactFolderRow
@@ -683,6 +690,7 @@ function renderArtifactTreeRow(
           depth={row.depth}
           posInSet={row.posInSet}
           setSize={row.setSize}
+          gapAbove={row.gapAbove}
           expanded={row.expanded}
           memberIds={row.memberIds}
           onToggleExpanded={context.onToggleExpanded}
@@ -697,6 +705,7 @@ function renderArtifactTreeRow(
           depth={row.depth}
           posInSet={row.posInSet}
           setSize={row.setSize}
+          gapAbove={row.gapAbove}
           hasChildren={row.hasChildren}
           expanded={row.expanded}
           pendingChildName={row.pendingChildName}
@@ -997,7 +1006,8 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
       rows.map((row): PanelVirtualRow => ({
         key: row.key,
         nodeId: row.kind === "artifact" ? row.nodeId : null,
-        estimate: ARTIFACT_ROW_ESTIMATE_PX,
+        estimate:
+          ARTIFACT_ROW_HEIGHT_PX + (row.gapAbove ? ARTIFACT_ROW_GAP_PX : 0),
         content: renderArtifactTreeRow(row, rowContext),
       })),
     [rowContext, rows],
@@ -1075,6 +1085,7 @@ interface ArtifactFolderRowProps {
   readonly depth: number;
   readonly posInSet: number;
   readonly setSize: number;
+  readonly gapAbove: boolean;
   readonly expanded: boolean;
   readonly memberIds: readonly string[];
   readonly onToggleExpanded: (id: string, expanded: boolean) => void;
@@ -1115,7 +1126,7 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
       aria-setsize={props.setSize}
       aria-selected={false}
       aria-expanded={expanded}
-      className="relative pb-0.5"
+      className={cn("relative", props.gapAbove && "pt-0.5")}
     >
       <TreeRowGuides depth={depth} />
       <div className="group/tree-item relative flex items-center gap-1 rounded-md">
@@ -1160,14 +1171,19 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
   );
 });
 
-function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
+function PendingCreateRow(props: {
+  readonly depth: number;
+  readonly gapAbove: boolean;
+  readonly name: string;
+}) {
+  const { depth, name } = props;
   return (
     <div
       role="treeitem"
       aria-level={depth + 1}
       aria-selected={false}
       data-testid="epic-sidebar-pending-create"
-      className="relative pb-0.5"
+      className={cn("relative", props.gapAbove && "pt-0.5")}
     >
       <TreeRowGuides depth={depth} />
       <div
@@ -1194,6 +1210,7 @@ interface ArtifactNodeProps {
   readonly depth: number;
   readonly posInSet: number;
   readonly setSize: number;
+  readonly gapAbove: boolean;
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly pendingChildName: string | null;
@@ -1222,6 +1239,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     depth,
     posInSet,
     setSize,
+    gapAbove,
     hasChildren,
     expanded,
     pendingChildName,
@@ -1521,6 +1539,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       depth={depth}
       posInSet={posInSet}
       setSize={setSize}
+      gapAbove={gapAbove}
       hasChildren={hasChildren}
       expanded={expanded}
       isActive={isActive}
@@ -1571,6 +1590,7 @@ interface ArtifactNodeShellProps {
   readonly depth: number;
   readonly posInSet: number;
   readonly setSize: number;
+  readonly gapAbove: boolean;
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly isActive: boolean;
@@ -1621,6 +1641,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     depth,
     posInSet,
     setSize,
+    gapAbove,
     hasChildren,
     expanded,
     isActive,
@@ -1676,7 +1697,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
       aria-setsize={setSize}
       aria-selected={isActive}
       aria-expanded={hasChildren ? expanded : undefined}
-      className="relative pb-0.5"
+      className={cn("relative", gapAbove && "pt-0.5")}
     >
       <TreeRowGuides depth={depth} />
       <SidebarReparentRowDropWrapper

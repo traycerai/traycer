@@ -27,7 +27,7 @@ export function TreeGroupGuide({ parentDepth }: { parentDepth: number }) {
  * to span): each row draws one rail per level above it, across its own full
  * height, so consecutive rows join into the rails `TreeGroupGuide` draws.
  *
- * The host row must be `relative` and include the gap below it.
+ * The host row must be `relative` and include the gap above it.
  */
 export function TreeRowGuides({ depth }: { readonly depth: number }) {
   return (

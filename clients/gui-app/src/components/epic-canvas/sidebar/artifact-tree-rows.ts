@@ -240,7 +240,16 @@ export function groupArtifactRootsByFolder(
   };
 }
 
-interface TreeRowPlace {
+/**
+ * The gap between rows: a row sits `0.125rem` below an earlier row of its own
+ * group (a create in flight counts), and flush under its parent when it is
+ * the group's first.
+ */
+interface TreeRowGap {
+  readonly gapAbove: boolean;
+}
+
+interface TreeRowPlace extends TreeRowGap {
   readonly key: string;
   readonly depth: number;
   /** 1-based position among its siblings. */
@@ -266,7 +275,7 @@ export interface ArtifactFolderTreeRow extends TreeRowPlace {
   readonly memberIds: readonly string[];
 }
 
-export interface ArtifactPendingTreeRow {
+export interface ArtifactPendingTreeRow extends TreeRowGap {
   readonly kind: "pending";
   readonly key: string;
   readonly depth: number;
@@ -380,21 +389,27 @@ export function flattenArtifactTree(
   input: ArtifactTreeRowsInput,
 ): readonly ArtifactTreeRow[] {
   const rows: ArtifactTreeRow[] = input.pendingRoots.map(
-    (pending): ArtifactPendingTreeRow => ({
+    (pending, index): ArtifactPendingTreeRow => ({
       kind: "pending",
       key: pending.key,
       depth: 0,
       name: pending.name,
+      gapAbove: index > 0,
     }),
   );
   // A malformed tree can hold a parent cycle; each node is drawn once.
   const emitted = new Set<string>();
-  const walk = (entries: readonly LevelEntry[], depth: number): void => {
+  const walk = (
+    entries: readonly LevelEntry[],
+    depth: number,
+    afterPending: boolean,
+  ): void => {
     entries.forEach((entry, index) => {
       const place = {
         depth,
         posInSet: index + 1,
         setSize: entries.length,
+        gapAbove: index > 0 || afterPending,
       };
       if (entry.kind === "folder") {
         const { folder } = entry;
@@ -417,6 +432,7 @@ export function flattenArtifactTree(
               input.comparator,
             ),
             depth + 1,
+            false,
           );
         }
         return;
@@ -460,12 +476,14 @@ export function flattenArtifactTree(
           key: artifactPendingRowKey(`child:${nodeId}`),
           depth: depth + 1,
           name: pendingChildName,
+          gapAbove: false,
         });
       }
       if (shownChildIds !== null && shownChildIds.length > 0) {
         walk(
           shownChildIds.map((id): LevelEntry => ({ kind: "artifact", id })),
           depth + 1,
+          pendingChildName !== null,
         );
       }
     });
@@ -478,6 +496,7 @@ export function flattenArtifactTree(
       input.comparator,
     ),
     0,
+    input.pendingRoots.length > 0,
   );
   return rows;
 }
@@ -496,7 +515,8 @@ function samePlace(a: TreeRowPlace, b: TreeRowPlace): boolean {
     a.key === b.key &&
     a.depth === b.depth &&
     a.posInSet === b.posInSet &&
-    a.setSize === b.setSize
+    a.setSize === b.setSize &&
+    a.gapAbove === b.gapAbove
   );
 }
 
@@ -507,6 +527,7 @@ function sameRow(a: ArtifactTreeRow, b: ArtifactTreeRow): boolean {
         b.kind === "pending" &&
         a.key === b.key &&
         a.depth === b.depth &&
+        a.gapAbove === b.gapAbove &&
         a.name === b.name
       );
     case "artifact":
