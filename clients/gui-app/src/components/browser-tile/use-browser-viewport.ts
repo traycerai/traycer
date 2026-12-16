@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -118,8 +119,7 @@ interface ViewportFailure {
 
 type ViewportShape = BrowserViewportGeometry & { readonly touch: boolean };
 
-/** The host owns layout; this hook owns only this surface's presentation. */
-export function useBrowserViewport(input: {
+interface BrowserViewportInput {
   readonly hostId: string;
   readonly sessionId: string;
   readonly tabId: string;
@@ -129,7 +129,12 @@ export function useBrowserViewport(input: {
   readonly pageZoom: number;
   readonly native: boolean;
   readonly registrationId: string | null;
-}): BrowserViewportPresentation {
+}
+
+/** The host owns layout. This hook owns only this surface's presentation. */
+export function useBrowserViewport(
+  input: BrowserViewportInput,
+): BrowserViewportPresentation {
   const sessions = useMaybeBrowserSessionsContext();
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
   const viewerId = useBrowserViewerId(input.instanceId);
@@ -144,6 +149,7 @@ export function useBrowserViewport(input: {
   const [opened, setOpened] = useState(false);
   const [ratio, setRatio] = useState<number | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
+  const [chromeHeight, setChromeHeight] = useState(0);
   const [failure, setFailure] = useState<ViewportFailure | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -161,6 +167,16 @@ export function useBrowserViewport(input: {
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
+  const { takingFit, noteReport } = useNativeFitClaim({
+    paneFocused,
+    input,
+    nativeShape,
+    canChange,
+    viewerId,
+    connectionGeneration,
+    state,
+    watchOnly,
+  });
   const {
     expanded,
     nativePending,
@@ -207,14 +223,15 @@ export function useBrowserViewport(input: {
 
   const sendGeometry = useCallback(
     (geometry: ViewportShape, claim: boolean) => {
-      if (!supported || !canChange || !input.visible) return;
+      if (!supported || !canChange || !input.visible || !report) return;
+      noteReport(claim);
       if (nativeShape)
         lastShapeReportRef.current = {
           generation: connectionGeneration,
           geometry,
         };
       const { width, height, dpr } = geometry;
-      report?.({
+      report({
         sessionId: input.sessionId,
         tabId: input.tabId,
         viewerId,
@@ -230,16 +247,31 @@ export function useBrowserViewport(input: {
       input.tabId,
       nativeShape,
       connectionGeneration,
+      noteReport,
       report,
       viewerId,
     ],
   );
 
+  // Only the whole pane can report geometry. Rows inside it change the
+  // preview, even while a splitter drag has suspended host measurements.
+  useLayoutEffect(() => {
+    const pane = areaRef.current;
+    const scroll = scrollRef.current;
+    if (pane === null || scroll === null || !input.visible) return;
+    const measureChrome = (): void => {
+      setChromeHeight(Math.max(0, pane.clientHeight - scroll.clientHeight));
+    };
+    const observer = new ResizeObserver(measureChrome);
+    observer.observe(scroll);
+    measureChrome();
+    return () => observer.disconnect();
+  }, [input.visible]);
+
   useEffect(() => {
     const element = areaRef.current;
     if (element === null || !input.visible) return;
     const phone = nativeShape && coarsePointer;
-    const inset = expanded ? 48 : 0;
     let timer: number | null = null;
     type MeasureReason = "layout" | "rotation" | "release";
     let lastReported = lastShapeReportRef.current?.geometry;
@@ -302,8 +334,8 @@ export function useBrowserViewport(input: {
       );
     };
     const measure = (reason: MeasureReason): void => {
-      const width = element.clientWidth - inset;
-      const height = element.clientHeight - inset;
+      const width = element.clientWidth;
+      const height = element.clientHeight;
       if (width <= 0 || height <= 0) return;
       const previous = lastShapeReportRef.current?.geometry;
       const opening =
@@ -397,7 +429,6 @@ export function useBrowserViewport(input: {
     input.visible,
     input.pageZoom,
     input.hostId,
-    expanded,
     coarsePointer,
     supported,
     canChange,
@@ -497,24 +528,24 @@ export function useBrowserViewport(input: {
     await apply({ mode: "fixed", width, height }, origin);
   };
   const reset = async (): Promise<void> => {
-    const applied = apply({ mode: "fit" }, null);
-    const revision = actionRevision.current;
-    await applied;
-    if (actionRevision.current !== revision) return;
+    if (
+      state?.intent.mode !== "fit" ||
+      nativeViewport?.intent.mode === "fixed"
+    ) {
+      const applied = apply({ mode: "fit" }, null);
+      const revision = actionRevision.current;
+      await applied;
+      if (actionRevision.current !== revision) return;
+    }
     setPreviewScale(null);
     setOpened(false);
     triggerRef.current?.focus();
   };
   const open = (): void => {
     if (state === null || expanded || !canChange || watchOnly) return;
-    const applied = apply(state.intent, previewOrigin);
-    const revision = actionRevision.current;
-    // The native apply path preserves annotations before the row can reflow Fit.
-    void applied
-      .then(() => {
-        if (actionRevision.current === revision) setOpened(true);
-      })
-      .catch(() => undefined);
+    // Opening changes only the preview. Actual size changes still go
+    // through the native apply path that preserves annotations first.
+    setOpened(true);
   };
   const onInteraction = (event: SyntheticEvent): void => {
     if (nativeShape && event.type === "focus") return;
@@ -560,6 +591,8 @@ export function useBrowserViewport(input: {
     viewportLayout({
       state,
       area,
+      chromeHeight,
+      preview: expanded || canRelease,
       pageZoom: input.pageZoom,
       native: input.native,
       viewerId,
@@ -567,6 +600,7 @@ export function useBrowserViewport(input: {
       previewScaleSetting,
       nativeViewport,
       forceFit: nativeShape && !ownedHere,
+      takingFit,
     });
   return {
     areaRef,
@@ -619,6 +653,97 @@ export function useBrowserViewport(input: {
         triggerRef.current = element;
       },
     },
+  };
+}
+
+interface NativeFitClaim {
+  readonly target: string;
+  readonly previous: string | null;
+  readonly takeover: boolean;
+}
+
+function openingNativeFit(
+  target: string | null,
+  focused: boolean,
+  watchOnly: boolean,
+): boolean {
+  return (
+    target !== null &&
+    focused &&
+    !watchOnly &&
+    document.hasFocus() &&
+    !isWindowBackWithoutInput()
+  );
+}
+
+/**
+ * A new guest can already fill this pane while the inventory still describes
+ * the old window. Keep its Fit local from the claim through the holder echo.
+ * This affects presentation only. Access and Release follow the host.
+ */
+function useNativeFitClaim({
+  paneFocused,
+  input,
+  nativeShape,
+  canChange,
+  viewerId,
+  connectionGeneration,
+  state,
+  watchOnly,
+}: {
+  readonly paneFocused: boolean;
+  readonly input: BrowserViewportInput;
+  readonly nativeShape: boolean;
+  readonly canChange: boolean;
+  readonly viewerId: string;
+  readonly connectionGeneration: number | undefined;
+  readonly state: BrowserViewportState | null;
+  readonly watchOnly: boolean;
+}) {
+  const target =
+    input.native && nativeShape && input.visible && canChange
+      ? JSON.stringify([
+          input.hostId,
+          input.sessionId,
+          input.tabId,
+          input.registrationId,
+          viewerId,
+          connectionGeneration,
+        ])
+      : null;
+  const owner = state?.fitOwnerId ?? null;
+  const ownedHere = owner === viewerId;
+  // Before the first report, the initial inventory can land in a layout
+  // effect before the opening measurement runs. Don't pin it for that frame.
+  const [claim, setClaim] = useState<NativeFitClaim | null>();
+  if (claim) {
+    if (
+      claim.target !== target ||
+      ownedHere ||
+      (watchOnly && !claim.takeover) ||
+      (claim.previous !== null && owner !== claim.previous)
+    ) {
+      setClaim(null);
+    } else if (owner !== claim.previous) {
+      // The old holder's first snapshot can arrive after the claim.
+      setClaim({ ...claim, previous: owner });
+    }
+  }
+  const noteReport = useCallback(
+    (taking: boolean) => {
+      if (target === null) return;
+      if (taking && !ownedHere)
+        setClaim({ target, previous: owner, takeover: watchOnly });
+      else setClaim((current) => current ?? null);
+    },
+    [target, ownedHere, owner, watchOnly],
+  );
+  return {
+    takingFit:
+      claim === undefined
+        ? openingNativeFit(target, paneFocused, watchOnly)
+        : claim !== null,
+    noteReport,
   };
 }
 
@@ -791,7 +916,25 @@ function viewportFailureMessage(
     : null;
 }
 
+function autoPreviewScale(
+  intrinsic: BrowserViewportPresentation["paintedSize"],
+  area: { readonly width: number; readonly height: number },
+  chromeHeight: number,
+  expanded: boolean,
+): number {
+  if (intrinsic === null || area.width === 0 || area.height === 0) return 1;
+  // The 24px handles on either edge live outside the page.
+  const inset = expanded ? 48 : 0;
+  return Math.min(
+    1,
+    Math.max(1, area.width - inset) / intrinsic.width,
+    Math.max(1, area.height - chromeHeight - inset) / intrinsic.height,
+  );
+}
+
 function viewportLayout(input: {
+  readonly chromeHeight: number;
+  readonly preview: boolean;
   readonly state: BrowserViewportState;
   readonly area: { readonly width: number; readonly height: number };
   readonly pageZoom: number;
@@ -801,6 +944,7 @@ function viewportLayout(input: {
   readonly previewScaleSetting: number | null;
   readonly nativeViewport: BrowserViewGuestViewportRequested | null;
   readonly forceFit: boolean;
+  readonly takingFit: boolean;
 }): {
   readonly size: BrowserViewportController["size"];
   readonly scale: number;
@@ -811,22 +955,21 @@ function viewportLayout(input: {
 } {
   const { state, area } = input;
   const request = input.nativeViewport;
-  const { size, intrinsic, zoom } = viewportDimensions(
-    state,
-    input.pageZoom,
-    request,
-  );
-  const scale =
-    input.previewScaleSetting ??
-    (intrinsic === null || area.width === 0 || area.height === 0
-      ? 1
-      : Math.min(
-          1,
-          area.width / intrinsic.width,
-          area.height / intrinsic.height,
-        ));
+  const dimensions = viewportDimensions(state, input.pageZoom, request);
+  const { size, zoom } = dimensions;
   const fitOwnedHere =
     state.fitOwnerId === null || state.fitOwnerId === input.viewerId;
+  const localFit =
+    input.native &&
+    request === null &&
+    state.intent.mode === "fit" &&
+    (input.takingFit || (fitOwnedHere && !input.forceFit));
+  // A local Fit normally follows its CSS anchor. While controls are visible,
+  // pin the webview to the full pane and transform only its presentation.
+  const intrinsic = localFit && area.width > 0 ? area : dimensions.intrinsic;
+  const scale =
+    input.previewScaleSetting ??
+    autoPreviewScale(intrinsic, area, input.chromeHeight, input.expanded);
   const layout = {
     size,
     scale,
@@ -835,16 +978,8 @@ function viewportLayout(input: {
     guestViewport: null,
     paintedSize: null,
   };
-  if (
-    input.native &&
-    request === null &&
-    state.intent.mode === "fit" &&
-    fitOwnedHere &&
-    !input.forceFit &&
-    input.previewScaleSetting === null
-  ) {
-    return { ...layout, paintedSize: input.expanded ? area : null };
-  }
+  if (localFit && !input.preview && input.previewScaleSetting === null)
+    return layout;
   if (intrinsic === null) return layout;
   return {
     ...layout,

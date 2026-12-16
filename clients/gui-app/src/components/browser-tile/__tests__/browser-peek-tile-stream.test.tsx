@@ -205,22 +205,23 @@ class ControllableResizeObserver implements ResizeObserver {
   disconnect(): void {
     this.observed.clear();
   }
-
-  emit(width: number, height: number): void {
-    const target = this.observed.values().next().value;
-    if (!(target instanceof Element)) return;
-    this.callback([resizeEntry(target, width, height)], this);
-  }
 }
 
-function resizeObserverFor(target: Element): ControllableResizeObserver {
-  const observer = controllableResizeObservers.find((candidate) =>
+/** Delivers one size to every observer of `target`; returns how many saw it. */
+function emitResize(target: Element, width: number, height: number): number {
+  const observers = controllableResizeObservers.filter((candidate) =>
     candidate.observed.has(target),
   );
-  if (observer === undefined) {
-    throw new Error("expected resize observer for target");
+  for (const observer of observers) {
+    observer.callback([resizeEntry(target, width, height)], observer);
   }
-  return observer;
+  return observers.length;
+}
+
+function viewportArea(surface: HTMLElement): Element {
+  const area = surface.closest("[data-browser-viewport-area]");
+  if (area === null) throw new Error("expected the viewport area");
+  return area;
 }
 
 Object.defineProperty(globalThis, "ResizeObserver", {
@@ -930,7 +931,7 @@ describe("BrowserPeekTile", () => {
       expect.any(String),
     );
     expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
-      { claim: true, geometry: { width: 752, height: 552, touch: true } },
+      { claim: true, geometry: { width: 800, height: 600, touch: true } },
     ]);
   });
 
@@ -2968,13 +2969,11 @@ describe("BrowserPeekTile", () => {
       const surface = screen.getByRole("button", {
         name: "Browser screencast controls",
       });
-      const target = surface.parentElement;
-      if (target === null) throw new Error("expected screencast viewport");
-      const observer = resizeObserverFor(target);
+      const target = viewportArea(surface);
 
-      observer.emit(320, 240);
-      observer.emit(640, 360);
-      observer.emit(720, 400);
+      expect(emitResize(target, 320, 240)).toBeGreaterThan(0);
+      emitResize(target, 640, 360);
+      emitResize(target, 720, 400);
       expect(
         stream.sentFrames.filter((frame) => frame.kind === "viewport"),
       ).toEqual([]);
@@ -3005,6 +3004,36 @@ describe("BrowserPeekTile", () => {
     }
   });
 
+  it("keeps capture geometry when opening and closing the size controls scales the picture", async () => {
+    vi.useFakeTimers();
+    renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={peerOwnedNonAgentSessions(vi.fn())}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    const stream = liveStream();
+    receivePaintedJpeg(stream, 1);
+    const picture = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    }).parentElement;
+    if (picture === null) throw new Error("expected the painted container");
+    stream.sentFrames.length = 0;
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    emitResize(picture, 322, 546);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+    emitResize(picture, 373, 632);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(framesOfKind(stream, "viewport")).toEqual([]);
+  });
+
   it("restates the measured viewport once a stream that was still dialing opens", async () => {
     vi.useFakeTimers();
     try {
@@ -3028,11 +3057,9 @@ describe("BrowserPeekTile", () => {
       const surface = screen.getByRole("button", {
         name: "Browser screencast controls",
       });
-      const target = surface.parentElement;
-      if (target === null) throw new Error("expected screencast viewport");
-      const observer = resizeObserverFor(target);
+      const target = viewportArea(surface);
 
-      observer.emit(1272, 800);
+      expect(emitResize(target, 1272, 800)).toBeGreaterThan(0);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(200);
       });

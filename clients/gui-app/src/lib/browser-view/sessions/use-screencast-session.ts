@@ -256,6 +256,8 @@ type ScreencastStatePatch =
   | ((base: ScreencastRenderState) => Partial<ScreencastRenderState>);
 
 export interface ScreencastSessionOptions {
+  /** When the picture scales inside a pane, capture follows the pane. */
+  readonly captureAreaRef?: RefObject<HTMLElement | null>;
   readonly client: ScreencastHostClient | null;
   /**
    * The subscription's authorization scope: the epic whose canvas this tab is
@@ -1153,7 +1155,7 @@ export function useScreencastSession(
       ...viewport,
     });
   }, []);
-  useScreencastViewportBridge(viewportRef, visible, profile, sendViewport);
+  useScreencastViewportBridge(viewportRef, options, profile, sendViewport);
 
   // Keeps the two dormant-snapshot latest-value refs current after every
   // commit - a plain PASSIVE effect (not a render-time write, which
@@ -1765,11 +1767,13 @@ function handleScreencastFrame(
 }
 
 function useScreencastViewportBridge(
-  ref: RefObject<HTMLElement | null>,
-  visible: boolean,
+  viewportRef: RefObject<HTMLElement | null>,
+  options: Pick<ScreencastSessionOptions, "captureAreaRef" | "visible">,
   profile: ScreencastProfile,
   sendViewport: (viewport: ScreencastViewportInput) => void,
 ): void {
+  const { visible, captureAreaRef } = options;
+  const ref = captureAreaRef ?? viewportRef;
   useEffect(() => {
     const element = ref.current;
     if (element === null) return;

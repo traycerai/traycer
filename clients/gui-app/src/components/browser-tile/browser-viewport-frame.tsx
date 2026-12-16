@@ -9,6 +9,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
+import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import type {
 export function BrowserViewportFrame({
   viewport,
   surfaceRef,
+  notice,
   children,
   focusRect,
   keyboardInputRef,
@@ -35,6 +37,7 @@ export function BrowserViewportFrame({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
+  readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
   readonly onPinchStart?: (pointerId: number) => boolean;
@@ -81,9 +84,8 @@ export function BrowserViewportFrame({
     width,
     height,
   });
-  return (
+  const picture = (
     <div
-      ref={areaRef}
       onFocus={(event) => {
         // The keyboard can already be visible when the host confirms the tap.
         if (event.target === keyboardInputRef?.current) panToInput();
@@ -222,6 +224,19 @@ export function BrowserViewportFrame({
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
       </div>
+    </div>
+  );
+  return (
+    <div
+      ref={areaRef}
+      data-browser-viewport-area
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <fieldset className="min-w-0 shrink-0" disabled={controller?.disabled}>
+        <BrowserViewportToolbar controller={controller} />
+      </fieldset>
+      {notice}
+      {picture}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import type {
 import { BrowserTileComputerName } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { logBrowserOpenSpan } from "@/lib/browser-view/sessions/browser-open-perf";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -177,6 +178,7 @@ export function PendingBrowserTabTile(props: {
 }
 
 interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
+  readonly notice: ReactNode;
   readonly hostUnreachable: boolean;
   readonly hostLabel: string;
   readonly frameGeneration: number;
@@ -502,6 +504,7 @@ function renderStreamedTab(
 ) {
   return (
     <BrowserPeekTile
+      notice={props.notice}
       scope={browserTileScope(props.placement)}
       node={stream.node}
       visible={props.visible}
@@ -909,10 +912,11 @@ function BrowserRuntimeDemotionNote(props: {
   return (
     <div
       role="status"
+      data-viewport-controls
       data-testid="browser-runtime-demotion-note"
       // muted-fill-ok: this banner carries its own border-b border-border,
       // so a muted collapse loses the wash and not the band underneath it.
-      className="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-ui-xs text-muted-foreground"
+      className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-ui-xs text-muted-foreground"
     >
       <span className="min-w-0 flex-1">
         Continuing streamed from {props.hostLabel}
@@ -1573,44 +1577,41 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node,
   ]);
 
+  // The notice occupies preview space, leaving the reported pane intact.
+  const notice =
+    demotionNote.visible &&
+    !onRemoteDesktop(
+      desktopWindowId,
+      sessions.canMaterializeElectron,
+      sessions.remoteDesktopAcceptance,
+    ) ? (
+      <BrowserRuntimeDemotionNote
+        hostLabel={reachability.hostLabel}
+        onDismiss={demotionNote.dismiss}
+      />
+    ) : null;
   return (
-    <div className="flex h-full w-full min-h-0 flex-col">
-      {/* A desktop on another machine shows where the tab went in the tile
-          itself (ruled 7 Dec), so the note is for every other client. */}
-      {demotionNote.visible &&
-      !onRemoteDesktop(
-        desktopWindowId,
-        sessions.canMaterializeElectron,
-        sessions.remoteDesktopAcceptance,
-      ) ? (
-        <BrowserRuntimeDemotionNote
-          hostLabel={reachability.hostLabel}
-          onDismiss={demotionNote.dismiss}
-        />
-      ) : null}
-      <div className="min-h-0 flex-1">
-        <BrowserTabTileSurface
-          {...props}
-          session={session}
-          tab={tab}
-          binding={binding}
-          inventoryReady={sessions.inventoryReady}
-          hostUnreachable={reachability.status === "unreachable"}
-          hostLabel={reachability.hostLabel}
-          frameGeneration={frameGeneration}
-          canMaterializeElectron={sessions.canMaterializeElectron}
-          desktopWindowId={desktopWindowId}
-          remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
-          reopenTabHere={sessions.reopenTabHere}
-          wakeRequested={wakeActive}
-          wakeExpired={wakeExpired}
-          onRequestWake={requestWake}
-          onShowHere={sendMoveTab}
-          attachUnsupportedReason={attachUnsupportedReason}
-          remoteDesktopPlacementPending={sessions.remoteDesktopPlacementPending}
-          remoteWakeStatus={remoteWakeStatus}
-        />
-      </div>
-    </div>
+    <BrowserTabTileSurface
+      {...props}
+      notice={notice}
+      session={session}
+      tab={tab}
+      binding={binding}
+      inventoryReady={sessions.inventoryReady}
+      hostUnreachable={reachability.status === "unreachable"}
+      hostLabel={reachability.hostLabel}
+      frameGeneration={frameGeneration}
+      canMaterializeElectron={sessions.canMaterializeElectron}
+      desktopWindowId={desktopWindowId}
+      remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
+      reopenTabHere={sessions.reopenTabHere}
+      wakeRequested={wakeActive}
+      wakeExpired={wakeExpired}
+      onRequestWake={requestWake}
+      onShowHere={sendMoveTab}
+      attachUnsupportedReason={attachUnsupportedReason}
+      remoteDesktopPlacementPending={sessions.remoteDesktopPlacementPending}
+      remoteWakeStatus={remoteWakeStatus}
+    />
   );
 }

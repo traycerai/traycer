@@ -3,7 +3,6 @@ import {
   type BrowserViewportPresentation,
 } from "./use-browser-viewport";
 import { useBrowserViewerId } from "./use-browser-viewer-id";
-import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import {
   BrowserReleaseButton,
   BrowserViewportFrame,
@@ -135,6 +134,7 @@ export type BrowserPeekCompleteMeaning =
   | "native-elsewhere";
 
 interface BrowserPeekTileProps {
+  readonly notice?: ReactNode;
   readonly scope: HostResourceScope;
   readonly node: BrowserPeekNode;
   /** Whether the tile body is actually on screen, not merely mounted. */
@@ -503,6 +503,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   );
   const session = useScreencastSession({
     client,
+    captureAreaRef: viewport.areaRef,
     scope: props.scope,
     onRequestNewTab: props.onRequestNewTab,
     onRequestCloseTab: props.onRequestCloseTab,
@@ -769,10 +770,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           }
         />
       )}
-      <fieldset disabled={inputDisabled} className="min-w-0">
-        <BrowserViewportToolbar controller={visibleViewport.controller} />
-      </fieldset>
       <BrowserViewportFrame
+        notice={props.notice}
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
         focusRect={session.textFieldRect}

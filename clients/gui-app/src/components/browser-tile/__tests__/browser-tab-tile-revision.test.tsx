@@ -161,6 +161,8 @@ function sessionTileWithOptions(
     readonly retryCrashedTab?: BrowserSessionsState["retryCrashedTab"];
     readonly supportsNativeBrowserShape?: boolean;
     readonly viewports?: BrowserSessionsState["viewports"];
+    readonly setViewport?: BrowserSessionsState["setViewport"];
+    readonly reportViewport?: BrowserSessionsState["reportViewport"];
     readonly openTab?: BrowserSessionsState["openTab"];
     readonly attachTab?: BrowserSessionsState["attachTab"];
   },
@@ -189,8 +191,8 @@ function sessionTileWithOptions(
     closeTab: vi.fn(),
     attachTab: options.attachTab ?? vi.fn(() => Promise.resolve()),
     moveTab: vi.fn(),
-    setViewport: vi.fn(),
-    reportViewport: vi.fn(),
+    setViewport: options.setViewport ?? vi.fn(),
+    reportViewport: options.reportViewport ?? vi.fn(),
   };
   return (
     <BrowserSessionsContext.Provider value={sessions}>
@@ -442,6 +444,66 @@ it("keeps the live subscription, control and open dialog when the tab wakes", ()
   expect(stream.closed).toBe(false);
   expect(screen.getByText("Page dialog")).toBe(dialog);
   expect(overlay()).toBe(controls);
+});
+
+it("keeps the full pane through Continue here and Reconnecting on a fixed page", async () => {
+  const width = vi
+    .spyOn(HTMLElement.prototype, "clientWidth", "get")
+    .mockReturnValue(1000);
+  const height = vi
+    .spyOn(HTMLElement.prototype, "clientHeight", "get")
+    .mockReturnValue(700);
+  try {
+    desk.windowId = ACCEPTED_WINDOW;
+    const streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
+    hooks.client = streamClient;
+    const session = sessionInfo({
+      hostId: "host-test",
+      sessionId: SESSION_ID,
+      runtime: AWAKE,
+      openedBy: "user",
+      tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
+    });
+    const { reopenTabHere } = pendingReopen();
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const renderTile = (ready: boolean, offer: boolean) =>
+      sessionTileWithOptions(session, "tab-1", offer ? reopenTabHere : null, {
+        client: ACCEPTED_DESKTOP,
+        inventoryReady: ready,
+        supportsNativeBrowserShape: ready,
+        viewports: ready ? ownedFixedViewport(SESSION_ID, "tab-1") : {},
+        setViewport,
+        reportViewport,
+      });
+    const view = renderPeekTile(renderTile(true, false));
+    const stream = liveStream({ streamClient });
+    open(stream);
+    paintFrame(stream);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { geometry: { width: 1000, height: 700 } },
+    ]);
+    view.rerender(renderTile(true, true));
+    expect(screen.getByRole("button", { name: "Continue here" })).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    view.rerender(renderTile(false, false));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    view.rerender(renderTile(true, false));
+    paintFrame(stream);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(setViewport).not.toHaveBeenCalled();
+  } finally {
+    width.mockRestore();
+    height.mockRestore();
+  }
 });
 
 it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachability and inventory loss", async () => {

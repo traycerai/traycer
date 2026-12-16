@@ -725,6 +725,7 @@ function BrowserResponsiveToggle({
         type="button"
         variant="ghost"
         size="icon-sm"
+        data-viewport-action
         aria-label="Responsive viewport"
         aria-expanded={viewport.expanded}
         disabled={viewport.disabled}

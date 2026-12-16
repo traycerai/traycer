@@ -2,7 +2,6 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useBrowserViewport } from "./use-browser-viewport";
-import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import {
   BrowserReleaseButton,
   BrowserViewportFrame,
@@ -770,13 +769,14 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           convert: () => props.onConvertToPip?.(),
         }}
       />
-      <BrowserViewportToolbar controller={viewport.controller} />
-      <BrowserReleaseButton
-        shown={viewport.canRelease}
-        onRelease={viewport.release}
-      />
       <BrowserViewportFrame
         viewport={viewport}
+        notice={
+          <BrowserReleaseButton
+            shown={viewport.canRelease}
+            onRelease={viewport.release}
+          />
+        }
         surfaceRef={surfaceRef}
         registrationId={registrationId}
       >

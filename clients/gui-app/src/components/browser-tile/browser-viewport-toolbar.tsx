@@ -159,7 +159,12 @@ function ExpandedViewportToolbar({
         <ViewportPresetMenu
           controller={controller}
           onSelect={(width, height) => action(() => selectSize(width, height))}
-          onReset={() => action(controller.reset)}
+          onReset={() => {
+            // Choosing Fit explicitly can take another viewer's Fit. The
+            // close button below merely dismisses an already fitted preview.
+            if (controller.state.intent.mode === "fit") controller.claim();
+            action(controller.reset);
+          }}
           onRotate={() => {
             if (size !== null)
               action(() => selectSize(size.height, size.width));

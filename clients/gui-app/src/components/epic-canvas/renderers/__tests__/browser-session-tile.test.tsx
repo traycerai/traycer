@@ -360,6 +360,7 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
       readonly node: { readonly sessionId: string; readonly tabId: string };
       readonly completeMeans: BrowserPeekCompleteMeaning;
       readonly visible: boolean;
+      readonly notice: ReactNode;
     }) => {
       const visible = props.visible;
       useEffect(() => {
@@ -367,16 +368,19 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
         harness.frameOrder.push("screencastSubscribe");
       }, [visible]);
       return (
-        <button
-          type="button"
-          aria-label="Browser screencast controls"
-          data-testid="headless-browser-tab"
-          data-session={props.node.sessionId}
-          data-tab={props.node.tabId}
-          data-complete-means={props.completeMeans}
-        >
-          {props.completeMeans === "native-handoff" ? "Going native" : null}
-        </button>
+        <>
+          <button
+            type="button"
+            aria-label="Browser screencast controls"
+            data-testid="headless-browser-tab"
+            data-session={props.node.sessionId}
+            data-tab={props.node.tabId}
+            data-complete-means={props.completeMeans}
+          >
+            {props.completeMeans === "native-handoff" ? "Going native" : null}
+          </button>
+          {props.notice}
+        </>
       );
     },
   };
