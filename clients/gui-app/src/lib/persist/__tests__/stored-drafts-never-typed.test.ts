@@ -657,6 +657,35 @@ async function holdFirstRemap(
 }
 
 it.each([true, false])(
+  "preserves a sibling quote when a pending edit is carried away (leased %s)",
+  async (lease) => {
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      typedDocument("typed"),
+      !lease,
+      lease,
+      false,
+    );
+    editor.mirror.bindComposerDraftHost(address, identity.hostId);
+    harness.cleanup.push(() =>
+      editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+    );
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const quoted = typedDocument("typed with a quote");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    await editor.mirror.submitComposerDraft(address);
+    await main.flush();
+    await release();
+    const reopened = await harness.openRenderer(main, ledger, "w4");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(quoted);
+  },
+);
+
+it.each([true, false])(
   "takes a sibling quote after pending authorship (leased %s)",
   async (lease) => {
     const { main, editor, ledger, release } = await holdFirstRemap(
@@ -693,9 +722,10 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
-  "keeps the sibling annotation on a pending write (local annotation %s)",
-  async (addLocal) => {
+it.each(["add", "caret", "carry"])(
+  "keeps the sibling annotation on a pending write (%s)",
+  async (change) => {
+    const addLocal = change === "add";
     const { main, editor, ledger, release } = await holdFirstRemap(
       typedDocument("typed"),
       false,
@@ -735,12 +765,26 @@ it.each([true, false])(
       editor.composer.useComposerDraftStore
         .getState()
         .addBrowserAnnotation(address, local);
-    editor.composer.useComposerDraftStore
-      .getState()
-      .setSelection(address, { from: 1, to: 1 }, identity.hostId);
+    if (change === "carry") {
+      editor.mirror.bindComposerDraftHost(address, identity.hostId);
+      harness.cleanup.push(() =>
+        editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+      );
+      await editor.mirror.submitComposerDraft(address);
+    } else {
+      editor.composer.useComposerDraftStore
+        .getState()
+        .setSelection(address, { from: 1, to: 1 }, identity.hostId);
+    }
     await main.flush();
     await release();
     const reopened = await harness.openRenderer(main, ledger, "w4");
+    if (change === "carry") {
+      expect(
+        reopened.composer.readComposerDraftSnapshot(address).browserAnnotations,
+      ).toEqual(browserAnnotations);
+      return;
+    }
     for (const who of [editor, reopened]) {
       expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
         browserAnnotations: addLocal

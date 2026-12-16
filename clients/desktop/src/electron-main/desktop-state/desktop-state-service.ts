@@ -5221,25 +5221,17 @@ function resolvePendingComposerWrite(
 ): Record<string, unknown> | null {
   const { pendingComposerEditId, ...row } = written;
   if (slot === undefined) return row;
-  // A detach intentionally has no ID. It can stand on the observed
-  // stamp if main declined the edit, or on the proposal if admitted.
-  // Never move its empty payload back onto the ID being deleted.
-  if (row.draftId === null) {
-    if (slot.editId === null || slot.editId === row.draftEditId) return row;
-    return slot.editId === pendingComposerEditId
-      ? { ...row, draftEditId: slot.editId }
-      : null;
-  }
+  const detached = row.draftId === null;
   const confirmed =
     slot.draftId === row.draftId && slot.editId === row.draftEditId;
-  if (
-    slot.editId !== pendingComposerEditId ||
-    (!confirmed && slot.inputId !== row.draftId)
-  )
-    return slot.draftId === row.draftId &&
+  // If main declined the proposal, apply the same observed-stamp rule
+  // as an ordinary preference write, including a no-ID detach.
+  if (slot.editId !== pendingComposerEditId)
+    return (detached || slot.draftId === row.draftId) &&
       (slot.editId === null || slot.editId === row.draftEditId)
       ? row
       : null;
+  if (!detached && !confirmed && slot.inputId !== row.draftId) return null;
   const original = slot.lastPendingRow ?? parseMirroredDraftRow(slot.row);
   // Rereading the file restores the older disk row before held writes
   // run. Only the still-admitted edit can stand in for that first read.
@@ -5258,6 +5250,15 @@ function resolvePendingComposerWrite(
     !jsonValuesEqual(current.content, original.content)
   )
     return null;
+  // A detach needs the same document as the preceding clear. Never
+  // reattach its empty payload to the ID being deleted.
+  if (detached)
+    return jsonValuesEqual(
+      current.browserAnnotations,
+      original.browserAnnotations,
+    )
+      ? { ...row, draftEditId: slot.editId }
+      : null;
   const moved =
     confirmed || slot.draftId === row.draftId
       ? row
