@@ -353,10 +353,12 @@ function TaskBotsList(
     : recordsAnswer === "known"
       ? teammatesAnswer
       : recordsAnswer;
+  // The archived section's heading and its "No archived bots." line are not
+  // bots: only an archived bot listed there keeps the sentence away.
   const nothingListed =
     props.bots.length === 0 &&
     teammateRows.length === 0 &&
-    removed.rows.length === 0;
+    archived.length === 0;
   const emptyRow =
     props.bots.length === 0 && listsAnswer === "pending"
       ? LOADING_BOTS_ROW
