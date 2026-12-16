@@ -1063,51 +1063,55 @@ it.each([true, false])(
   },
 );
 
-it("mirrors a restored edit admitted before the composer binds its host", async () => {
-  const { main, ledger } = await launchOverSeededFile(
-    {
-      drafts: {},
-      pendingSubmittedDraftDeletes: NO_FENCES,
-      draftSlotsByAddress: {
-        [key(identity.chatId)]: { draftId: "successor", used: false },
+it.each(["debounce", "flush"])(
+  "mirrors a restored edit admitted before binding without a second check on %s",
+  async (mode) => {
+    const { main, ledger } = await launchOverSeededFile(
+      {
+        drafts: {},
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: {
+          [key(identity.chatId)]: { draftId: "successor", used: false },
+        },
       },
-    },
-    null,
-  );
-  const editor = await harness.openRenderer(main, ledger, "w2");
-  const host = mountEchoHost(editor, identity.hostId);
-  harness.cleanup.push(() =>
-    editor.mirror.releaseDraftMirrorSession(identity.hostId),
-  );
-  await host.subscribed;
-  await host.session.refresh();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  harness.cleanup.push(() => vi.useRealTimers());
-  const content = typedDocument("confirmed");
-  editor.composer.setAuthoredComposerSnapshot(
-    address,
-    identity.hostId,
-    content,
-    { from: 1, to: 1 },
-  );
-  editor.mirror.bindComposerDraftHost(address, identity.hostId);
-  harness.cleanup.push(() =>
-    editor.mirror.unbindComposerDraftHost(address, identity.hostId),
-  );
-  // A debounce collects asynchronously before its dispatch guards. No
-  // additional synchronous preflight is needed just to start collection.
-  const calls = vi.spyOn(editor.landingSends, "call");
-  vi.advanceTimersByTime(0);
-  expect(calls.mock.calls.map(([request]) => request.kind)).not.toContain(
-    "check-draft",
-  );
-  vi.useRealTimers();
-  await main.flush();
-  await host.session.drainWrites(["successor"]);
-  expect(host.upserts).toMatchObject([
-    { draftId: "successor", portable: { content } },
-  ]);
-});
+      null,
+    );
+    const editor = await harness.openRenderer(main, ledger, "w2");
+    const host = mountEchoHost(editor, identity.hostId);
+    harness.cleanup.push(() =>
+      editor.mirror.releaseDraftMirrorSession(identity.hostId),
+    );
+    await host.subscribed;
+    await host.session.refresh();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    harness.cleanup.push(() => vi.useRealTimers());
+    const content = typedDocument("confirmed");
+    editor.composer.setAuthoredComposerSnapshot(
+      address,
+      identity.hostId,
+      content,
+      { from: 1, to: 1 },
+    );
+    editor.mirror.bindComposerDraftHost(address, identity.hostId);
+    harness.cleanup.push(() =>
+      editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+    );
+    // Both the timer and blur start collection before the asynchronous
+    // dispatch guards. Neither needs to ask main again on the caller's stack.
+    const calls = vi.spyOn(editor.landingSends, "call");
+    const pass = mode === "flush" ? host.session.flush(null) : null;
+    if (mode === "debounce") vi.advanceTimersByTime(0);
+    const immediate = calls.mock.calls.map(([request]) => request.kind);
+    vi.useRealTimers();
+    await pass;
+    expect(immediate).not.toContain("check-draft");
+    await main.flush();
+    await host.session.drainWrites(["successor"]);
+    expect(host.upserts).toMatchObject([
+      { draftId: "successor", portable: { content } },
+    ]);
+  },
+);
 
 it("keeps a remapped acknowledgement clean after a sibling renumbers the row", async () => {
   const { main, ledger, renderer: sender } = await harness.start();

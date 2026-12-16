@@ -190,7 +190,13 @@ import {
 import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 
 type SessionEntry = {
-  readonly editsAwaitingBinding: Map<string, string>;
+  readonly editsAwaitingBinding: Map<
+    string,
+    {
+      readonly draftId: string;
+      readonly admission: ComposerEditNotice["admission"];
+    }
+  >;
   readonly accountId: string | null;
   session: DraftMirrorSession;
   attemptedVersion: string | null;
@@ -626,18 +632,18 @@ export function bindComposerDraftHost(
   const key = chatDraftKey(address);
   composerHostByDraftKey.set(key, hostId);
   const entry = sessions.get(hostId);
-  const id = entry?.editsAwaitingBinding.get(key);
-  if (entry === undefined || id === undefined) return;
+  const edit = entry?.editsAwaitingBinding.get(key);
+  if (entry === undefined || edit === undefined) return;
   entry.editsAwaitingBinding.delete(key);
   const row = readComposerDraftSnapshot(address);
-  // A confirmation can precede this effect. Resume only its still-dirty
-  // row and recheck admission at dispatch across the binding boundary.
+  // A confirmation can precede this effect. Resume the same notification
+  // for its still-dirty row. Publication always rechecks retirement.
   if (
-    row.draftId === id &&
+    row.draftId === edit.draftId &&
     row.generation > row.syncedGeneration &&
-    !composerSubmittedDraftDeleteIsPending(id)
+    !composerSubmittedDraftDeleteIsPending(edit.draftId)
   )
-    entry.session.noteComposerEdit(id, "unconfirmed");
+    entry.session.noteComposerEdit(edit.draftId, edit.admission);
 }
 
 /**
@@ -1776,9 +1782,10 @@ function routeLocalEdit(
   if (notice !== "check") {
     if (composerSubmittedDraftDeleteIsPending(draftId)) return;
     if (!composerHostByDraftKey.has(notice.key))
-      sessions
-        .get(notice.hostId)
-        ?.editsAwaitingBinding.set(notice.key, draftId);
+      sessions.get(notice.hostId)?.editsAwaitingBinding.set(notice.key, {
+        draftId,
+        admission: notice.admission,
+      });
     else sessionForDraft(draftId)?.noteComposerEdit(draftId, notice.admission);
     return;
   }
