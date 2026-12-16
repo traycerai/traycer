@@ -339,7 +339,7 @@ export class DesktopStateStore {
   private writeAfterCurrent = false;
   // A return or staged removal verifies the entire file after its write.
   private landingProofs = 0;
-  private batchJoined = false;
+  private keepBatchTimer = false;
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
@@ -1284,7 +1284,7 @@ export class DesktopStateStore {
       const next = this.queued.at(0);
       if (next === undefined) return;
       // An ordinary drain joining Send can also depend on this batch.
-      this.batchJoined = true;
+      this.keepBatchTimer = true;
       await next.promise;
     }
     await this.inFlight;
@@ -1813,8 +1813,11 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
-    if (this.unreadable === null)
-      for (const id of Object.keys(entries)) this.queuedWindows.add(id);
+    if (this.unreadable === null) {
+      const ids = Object.keys(entries);
+      if (ids.length === 0) this.keepBatchTimer = true;
+      for (const id of ids) this.queuedWindows.add(id);
+    }
     return this.answerWrite(Object.values(entries), publication);
   }
 
@@ -1833,7 +1836,7 @@ export class DesktopStateStore {
         for (const { id } of landingDrafts) this.stagedRemovals.delete(id);
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
-    const pending = this.scheduleWrite();
+    const pending = this.queueWrite();
     if (this.indexUnread()) {
       if (publication !== null) this.publishSnapshot(publication);
       return pending;
@@ -1908,7 +1911,6 @@ export class DesktopStateStore {
       held.delete(windowId);
       this.heldLanding = { ...this.heldLanding, windows: held };
     }
-    if (this.unreadable === null) this.queuedWindows.add(windowId);
     void this.scheduleWrite().catch(() => undefined);
   }
 
@@ -1922,7 +1924,7 @@ export class DesktopStateStore {
     return (
       this.queuedWindows.size === 1 &&
       this.landingProofs === 0 &&
-      !this.batchJoined
+      !this.keepBatchTimer
     );
   }
 
@@ -1971,6 +1973,13 @@ export class DesktopStateStore {
    * it and answered at once, and starts no read of its own.
    */
   private scheduleWrite(): Promise<void> {
+    // File-wide changes (including ownership releases) do not identify
+    // their old window. Only a batch of window snapshots can run early.
+    if (this.unreadable === null) this.keepBatchTimer = true;
+    return this.queueWrite();
+  }
+
+  private queueWrite(): Promise<void> {
     this.dirty = true;
     this.changes += 1;
     if (this.unreadable !== null) return Promise.reject(this.unreadable);
@@ -2000,7 +2009,7 @@ export class DesktopStateStore {
     }
     this.cancelRetry();
     this.queuedWindows.clear();
-    this.batchJoined = false;
+    this.keepBatchTimer = false;
     const waiters = this.queued.splice(0);
     const publications = [...this.owedPublications.values()];
     const writtenChanges = this.changes;

@@ -73,6 +73,7 @@ export function createDesktopPerWindowProjectionBridge(
       send: number;
       admission: number | null;
       landing: boolean;
+      unapplied: boolean;
     }
   >();
   /**
@@ -92,6 +93,7 @@ export function createDesktopPerWindowProjectionBridge(
         send: sent,
         admission: patch.landingAdmissionId ?? null,
         landing: isLandingValue(value),
+        unapplied: false,
       });
     }
     const settle = (): void => {
@@ -118,6 +120,7 @@ export function createDesktopPerWindowProjectionBridge(
           send: sent,
           admission: patch.landingAdmissionId ?? null,
           landing: true,
+          unapplied: true,
         });
       }
       unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
@@ -127,8 +130,11 @@ export function createDesktopPerWindowProjectionBridge(
       ({ kind }) => kind === "confirm-recovery",
     );
     const attempt = target.update(patch).then((acknowledgement) => {
-      if (!acknowledgement)
+      if (!acknowledgement) {
+        for (const entry of owed.values())
+          if (entry.send === sent) entry.unapplied = true;
         throw new Error("main did not apply the projection");
+      }
       // Even a landing refusal acknowledges the neutral part of the patch.
       // The admission and refusal checks below still reject the current draft.
       lastSaved = Math.max(lastSaved, sent);
@@ -192,14 +198,13 @@ export function createDesktopPerWindowProjectionBridge(
   // applied, replay the outstanding sequence together as in a normal flush.
   // Waiting on just the newer operation would leave the older one to run last.
   const hasOverlappingEdits = (through: number): boolean => {
-    let older = false;
-    let newer = false;
+    let earlier = false;
     for (const entry of owed.values()) {
       if (!("patch" in entry.value)) continue;
-      if (entry.send <= through) older = true;
-      else newer = true;
+      if (earlier && entry.send > through) return true;
+      if (entry.unapplied) earlier = true;
     }
-    return older && newer;
+    return false;
   };
 
   const retryOwed = (

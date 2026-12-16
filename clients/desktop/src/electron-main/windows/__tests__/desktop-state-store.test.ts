@@ -442,49 +442,75 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
-  it("keeps an unapplied edit before its newer replacement when draining", async () => {
+  it.each(["before", "during"])(
+    "keeps an unapplied edit %s a drain before its newer replacement",
+    async (when) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const windows = new PerWindowState(store);
+      await afterBatch(
+        windows.update("window-a", { landingDrafts: [draft("a")] }),
+      );
+      let registered = false;
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) =>
+          registered
+            ? windows.update("window-a", patch)
+            : Promise.resolve(undefined),
+      });
+      const edit = (lastTouchedAt: number) =>
+        projection.update({
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId: "a",
+              ownershipEpoch: null,
+              clearRevision: 0,
+              fields: { lastTouchedAt },
+            },
+          ],
+        });
+      if (when === "before")
+        await expect(edit(1)).rejects.toThrow("main did not apply");
+      registered = true;
+      const neutral = projection.update({ activeTabId: "tab-a" });
+      const drain = projection.flush();
+      vi.advanceTimersByTime(WRITE_BATCH_MS);
+      if (when === "during") {
+        registered = false;
+        await expect(edit(1)).rejects.toThrow("main did not apply");
+        registered = true;
+      }
+      const replacement = edit(2);
+      await neutral;
+      await vi.advanceTimersByTimeAsync(0);
+      await afterBatch(replacement);
+      await afterBatch(drain);
+      projection.dispose();
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      expect(
+        reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]
+          ?.lastTouchedAt,
+      ).toBe(2);
+    },
+  );
+
+  it("does not split a tab ownership change from the next window snapshot", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
     const windows = new PerWindowState(store);
-    await afterBatch(
-      windows.update("window-a", { landingDrafts: [draft("a")] }),
-    );
-    let registered = false;
-    const projection = createDesktopPerWindowProjectionBridge({
-      update: (patch) =>
-        registered
-          ? windows.update("window-a", patch)
-          : Promise.resolve(undefined),
-    });
-    const edit = (lastTouchedAt: number) =>
-      projection.update({
-        landingDraftEdits: [
-          {
-            kind: "set",
-            draftId: "a",
-            ownershipEpoch: null,
-            clearRevision: 0,
-            fields: { lastTouchedAt },
-          },
-        ],
-      });
-    await expect(edit(1)).rejects.toThrow("main did not apply");
-    registered = true;
-    const neutral = projection.update({ activeTabId: "tab-a" });
-    const drain = projection.flush();
-    vi.advanceTimersByTime(WRITE_BATCH_MS);
-    const replacement = edit(2);
-    await neutral;
-    await vi.advanceTimersByTimeAsync(0);
-    await afterBatch(replacement);
-    await afterBatch(drain);
-    projection.dispose();
-    const reopened = new DesktopStateStore({ filePath, logger });
-    await reopened.load();
-    expect(
-      reopened.getWindowSnapshots()["window-a"]?.landingDrafts[0]
-        ?.lastTouchedAt,
-    ).toBe(2);
+    const pending = windows.update("window-a", { activeRoute: "/settings" });
+    store.setOwnershipEntries([
+      { tabId: "tab-b", epicId: "task-b", windowId: "window-b" },
+    ]);
+    const sending = windows.requestWrite?.("window-a");
+    const other = windows.update("window-b", { activeTabId: "tab-b" });
+    const timers = vi.getTimerCount();
+    await store.flush();
+    await Promise.all([pending, other, sending]);
+    expect(timers).toBe(1);
+    expect(faults.tempOpens).toBe(1);
   });
 
   it.each(["snapshot", "delete", "stash"])(
