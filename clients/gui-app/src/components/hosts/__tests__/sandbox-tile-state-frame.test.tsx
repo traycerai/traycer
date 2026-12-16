@@ -104,9 +104,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () =>
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) =>
       mocks.useRealList
-        ? actual.useSandboxList()
+        ? actual.useSandboxList(...args)
         : {
             data: mocks.list,
             isError: mocks.listError,

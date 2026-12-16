@@ -666,8 +666,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () => {
-      const real = actual.useSandboxList();
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+      const real = actual.useSandboxList(...args);
       const sandboxes = taskSandboxTestState.sandboxes;
       return sandboxes === null
         ? real

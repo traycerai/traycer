@@ -273,9 +273,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: (sandboxId: string) =>
+  useSandboxVerb: (target: string | { readonly id: string }) =>
     useMutation({
-      mutationKey: sandboxMutationKeys.verb(sandboxId),
+      mutationKey: sandboxMutationKeys.verb(
+        typeof target === "string" ? target : target.id,
+      ),
       mutationFn: mocks.runVerb,
       onMutate: () => ({
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
