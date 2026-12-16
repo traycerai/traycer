@@ -767,6 +767,40 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  it("routes sandbox usage to the addressed peer and refuses an older pool before dispatch", () => {
+    const method = "host.usage.sandboxSummary";
+    const route = hostRpcRouteOf(method);
+    if (route === null) throw new Error(`${method} has no route`);
+    expect(route).toBe("addressed-peer");
+    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe("target-host");
+    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
+
+    expect(
+      decideHostRpcDispatch(
+        method,
+        route,
+        poolEntry,
+        new Set(),
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
+    expect(
+      decideHostRpcDispatch(
+        method,
+        route,
+        poolEntry,
+        new Set([method]),
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toEqual({ kind: "dispatch", entry: poolEntry });
+  });
+
   it.each([
     ["host.status", "pool build"],
     ["host.status", "no-pool build"],

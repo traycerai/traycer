@@ -28,7 +28,6 @@ interface SandboxUsageSummaryProps {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly loading?: boolean;
-  readonly summaryPending?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
@@ -41,11 +40,7 @@ export function SandboxUsageSummary(
   return props.taskRows === undefined ? (
     <AccountSandboxUsageSummary {...props} />
   ) : (
-    <SandboxUsageSummaryContent
-      {...props}
-      sandboxes={props.sandboxRows ?? null}
-      listKnown={props.sandboxRows !== undefined}
-    />
+    <SandboxUsageSummaryContent {...props} />
   );
 }
 
@@ -53,23 +48,18 @@ function AccountSandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
   const list = useSandboxList();
-  const sandboxes = list.data?.sandboxes ?? null;
   return (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxes={sandboxes}
-      listKnown={!list.isError}
+      sandboxRows={list.data?.sandboxes ?? []}
     />
   );
 }
 
 function SandboxUsageSummaryContent(
-  props: SandboxUsageSummaryProps & {
-    readonly sandboxes: readonly SandboxSummary[] | null;
-    readonly listKnown: boolean;
-  },
+  props: SandboxUsageSummaryProps,
 ): ReactNode {
-  const sandboxes = props.sandboxes ?? [];
+  const sandboxes = props.sandboxRows ?? [];
   const summary =
     props.summary?.coverage === "unavailable" ? null : props.summary;
   const empty = hasNoSandboxUsage(props);
@@ -82,11 +72,7 @@ function SandboxUsageSummaryContent(
     return (
       <section className="space-y-2">
         <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
-        {empty ? (
-          emptyStatus
-        ) : (
-          <SandboxUsageStatus loading={props.loading === true} unavailable />
-        )}
+        <SandboxUsageStatus loading={props.loading === true} unavailable />
       </section>
     );
   const rows = summaryRows(props, summary, sandboxes);
@@ -143,19 +129,13 @@ function sandboxHeading(
   return `Sandboxes · ${loading ? "Loading…" : total}`;
 }
 
-function hasNoSandboxUsage(
-  props: SandboxUsageSummaryProps & {
-    readonly sandboxes: readonly SandboxSummary[] | null;
-    readonly listKnown: boolean;
-  },
-): boolean {
-  if (props.loading === true || props.summaryPending === true) return false;
-  if ((props.summary?.sandboxes.length ?? 0) > 0) return false;
+function hasNoSandboxUsage(props: SandboxUsageSummaryProps): boolean {
+  if (props.loading === true || (props.summary?.sandboxes.length ?? 0) > 0)
+    return false;
+  // A destroyed sandbox leaves the account list but can still have charges.
   return (
     props.summary?.coverage === "complete" ||
-    (props.listKnown &&
-      props.sandboxes !== null &&
-      props.sandboxes.length === 0)
+    (props.taskRows !== undefined && props.sandboxRows?.length === 0)
   );
 }
 
