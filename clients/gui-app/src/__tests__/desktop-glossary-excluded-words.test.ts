@@ -80,6 +80,12 @@ interface Allowed {
 
 const ALLOWED: readonly Allowed[] = [
   {
+    file: "gui-app/src/components/settings/skill-store/skill-dialog-words.ts",
+    text: "This environment has its own version. Traycer's updates wait for approval.",
+    closedBy:
+      "the owner approved the Customized mark's tooltip with the Skills page (2026-12-17, skills round 2 part 7)",
+  },
+  {
     file: "gui-app/src/lib/settings-sections.ts",
     text: "Environment",
     closedBy:
