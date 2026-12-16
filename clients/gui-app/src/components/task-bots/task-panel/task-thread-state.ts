@@ -1,3 +1,4 @@
+import { compareNewestStarted } from "@/components/task-bots/chat-rows";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import {
   isThreadUnread,
@@ -50,23 +51,13 @@ export function startedByViewer(
   return starter === viewerId;
 }
 
-/**
- * Threads in the order a list shows them: by when each was started, newest
- * first, so a thread keeps its place as it is written in.
- */
+/** Threads in the order a list shows them ({@link compareNewestStarted}). */
 export function newestStartedFirst(
   threads: ReadonlyArray<TaskThreadSummary>,
 ): ReadonlyArray<TaskThreadSummary> {
-  return [...threads].sort(
-    (left, right) =>
-      right.chat.createdAt - left.chat.createdAt ||
-      compareIds(left.chat.id, right.chat.id),
+  return [...threads].sort((left, right) =>
+    compareNewestStarted(left.chat, right.chat),
   );
-}
-
-function compareIds(left: string, right: string): number {
-  if (left < right) return -1;
-  return left > right ? 1 : 0;
 }
 
 /**

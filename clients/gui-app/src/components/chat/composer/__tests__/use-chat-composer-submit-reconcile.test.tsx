@@ -119,6 +119,7 @@ function mutableFakeEditor(initial: JsonContent): {
       removeImageAttachmentById: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
+      insertPlainText: () => undefined,
       draftGeneration: () => 0,
       dismissActiveSuggestion: () => false,
     },
@@ -153,6 +154,8 @@ function mountSubmit(
     useChatComposerSubmit({
       taskId,
       draftAddress: epic1Chat(taskId),
+      draftStored: true,
+      textOnly: false,
       editorRef: { current: editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,

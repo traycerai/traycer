@@ -151,6 +151,8 @@ async function finishMove(
         attempt.current()
       );
     };
+    const pending = bridge.perWindowState.pendingLandingWrite();
+    if (pending !== null) await pending;
     if (!admitted()) return false;
     const matches = (value: unknown): boolean =>
       isDeepStrictEqual(value, runSelection);

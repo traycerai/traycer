@@ -76,6 +76,10 @@ declare global {
   interface Window {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly openTabsAcrossSections: (
+        count: number,
+        teamTaskCount: number,
+      ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
       readonly openNewTaskDraft: () => void;
@@ -292,6 +296,21 @@ window.__appColumnTopProbe = {
       items: [...tabs.items, item],
       activeItemId: item.id,
       stripOrder: [...tabs.stripOrder, ref],
+    });
+  },
+  openTabsAcrossSections: (count, teamTaskCount) => {
+    window.__appColumnTopProbe?.openTabs(count);
+    if (search.get("listing") !== "1") return;
+    void seedListedTasks({
+      queryClient,
+      accountId: "fixture-user",
+      hostIds: [FIXTURE_LOCAL_HOST.hostId],
+      tasks: Array.from({ length: count }, (_, index) => ({
+        ...seededTask(index),
+        placement: index < teamTaskCount ? "team" : "personal",
+      })),
+      includeTeam: search.get("team") !== "0",
+      teamLabel: null,
     });
   },
 };

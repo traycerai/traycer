@@ -258,7 +258,9 @@ describe("TaskPanelBotsTab task search", () => {
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(
+      empty.getByText("No bots or threads match your search."),
+    ).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
     expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
   });
@@ -449,7 +451,9 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
     expect(
-      screen.queryByRole("region", { name: "Other chats in this task" }),
+      screen.queryByRole("region", {
+        name: "Other bots and threads in this task",
+      }),
     ).toBeNull();
     expect(screen.queryByTestId("task-panel-bots-search-message")).toBeNull();
   });
@@ -488,7 +492,7 @@ describe("TaskPanelBotsTab task search", () => {
     render(<SearchPanel />);
     await user.type(searchInput(), "shipped");
     const region = await screen.findByRole("region", {
-      name: "Other chats in this task",
+      name: "Other bots and threads in this task",
     });
     await user.click(
       within(region).getByRole("button", { name: /Lone reply thread/ }),
@@ -608,7 +612,9 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(
+      empty.getByText("No bots or threads match your search."),
+    ).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
   });
 
@@ -782,7 +788,7 @@ describe("TaskPanelBotsTab task search", () => {
       await user.type(searchInput(), "passage");
       await screen.findAllByTestId("task-panel-bots-search-message");
       return screen.queryByRole("region", {
-        name: "Other chats in this task",
+        name: "Other bots and threads in this task",
       });
     }
 

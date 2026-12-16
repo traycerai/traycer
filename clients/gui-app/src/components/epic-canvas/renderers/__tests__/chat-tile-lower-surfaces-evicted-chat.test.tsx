@@ -272,7 +272,7 @@ import {
   type ChatLowerInterviewState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
-import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
+import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -795,7 +795,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         <ChatLowerInteractionSurfaces {...props(owner)} />
       </ChatReadOnlyReasonContext>,
     );
-    expect(screen.queryByText(CHAT_POWERS_NOTICE.updating)).toBeNull();
+    expect(screen.queryByText(chatPowersNotice("updating", "chat"))).toBeNull();
 
     rerender(
       <ChatReadOnlyReasonContext value="updating">
@@ -805,7 +805,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       </ChatReadOnlyReasonContext>,
     );
 
-    expectSaidBeforeComputer(CHAT_POWERS_NOTICE.updating);
+    expectSaidBeforeComputer(chatPowersNotice("updating", "chat"));
   });
 
   it("preserves the archived chat's state line actions on the pool", () => {

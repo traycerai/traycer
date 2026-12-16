@@ -1,5 +1,5 @@
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -8,9 +8,19 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  MARK_HOST_ID,
+  THREAD_ID,
+  warmMarkTask,
+  WORKER_ID,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 
 // The dialog owns its fork destination. Each opening starts on the tab's host
-// and must leave the window's composer pin alone.
+// and must leave the window's composer pin alone. Its title and its title
+// field name the kind of the chat it forks.
 
 const dialogMocks = vi.hoisted(() => ({
   createMutate: vi.fn(),
@@ -322,5 +332,53 @@ describe("<ChatForkDialog /> host/workspace picker scope", () => {
       kind: "selected",
       hostId: TAB_HOST_ID,
     });
+  });
+});
+
+describe("<ChatForkDialog /> names the chat it forks", () => {
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+  });
+
+  function forkInTask(sourceChatId: string, sourceChatTitle: string): void {
+    render(
+      <MarkTask handle={warmMarkTask("epic-test", MARK_HOST_ID)}>
+        <ChatForkDialog
+          open
+          target={{ ...forkTarget(), sourceChatId, sourceChatTitle }}
+          epicId="epic-test"
+          tabId="tab-test"
+          onOpenChange={() => undefined}
+        />
+      </MarkTask>,
+      { wrapper: WithTestQueryClient },
+    );
+  }
+
+  it.each([
+    [BOT_ID, "bot"],
+    [THREAD_ID, "thread"],
+    [WORKER_ID, "worker"],
+    ["chat-the-task-does-not-hold", "agent"],
+  ])("by its kind for %s: a %s", (sourceChatId, noun) => {
+    forkInTask(sourceChatId, "Source chat");
+
+    expect(screen.getByRole("dialog", { name: `Fork ${noun}` })).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: `Fork ${noun} title` }),
+    ).toBeDefined();
+  });
+
+  // The fork is a bot whatever it forks, so an untitled source's title field
+  // promises a new bot, not the source's own untitled name.
+  it("promises a new bot in the title field of an untitled worker's fork", () => {
+    forkInTask(WORKER_ID, "");
+
+    expect(
+      screen
+        .getByRole("textbox", { name: "Fork worker title" })
+        .getAttribute("placeholder"),
+    ).toBe("New bot");
   });
 });

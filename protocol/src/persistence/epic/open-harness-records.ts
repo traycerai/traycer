@@ -62,6 +62,7 @@ import {
   toolCallBlockSchemaPreExternalReply,
   toolCallBlockSchemaPreConnectorProposal,
   toolCallBlockSchemaPreNextSteps,
+  toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -367,6 +368,17 @@ const openContentBlockSchemaPreNextSteps = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreNextSteps,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.59` and `@1.60` ship: the next steps, no skill change. */
+const openContentBlockSchemaPreSkillChange = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreSkillChange,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
@@ -727,6 +739,15 @@ export const openMessageSchemaPreNextSteps = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreNextSteps),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.59` and `@1.60` ship: the next steps, and no skill change. */
+export const openMessageSchemaPreSkillChange = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSkillChange),
     }),
   ]),
 );

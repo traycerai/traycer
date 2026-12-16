@@ -1,10 +1,25 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   epicTabRightActionsKey,
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import { resolveMobileHeaderRightActionsKey } from "@/stores/layout/mobile-header-right-actions";
+import {
+  resolveMobileHeaderRightActionsKey,
+  useMobileHeaderRightActions,
+} from "@/stores/layout/mobile-header-right-actions";
+import {
+  PendingTask,
+  clearTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import {
+  sendingBeginInput,
+  textDocument,
+} from "@/stores/home/__tests__/sending-draft-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 /**
  * Registration is availability; display is resolution. Surfaces register their
@@ -91,5 +106,57 @@ describe("resolveMobileHeaderRightActionsKey", () => {
     expect(
       resolveMobileHeaderRightActionsKey({ kind: "settings", id: "settings" }),
     ).toBeNull();
+  });
+});
+
+describe("useMobileHeaderRightActions for a draft whose Send is pending", () => {
+  afterEach(() => {
+    clearTaskReservations();
+    useMobileHeaderStore.setState({ rightActionEntries: new Map() });
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  function focusSendingDraft(): string {
+    const draftId = "sending-draft";
+    useTabsStore.setState((state) => ({
+      ...state,
+      items: [
+        {
+          kind: "tab",
+          id: `tab:draft:${draftId}`,
+          ref: { kind: "draft", id: draftId },
+        },
+      ],
+      activeItemId: `tab:draft:${draftId}`,
+      stripOrder: [{ kind: "draft", id: draftId }],
+    }));
+    const pending = new PendingTask(draftId, () => undefined);
+    expect(pending.begin(sendingBeginInput(textDocument("hello")))).toBe(true);
+    const reservation = taskReservationsSnapshot().get(draftId);
+    if (reservation === undefined) throw new Error("expected a reservation");
+    return reservation.tabId;
+  }
+
+  it("shows the draft's entry until the task registers one, then the task's", () => {
+    const tabId = focusSendingDraft();
+    const draftEntry = <button type="button" data-testid="landing-terminal" />;
+    const taskEntry = <button type="button" data-testid="task-switcher" />;
+    useMobileHeaderStore
+      .getState()
+      .registerRightActions(
+        landingTerminalRightActionsKey("sending-draft"),
+        draftEntry,
+      );
+    const { result } = renderHook(() => useMobileHeaderRightActions());
+    expect(result.current).toBe(draftEntry);
+
+    act(() => {
+      useMobileHeaderStore
+        .getState()
+        .registerRightActions(epicTabRightActionsKey(tabId), taskEntry);
+    });
+
+    expect(result.current).toBe(taskEntry);
   });
 });

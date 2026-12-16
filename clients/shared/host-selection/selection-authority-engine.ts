@@ -821,6 +821,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * nothing, so `runIdentityTransition` puts it back.
    */
   private hasFleetAnswer = false;
+  // Failure releases the wait for discovery without authorizing evidence pruning.
+  private fleetReadFailedGeneration: number | null = null;
   private identityKey: string | null = null;
   private identityGeneration = UNSET_IDENTITY_GENERATION;
 
@@ -1033,6 +1035,20 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.applyFleetSnapshot(snapshot, "published");
       }),
     );
+    if (options.fleet.onReadFailed !== undefined) {
+      this.portSubscriptions.push(
+        options.fleet.onReadFailed((generation) => {
+          if (
+            generation !== this.identityGeneration ||
+            this.hasFleetAnswer ||
+            this.fleetReadFailedGeneration === generation
+          )
+            return;
+          this.fleetReadFailedGeneration = generation;
+          this.commit("fleet-shift");
+        }),
+      );
+    }
     // THE SEED READ IS NOT AN ANSWER unless it already names hosts. It is
     // whatever the port happens to be holding at construction, which for a
     // registry that has not answered yet is an empty placeholder
@@ -2286,9 +2302,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     poolOpen: boolean,
     now: number,
   ): ServingPeer | null | "no-peer" {
+    const discoverySettled =
+      this.hasFleetAnswer ||
+      this.fleetReadFailedGeneration === this.identityGeneration;
     if (
       effectiveHostId === null &&
-      (!this.hasFleetAnswer ||
+      (!discoverySettled ||
         (!poolOpen && this.coldStartTargetHeld(leases, now)))
     ) {
       this.returnReady = null;
@@ -2390,7 +2409,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
 
     this.returnReady = null;
-    if (!poolOpen || !this.hasFleetAnswer) return "no-peer";
+    if (!poolOpen || !discoverySettled) return "no-peer";
     if (this.servedByComputer) this.poolAfterLoss = true;
     return POOL_SERVING_PEER;
   }

@@ -91,8 +91,7 @@ function continueTargetHostId(
     ) {
       return false;
     }
-    const methods = getNegotiatedHostMethods(entry.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD);
+    return canReceiveChat(entry.hostId);
   });
   return target === undefined ? null : target.hostId;
 }
@@ -202,33 +201,69 @@ function sameTransferOwner(
   );
 }
 
+// A first pick can precede the destination's first handshake.
+function canReceiveChat(hostId: string): boolean {
+  return getNegotiatedHostMethods(hostId)?.has(CONTINUE_METHOD) !== false;
+}
+
+function moveCandidate(
+  source: HostDirectoryEntry | null,
+  target: HostDirectoryEntry,
+  offline: boolean,
+): boolean {
+  if (source === null || sourceIsRemoved(source)) return false;
+  // An offline source may have no handshake yet. The destination still
+  // asks for a Give before taking over from the saved transcript.
+  const gives = getNegotiatedHostMethods(source.hostId)?.has("chat.give");
+  return (
+    (gives ?? offline) &&
+    target.hostId !== source.hostId &&
+    target.transportDialability === "dialable" &&
+    sameTransferOwner(source, target) &&
+    canReceiveChat(target.hostId)
+  );
+}
+
+export function useOfflineMoveTargets(sourceHostId: string) {
+  const source = useHostDirectoryEntry(sourceHostId);
+  const directory = useHostDirectoryList();
+  const entries = directory.data ?? NO_ENTRIES;
+  // One flag per directory row keeps the snapshot stable across unrelated handshakes.
+  const readSupport = useCallback(
+    () =>
+      entries
+        .map((entry) => (moveCandidate(source, entry, true) ? "1" : "0"))
+        .join(""),
+    [entries, source],
+  );
+  const support = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readSupport,
+    readSupport,
+  );
+  return {
+    loading: directory.isLoading,
+    targets: entries.filter((_, index) => support[index] === "1"),
+  };
+}
+
 export function useLiveChatContinueHere(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
   readonly targetHostId: string;
+  readonly offline?: boolean;
   readonly name: string;
   readonly onClose: () => void;
 }) {
   const source = useHostDirectoryEntry(args.sourceHostId);
   const target = useHostDirectoryEntry(args.targetHostId);
   const readTarget = useCallback(() => {
-    if (
-      source === null ||
-      sourceIsRemoved(source) ||
-      !getNegotiatedHostMethods(args.sourceHostId)?.has("chat.give") ||
-      target === null ||
-      target.hostId === args.sourceHostId ||
-      target.transportDialability !== "dialable" ||
-      !sameTransferOwner(source, target)
-    )
-      return null;
-    // A first pick can precede the destination's first handshake.
-    const methods = getNegotiatedHostMethods(target.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD)
+    return target !== null &&
+      moveCandidate(source, target, args.offline === true)
       ? target.hostId
       : null;
-  }, [args.sourceHostId, source, target]);
+  }, [args.offline, source, target]);
   const targetHostId = useSyncExternalStore(
     subscribeNegotiatedManifests,
     readTarget,

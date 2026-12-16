@@ -235,6 +235,7 @@ function mutableFakeEditor(initial: JsonContent): {
       removeImageAttachmentById: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
+      insertPlainText: () => undefined,
       draftGeneration: () => 0,
       dismissActiveSuggestion: () => false,
     },
@@ -285,6 +286,8 @@ function mountSubmit(args: MountArgs) {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
+      textOnly: false,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -548,6 +551,8 @@ function mountSteerConflictLiveBlock(args: {
       useChatComposerSubmit({
         taskId: args.taskId,
         draftAddress: epic1Chat(args.taskId),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: args.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -765,6 +770,8 @@ function Harness(props: {
   const api = useChatComposerSubmit({
     taskId: props.taskId,
     draftAddress: epic1Chat(props.taskId),
+    draftStored: true,
+    textOnly: false,
     editorRef: { current: props.editor },
     pickerStore: createComposerPickerStore(),
     toolbarStore,
@@ -869,6 +876,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
           removeImageAttachmentById: () => undefined,
           rewriteImageAttachmentHashById: () => false,
           insertDictatedText: () => undefined,
+          insertPlainText: () => undefined,
           draftGeneration: () => 0,
           dismissActiveSuggestion: () => false,
         }}
@@ -984,6 +992,7 @@ describe("R5 (7): the deferred steer confirm reads the same live getter", () => 
           removeImageAttachmentById: () => undefined,
           rewriteImageAttachmentHashById: () => false,
           insertDictatedText: () => undefined,
+          insertPlainText: () => undefined,
           draftGeneration: () => 0,
           dismissActiveSuggestion: () => false,
         }}

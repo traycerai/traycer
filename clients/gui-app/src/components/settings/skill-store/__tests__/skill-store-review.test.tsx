@@ -27,6 +27,15 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
     DiffContentPrimitive: DiffStandIn,
   };
 });
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/use-host-scope")
+    >()),
+    usePersonalHostScope: () => ({ hosts: [] }),
+  }),
+);
 
 afterEach(unmountSkillsPage);
 
@@ -827,7 +836,7 @@ describe("deciding", () => {
 });
 
 describe("a change filed by Traycer on a built-in", () => {
-  it("reads Traycer as who asked in the strip, the skill's dialog and the review, which does not say the change is in use", async () => {
+  it("reads Traycer as who asked in the strip and review, without saying the change is in use", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
       { frozen: false, builtIn: { name: "notes", settled: "app-1" } },
@@ -837,12 +846,9 @@ describe("a change filed by Traycer on a built-in", () => {
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     within(strip).getByText(/^Traycer · /);
 
-    await user.click(within(strip).getByRole("button", { name: "notes" }));
-    const skill = await screen.findByRole("dialog");
-    within(skill).getByText("Traycer wants to change this.");
-    await user.click(within(skill).getByRole("button", { name: "Review" }));
+    await user.click(within(strip).getByRole("button", { name: "Review" }));
 
-    await screen.findByText(/^Change from Traycer/);
+    await screen.findByText(/^Update from Traycer/);
     expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });

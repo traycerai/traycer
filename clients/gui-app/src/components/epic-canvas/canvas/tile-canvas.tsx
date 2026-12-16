@@ -1,3 +1,4 @@
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { markOpenGate } from "@/lib/perf/open-timing";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -19,7 +20,7 @@ import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import {
-  selectHasActiveInitialChatHandoffForEpic,
+  selectShowsInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
@@ -31,6 +32,7 @@ import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 
 interface TileCanvasPaneContextValue {
   readonly epicId: string;
@@ -60,15 +62,18 @@ export function TileCanvas(props: TileCanvasProps) {
   const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+    selectShowsInitialChatHandoff(state, epicId, userId),
   );
-  // Render the live canvas as soon as the epic snapshot is loaded OR a
-  // freshly-created epic still has a live initial-chat handoff. The latter
-  // paints the eager-opened chat tab (from the canvas store, NOT the epic
-  // chats slice) during the epic-snapshot load - its `pendingCreateArtifactIds`
-  // mark suppresses the remote-deleted branch while the real chat lands, so the
-  // tab survives the empty initial snapshot.
+  // Only the window that just sent a new task can show its first chat before
+  // the snapshot. A saved delivery in a reopened tab or a second window
+  // leaves the canvas on its ordinary loading path. Adding a chat to an
+  // existing task still uses its active handoff.
   const renderLive = snapshotLoaded || hasActiveHandoff;
+  // Once the task's records are in, its canvas is drawn from them alone: a
+  // first chat the person closed leaves the task's own empty canvas.
+  const newTaskSent = useNewTaskHandoff(epicId) !== null;
+  const holdsForEagerTab = hasActiveHandoff && !newTaskSent;
+  const openingTask = newTaskSent && !snapshotLoaded;
   return (
     <div
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"
@@ -85,7 +90,8 @@ export function TileCanvas(props: TileCanvasProps) {
           tabId={tabId}
           snapshotFetchError={snapshotFetchError}
           renderLive={renderLive}
-          hasActiveHandoff={hasActiveHandoff}
+          hasActiveHandoff={holdsForEagerTab}
+          openingTask={openingTask}
         />
       </div>
       <EpicCanvasDragInteractionShield />
@@ -99,6 +105,7 @@ function TileCanvasBody(props: {
   readonly snapshotFetchError: SnapshotFetchError | null;
   readonly renderLive: boolean;
   readonly hasActiveHandoff: boolean;
+  readonly openingTask: boolean;
 }) {
   if (props.snapshotFetchError !== null) {
     return (
@@ -114,6 +121,7 @@ function TileCanvasBody(props: {
         epicId={props.epicId}
         tabId={props.tabId}
         hasActiveHandoff={props.hasActiveHandoff}
+        openingTask={props.openingTask}
       />
     );
   }
@@ -139,6 +147,7 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
         <TileCanvasLive
           {...props}
           hasActiveHandoff={false}
+          openingTask={false}
           restoreGeometryOnly
         />
       </div>
@@ -149,10 +158,12 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
 function TileCanvasLive(
   props: TileCanvasProps & {
     hasActiveHandoff: boolean;
+    /** A task this window just sent, whose first chat it places itself. */
+    openingTask: boolean;
     restoreGeometryOnly?: boolean;
   },
 ) {
-  const { epicId, tabId, hasActiveHandoff } = props;
+  const { epicId, tabId, hasActiveHandoff, openingTask } = props;
   // Subscribe to `root` and `sizesByGroupId` separately (NOT the whole
   // canvas state): tile-payload churn in `tilesByInstanceId` (rename, diff
   // view state) must not re-render the layout layer - per-pane views
@@ -199,10 +210,11 @@ function TileCanvasLive(
   }, [root, sizesByGroupId]);
 
   if (root === null) {
-    // During a fresh create the eager-opened chat tab populates the canvas a
-    // tick after mount. Hold the skeleton until it lands instead of flashing
-    // the opener for a frame.
-    if (hasActiveHandoff || props.restoreGeometryOnly === true) {
+    // The layout effect places the first chat before the browser paints.
+    if (openingTask && !restoredOnly) return null;
+    // An eager tab or restored pane is on its way. Showing the empty opener
+    // would displace it for a frame.
+    if (hasActiveHandoff || restoredOnly) {
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;
@@ -215,20 +227,19 @@ function TileCanvasLive(
   if (isMobile && props.restoreGeometryOnly !== true) {
     return <MobileEpicTileView epicId={epicId} tabId={tabId} />;
   }
-  return (
+  const split = (
     <TileCanvasPaneContext.Provider value={paneContext}>
       <SplitContainer
         root={root}
         sizesByGroupId={sizesByGroupId}
-        PaneComponent={
-          props.restoreGeometryOnly === true
-            ? RestoredCanvasPane
-            : TileCanvasPane
-        }
+        PaneComponent={restoredOnly ? RestoredCanvasPane : TileCanvasPane}
         onResizeGroup={onResizeGroup}
       />
     </TileCanvasPaneContext.Provider>
   );
+  // A restored geometry draws no tab strip, so it reads no bot's state.
+  if (restoredOnly) return split;
+  return <BotTabStatesScope epicId={epicId}>{split}</BotTabStatesScope>;
 }
 
 function RestoredCanvasPane({ pane }: SplitPaneComponentProps) {

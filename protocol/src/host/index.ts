@@ -58,7 +58,6 @@ export * from "./cloud-recovered-stream";
 export {
   hostRpcRegistry,
   hostStreamRpcRegistry,
-  hostGetRuntimeCapabilitiesV10,
   hostGetRateLimitUsageV10,
   hostUsageSummaryV10,
   snapshotsGetLocalStorageSizeV10,

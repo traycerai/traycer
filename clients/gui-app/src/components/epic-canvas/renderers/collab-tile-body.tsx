@@ -15,7 +15,7 @@ import {
   deriveCollabUser,
   updateArtifactToolbarPosition,
   type ArtifactCommentAction,
-  type ArtifactQuoteAction,
+  type ArtifactSendToAction,
   type CollabUser,
 } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
@@ -135,11 +135,7 @@ import {
   type StaleCommentRead,
 } from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
-import { ArtifactQuotePopover } from "./artifact-quote/artifact-quote-popover";
-import {
-  useArtifactQuoteSurface,
-  type ArtifactQuoteSurface,
-} from "./artifact-quote/use-artifact-quote-surface";
+import { ArtifactSendTo } from "./artifact-quote/artifact-send-to";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 
@@ -1161,29 +1157,26 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     setDraft,
   ]);
 
-  // Send to chat: the excerpt is frozen the moment the button is pressed and
-  // kept tile-local - a sibling pane editing the same artifact must not adopt
-  // it. The same artifact kinds that take comments can be quoted.
-  const quote = useArtifactQuoteSurface({
-    epicId,
-    viewTabId,
-    artifactId: node.id,
-    artifactKind: commentArtifactKind,
-    editor,
-  });
-  const quoteAction = useMemo<ArtifactQuoteAction | null>(() => {
-    if (quote.action === null) return null;
-    const action = quote.action;
+  // The same artifact kinds that take comments can be sent to a chat.
+  const sendToAction = useMemo<ArtifactSendToAction | null>(() => {
+    if (commentArtifactKind === null || editor === null) return null;
     return {
-      onStart: () => {
-        if (canNavigateNow()) action.onStart();
-      },
+      render: (menuContainer) => (
+        <ArtifactSendTo
+          epicId={epicId}
+          viewTabId={viewTabId}
+          artifactId={node.id}
+          artifactKind={commentArtifactKind}
+          editor={editor}
+          menuContainer={menuContainer}
+          canAct={canNavigateNow}
+        />
+      ),
     };
-  }, [quote.action, canNavigateNow]);
+  }, [canNavigateNow, commentArtifactKind, editor, epicId, node.id, viewTabId]);
   const selectionSurfaceOpen = isSelectionSurfaceOpen({
     ownedDraftRange,
     linkPopoverOpen,
-    quoteOpen: quote.isOpen,
   });
 
   useEffect(() => {
@@ -1378,7 +1371,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 className={undefined}
                 scrollTarget={scrollContainer}
                 commentAction={commentAction}
-                quoteAction={quoteAction}
+                sendToAction={sendToAction}
                 suppressBubbleMenu={selectionSurfaceOpen}
               />
             ) : null}
@@ -1421,14 +1414,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             resolvedThreadIds,
             onActivateThread,
           }}
-        />
-        <ArtifactQuotePopoverMount
-          epicId={epicId}
-          viewTabId={viewTabId}
-          editor={editor}
-          quote={quote}
-          canNavigate={canNavigate}
-          canNavigateNow={canNavigateNow}
         />
         {editor !== null ? (
           <ArtifactLinkPopover
@@ -1548,11 +1533,11 @@ function ArtifactHeadingMinimapMount(props: {
 
 /**
  * Whether a surface other than the bubble bar owns the current selection: the
- * comment draft, the link popover, or the send-to-chat picker. The bar hides
- * for it and the scroll handler stops repositioning it, which is what keeps
- * the interaction single-modal. One predicate, so the next such surface is
- * added in one place - and, like the gates below, so its conditions do not
- * count against `CollabTileBodyEditor`'s complexity ceiling.
+ * comment draft or the link popover. The bar hides for it and the scroll
+ * handler stops repositioning it, which is what keeps the interaction
+ * single-modal. One predicate, so the next such surface is added in one place
+ * - and, like the gates below, so its conditions do not count against
+ * `CollabTileBodyEditor`'s complexity ceiling.
  */
 function isSelectionSurfaceOpen(input: {
   readonly ownedDraftRange: {
@@ -1560,41 +1545,8 @@ function isSelectionSurfaceOpen(input: {
     readonly to: number;
   } | null;
   readonly linkPopoverOpen: boolean;
-  readonly quoteOpen: boolean;
 }): boolean {
-  return (
-    input.ownedDraftRange !== null || input.linkPopoverOpen || input.quoteOpen
-  );
-}
-
-/**
- * Gate for the send-to-chat picker, kept out of `CollabTileBodyEditor` for the
- * same reason as the heading rail above: its two null checks would otherwise
- * count against that component's complexity ceiling.
- */
-function ArtifactQuotePopoverMount(props: {
-  readonly epicId: string;
-  readonly viewTabId: string;
-  readonly editor: Editor | null;
-  readonly quote: ArtifactQuoteSurface;
-  readonly canNavigate: boolean;
-  readonly canNavigateNow: () => boolean;
-}) {
-  const { editor, quote } = props;
-  if (editor === null || quote.snapshot === null) return null;
-  return (
-    <ArtifactQuotePopover
-      epicId={props.epicId}
-      viewTabId={props.viewTabId}
-      editor={editor}
-      snapshot={quote.snapshot}
-      canAct={props.canNavigateNow}
-      inert={!props.canNavigate}
-      onSendToChat={quote.actions.quoteToChat}
-      onSendToNewChat={quote.actions.quoteToNewChat}
-      onDone={quote.dismiss}
-    />
-  );
+  return input.ownedDraftRange !== null || input.linkPopoverOpen;
 }
 
 function ArtifactFindAdapterRegistration(props: {

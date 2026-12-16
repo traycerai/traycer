@@ -445,6 +445,16 @@ export interface EpicCanvasStore {
   /** Coordinator-only source whose insertion can be compensated exactly. */
   openGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
   discardGuardedEpicTab: (claim: GuardedEpicTabClaim) => boolean;
+  /**
+   * The record a task's surface draws from while its create is unanswered:
+   * readable by tab id, but not open, so no session subscribes for it, and
+   * never persisted. `false` when the tab id is already taken.
+   */
+  reserveEpicTab: (claim: GuardedEpicTabClaim) => boolean;
+  /** Opens the exact reserved record, with the layout drawn into it since. */
+  adoptReservedEpicTab: (tab: EpicViewTab) => boolean;
+  /** Drops the exact reserved record unless it was opened. */
+  releaseReservedEpicTab: (tab: EpicViewTab) => boolean;
   /** Coordinator-only stable-id source creation for a Phase migration tab. */
   openPhaseMigrationTabWithId: (
     tabId: string,
@@ -1229,6 +1239,26 @@ function withoutCanvasByTabIds(
   if (ids.size === 0) return record;
   return Object.fromEntries(
     Object.entries(record).filter(([id]) => !ids.has(id)),
+  );
+}
+
+/**
+ * Tab ids whose record stands in for a task whose create is unanswered
+ * (`reserveEpicTab`). A reload must not bring back a task that may never
+ * exist, so such a record is written to storage only once it is open.
+ */
+const reservedEpicTabIds = new Set<string>();
+
+function withoutReservedEpicTabs<T>(
+  record: Readonly<Record<string, T | undefined>>,
+  openTabOrder: ReadonlyArray<string>,
+): Readonly<Record<string, T | undefined>> {
+  if (reservedEpicTabIds.size === 0) return record;
+  const unopened = new Set(reservedEpicTabIds);
+  for (const id of openTabOrder) unopened.delete(id);
+  if (unopened.size === 0) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([id]) => !unopened.has(id)),
   );
 }
 
@@ -2162,6 +2192,74 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           });
           if (result.tabs === null) return false;
           if (get().tabsById === result.tabs) discardRecoveryTab(tab.tabId);
+          return true;
+        },
+
+        reserveEpicTab: (claim) => {
+          const { tab, canvas } = claim;
+          const state = get();
+          if (
+            state.tabsById[tab.tabId] !== undefined ||
+            state.openTabOrder.includes(tab.tabId)
+          )
+            return false;
+          // Before the write, which persists every record not listed here.
+          reservedEpicTabIds.add(tab.tabId);
+          set((current) => ({
+            tabsById: { ...current.tabsById, [tab.tabId]: tab },
+            canvasByTabId: { ...current.canvasByTabId, [tab.tabId]: canvas },
+          }));
+          return true;
+        },
+
+        adoptReservedEpicTab: (tab) => {
+          const state = get();
+          if (
+            !reservedEpicTabIds.has(tab.tabId) ||
+            state.tabsById[tab.tabId] !== tab ||
+            state.openTabOrder.includes(tab.tabId)
+          )
+            return false;
+          reservedEpicTabIds.delete(tab.tabId);
+          set((current) => ({
+            openTabOrder: [...current.openTabOrder, tab.tabId],
+            mostRecentTabIdByEpicId: {
+              ...current.mostRecentTabIdByEpicId,
+              [tab.epicId]: tab.tabId,
+            },
+            artifactTreeByEpicId:
+              tab.epicId in current.artifactTreeByEpicId
+                ? current.artifactTreeByEpicId
+                : { ...current.artifactTreeByEpicId, [tab.epicId]: [] },
+          }));
+          return true;
+        },
+
+        releaseReservedEpicTab: (tab) => {
+          const state = get();
+          if (!reservedEpicTabIds.has(tab.tabId)) return false;
+          if (
+            state.tabsById[tab.tabId] !== tab ||
+            state.openTabOrder.includes(tab.tabId)
+          ) {
+            // Opened by an ordinary placement, or already gone: it is no
+            // longer this reservation's to keep out of storage.
+            reservedEpicTabIds.delete(tab.tabId);
+            return false;
+          }
+          const removed = new Set([tab.tabId]);
+          set((current) => ({
+            tabsById: withoutTabIds(current.tabsById, removed),
+            canvasByTabId: withoutCanvasByTabIds(
+              current.canvasByTabId,
+              removed,
+            ),
+            closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
+              current.closedTilePayloadsByTabId,
+              removed,
+            ),
+          }));
+          reservedEpicTabIds.delete(tab.tabId);
           return true;
         },
 
@@ -4163,9 +4261,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       ...basePersistOptions(epicCanvasKey(null)),
       storage: createJSONStorage(() => epicCanvasStorage),
       partialize: (state) => ({
-        tabsById: state.tabsById,
+        tabsById: withoutReservedEpicTabs(state.tabsById, state.openTabOrder),
         canvasByTabId: serializeCanvasByTabIdForLocalPersist(
-          state.canvasByTabId,
+          withoutReservedEpicTabs(state.canvasByTabId, state.openTabOrder),
         ),
         openTabOrder: state.openTabOrder,
         activeTabId: state.activeTabId,

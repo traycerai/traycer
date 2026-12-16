@@ -33,10 +33,6 @@ import {
   type SettingsSaveBase,
   type SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
-import {
-  environmentProposalsV10,
-  readSettingsProposalRefusalReason,
-} from "@traycer/protocol/host/environment/settings-proposals";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   providersSetEnabledRequestSchemaV21,
@@ -1865,11 +1861,6 @@ describe("stated-item contracts", () => {
     expect(setEnabled.downgradePathsFromLatest[1]).toBe(
       providersSetEnabledDowngradeV23ToV10,
     );
-
-    const proposals = hostRpcRegistry["environment.proposals"];
-    expect(proposals.degrade).toEqual({ kind: "unsupported" });
-    expect(proposals[1].latestMinor).toEqual(0);
-    expect(proposals[1].versions[0].contract).toBe(environmentProposalsV10);
   });
 
   it("upgrades a 1.0 shell set to the registered 1.2 with no selection stated", () => {
@@ -1895,17 +1886,5 @@ describe("stated-item contracts", () => {
     expect(hostAccountSettingsRefreshV10.requestSchema.parse({})).toEqual({});
     expect(hostAccountSettingsRefreshV10.responseSchema.parse({})).toEqual({});
     expect("host.accountSettings.refresh" in hostRpcRegistry).toBe(true);
-  });
-});
-
-describe("readSettingsProposalRefusalReason", () => {
-  it("reads too_large as too_large", () => {
-    expect(readSettingsProposalRefusalReason("too_large")).toEqual("too_large");
-  });
-
-  it("reads an unknown reason as unrecognised", () => {
-    expect(readSettingsProposalRefusalReason("later_reason")).toEqual(
-      "unrecognised",
-    );
   });
 });

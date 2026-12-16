@@ -238,6 +238,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly candidateProof?: string | null;
   readonly method: string;
   readonly body: string | null;
   readonly timeoutMs: number;
@@ -291,6 +292,8 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
+  if (init.candidateProof != null)
+    headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (init.body !== null) headers["Content-Type"] = "application/json";
@@ -795,16 +798,79 @@ export async function createSandboxViaHttp(
   proxyToken: string | null,
   request: SandboxCreateRequest,
 ): Promise<SandboxCreateFetchResult> {
-  const raw = await call(
+  return parseCreate(
+    await sendCreate(serverBaseUrl, bearerToken, proxyToken, request, null),
+  );
+}
+
+// A separate entry point so an empty approval can never become an ordinary
+// create. The proof is scoped to this POST, never to the shared auth headers.
+export async function createStagingLinuxCandidateViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string,
+  request: SandboxCreateRequest,
+  proof: string,
+): Promise<SandboxCreateFetchResult | { readonly kind: "replayed" }> {
+  if (
+    serverBaseUrl !== "https://server.dev.traycer.ai" ||
+    !proxyToken ||
+    !bearerToken ||
+    request.os !== "linux" ||
+    !request.burst ||
+    !request.environmentId ||
+    !request.clientRequestId ||
+    !request.createdByTaskId ||
+    request.createdByAgentId !== null ||
+    request.createdByHostId !== null ||
+    request.idleMinutes !== null ||
+    request.destroyAfterRestingMinutes !== null ||
+    typeof proof !== "string" ||
+    !/^[A-Za-z0-9_-]{1,1960}\.[A-Za-z0-9_-]{86}\.[A-Za-z0-9_-]{4412}$/.test(
+      proof,
+    )
+  ) {
+    return {
+      kind: "network-error",
+      detail: "invalid staging candidate request",
+    };
+  }
+  const raw = await sendCreate(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    request,
+    proof,
+  );
+  if (raw.kind === "response" && isSuccess(raw.status) && raw.status !== 202) {
+    // A replay refers to an existing guest. Never take ownership of it.
+    if (raw.status === 200) return { kind: "replayed" };
+    return { kind: "network-error", detail: "no new candidate confirmed" };
+  }
+  return parseCreate(raw);
+}
+
+async function sendCreate(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  request: SandboxCreateRequest,
+  candidateProof: string | null,
+): Promise<RawCall> {
+  return call(
     sandboxesUrl(serverBaseUrl, ""),
     {
       method: "POST",
+      candidateProof,
       body: JSON.stringify(request),
       timeoutMs: SANDBOX_CREATE_FETCH_TIMEOUT_MS,
     },
     bearerToken,
     proxyToken,
   );
+}
+
+function parseCreate(raw: RawCall): SandboxCreateFetchResult {
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) {
     const failure = failureOf(raw.status, raw.body);

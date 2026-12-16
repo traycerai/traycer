@@ -37,7 +37,7 @@ import {
   CHOOSE_ANOTHER_HOST,
   restedDraftLine,
   returnedSandboxMessageLine,
-  stoppedAddAgentLine,
+  stoppedAddBotLine,
   stoppedSandboxLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { draftTabIntent } from "@/lib/tab-navigation";
@@ -342,7 +342,7 @@ function ReturnedSendReceipt(props: {
     (state) =>
       state.draftPatchesByEpicId[receipt.epicId]?.returnedSandbox ?? null,
   );
-  const inAddAgent =
+  const inAddBot =
     useTaskHasNoChats(receipt.epicId) &&
     receipt.returned.kind === "task" &&
     props.tabId !== null;
@@ -380,7 +380,7 @@ function ReturnedSendReceipt(props: {
   }, [obsolete, receipt.id]);
   // Reopens the composer and keeps this line, unlike `openDraft`: the Stop's
   // actions are still the person's.
-  const openAddAgent = useCallback((): void => {
+  const openAddBot = useCallback((): void => {
     if (receipt.returned.kind !== "task" || props.tabId === null) return;
     useNewConversationModalOpenStore.getState().open({
       epicId: receipt.epicId,
@@ -416,7 +416,7 @@ function ReturnedSendReceipt(props: {
         {sandboxLine ?? (
           <span>
             {receipt.kind === "stopped"
-              ? stoppedReceiptLine(receipt, inAddAgent)
+              ? stoppedReceiptLine(receipt, inAddBot)
               : returnedSandboxMessageLine(
                   receipt.returned.kind === "landing-draft",
                 )}
@@ -440,14 +440,14 @@ function ReturnedSendReceipt(props: {
           ) : null}
           {startSandbox === null ? null : (
             <>
-              {inAddAgent ? (
+              {inAddBot ? (
                 <Button
                   type="button"
                   variant="link"
                   size="inline-xs"
-                  onClick={openAddAgent}
+                  onClick={openAddBot}
                 >
-                  Add agent
+                  Add bot
                 </Button>
               ) : null}
               <Button
@@ -459,7 +459,7 @@ function ReturnedSendReceipt(props: {
               >
                 Start
               </Button>
-              {receipt.returned.kind === "task" && !inAddAgent ? (
+              {receipt.returned.kind === "task" && !inAddBot ? (
                 <Button
                   type="button"
                   variant="link"
@@ -478,8 +478,8 @@ function ReturnedSendReceipt(props: {
     [
       receipt,
       openDraft,
-      openAddAgent,
-      inAddAgent,
+      openAddBot,
+      inAddBot,
       startSandbox,
       props.tabId,
       sandboxLine,
@@ -513,9 +513,9 @@ function ReturnedSendReceipt(props: {
 
 function stoppedReceiptLine(
   receipt: Extract<StoppedSandboxSendReceipt, { readonly kind: "stopped" }>,
-  inAddAgent: boolean,
+  inAddBot: boolean,
 ): string {
-  if (inAddAgent) return stoppedAddAgentLine(receipt.name);
+  if (inAddBot) return stoppedAddBotLine(receipt.name);
   return stoppedSandboxLine(
     receipt.name,
     receipt.returned.kind === "landing-draft",

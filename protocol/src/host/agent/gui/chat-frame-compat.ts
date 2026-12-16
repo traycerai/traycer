@@ -2,11 +2,13 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 /**
@@ -2411,7 +2413,10 @@ export function projectChatServerFrameForVersion(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
                   projectToolCallStampsFrame(
-                    projectHeldRecordsFrame(frame, negotiated),
+                    projectSkillChangeFrame(
+                      projectHeldRecordsFrame(frame, negotiated),
+                      negotiated,
+                    ),
                     negotiated,
                   ),
                   negotiated,
@@ -2569,6 +2574,42 @@ function projectSandboxFrame(
     return { ...frame, event };
   }
   return projectTranscriptRows(frame, projectSandboxBlocks);
+}
+
+// A changed skill's card is a block the host writes itself, as a created
+// sandbox's is: a peer that cannot draw it is sent none of it, since stripped
+// of its stamp it would draw as a second row of the agent's own call.
+function dropSkillChangeBlocks(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.filter(
+    (block) => !isRecord(block) || block.skillChange === undefined,
+  );
+  return blocks.length === original.length ? row : { ...row, blocks };
+}
+
+function projectSkillChangeFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR
+  )
+    return frame;
+  // The host drops a stamped completion for such a peer before this
+  // projection (it cannot return no frame); this only keeps an unknown key
+  // off the wire if one gets here.
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "skillChange" in frame.event
+  ) {
+    const { skillChange: _stamp, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  return projectTranscriptRows(frame, dropSkillChangeBlocks);
 }
 
 /** The first `chat.subscribe` minor that carries a shell on another host. */

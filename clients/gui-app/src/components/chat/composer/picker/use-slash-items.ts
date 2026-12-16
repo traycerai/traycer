@@ -16,6 +16,7 @@ import type {
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 export interface UseSlashItemsParams {
+  readonly sandboxPending?: boolean;
   readonly pickerStore: ComposerPickerStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly harnessId: GuiHarnessId;
@@ -102,7 +103,7 @@ export function useSlashItems(params: UseSlashItemsParams): void {
       slashScope,
       step: STATIC_STEP,
       items,
-      loading: isLoading,
+      loading: isLoading || Boolean(params.sandboxPending),
       // A failed catalog fetch must render as an error with a retry, never as
       // "No matching commands" - an empty catalog and a dead provider are
       // different states.
@@ -113,6 +114,7 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     active,
     error,
     isLoading,
+    params.sandboxPending,
     items,
     pickerStore,
     query,

@@ -17,7 +17,7 @@ export {
   ArtifactToolbar,
   type ArtifactToolbarProps,
   type ArtifactCommentAction,
-  type ArtifactQuoteAction,
+  type ArtifactSendToAction,
 } from "./toolbar/artifact-toolbar";
 export { updateArtifactToolbarPosition } from "./toolbar/artifact-toolbar-position";
 

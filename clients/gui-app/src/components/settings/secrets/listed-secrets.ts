@@ -9,3 +9,20 @@ export function isListedSecret(secret: { readonly kind: string }): boolean {
   // newer kind it forgot.
   return secret.kind !== "provider";
 }
+
+/**
+ * Kinds that belong to a sign-in and are managed where it is: a harness
+ * sign-in's credential on its connection, a connector's own credential on
+ * Connectors.
+ */
+const SIGN_IN_KINDS: ReadonlySet<string> = new Set([
+  "harness",
+  "mcp_credential",
+]);
+
+/** Whether the environment form lists a secret: no sign-in's credential. */
+export function isEnvironmentListedSecret(secret: {
+  readonly kind: string;
+}): boolean {
+  return isListedSecret(secret) && !SIGN_IN_KINDS.has(secret.kind);
+}

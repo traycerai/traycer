@@ -2925,6 +2925,41 @@ describe("SelectionAuthorityEngineImpl - dropsAsOutsideFleet gates late evidence
 });
 
 describe("SelectionAuthorityEngineImpl - hasFleetAnswer distinguishes an answered [] from no answer yet (:803 fix)", () => {
+  it("lets the pool serve after this account's read fails while retaining evidence until membership arrives", () => {
+    const authority = createTestAuthority({
+      initialFleet: EMPTY_FLEET_SEED,
+      initialIdentityKey: "account",
+      clock: createFakeAuthorityClock(0),
+      poolConfigured: true,
+    });
+    const { engine, fleet } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+
+    fleet.publishReadFailed(1);
+    expect(engine.snapshot().servingPeer).toBeNull();
+    fleet.publishReadFailed(0);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      compatIncompatible("X", null, INCOMPAT_DETAIL),
+    );
+    fleet.publish(0, null, [
+      fleetHost("X", "remote"),
+      fleetHost("P", "remote"),
+    ]);
+    establish(authority, window, "P", "p-1");
+    const answered = engine.snapshot();
+    expect(findLease(answered.leases, "X")?.dead?.reason).toBe("incompatible");
+    expect(answered.servingPeer).toEqual({ kind: "computer", hostId: "P" });
+
+    fleet.publishReadFailed(0);
+    expect(engine.snapshot()).toEqual(answered);
+    authority.dispose();
+  });
+
   it("R2d: evidence arriving BEFORE the registry's first answer is kept", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({

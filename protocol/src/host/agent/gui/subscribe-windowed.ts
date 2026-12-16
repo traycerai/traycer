@@ -14,6 +14,7 @@ import {
   openMessageSchemaPreExternal,
   openMessageSchemaPreConnectorProposal,
   openMessageSchemaPreNextSteps,
+  openMessageSchemaPreSkillChange,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -969,6 +970,12 @@ export const openChatTranscriptWindowSchemaPreNextSteps = lazySchema(() =>
     messages: z.array(openMessageSchemaPreNextSteps),
   }),
 );
+/** The tail `chat.subscribe@1.59` and `@1.60` ship: the next steps, and no skill change. */
+export const openChatTranscriptWindowSchemaPreSkillChange = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreSkillChange),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1596,23 +1603,25 @@ export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
 /**
  * The range response `chat.subscribe@1.59` ships: `1.54` adds the request stamp
  * and the `request.*` events, `1.59` a send's next steps; no record tags or
- * omissions.
+ * omissions, and no skill change.
  */
 export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
-    messages: z.array(openMessageSchema),
+    messages: z.array(openMessageSchemaPreSkillChange),
     events: z.array(openChatEventSchema),
   }),
 );
 /**
  * The live range response: `chat.subscribe@1.60` adds the tags of the records
  * served whole and the records left out because the request declared them
- * unchanged (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules).
- * With `omitted` present, `messages` and `events` are the complete arrays
- * minus those records.
+ * unchanged (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules), and
+ * a skill change, which no registered line carries yet. With `omitted`
+ * present, `messages` and `events` are the complete arrays minus those
+ * records.
  */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
+    messages: z.array(openMessageSchema),
     /** Absent for a record the host cannot vouch for; it is never left out. */
     recordTags: transcriptRecordTagsSchema.optional(),
     /** Only records the request declared, at their current tag. */
@@ -1636,6 +1645,12 @@ export const openChatRangeResponseSchemaPreConnectorProposal = lazySchema(() =>
 export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchemaPreNextSteps),
+  }),
+);
+/** The range response `chat.subscribe@1.60` ships: record tags and omissions, and no skill change. */
+export const openChatRangeResponseSchemaPreSkillChange = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreSkillChange),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

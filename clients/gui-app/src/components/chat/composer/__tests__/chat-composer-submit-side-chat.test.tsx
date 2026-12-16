@@ -72,6 +72,8 @@ function mountSubmit(args: {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
+      textOnly: false,
       editorRef: args.editorRef,
       pickerStore,
       toolbarStore,

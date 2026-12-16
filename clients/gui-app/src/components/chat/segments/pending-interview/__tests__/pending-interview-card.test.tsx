@@ -1222,10 +1222,14 @@ describe("PendingInterviewCard keyboard navigation", () => {
     field.blur();
     expect(document.activeElement).not.toBe(field);
 
-    expect(fireEvent.mouseDown(field)).toBe(true);
-    fireEvent.mouseDown(frame);
+    const allowsDefault = fireEvent.mouseDown(field);
+    fireEvent.mouseUp(field);
+    expect(allowsDefault).toBe(true);
 
-    expect(document.activeElement).toBe(field);
+    fireEvent.mouseDown(frame);
+    const focusedOnPress = document.activeElement;
+    fireEvent.mouseUp(frame);
+    expect(focusedOnPress).toBe(field);
   });
 
   it("does not submit a custom answer restored from a draft written before the withdrawal", () => {

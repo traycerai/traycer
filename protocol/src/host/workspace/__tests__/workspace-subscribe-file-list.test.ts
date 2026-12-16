@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  hostRpcRegistry,
-  hostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   workspaceSubscribeFileListClientFrameSchema,
@@ -15,8 +12,8 @@ import {
  *
  * Guards the two properties the rest of the feature is built on: the frames are
  * single-level by construction (no depth field can be smuggled in), and the
- * method stays OFF the released floor so its degrade-to-`workspace.listFileTree`
- * story remains the only compatibility path.
+ * method stays OFF the released floor, so a host without it degrades per
+ * method instead of failing the handshake.
  */
 
 const ENTRY_FIXTURE = {
@@ -183,12 +180,9 @@ describe("workspace.subscribeFileList@1.0 registry membership", () => {
     });
   });
 
-  it("stays off the released unary floor so the fallback stays the contract", () => {
+  it("stays off the released unary floor", () => {
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(
       "workspace.subscribeFileList",
     );
-    // The fallback target is a registered unary method; it left the floor with
-    // every other non-status method, so a host without it answers per call.
-    expect(hostRpcRegistry["workspace.listFileTree"]).toBeDefined();
   });
 });

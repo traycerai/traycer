@@ -1420,6 +1420,10 @@ export interface HostFleetSource {
   onChanged(
     listener: (snapshot: HostFleetSnapshot) => void,
   ): SelectionSubscription;
+  /** Sources that can fail before their first answer report failures separately from membership. */
+  readonly onReadFailed?: (
+    listener: (identityGeneration: number) => void,
+  ) => SelectionSubscription;
 }
 
 /**
