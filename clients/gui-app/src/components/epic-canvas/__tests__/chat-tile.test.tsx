@@ -1469,7 +1469,10 @@ import {
   getFocusedComposerControls,
   resetFocusedComposerControlsForTests,
 } from "@/lib/commands/composer-controls-registry";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
@@ -11060,6 +11063,64 @@ describe("<ChatTile />", () => {
     const frame = chatHarness.sent[0];
     if (frame.kind !== "stop") throw new Error("expected stop frame");
     expect(frame.turnId).toBe("turn-1");
+  });
+
+  it("draws a new task's Stop live and inert until the chat's own snapshot is in, then stops through the chat", async () => {
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: "owner-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      content: INITIAL_HANDOFF_CONTENT,
+      settings: INITIAL_HANDOFF_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-test",
+      clientActionId: "cai-test",
+      createdAt: 1,
+    });
+    renderChatTile();
+
+    const opening = await screen.findByTestId("chat-stop-button");
+    expect(opening.hasAttribute("disabled")).toBe(false);
+    expect(opening.closest("[inert]")).not.toBeNull();
+    fireEvent.click(opening);
+    expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
+      [],
+    );
+
+    await waitForChatTileLoaded();
+    act(() => {
+      chatHarness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        runStatus: "running",
+        activeTurn: {
+          agentMode: "regular",
+          sameTurnSteeringSupported: false,
+          turnId: "turn-1",
+          status: "running",
+          harnessId: "claude",
+          model: "haiku",
+          profileId: null,
+          userMessageId: "message-1",
+          startedAt: 2,
+          updatedAt: 2,
+          reasoningEffort: null,
+          serviceTier: null,
+        },
+      });
+    });
+    const live = screen.getByTestId("chat-stop-button");
+    expect(live.closest("[inert]")).toBeNull();
+    fireEvent.click(live);
+
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "stop"),
+    ).toHaveLength(1);
   });
 
   it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {

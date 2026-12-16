@@ -1,4 +1,6 @@
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   afterEach,
   beforeEach,
@@ -20,7 +22,9 @@ import {
 import {
   PendingTask,
   clearTaskReservations,
+  holdPendingTaskSelection,
   holdPendingTaskText,
+  pendingTaskSelection,
   pendingTaskText,
   pendingTasks,
   subscribeTaskReservations,
@@ -40,6 +44,27 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+
+const CREATE_REQUEST: RequestOfMethod<HostRpcRegistry, "epic.create"> = {
+  epic: {
+    id: "epic-lost",
+    title: "Epic",
+    initialUserPrompt: "hello",
+    ticketCount: 0,
+    specCount: 0,
+    storyCount: 0,
+    reviewCount: 0,
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    createdBy: "user-1",
+    version: "1",
+  },
+  repoIdentifiers: [],
+  workspaces: [],
+  owner: null,
+  chat: null,
+};
 
 let draftId = "";
 let restored: JsonContent[][] = [];
@@ -384,6 +409,59 @@ describe("PendingTask's reserved task", () => {
         readComposerDraftSnapshot({ epicId: "never-typed", chatId: "none" })
           .content,
       );
+    });
+  });
+
+  describe("where the caret is in the held text", () => {
+    const CARET = { from: 3, to: 5 };
+
+    it("is kept only while the task's create is pending", () => {
+      expect(pending.begin(beginInput(text("hello")))).toBe(true);
+      const { epicId } = reservedIds();
+
+      holdPendingTaskSelection(epicId, CARET);
+      expect(pendingTaskSelection(epicId)).toEqual(CARET);
+
+      pending.edit();
+      expect(pendingTaskSelection(epicId)).toBeNull();
+      holdPendingTaskSelection(epicId, CARET);
+      expect(pendingTaskSelection(epicId)).toBeNull();
+    });
+
+    it("is emptied when the reservations are cleared", () => {
+      expect(pending.begin(beginInput(text("hello")))).toBe(true);
+      const { epicId } = reservedIds();
+      holdPendingTaskSelection(epicId, CARET);
+
+      clearTaskReservations();
+
+      expect(pendingTaskSelection(epicId)).toBeNull();
+    });
+
+    it("goes with the text to the new task when a lost create made nothing and the draft was edited", async () => {
+      const content = text("hello");
+      const input = beginInput(content);
+      expect(pending.begin(input)).toBe(true);
+      const first = reservedIds();
+      holdPendingTaskText(first.epicId, text("typed meanwhile"));
+      holdPendingTaskSelection(first.epicId, CARET);
+      const sent = sendingAttempt(draftId, content);
+      pending.attach(sent, HOST_ID);
+      pending.request(sent, CREATE_REQUEST, input.launch, () =>
+        Promise.resolve("absent"),
+      );
+
+      const edited = {
+        ...input.launch,
+        settings: { ...input.launch.settings, model: "another-model" },
+      };
+      await expect(pending.reconcile(sent, edited)).resolves.toBe(true);
+
+      const moved = reservedIds();
+      expect(moved.epicId).not.toBe(first.epicId);
+      expect(pendingTaskText(moved.epicId)).toEqual(text("typed meanwhile"));
+      expect(pendingTaskSelection(moved.epicId)).toEqual(CARET);
+      expect(pendingTaskSelection(first.epicId)).toBeNull();
     });
   });
 

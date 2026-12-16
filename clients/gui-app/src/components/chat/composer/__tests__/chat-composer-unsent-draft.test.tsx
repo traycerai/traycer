@@ -147,6 +147,66 @@ describe("an unsent chat's message box", () => {
     );
   });
 
+  it("starts with the caret where the held text left it", async () => {
+    const hold = vi.fn<(content: JsonContent) => void>();
+    const draft = unsentDraft(doc("Fix the build"), hold, undefined);
+    if (draft.unsent === undefined) throw new Error("expected an unsent draft");
+    // After "Fix": position 1 opens the paragraph, then three characters.
+    render(
+      await openingBox({
+        ...draft,
+        unsent: { ...draft.unsent, startSelection: { from: 4, to: 4 } },
+      }),
+    );
+    const editor = await screen.findByRole("textbox");
+
+    act(() => {
+      editor.focus();
+    });
+    await userEvent.keyboard("X");
+
+    await waitFor(() => expect(hold).toHaveBeenCalled());
+    expect(JSON.stringify(hold.mock.lastCall?.[0])).toContain("FixX the build");
+  });
+
+  it("hands the caret to its owner with each edit", async () => {
+    const hold = vi.fn<(content: JsonContent) => void>();
+    const holdSelection =
+      vi.fn<
+        (selection: { readonly from: number; readonly to: number }) => void
+      >();
+    const draft = unsentDraft(null, hold, undefined);
+    if (draft.unsent === undefined) throw new Error("expected an unsent draft");
+    render(
+      await openingBox({
+        ...draft,
+        unsent: { ...draft.unsent, holdSelection },
+      }),
+    );
+
+    await userEvent.type(await screen.findByRole("textbox"), "abc");
+    await waitFor(() =>
+      expect(holdSelection.mock.lastCall?.[0]).toEqual({ from: 4, to: 4 }),
+    );
+  });
+
+  it("starts empty and holds only its own text when a row holds text from elsewhere", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, doc("earlier"), null);
+    const hold = vi.fn<(content: JsonContent) => void>();
+    await mountUnsent(null, hold);
+    const editor = await screen.findByRole("textbox");
+    expect(editor.textContent).not.toContain("earlier");
+
+    await userEvent.type(editor, "mine");
+
+    await waitFor(() => expect(hold).toHaveBeenCalled());
+    const held = JSON.stringify(hold.mock.lastCall?.[0]);
+    expect(held).toContain("mine");
+    expect(held).not.toContain("earlier");
+  });
+
   it("hands each edit to its owner and saves no draft row", async () => {
     const hold = vi.fn<(content: JsonContent) => void>();
     await mountUnsent(null, hold);
@@ -202,6 +262,17 @@ describe("an unsent chat's message box", () => {
 
       await waitFor(() => expect(queue()).toBeNull());
     });
+  });
+
+  it("draws Stop as a live one, and inert, before the chat can act", async () => {
+    answers.showToolbar = true;
+    answers.harnesses = [harnessRow("claude", {})];
+    await mountUnsent(null, vi.fn());
+
+    const stop = await screen.findByTestId("chat-stop-button");
+
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    expect(stop.closest("[inert]")).not.toBeNull();
   });
 
   it("draws the real model picker, where an ordinary restored draft draws the loading one", async () => {
@@ -260,5 +331,32 @@ describe("an unsent chat's box at the create's answer", () => {
 
     expect(JSON.stringify(storedRow()?.content)).toContain("mine");
     expect(storedRow()?.selection ?? null).not.toBeNull();
+  });
+
+  it("stores the row's text then the box's, each once, with the caret where it was in the person's text, below the row", async () => {
+    draftStore.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, doc("earlier"), null);
+    const { confirm } = await mountConfirmable();
+    await userEvent.type(await screen.findByRole("textbox"), "mine");
+    const both: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "earlier" }] },
+        { type: "paragraph", content: [{ type: "text", text: "mine" }] },
+      ],
+    };
+
+    act(() => {
+      draftStore.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, both, null);
+      confirm();
+    });
+
+    expect(storedRow()?.content).toEqual(both);
+    // The caret is after "mine" (position 5 in the box's own document), below
+    // the row's paragraph of "earlier" (7 characters and two boundaries).
+    expect(storedRow()?.selection).toEqual({ from: 5 + 9, to: 5 + 9 });
   });
 });
