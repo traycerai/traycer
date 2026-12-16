@@ -640,7 +640,8 @@ export function bindComposerDraftHost(
   // for its still-dirty row. Publication always rechecks retirement.
   if (
     row.draftId === edit.draftId &&
-    row.generation > row.syncedGeneration &&
+    (row.generation > row.syncedGeneration ||
+      (edit.admission !== "admitted" && edit.admission.isSynced())) &&
     !composerSubmittedDraftDeleteIsPending(edit.draftId)
   )
     entry.session.noteComposerEdit(edit.draftId, edit.admission);

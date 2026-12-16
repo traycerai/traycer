@@ -1670,3 +1670,60 @@ it("distinguishes a stale sibling title from a newer draft with the same saved t
     content,
   );
 });
+
+it("flushes a lost-reply edit acknowledged in a sibling without re-uploading it", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {},
+    },
+    null,
+  );
+  const bridge = main.openWindow("w1");
+  const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  open.mockRestore();
+  const host = mountEchoHost(editor, identity.hostId);
+  editor.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() => {
+    editor.mirror.unbindComposerDraftHost(address, identity.hostId);
+    editor.mirror.releaseDraftMirrorSession(identity.hostId);
+  });
+  await host.subscribed;
+  await host.session.refresh();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  harness.cleanup.push(() => vi.useRealTimers());
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  ledger.loseNextReply("w1", "author-composer-draft");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("typed"),
+    { from: 2, to: 2 },
+  );
+  await parked;
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const row = sibling.composer.readComposerDraftSnapshot(address);
+  if (row.draftId === null) throw new Error("missing draft");
+  sibling.composer.composerDraftRememberSynced(
+    row.draftId,
+    1,
+    row.generation,
+    identity.hostId,
+  );
+  await main.flush();
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
+  expect(editor.composer.composerDraftIsDirty(row.draftId)).toBe(false);
+  const sent = vi.spyOn(host.streamSession, "sendClientFrame");
+  await host.session.flush(null);
+  expect(host.upserts).toHaveLength(0);
+  expect(sent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ kind: "flush", draftIds: [row.draftId] }),
+    null,
+  );
+});

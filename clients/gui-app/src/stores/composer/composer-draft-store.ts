@@ -22,6 +22,7 @@ import {
 } from "@/lib/persist/routed-persist";
 import {
   desktopLandingDraftAdmission,
+  desktopLandingDraftPresentation,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
@@ -1435,8 +1436,36 @@ export function setAuthoredComposerSnapshot(
     notifyComposerEdit(draftId, {
       key,
       hostId,
-      admission: maySchedule === null ? "unconfirmed" : "admitted",
+      admission:
+        maySchedule === null
+          ? unconfirmedComposerEdit(key, draftId, answer.pendingEditId, hostId)
+          : "admitted",
     });
+}
+
+// Read the latest projection at flush. Keep only scalar identities, not
+// the editor document or its pending attachment bytes.
+function unconfirmedComposerEdit(
+  key: string,
+  draftId: string,
+  editId: string | undefined,
+  hostId: string,
+) {
+  return {
+    isSynced(): boolean {
+      const row = useComposerDraftStore.getState().drafts[key];
+      return (
+        editId !== undefined &&
+        row?.draftId === draftId &&
+        row.draftEditId === editId &&
+        row.ownerHostId === hostId &&
+        row.hostRevision > 0 &&
+        row.generation === row.syncedGeneration &&
+        !composerSubmittedDraftDeleteIsPending(draftId) &&
+        desktopLandingDraftPresentation(draftId, undefined) === "allowed"
+      );
+    },
+  };
 }
 
 function touchLocalComposerDraft(

@@ -1,3 +1,4 @@
+import type { ComposerEditNotice } from "./draft-local-edits";
 import {
   sendOnPress,
   writePressEnded,
@@ -193,7 +194,10 @@ type PendingFlush = {
   retryCount: number;
 };
 
-type ComposerProposal = { acknowledged: boolean };
+type ComposerProposal = {
+  acknowledged: boolean;
+  readonly isSynced: () => boolean;
+};
 type FlushAdmission = { readonly proposal: ComposerProposal | undefined };
 
 /** One active write and at most one latest, not-yet-started snapshot. */
@@ -375,11 +379,14 @@ export class DraftMirrorSession {
   /** An indeterminate reply cannot authorize a host write or flush frame. */
   noteComposerEdit(
     draftId: string,
-    admission: "admitted" | "unconfirmed",
+    admission: ComposerEditNotice["admission"],
   ): void {
     if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
-    if (admission === "unconfirmed")
-      this.unconfirmedComposerIds.set(draftId, { acknowledged: false });
+    if (admission !== "admitted")
+      this.unconfirmedComposerIds.set(draftId, {
+        ...admission,
+        acknowledged: false,
+      });
     else this.unconfirmedComposerIds.delete(draftId);
     this.schedule(draftId);
   }
@@ -416,7 +423,12 @@ export class DraftMirrorSession {
       const captured = unconfirmed.get(id);
       // An edit that lost its reply during an upload is covered only
       // when the final check for that upload saw the same proposal.
-      if (latest !== undefined) return checked.get(id)?.proposal === latest;
+      if (latest !== undefined) {
+        if (checked.get(id)?.proposal === latest) return true;
+        // A sibling upload can leave no dirty row for this pass. Only
+        // the acknowledged proposal captured at flush may supply its ID.
+        return latest === captured && latest.isSynced();
+      }
       return captured === undefined || captured.acknowledged || checked.has(id);
     });
     // Host treats `draftIds: []` as "publish every dirty draft". Never send

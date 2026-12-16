@@ -262,6 +262,7 @@ export function mountEchoHost(renderer: Renderer, hostId: string) {
   return {
     session,
     upserts,
+    streamSession: stream.session,
     subscribed: subscribed.promise,
     emitDelete: (draftId: string, revision: number) => {
       revisions.set(draftId, revision);

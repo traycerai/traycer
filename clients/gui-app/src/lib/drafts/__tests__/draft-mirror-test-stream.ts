@@ -41,6 +41,7 @@ export function signallingDraftStreamClient(
  */
 export function drivenDraftStreamClient(onSubscribe: () => void): {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly session: IStreamSession;
   readonly emitFrame: (frame: StreamFrameEnvelope) => void;
   readonly open: () => void;
 } {
@@ -60,6 +61,7 @@ export function drivenDraftStreamClient(onSubscribe: () => void): {
     getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
   };
   return {
+    session,
     client: {
       subscribeAtVersion: () => {
         onSubscribe();

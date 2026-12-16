@@ -3,7 +3,8 @@ import type { WritePress } from "@/hooks/use-write-press";
 export interface ComposerEditNotice {
   readonly key: string;
   readonly hostId: string;
-  readonly admission: "admitted" | "unconfirmed";
+  /** After a lost reply, a sibling can upload the exact edit before blur. */
+  readonly admission: "admitted" | { readonly isSynced: () => boolean };
 }
 
 type DraftLocalEditListener = (

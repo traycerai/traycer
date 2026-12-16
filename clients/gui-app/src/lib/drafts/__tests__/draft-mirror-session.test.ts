@@ -1272,7 +1272,7 @@ describe("DraftMirrorSession", () => {
         checks.mockClear();
         await session.flush(null);
         const confirmed = checks.mock.calls.length;
-        session.noteComposerEdit("d1", "unconfirmed");
+        session.noteComposerEdit("d1", { isSynced: () => false });
         for (let pass = 0; pass < 2; pass++) {
           checks.mockClear();
           await session.flush(null);
@@ -1334,7 +1334,8 @@ describe("DraftMirrorSession", () => {
         session.noteComposerEdit("d1", "admitted");
         const pass = session.flush(null);
         await started.promise;
-        const edit = () => session.noteComposerEdit("d1", "unconfirmed");
+        const edit = () =>
+          session.noteComposerEdit("d1", { isSynced: () => false });
         if (when === "before") edit();
         else vi.spyOn(sink, "rememberSynced").mockImplementationOnce(edit);
         uploaded.resolve();
@@ -1385,7 +1386,7 @@ describe("DraftMirrorSession", () => {
     try {
       dirty.add("d1");
       writes.push({ write: landingWrite("d1", 0), generation: 1 });
-      session.noteComposerEdit("d1", "unconfirmed");
+      session.noteComposerEdit("d1", { isSynced: () => false });
       await vi.advanceTimersByTimeAsync(0);
       expect(session.pendingWrites()).toHaveLength(1);
       vi.spyOn(sink, "adoptUnadoptedLandingDrafts").mockReturnValueOnce(
