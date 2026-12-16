@@ -39,6 +39,12 @@ const PROMPT = "Inspect the project";
 const BUBBLE = "[data-user-message-display]";
 const FOLLOW_UP = "Then list open PRs";
 const UNSENT = "And close stale ones";
+/** A message that starts like a command, queued as the person wrote it. */
+const COMMAND_LIKE = "/review this";
+/** The plain text of {@link pasteRich}'s clipboard. */
+const PASTED = " and notes";
+/** A draft the chat holds from elsewhere before the host answers. */
+const EARLIER = "Earlier note";
 /** Where the caret is left in `UNSENT`: this many characters from its end. */
 const CARET_BACK = 5;
 
@@ -49,6 +55,8 @@ interface SendFrames {
   readonly firstSeen: Record<KeptPart, number | null>;
   /** Every painted message bubble, in order, per frame. */
   readonly bubbles: Rect[][];
+  /** How the box's Stop button is painted, per frame; null when it is not. */
+  readonly stopButton: Array<string | null>;
   stopped: boolean;
 }
 
@@ -58,12 +66,11 @@ declare global {
   interface Window {
     __newTaskChat?: {
       readonly deliverChatSnapshot: () => void;
-      readonly chatSends: () => readonly string[];
+      readonly transport: () => readonly string[];
       readonly storeChatDraft: (text: string) => void;
     };
-    __allHostCalls?: () => readonly string[];
-    __hostReadsInFlight?: () => number;
     __sendToSnapshot?: SendFrames;
+    __openedSinceWatch?: string[];
   }
 }
 
@@ -98,6 +105,7 @@ async function recordFromEnter(page: Page): Promise<void> {
       replaced: perPart(() => []),
       firstSeen: perPart(() => null),
       bubbles: [],
+      stopButton: [],
       stopped: false,
     };
     window.__sendToSnapshot = record;
@@ -138,6 +146,27 @@ async function recordFromEnter(page: Page): Promise<void> {
             return [x, y, width, height] as const;
           }),
       );
+      const stop = Array.from(
+        document.querySelectorAll(
+          '[data-chat-composer] [data-testid="chat-stop-button"]',
+        ),
+      ).find(painted);
+      if (stop === undefined) record.stopButton.push(null);
+      else {
+        const { x, y, width, height } = stop.getBoundingClientRect();
+        const style = getComputedStyle(stop);
+        record.stopButton.push(
+          [
+            x,
+            y,
+            width,
+            height,
+            style.opacity,
+            style.backgroundColor,
+            style.color,
+          ].join(" "),
+        );
+      }
     };
     const tick = (): void => {
       if (record.stopped) return;
@@ -205,34 +234,6 @@ async function acknowledge(
   );
 }
 
-/** How many of each request and stream the app has made so far. */
-async function hostCalls(page: Page): Promise<Record<string, number>> {
-  const calls = await page.evaluate(() => window.__allHostCalls?.() ?? []);
-  const tally: Record<string, number> = {};
-  for (const call of calls) tally[call] = (tally[call] ?? 0) + 1;
-  return tally;
-}
-
-/** {@link hostCalls} once every read the app started has finished. */
-async function settledHostCalls(page: Page): Promise<Record<string, number>> {
-  await expect
-    .poll(() => page.evaluate(() => window.__hostReadsInFlight?.() ?? -1))
-    .toBe(0);
-  return hostCalls(page);
-}
-
-/** The calls in `after` beyond those in `before`. */
-function callsSince(
-  before: Record<string, number>,
-  after: Record<string, number>,
-): Record<string, number> {
-  return Object.fromEntries(
-    Object.entries(after)
-      .map(([call, count]) => [call, count - (before[call] ?? 0)] as const)
-      .filter(([, count]) => count > 0),
-  );
-}
-
 /** The stored chat drafts (composer rows), as stored. */
 async function storedComposerRows(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -291,6 +292,90 @@ async function pasteImage(box: Locator): Promise<void> {
   });
 }
 
+/**
+ * A paste into the box's editor of what copying from another message box and
+ * from a file manager puts on the clipboard at once: the composer's own
+ * content with a file chip in it (as data and as HTML), a file's address, and
+ * plain text.
+ */
+async function pasteRich(box: Locator): Promise<void> {
+  await box.evaluate((editor, plain) => {
+    const payload = JSON.stringify({
+      schema: "traycer.composer-content",
+      version: 1,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: "pasted-file",
+                  hash: "0".repeat(64),
+                  fileName: "notes.txt",
+                  mediaType: "text/plain",
+                  size: 3,
+                  uploadState: null,
+                },
+              },
+              { type: "text", text: plain },
+            ],
+          },
+        ],
+      },
+    });
+    const attr = payload.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    const transfer = new DataTransfer();
+    transfer.setData("application/x-traycer-composer+json", payload);
+    transfer.setData(
+      "text/html",
+      `<div data-traycer-composer-content="${attr}"></div><div>${plain}</div>`,
+    );
+    transfer.setData("text/uri-list", "file:///home/fixture/project/README.md");
+    transfer.setData("text/plain", plain);
+    editor.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, PASTED);
+}
+
+/** The new task's chat transport so far, in order. */
+function chatTransport(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() => window.__newTaskChat?.transport() ?? []);
+}
+
+/**
+ * From now on, every dialog, menu and listbox put on the page, even one taken
+ * away again in the same frame.
+ */
+async function watchForOpened(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const opened: string[] = [];
+    window.__openedSinceWatch = opened;
+    const selector = '[role="dialog"], [role="menu"], [role="listbox"]';
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          const hits = node.matches(selector)
+            ? [node, ...node.querySelectorAll(selector)]
+            : Array.from(node.querySelectorAll(selector));
+          for (const hit of hits)
+            opened.push(
+              `${String(hit.getAttribute("role"))}: ${hit.textContent.slice(0, 40)}`,
+            );
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+}
+
 /** Presses every control of the box other than its editor where it is drawn. */
 async function pressEveryControl(page: Page): Promise<number> {
   const controls = await page
@@ -314,48 +399,61 @@ test("a new task's box takes text only before the host answers, nothing it does 
 }) => {
   const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
   await recordFromEnter(page);
-  const atPress = await settledHostCalls(page);
   const reservation = await pressSend(page, draft);
   expect(reservation.state).toBe("reserved");
   const ids = [reservation.epicId, reservation.chatId, reservation.tabId];
   const box = taskBox(page);
   await expect(box).toBeFocused();
 
-  // Every control is drawn and does nothing; `@` and `/` stay characters.
+  // Every control is drawn and does nothing, pressed or by its shortcut, and
+  // `@`, `/` and `$` stay characters: nothing opens, not even for a frame.
+  await watchForOpened(page);
   expect(await pressEveryControl(page)).toBeGreaterThan(0);
-  await expect(page.locator('[role="dialog"], [role="menu"]')).toHaveCount(0);
   await box.click();
+  for (const chord of ["Control+Alt+KeyM", "Alt+Shift+KeyM"]) {
+    await page.keyboard.press(chord);
+    await nextFrames(page, 5);
+  }
+  await expect(box).toBeFocused();
   await page.keyboard.press("End");
   await page.keyboard.type(`${FOLLOW_UP} @`);
+  for (const key of ["/", "$"]) {
+    await nextFrames(page, 5);
+    await page.keyboard.type(key);
+  }
   await nextFrames(page, 5);
-  await expect(page.locator('[role="listbox"]')).toHaveCount(0);
-  await page.keyboard.type("/");
-  await nextFrames(page, 5);
-  await expect(page.locator('[role="listbox"]')).toHaveCount(0);
-  for (let index = 0; index < 3; index += 1)
+  await expect(box).toHaveText(`${FOLLOW_UP} @/$`);
+  for (let index = 0; index < 4; index += 1)
     await page.keyboard.press("Backspace");
-  // An image is refused, with nothing inserted.
+  // A paste puts in its plain text only: no image, no file chip, no path.
   await pasteImage(box);
   await nextFrames(page, 5);
-  await expect(
-    page.locator("[data-chat-composer] [data-composer-image-attachment]"),
-  ).toHaveCount(0);
   await expect(box).toHaveText(FOLLOW_UP);
-  // Enter queues it behind the first message.
+  await pasteRich(box);
+  await nextFrames(page, 5);
+  await expect(box).toHaveText(`${FOLLOW_UP}${PASTED}`);
+  await expect(box.locator('[contenteditable="false"]')).toHaveCount(0);
+  for (let index = 0; index < PASTED.length; index += 1)
+    await page.keyboard.press("Backspace");
+  await expect(box).toHaveText(FOLLOW_UP);
+  // Enter queues it behind the first message, and a message that starts like
+  // a command is queued as written.
   await page.keyboard.press("Enter");
   await expect(page.locator(BUBBLE)).toHaveCount(2);
   await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+  await expect(box).toHaveText("");
+  await page.keyboard.type(COMMAND_LIKE);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(BUBBLE)).toHaveCount(3);
+  await expect(page.locator(BUBBLE).nth(2)).toContainText(COMMAND_LIKE);
   await expect(box).toHaveText("");
   await page.keyboard.type(UNSENT);
   for (let index = 0; index < CARET_BACK; index += 1)
     await page.keyboard.press("ArrowLeft");
   await nextFrames(page, 10);
 
-  // Nothing the box did went to a host, and nothing is stored under the task.
-  // From the press, the host has heard the create and nothing else.
-  expect(callsSince(atPress, await hostCalls(page))).toEqual({
-    "epic.create": 1,
-  });
+  // Nothing names the task to a host but its create, nothing is stored under
+  // it, no window has claimed it, and its chat has no transport yet.
   expect(
     await page.evaluate(
       (names) => window.__instantTaskSend?.methodsFor(names) ?? [],
@@ -364,6 +462,11 @@ test("a new task's box takes text only before the host answers, nothing it does 
   ).toEqual(["epic.create"]);
   expect(await composerRowsNaming(page, ids)).toEqual([]);
   expect(await claimsForTask(page, reservation)).toBe(0);
+  expect(await chatTransport(page)).toEqual([]);
+  expect(
+    await page.evaluate(() => window.__openedSinceWatch),
+    "opened before the host answered",
+  ).toEqual([]);
 
   await acknowledge(page, reservation);
   await nextFrames(page, 5);
@@ -372,10 +475,17 @@ test("a new task's box takes text only before the host answers, nothing it does 
     "Inspect project",
   );
   await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
-  // The follow-up goes out through the chat, after the first message.
+  // The chat's stream opens once; the first message and then the queued ones
+  // go out through it, in order, once its snapshot is in.
   await expect
-    .poll(() => page.evaluate(() => window.__newTaskChat?.chatSends() ?? []))
-    .toEqual([PROMPT, FOLLOW_UP]);
+    .poll(() => chatTransport(page))
+    .toEqual([
+      "stream:chat.subscribe",
+      "chat.snapshot",
+      `chat.send ${PROMPT}`,
+      `chat.send ${FOLLOW_UP}`,
+      `chat.send ${COMMAND_LIKE}`,
+    ]);
   await nextFrames(page, 10);
 
   // The text left in the box is the chat's draft now, in the same box, with
@@ -394,14 +504,24 @@ test("a new task's box takes text only before the host answers, nothing it does 
     expect(record.replaced[name], `${name} replaced in frames`).toEqual([]);
   }
   // One bubble for the first message from the first frame, one more from the
-  // frame the queued message is drawn in, never another copy, and each where
+  // frame each queued message is drawn in, never another copy, and each where
   // it settles, to the pixel.
   const counts = record.bubbles.map((frame) => frame.length);
-  const queuedFrom = counts.indexOf(2);
-  expect(queuedFrom).toBeGreaterThan(0);
-  expect(counts).toEqual(
-    counts.map((_, index) => (index < queuedFrom ? 1 : 2)),
-  );
+  expect(counts[0]).toBe(1);
+  expect(counts.at(-1)).toBe(3);
+  expect(counts).toEqual(counts.toSorted((a, b) => a - b));
+  // Stop is drawn as for a running turn from the first frame and is painted
+  // the same in every frame, whether or not the chat can act yet.
+  const stopSettled = record.stopButton[record.stopButton.length - 1];
+  expect(stopSettled).not.toBeNull();
+  expect(
+    record.stopButton.flatMap((look, index) =>
+      look === stopSettled
+        ? []
+        : [`frame ${String(index + 1)}: ${String(look)}`],
+    ),
+    `Stop painted as ${String(stopSettled)} at the end`,
+  ).toEqual([]);
   const settled = record.bubbles[record.bubbles.length - 1];
   record.bubbles.forEach((frame, index) => {
     frame.forEach((rect, bubble) => {
@@ -416,7 +536,7 @@ test("a new task's box takes text only before the host answers, nothing it does 
   });
 });
 
-test("the answer keeps a draft the chat already holds, with the box's text below it, written once", async ({
+test("the answer keeps a draft the chat already holds, with the box's text below it, written once, and the caret where it was", async ({
   page,
 }) => {
   const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
@@ -424,17 +544,25 @@ test("the answer keeps a draft the chat already holds, with the box's text below
   const box = taskBox(page);
   await expect(box).toBeFocused();
   await page.keyboard.type(UNSENT);
+  for (let index = 0; index < CARET_BACK; index += 1)
+    await page.keyboard.press("ArrowLeft");
   await nextFrames(page, 5);
-  await page.evaluate(() =>
-    window.__newTaskChat?.storeChatDraft("Earlier note"),
+  await page.evaluate(
+    (text) => window.__newTaskChat?.storeChatDraft(text),
+    EARLIER,
   );
 
   await acknowledge(page, reservation);
   await nextFrames(page, 10);
 
-  await expect(box).toHaveText(`Earlier note${UNSENT}`);
+  // The caret stays where the person left it, below what the chat held.
+  await expect(box).toHaveText(`${EARLIER}${UNSENT}`);
+  await expect(box).toBeFocused();
+  expect(await caretOffset(box)).toBe(
+    EARLIER.length + UNSENT.length - CARET_BACK,
+  );
   const rows = await storedComposerRows(page);
-  expect(rows.split("Earlier note").length - 1).toBe(1);
+  expect(rows.split(EARLIER).length - 1).toBe(1);
   expect(rows.split(UNSENT).length - 1).toBe(1);
 });
 

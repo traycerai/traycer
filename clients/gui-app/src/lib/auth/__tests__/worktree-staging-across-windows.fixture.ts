@@ -248,6 +248,7 @@ async function mountStagingComposer(
       taskId: epicId,
       draftAddress: { epicId, chatId },
       draftStored: true,
+      commandsRead: true,
       editorRef,
       pickerStore,
       toolbarStore,

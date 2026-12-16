@@ -62,6 +62,7 @@ import {
   buildSubmittedChatJSONContent,
   extractPlainTextFromComposerJSONContent,
 } from "@/lib/composer/tiptap-json-content";
+import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import {
   composerModelUnresolved,
@@ -119,6 +120,11 @@ interface UseChatComposerSubmitArgs {
    * the editor.
    */
   readonly draftStored: boolean;
+  /**
+   * Whether a leading `/name` is read as a command. A box that takes text only
+   * sends it as written.
+   */
+  readonly commandsRead: boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -289,6 +295,7 @@ export function useChatComposerSubmit(
     taskId,
     draftAddress,
     draftStored,
+    commandsRead,
     editorRef,
     pickerStore,
     toolbarStore,
@@ -724,10 +731,12 @@ export function useChatComposerSubmit(
           readDraftSidecars(draftAddress);
         const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
-          buildSubmittedChatJSONContent(
-            sendableContent,
-            pickerStore.getState().knownSlashCommands,
-          ),
+          commandsRead
+            ? buildSubmittedChatJSONContent(
+                sendableContent,
+                pickerStore.getState().knownSlashCommands,
+              )
+            : normalizeComposerContent(sendableContent),
           annotationImages,
         );
         const attachments: ReadonlyArray<Attachment> = [
@@ -1197,6 +1206,7 @@ export function useChatComposerSubmit(
       takeWritePress,
       submitSideChat,
       draftAddress,
+      commandsRead,
       editorRef,
       finalizeSend,
       onSideChat,

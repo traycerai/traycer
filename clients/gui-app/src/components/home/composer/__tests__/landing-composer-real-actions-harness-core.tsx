@@ -304,6 +304,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    insertPlainText: () => undefined,
     insertDictatedText: (text) => {
       host.dictated.push(text);
       const filled: JsonContent = {

@@ -56,7 +56,16 @@ function unsentDraft(
   hold: (content: JsonContent) => void,
   onConfirmation: RestoredChatDraft["onConfirmation"],
 ): RestoredChatDraft {
-  return { mayEdit: () => true, onConfirmation, unsent: { start, hold } };
+  return {
+    mayEdit: () => true,
+    onConfirmation,
+    unsent: {
+      start,
+      startSelection: null,
+      hold,
+      holdSelection: () => undefined,
+    },
+  };
 }
 
 /** The new task's box before its chat draws its own, as the opening record mounts it. */

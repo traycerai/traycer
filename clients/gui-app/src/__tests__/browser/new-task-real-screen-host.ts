@@ -66,15 +66,17 @@ export interface NewTaskRealScreenApi {
  * The new task's bot chat, as the spec drives it:
  *
  * - `deliverChatSnapshot()` opens the chat: no messages yet, idle, and the
- *   person may act. Every message the chat is then asked to send is accepted
- *   at once and listed by `chatSends()`;
+ *   person may act. Every message the chat is asked to send is accepted at
+ *   once;
+ * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
+ *   for each time its stream opens, `chat.snapshot` where its snapshot was
+ *   delivered, and `chat.send <text>` for each message it was asked to send;
  * - `storeChatDraft(text)` stores a draft for the chat, as another window
  *   would.
  */
 export interface NewTaskChatApi {
   readonly deliverChatSnapshot: () => void;
-  /** The text of each message the chat was asked to send, in order. */
-  readonly chatSends: () => readonly string[];
+  readonly transport: () => readonly string[];
   readonly storeChatDraft: (text: string) => void;
 }
 
@@ -177,14 +179,17 @@ export function installNewTaskRealScreen(input: {
     return created;
   };
 
-  const chatSends: string[] = [];
+  const chatTransport: string[] = [];
   let chatCallbacks: ChatStreamCallbacks | null = null;
   __setChatStreamClientFactoryForTests((epicId, chatId, callbacks) => {
+    chatTransport.push("stream:chat.subscribe");
     chatCallbacks = callbacks;
     return {
       sendAction: (frame) => {
         if (frame.kind !== "send") return;
-        chatSends.push(extractPlainTextFromComposerJSONContent(frame.content));
+        chatTransport.push(
+          `chat.send ${extractPlainTextFromComposerJSONContent(frame.content)}`,
+        );
         queueMicrotask(() => {
           callbacks.onActionAck({
             kind: "actionAck",
@@ -308,7 +313,7 @@ export function installNewTaskRealScreen(input: {
   };
 
   window.__newTaskChat = {
-    chatSends: () => chatSends,
+    transport: () => chatTransport,
     storeChatDraft: (text) => {
       useComposerDraftStore
         .getState()
@@ -321,6 +326,7 @@ export function installNewTaskRealScreen(input: {
     deliverChatSnapshot: () => {
       const { epicId, chatId } = requireCreated();
       if (chatCallbacks === null) throw new Error("the chat has no stream");
+      chatTransport.push("chat.snapshot");
       const now = Date.now();
       chatCallbacks.onConnectionStatus("open", null, null, null);
       chatCallbacks.onSnapshot({

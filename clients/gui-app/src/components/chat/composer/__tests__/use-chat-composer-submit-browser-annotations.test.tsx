@@ -164,6 +164,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     removeImageAttachmentById: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -213,6 +214,7 @@ function mountSubmit(args: {
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
       draftStored: true,
+      commandsRead: true,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -910,6 +912,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
           taskId,
           draftAddress: epic1Chat(taskId),
           draftStored: true,
+          commandsRead: true,
           editorRef: { current: editor },
           pickerStore,
           toolbarStore,

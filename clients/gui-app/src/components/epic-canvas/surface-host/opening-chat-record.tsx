@@ -27,7 +27,9 @@ import {
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
+  holdPendingTaskSelection,
   holdPendingTaskText,
+  pendingTaskSelection,
   isTaskCreatePending,
   pendingTaskText,
   subscribeTaskReservations,
@@ -123,8 +125,12 @@ function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
       },
       unsent: {
         start: pendingTaskText(epicId),
+        startSelection: pendingTaskSelection(epicId),
         hold: (content) => {
           holdPendingTaskText(epicId, content);
+        },
+        holdSelection: (selection) => {
+          holdPendingTaskSelection(epicId, selection);
         },
       },
     }),

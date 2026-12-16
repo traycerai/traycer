@@ -396,9 +396,11 @@ export function OpeningChatComposerOwner(props: {
             ...preLive,
             restoredDraft: preLive.restoredDraft,
             sendDisabled: false,
-            // The first message is on its way, as a running turn: Stop
-            // shows, and it acts once the chat can take it.
+            // The first message is on its way, as a running turn: Stop is
+            // drawn as one, and it is inert until the chat's own box, which
+            // can act on it, takes the box's place.
             activeTurnStatus: "running",
+            stopDisabled: false,
           },
     [binding, preLive],
   );

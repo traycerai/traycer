@@ -36,8 +36,6 @@ import {
   type ReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
-import { heldHostReadOptions } from "@/hooks/host/held-host-read";
-import { isRefusingHostClient } from "@/lib/host/binding-host-client";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { admitTaskContextsWrite } from "@/lib/cloud-epic-tasks-query/cache";
@@ -229,7 +227,6 @@ export function useHostQueriesWithResponseMap<
         request.method === "agent.gui.listModels" ||
         request.method === "agent.gui.listCommands",
     ) &&
-      !isRefusingHostClient(args.client) &&
       baseOptions.enabled !== false &&
       baseOptions.subscribed !== false
       ? readiness.hostId
@@ -422,7 +419,6 @@ export function hostQueryOptions<
         ? callerEnabled(query)
         : (callerEnabled ?? true);
     },
-    ...heldHostReadOptions<TData>(client, queryClient, queryKey),
   });
 }
 

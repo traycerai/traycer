@@ -4666,7 +4666,10 @@ function useChatTileSessionViewModel(
     (action) => action.action === "approvalDecision",
   );
   const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
-  const stopDisabled = !canAct || turnStopBusy;
+  // The first message on its way is a running turn (`drawsOpening`): its Stop
+  // is drawn as one before the chat can act, and is inert until it can.
+  const stopInert = drawsOpening && !canAct;
+  const stopDisabled = turnStopBusy || (!canAct && !drawsOpening);
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
     () => refusingPersonWrites(sessionChatActions, inputClosedNow),
@@ -6345,7 +6348,7 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      onStopTurn: chatActions.stopTurn,
+      onStopTurn: stopInert ? null : chatActions.stopTurn,
     }),
     [
       composerActiveTurnStatus,
@@ -6358,6 +6361,7 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
+      stopInert,
       chatActions.stopTurn,
     ],
   );

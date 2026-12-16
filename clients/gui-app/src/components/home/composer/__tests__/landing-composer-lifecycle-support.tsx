@@ -243,6 +243,7 @@ vi.mock(
         return result;
       },
       insertDictatedText: (text) => instance.insertDictatedText(text),
+      insertPlainText: (text) => instance.insertPlainText(text),
       draftGeneration: () => instance.draftGeneration(),
       dismissActiveSuggestion: () => instance.dismissActiveSuggestion(),
     });

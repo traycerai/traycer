@@ -1,12 +1,5 @@
-import {
-  CLIENT_PREFLIGHT_REQUEST_ID,
-  type HostClient,
-} from "@traycer-clients/shared/host-client/host-client";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  POOL_HOST_ID,
-  type HostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -133,63 +126,4 @@ export function resolvePoolTierHostClient(
     return surfaceClient;
   }
   return surfaceClient.createRequesterForHostId(POOL_HOST_ID);
-}
-
-/**
- * `binding` with every client resolved under it refusing to send, so nothing
- * a subtree below it does, or is later given to do, reaches a host. What a
- * client answers locally is the real client's: the host it names and its
- * readiness. A host read through one never starts (`heldHostReadOptions`).
- */
-export function refusingHostBinding(
-  binding: HostRuntimeBinding<HostRpcRegistry>,
-): HostRuntimeBinding<HostRpcRegistry> {
-  return { ...binding, hostClient: refusingHostClient(binding.hostClient) };
-}
-
-const refusingClients = new WeakSet<object>();
-
-/** Whether `client` is one `refusingHostBinding` resolves. */
-export function isRefusingHostClient(client: object | null): boolean {
-  return client !== null && refusingClients.has(client);
-}
-
-function refusingHostClient(
-  client: HostClient<HostRpcRegistry>,
-): HostClient<HostRpcRegistry> {
-  const refusing = new Proxy(client, {
-    get(target, property): unknown {
-      if (property === "createRequesterForHostId")
-        return (hostId: string | null) =>
-          refusingHostClient(target.createRequesterForHostId(hostId));
-      if (property === "createRequester")
-        return (entry: HostDirectoryEntry) =>
-          refusingHostClient(target.createRequester(entry));
-      // Every way to send is named `request…`, and each is refused here,
-      // before the routing that carries an account-wide call to a host even
-      // from a requester addressed to none.
-      if (typeof property === "string" && property.startsWith("request"))
-        return (...args: unknown[]) =>
-          Promise.reject(refusedRequest(args.find(isMethodName) ?? property));
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  refusingClients.add(refusing);
-  return refusing;
-}
-
-/** A request's method: its first string argument, after any host row. */
-function isMethodName(arg: unknown): arg is string {
-  return typeof arg === "string";
-}
-
-function refusedRequest(method: string): HostRpcError {
-  return new HostRpcError({
-    code: "RPC_ERROR",
-    message: "Cannot call host RPC without an active host",
-    requestId: CLIENT_PREFLIGHT_REQUEST_ID,
-    method,
-    fatalDetails: null,
-  });
 }

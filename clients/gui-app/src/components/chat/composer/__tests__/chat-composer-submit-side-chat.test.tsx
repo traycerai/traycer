@@ -73,6 +73,7 @@ function mountSubmit(args: {
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
       draftStored: true,
+      commandsRead: true,
       editorRef: args.editorRef,
       pickerStore,
       toolbarStore,

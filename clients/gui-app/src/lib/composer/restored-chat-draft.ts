@@ -27,6 +27,7 @@ import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
+  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -48,8 +49,12 @@ export interface RestoredChatDraft {
 export interface UnsentChatDraft {
   /** The document the box starts from when it mounts meanwhile. */
   readonly start: JsonContent | null;
+  /** Where the caret was in `start`. */
+  readonly startSelection: DraftSelection | null;
   /** Keeps each edit's document, the box's only copy outside the editor. */
   readonly hold: (content: JsonContent) => void;
+  /** Keeps where the caret is in the document `hold` kept. */
+  readonly holdSelection: (selection: DraftSelection) => void;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {

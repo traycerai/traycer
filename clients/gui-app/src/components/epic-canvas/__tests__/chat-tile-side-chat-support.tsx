@@ -164,6 +164,7 @@ export function mountComposer(content: JsonContent) {
       taskId: EPIC_ID,
       draftAddress: address,
       draftStored: true,
+      commandsRead: true,
       editorRef,
       pickerStore: createComposerPickerStore(),
       toolbarStore: createComposerToolbarStore({

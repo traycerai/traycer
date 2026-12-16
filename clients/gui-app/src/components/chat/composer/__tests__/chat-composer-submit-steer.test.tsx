@@ -714,6 +714,7 @@ function mountSubmit(input: MountSubmitInput): {
         taskId: "task-steer-1",
         draftAddress: epic1Chat("task-steer-1"),
         draftStored: true,
+        commandsRead: true,
         editorRef,
         pickerStore,
         toolbarStore,
@@ -772,6 +773,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     removeImageAttachmentById: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };

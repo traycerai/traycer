@@ -367,7 +367,8 @@ export interface ChatLowerTurnState {
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
   readonly getStopConfirmationTarget: () => ChatStopConfirmationTarget;
   readonly stopDisabled: boolean;
-  readonly onStopTurn: () => string | null;
+  /** None while nothing here can stop the turn: Stop is drawn, and inert. */
+  readonly onStopTurn: (() => string | null) | null;
 }
 
 export interface ChatLowerInterviewState {
@@ -630,6 +631,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
+      if (turnOnStopTurn === null) return null;
       if (activeAgents.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
         // both have a null turn ID. Keep it through the child-agent handoff too.
@@ -662,7 +664,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
         stopDisabled: turnStopDisabled,
-        onStopTurn: requestStopTurn,
+        onStopTurn: turnOnStopTurn === null ? null : requestStopTurn,
       }),
       [
         turnActiveTurnStatus,
@@ -675,6 +677,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         turnGetActiveTurnForSteer,
         turnGetStopConfirmationTarget,
         turnStopDisabled,
+        turnOnStopTurn,
         requestStopTurn,
       ],
     );
@@ -1062,7 +1065,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               onStopOnlyThis={() => {
                 setStopConfirmation(null);
                 if (!isConfirmedTurnCurrent()) return;
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
             <ConfirmDestructiveDialog
@@ -1089,7 +1092,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   });
                   return;
                 }
-                turnOnStopTurn();
+                turnOnStopTurn?.();
               }}
             />
           </ChatDockCompactStripProvider>
@@ -1911,9 +1914,9 @@ function AgentChatNotice(props: {
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={turn.stopDisabled}
+                disabled={turn.stopDisabled || turn.onStopTurn === null}
                 onClick={() => {
-                  turn.onStopTurn();
+                  turn.onStopTurn?.();
                 }}
                 data-testid="chat-stop-button"
               >
