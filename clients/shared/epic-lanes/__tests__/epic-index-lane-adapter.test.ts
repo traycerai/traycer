@@ -1134,6 +1134,104 @@ describe("epic index lane adapter", () => {
       ).toEqual([]);
     });
 
+    /** An adapter whose consumer runs `onStanding` for each `standing` it is told. */
+    function adapterReacting(
+      lane: FakeEpicIndexLane,
+      onStanding: (watermark: string | null) => void,
+    ) {
+      const events: EpicIndexLaneEvent[] = [];
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind !== "standing") return;
+          onStanding(
+            event.readMarks.state === "issued"
+              ? event.readMarks.watermark
+              : null,
+          );
+        },
+      });
+      return { adapter, events };
+    }
+
+    it("sends a subscription replaced from the callback for a buffered advancing standing no answer for the old id after a held outage resumes", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      let reconnectAt: string | null = null;
+      const { adapter, events } = adapterReacting(lane, (watermark) => {
+        if (watermark === null || watermark !== reconnectAt) return;
+        reconnectAt = null;
+        lane.session.drop();
+        lane.session.connect();
+      });
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+      lane.publishCut("5");
+      adapter.pin([{ artifactId: "m1", grade: "row" }]);
+      adapter.markAllRead("r1");
+      lane.session.hold();
+      lane.publishCut("9");
+      reconnectAt = "9";
+
+      lane.session.resume();
+
+      expect(reconnectAt).toBeNull();
+      expect(
+        events.filter((event) => event.kind === "mark-all-answered"),
+      ).toEqual([]);
+    });
+
+    it("answers a held mark-all historyMismatch at once when the lane's history changes, and ignores a later cut", () => {
+      const h = heldRig();
+      h.adapter.markAllRead("r1");
+      expect(answers(h)).toEqual([]);
+
+      h.lane.history = "history-2";
+      expect(answers(h)).toEqual([["r1", "historyMismatch"]]);
+      h.lane.publishCut("3");
+
+      expect(answers(h)).toEqual([["r1", "historyMismatch"]]);
+    });
+
+    it("delivers the advancing standing, then the answer, then a withheld standing the consumer provoked from the first", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const { adapter, events } = adapterReacting(lane, (watermark) => {
+        if (watermark === "9") lane.setWithheld("historyNotEstablished");
+      });
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+
+      adapter.markAllRead("r1");
+
+      expect(
+        lane.session.deliveredFrames
+          .filter(
+            (frame) =>
+              frame.kind === "standing" || frame.kind === "markAllAnswered",
+          )
+          .map((frame) =>
+            frame.kind === "standing"
+              ? `standing ${frame.readMarks.state}`
+              : `answer ${frame.outcome}`,
+          ),
+      ).toEqual([
+        "standing issued",
+        "standing issued",
+        "answer issued",
+        "standing withheld",
+      ]);
+      expect(
+        events
+          .filter((event) => event.kind === "mark-all-answered")
+          .map((event) => event.outcome),
+      ).toEqual(["issued"]);
+    });
+
     it("answers a mark-all naming another history than the connection's historyMismatch, with no refusal", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
 

@@ -1590,6 +1590,30 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     expect(r.lane.sessions).toHaveLength(1);
   });
 
+  it("settles a mark-all issued when the consumer withholds read state from the callback for the advancing standing", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.upsert([entryOf("m2", { activity: "9" })]);
+    let withheld = false;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        withheld ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      withheld = true;
+      r.lane.setWithheld("historyNotEstablished");
+    });
+
+    const outcome = await r.session.markAllRead();
+    stop();
+
+    expect(withheld).toBe(true);
+    expect(outcome).toEqual({ kind: "issued" });
+  });
+
   describe("a mark-all and a newer history", () => {
     it("settles a sent mark-all unconfirmed when a mark-all under a newer history is asked, sends the second at once with a new id, and ignores the first's late answer", async () => {
       const r = openRig([entryOf("m1", { activity: "5" })]);
@@ -2038,6 +2062,40 @@ describe("artifact index session: local content", () => {
       drawn = view.previous.content;
     }
     expect(drawn).toBeNull();
+  });
+
+  it("offers a pending view's retained content no read token, whether the last answer had no content or carried it", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.publishCut("5");
+    const r = rig(lane, [entryOf("data", { kind: "file", activity: "7" })]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    lane.upsert([
+      { ...entryOf("data", { kind: "file", activity: "8" }), content: null },
+    ]);
+    r.settle();
+
+    lane.session.drop();
+    const afterUnavailable = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    expect(afterUnavailable.state).toBe("pending");
+    if (afterUnavailable.state !== "pending") return;
+    expect(afterUnavailable.retained?.content.coverage).toBe("confirmed");
+    expect(afterUnavailable.retained?.readToken).toBeNull();
+
+    lane.session.connect();
+    lane.upsert([entryOf("data", { kind: "file", activity: "9" })]);
+    r.settle();
+    lane.session.drop();
+    const afterContent = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    expect(afterContent.state).toBe("pending");
+    if (afterContent.state !== "pending") return;
+    expect(afterContent.retained?.readToken ?? null).toBeNull();
   });
 
   it("keeps the last answer's content over a subscription that ends, in the pending view's previous", () => {

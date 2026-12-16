@@ -257,10 +257,10 @@
  *   the subscription. On a live subscription it is answered exactly once, by
  *   `markAllAnswered` with that id, across a change of authority epoch too,
  *   so the app infers nothing from silence; only a subscription that ends
- *   first leaves it unanswered. Like every server frame the answer carries
- *   the authority epoch in force when it is sent, not the one the request
- *   arrived under: one held across a change of epoch is answered in the new
- *   epoch. The answer is one of:
+ *   first leaves it unanswered. The answer carries the authority epoch in
+ *   force when it is sent, not the one the request arrived under: one held
+ *   across a change of epoch is answered in the new epoch. The answer is one
+ *   of:
  *   - `issued` - everything at or below the watermark now in force is read.
  *     When the request moved the watermark, the `standing` `issued` stating
  *     it is sent before the answer, so the answer finds it in force:

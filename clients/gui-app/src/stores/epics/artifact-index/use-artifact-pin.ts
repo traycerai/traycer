@@ -21,7 +21,8 @@
  *   such artifact.
  * - `pending` - not answered yet. Wait; never close or refuse on it.
  *   `previous` is the last answer this device heard for the id, for drawing
- *   while it waits, and is not an answer.
+ *   while it waits, and is not an answer: nothing drawn from a pending view
+ *   is marked read, so its `retained` carries no `readToken`.
  *
  * A content holder whose answer has no content with references gets
  * `retained`: the content with references it was last answered, to draw in
@@ -92,10 +93,14 @@ export function artifactPinView(
       previous === null || grade === "content"
         ? previous
         : withoutAnswerContent(previous);
+    const retained = retainedFor(pin, grade, drawn);
     return {
       state: "pending",
       previous: drawn,
-      retained: retainedFor(pin, grade, drawn),
+      retained:
+        retained === null
+          ? null
+          : { content: retained.content, readToken: null },
     };
   }
   if (answer.state === "live") {
