@@ -63,6 +63,11 @@ interface Panel {
   readonly apply: (rows: ReadonlyArray<CompatibleChatRecordSummary>) => void;
   /** The settled role of a chat, `null` while its parent is not settled. */
   readonly role: (chatId: string) => TaskChatRole | null;
+  /** The parent a chat's held row names. */
+  readonly parentOf: (chatId: string) => {
+    readonly id: string | null;
+    readonly kind: ChatParentKind | undefined;
+  };
   /** Ids of the listed bots. */
   readonly bots: () => string[];
   /** Ids of the agents listed under a bot. */
@@ -100,6 +105,10 @@ function openPanel(): Panel {
       });
     },
     role: (chatId) => taskChatRole(handle.store.getState(), chatId),
+    parentOf: (chatId) => {
+      const held = handle.store.getState().chats.byId[chatId];
+      return { id: held.parentId, kind: held.parentKind };
+    },
     bots: () => result.current.bots.map((bot) => bot.chat.id),
     agentsUnderBots: () =>
       result.current.placed.flatMap((entry) =>
@@ -186,5 +195,27 @@ describe("a task chat with no stated kind, by the parent kind its row states", (
     expect(panel.role("late-agent")).toBe("agent");
     expect(panel.agentsUnderBots()).toEqual(["late-agent"]);
     expect(panel.bots()).toEqual(["top"]);
+  });
+
+  it("settles a chat reparented at an equal revision to its new parent's kind, not the old one's", () => {
+    const panel = openPanel();
+    panel.apply([
+      row("top", null, "none", {}),
+      row("mover", "a-1", "artifact", { docResident: true, revision: 0 }),
+    ]);
+    expect(panel.role("mover")).toBe("artifact-chat");
+
+    panel.apply([
+      row("top", null, "none", {}),
+      row("mover", "top", "unconfirmed", { docResident: true, revision: 0 }),
+    ]);
+
+    expect(panel.parentOf("mover")).toEqual({
+      id: "top",
+      kind: "unconfirmed",
+    });
+    expect(panel.role("mover")).toBeNull();
+    expect(panel.bots()).toEqual(["top"]);
+    expect(panel.agentsUnderBots()).toEqual([]);
   });
 });

@@ -243,6 +243,21 @@ describe("a confirmed mutation's point read at an equal revision", () => {
     expect(parentKindOf(session)).toBe("deleted-artifact");
   });
 
+  it("never restates a stated kind at a higher revision for the same parent, while the row's other facts land", () => {
+    const session = openSession();
+    session.store.getState().applyChatRecords([row("artifact", {})], null);
+    applyDelta(session, row("deleted-artifact", {}));
+
+    confirm(
+      session,
+      row("artifact", { revision: 2, archived: true, archivedAt: 5 }),
+    );
+
+    const held = session.store.getState().chats.byId[CHAT_ID];
+    expect(held.parentKind).toBe("deleted-artifact");
+    expect(held.archivedAt).toBe(5);
+  });
+
   it("fills a held unconfirmed kind", () => {
     const session = openSession();
     session.store.getState().applyChatRecords([row("unconfirmed", {})], null);
