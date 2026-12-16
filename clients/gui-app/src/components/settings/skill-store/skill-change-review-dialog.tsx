@@ -180,6 +180,7 @@ export function SkillChangeReviewDialog(props: {
             headings={headings}
             readFailed={READ_CHANGE_FAILED}
             action={null}
+            entryFileWhole={false}
             onDrawn={() => setDrawnPair(pair)}
           />
         </div>

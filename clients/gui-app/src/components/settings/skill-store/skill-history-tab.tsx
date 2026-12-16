@@ -230,6 +230,7 @@ function EntryComparison(props: {
       action={
         compared.kind === "read" && !compared.change.gone ? props.action : null
       }
+      entryFileWhole
       onDrawn={undefined}
     />
   );
