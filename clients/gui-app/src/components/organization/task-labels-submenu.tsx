@@ -74,13 +74,22 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
         className={cn(wideClassName, "min-w-56 max-w-xs")}
         onFocusOutside={(event) => {
           onFocusOutside(event);
-          // While a label is being edited, the pointer crossing the menu
-          // beside the panel hands that menu focus but keeps the panel and
-          // its draft, as pointing away from any editor does.
+          // While a label is being edited, the menu beside the panel never
+          // takes the keyboard: Radix focuses each of its rows the pointer
+          // rests on, so typing would land in the menu and Enter would run
+          // that row. The panel stays open and focus goes straight back to
+          // where it was in the panel, or to the name field.
+          const panel = contentRef.current;
           const editor =
-            contentRef.current?.querySelector("[data-labels-panel-editor]") ??
-            null;
-          if (editor !== null) event.preventDefault();
+            panel?.querySelector("[data-labels-panel-editor]") ?? null;
+          if (panel === null || editor === null) return;
+          event.preventDefault();
+          const left = event.detail.originalEvent.relatedTarget;
+          const back =
+            left instanceof HTMLElement && panel.contains(left)
+              ? left
+              : editor.querySelector<HTMLElement>("[data-labels-panel-home]");
+          back?.focus({ preventScroll: true });
         }}
         onPointerEnter={(event) => {
           // Radix gives focus to each menu row the pointer crosses, the
