@@ -160,7 +160,9 @@ export function useBrowserViewport(
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const openedFrom = useRef<HTMLButtonElement | null>(null);
+  const editor = useRef<{ readonly trigger: HTMLButtonElement | null } | null>(
+    null,
+  );
   const geometryRef = useRef<ViewportShape | null>(null);
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
@@ -564,21 +566,25 @@ export function useBrowserViewport(
   const close = (): void => {
     setPreviewScale(null);
     setOpened(false);
-    (openedFrom.current ?? triggerRef.current)?.focus();
-    openedFrom.current = null;
+    const opening = editor.current;
+    editor.current = null;
+    if (opening) (opening.trigger ?? triggerRef.current)?.focus();
   };
   const reset = async (): Promise<void> => {
     if (resetsToFit) {
+      const opening = editor.current;
       const applied = apply({ mode: "fit" }, null);
       const revision = actionRevision.current;
       await applied;
-      if (actionRevision.current !== revision) return;
+      if (actionRevision.current !== revision || editor.current !== opening)
+        return;
     }
     close();
   };
   const open = (trigger: HTMLButtonElement | null): void => {
     if (state === null || expanded) return;
-    openedFrom.current = trigger;
+    // The same button can reopen the editor while a previous Fit is pending.
+    editor.current = { trigger };
     // Opening changes only the preview. Actual size changes still go
     // through the native apply path that preserves annotations first.
     setOpened(true);
