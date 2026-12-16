@@ -40,6 +40,8 @@ interface FrameSample {
   readonly bubble: Painted;
   readonly box: Painted;
   readonly eye: Painted;
+  /** aria-pressed of the painted Detailed view toggle, null when none paints. */
+  readonly detailedPressed: string | null;
   readonly railMark: Painted;
   readonly activeMark: Painted;
   /** The rail marks the last turn, the one a list at its end shows. */
@@ -94,6 +96,15 @@ async function recordFrames(page: Page): Promise<void> {
         bubble: sample("[data-user-message-display]"),
         box: sample("[data-chat-composer]"),
         eye: sample('[data-testid="courier-floating-eye"]'),
+        detailedPressed:
+          Array.from(
+            document.querySelectorAll(
+              '[data-testid="courier-detailed-view-toggle"]',
+            ),
+          )
+            .filter(painted)
+            .at(0)
+            ?.getAttribute("aria-pressed") ?? null,
         railMark: sample('[data-testid="chat-turn-minimap-tick"]'),
         activeMark: sample(
           '[data-testid="chat-turn-minimap-tick"][data-active="true"]',
@@ -319,7 +330,15 @@ test("a chat Send started in Detailed view is drawn in it from the press through
   await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
   await nextFrames(page, 10);
 
-  expectHeldStill(framesFromRecord(await framesOf(page)));
+  const frames = framesFromRecord(await framesOf(page));
+  expectHeldStill(frames);
+  // Detailed from the first drawn frame, not Focused for a few and back.
+  frames.forEach((frame, index) => {
+    expect(
+      frame.detailedPressed,
+      `Detailed view in frame ${String(index)}`,
+    ).toBe("true");
+  });
   await expect(
     page.locator('[data-testid="courier-detailed-view-toggle"]'),
   ).toHaveAttribute("aria-pressed", "true");
@@ -495,7 +514,45 @@ test("a chat that opens with the first message already in it keeps the chat, mes
     await nextFrames(page, 5);
     await expectHeld();
   }
-  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await nextFrames(page, 10);
+
+  // The task's snapshot arrives late: from its delivery, each of ten frames
+  // shows the very nodes found now, painted, and no skeleton.
+  const problems = await page.evaluate(async () => {
+    const selectors = {
+      bubble: "[data-user-message-display]",
+      composer: "[data-chat-composer]",
+      sidebar: '[data-testid="epic-sidebar-column"]',
+    };
+    const skeleton =
+      ':is([data-testid="tile-canvas"], [data-testid="epic-sidebar-column"]) :is([aria-busy="true"], [data-slot="skeleton"])';
+    const originals = Object.entries(selectors).map(
+      ([name, selector]) =>
+        [name, selector, document.querySelector(selector)] as const,
+    );
+    const found: string[] = [];
+    window.__newTaskRealScreen?.deliverSnapshot();
+    for (let frame = 1; frame <= 10; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      for (const [name, selector, original] of originals) {
+        const node = document.querySelector(selector);
+        if (original === null || node !== original)
+          found.push(`${name} replaced in frame ${String(frame)}`);
+        else if (
+          !node.checkVisibility({
+            checkOpacity: true,
+            checkVisibilityCSS: true,
+          })
+        )
+          found.push(`${name} not painted in frame ${String(frame)}`);
+      }
+      if (document.querySelector(skeleton) !== null)
+        found.push(`skeleton in frame ${String(frame)}`);
+    }
+    return found;
+  });
+  expect(problems).toEqual([]);
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
   await expectHeld();
 });

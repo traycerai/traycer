@@ -112,6 +112,24 @@ async function watchFramesFromEnter(
     };
     window.__sendFrames = record;
     const handles = new Map<string, Element>();
+    // A node that is mounted but not painted (opacity 0, hidden, no box) is absent.
+    const painted = (element: Element): boolean => {
+      for (
+        let node: Element | null = element;
+        node;
+        node = node.parentElement
+      ) {
+        const style = getComputedStyle(node);
+        if (
+          style.opacity === "0" ||
+          style.visibility === "hidden" ||
+          style.display === "none"
+        )
+          return false;
+      }
+      const { width, height } = element.getBoundingClientRect();
+      return width > 0 && height > 0;
+    };
     document.addEventListener(
       "keydown",
       (event) => {
@@ -120,7 +138,10 @@ async function watchFramesFromEnter(
           if (record.stopped) return;
           record.frames += 1;
           for (const name of names) {
-            const node = document.querySelector(selectors[name]);
+            const node =
+              Array.from(document.querySelectorAll(selectors[name])).find(
+                painted,
+              ) ?? null;
             const part = record.parts[name];
             const first = handles.get(name);
             if (node === null) {
@@ -452,6 +473,10 @@ test("a refused create brings the draft back with its text and a Retry that send
       page.evaluate(() => window.__newDraftShortcut?.createRequests()),
     )
     .toBe(2);
+  const created = await page.evaluate(
+    () => window.__newDraftShortcut?.createdMessages() ?? [],
+  );
+  expect(created[1]).toBe("A task that is refused");
   await expect
     .poll(() =>
       page.evaluate(() => window.__instantTaskSend?.reservation()?.state),

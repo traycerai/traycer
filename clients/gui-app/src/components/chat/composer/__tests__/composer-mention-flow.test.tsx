@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 
 import type { FileMentionAttachment } from "@/lib/composer/types";
@@ -45,6 +45,7 @@ function makeFixture(): {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   editors.splice(0).forEach((editor) => editor.destroy());
 });
 
@@ -75,18 +76,19 @@ function pressKey(editor: Editor, key: string): void {
 
 describe("composer mention flow", () => {
   it("opens no menu for @ while the box takes text only, and opens it for the next @ once it takes more", async () => {
+    vi.useFakeTimers();
     const { editor, pickerStore } = makeFixture();
     pickerStore.getState().setTextOnly(true);
 
     editor.commands.insertContent("@");
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(pickerStore.getState().open).toBe(false);
     expect(editor.getText()).toBe("@");
 
     pickerStore.getState().setTextOnly(false);
     editor.commands.insertContent(" @");
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(pickerStore.getState().open).toBe(true);
     expect(pickerStore.getState().kind).toBe("mention");

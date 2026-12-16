@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
@@ -9,6 +17,9 @@ import {
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { PendingTask } from "@/stores/home/pending-task";
+import { sendingBeginInput, textDocument } from "./sending-draft-fixture";
 import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
@@ -279,6 +290,41 @@ describe("DraftRuntimeRegistry", () => {
 
     expect(first.abortController.signal.aborted).toBe(true);
     expect(runtime.canStartCreate(first)).toBe(false);
+  });
+
+  it("finishes clearing the registry when a reservation's release throws", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const attempt = runtime.startSubmission(PLACEMENT, null);
+    if (attempt === null) throw new Error("expected submission attempt");
+    const lifetime = draftRuntimeRegistry.operationLifetime();
+    const reserving = new PendingTask("draft-reserving", () => undefined);
+    expect(reserving.begin(sendingBeginInput(textDocument("hello")))).toBe(
+      true,
+    );
+    const state = useEpicCanvasStore.getState();
+    const released = state.releaseReservedEpicTab;
+    const release = vi
+      .spyOn(state, "releaseReservedEpicTab")
+      .mockImplementationOnce((tab) => {
+        // The write lands, then reports failure.
+        released(tab);
+        throw new Error("the canvas write failed");
+      });
+    onTestFinished(() => {
+      release.mockRestore();
+    });
+
+    expect(() => {
+      draftRuntimeRegistry.clearAll();
+    }).not.toThrow();
+
+    expect(lifetime.aborted).toBe(true);
+    expect(draftRuntimeRegistry.settlement(attempt)).toEqual({
+      kind: "retired",
+    });
+    expect(draftRuntimeRegistry.attach("draft-a")).not.toBe(runtime);
   });
 
   it("flushes every pending runtime writer during window teardown", () => {

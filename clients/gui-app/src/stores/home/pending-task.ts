@@ -12,6 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 import { createStore } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import { appLogger } from "@/lib/logger";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSubmissionAttempt } from "./draft-runtime-registry";
 
@@ -154,7 +155,18 @@ function releaseTab(stores: TaskReservationStores, tab: EpicViewTab): void {
 export function clearTaskReservations(): void {
   const releases = [...tabReleases.values()];
   tabReleases.clear();
-  for (const release of releases) release();
+  for (const release of releases) {
+    try {
+      release();
+    } catch (error) {
+      // A canvas write failure must not keep other drafts or their leases alive.
+      appLogger.errorSummary(
+        "Could not release a reserved task tab",
+        {},
+        error,
+      );
+    }
+  }
   heldTexts.clear();
   heldSelections.clear();
   taskReservations.setState(new Map(), true);

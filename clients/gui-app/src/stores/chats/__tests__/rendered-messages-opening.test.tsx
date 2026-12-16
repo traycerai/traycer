@@ -356,6 +356,27 @@ describe("a new task's opening rows", () => {
       ]);
     });
 
+    it("shows the queue item's edit on the opening row while a pending copy holds the original and the item is not drawn as a row", () => {
+      const original = {
+        ...pendingCopy("message-first", "Fix the build"),
+        timestamp: 2000,
+      };
+      const { result } = render(
+        inputWith({
+          queuedPromptMessageIds: queued,
+          queueItems: [waitingItem("message-first", "Fix the build, edited")],
+          pendingUserMessages: [original],
+          opening: OPENING,
+        }),
+      );
+
+      const rows = firstRows(result.current);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.content).toBe("Fix the build, edited");
+      expect(rows[0]?.createdAt).toBe(1000);
+      expect(rows[0]?.statusLabel ?? null).toBeNull();
+    });
+
     it("does not keep a refused first message as sent", () => {
       const view = render(
         inputWith({ queuedPromptMessageIds: queued, opening: OPENING }),

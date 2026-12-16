@@ -15,7 +15,10 @@ import type {
   EpicStreamClientFactory,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import {
+  ensureMap,
+  getEpicMap,
+} from "@/stores/epics/open-epic/projection-helpers";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   subscribeTaskReservations,
@@ -29,7 +32,6 @@ import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-sess
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { fixtureTreeSlice } from "./chat-tree-fixture-session";
 
 /**
  * The host side of a new task's first moments on the Start Page fixture
@@ -277,77 +279,56 @@ export function installNewTaskRealScreen(input: {
       const { epicId, chatId } = requireCreated();
       if (session === null) throw new Error("the session is not open");
       const now = Date.now();
+      // The doc the host sends: the spec artifact, when there is one, is a
+      // record in it that the session's own projector reads.
+      const doc = new Y.Doc();
+      if (input.snapshotArtifact) {
+        const artifacts = ensureMap(getEpicMap(doc), "artifacts");
+        const entry = new Y.Map<unknown>();
+        artifacts.set(SNAPSHOT_ARTIFACT_ID, entry);
+        entry.set("kind", "spec");
+        entry.set("title", "Project plan");
+        entry.set("layout", "file");
+        entry.set("folderName", SNAPSHOT_ARTIFACT_ID);
+        entry.set("parentId", null);
+        entry.set("artifactRoomId", `${SNAPSHOT_ARTIFACT_ID}-room`);
+        entry.set("createdAt", now);
+        entry.set("updatedAt", now);
+        entry.set("createdManually", false);
+      }
       session.callbacks.onConnectionStatus("open", null, false, null);
       session.callbacks.onSnapshot(
-        snapshotMeta(epicId, input.userId),
-        Y.encodeStateAsUpdate(new Y.Doc()),
+        snapshotMeta(epicId, input.userId, doc, input.snapshotArtifact ? 1 : 0),
+        Y.encodeStateAsUpdate(doc),
       );
-      const artifacts: ReadonlyArray<ArtifactProjection> =
-        input.snapshotArtifact
-          ? [
-              {
-                id: SNAPSHOT_ARTIFACT_ID,
-                kind: "spec",
-                title: "Project plan",
-                layout: "file",
-                folderName: SNAPSHOT_ARTIFACT_ID,
-                parentId: null,
-                artifactRoomId: `${SNAPSHOT_ARTIFACT_ID}-room`,
-                createdAt: now,
-                updatedAt: now,
-                status: null,
-                createdManually: false,
-              },
-            ]
-          : [];
-      session.handle.store.setState({
-        tree: fixtureTreeSlice([
+      // A task's first chat is its bot, as the host that made it says; the
+      // doc has no chats, so its record arrives as the host's records do.
+      session.handle.store.getState().applyChatRecords(
+        [
           {
-            id: chatId,
-            parentId: null,
+            chatId,
+            ownerUserId: input.userId,
+            originHostId: input.hostId,
             title: "Inspect project",
-            type: "chat",
+            isTitleEditedByUser: false,
+            parentChatId: null,
             createdAt: now,
             updatedAt: now,
+            archived: false,
+            archivedAt: null,
+            runSettingsSummary: null,
+            revision: 1,
+            visibility: "private",
+            origin: "own",
+            docResident: false,
+            head: null,
+            evicted: false,
+            pendingMove: false,
+            chatKind: "bot",
           },
-          ...artifacts.map((artifact) => ({
-            id: artifact.id,
-            parentId: null,
-            title: artifact.title,
-            type: artifact.kind,
-            createdAt: now,
-            updatedAt: now,
-          })),
-        ]),
-        artifacts: {
-          allIds: artifacts.map((artifact) => artifact.id),
-          byId: Object.fromEntries(
-            artifacts.map((artifact) => [artifact.id, artifact]),
-          ),
-        },
-        chats: {
-          allIds: [chatId],
-          byId: {
-            [chatId]: {
-              id: chatId,
-              title: "Inspect project",
-              parentId: null,
-              createdAt: now,
-              updatedAt: now,
-              userId: input.userId,
-              ownedByViewer: true,
-              hostId: input.hostId,
-              isTitleEditedByUser: false,
-              // A task's first chat is its bot, as the host that made it says.
-              chatKind: "bot",
-              docResident: false,
-              pendingMove: false,
-              archivedAt: null,
-              settings: null,
-            },
-          },
-        },
-      });
+        ],
+        null,
+      );
     },
   };
 
@@ -472,7 +453,12 @@ export function installNewTaskRealScreen(input: {
   };
 }
 
-function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
+function snapshotMeta(
+  epicId: string,
+  userId: string,
+  doc: Y.Doc,
+  specCount: number,
+): SnapshotMetaEpic {
   return {
     schemaVersion: "1.0",
     epicLight: {
@@ -480,7 +466,7 @@ function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
       title: "Untitled task",
       initialUserPrompt: "",
       ticketCount: 0,
-      specCount: 0,
+      specCount,
       storyCount: 0,
       reviewCount: 0,
       status: "open",
@@ -496,7 +482,7 @@ function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
     workspaceFolders: [],
     unresolvedRepos: [],
     hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
+      String.fromCharCode(...Y.encodeStateVector(doc)),
     ),
   };
 }

@@ -282,6 +282,8 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   );
   const looks = (control: Control): string =>
     `cursor ${control.cursor}, colour ${control.color}, background ${control.background}`;
+  // One line per control, difference and stage, so a failure lists them all.
+  const problems = new Set<string>();
   // The sweep reaches the canvas strip: the chat's tab and a strip action.
   const loadedKeys = [...loaded.keys()];
   expect(loadedKeys, "the chat's tab is in the sweep").toContain("strip/tab#0");
@@ -291,8 +293,14 @@ function controlProblems(drawn: readonly Frame[]): string[] {
     ),
     "a strip action is in the sweep",
   ).not.toEqual([]);
-  // One line per control, difference and stage, so a failure lists them all.
-  const problems = new Set<string>();
+  // Both actions are available to this signed-in editor once the task loads.
+  HOST_GATES_WITHOUT_SNAPSHOT.forEach((key) => {
+    expect(loaded.get(key), `${key} after the writable snapshot`).toMatchObject(
+      {
+        refusesInput: false,
+      },
+    );
+  });
   for (const frame of drawn) {
     const present = new Map(
       frame.controls.map((control) => [control.key, control]),
@@ -435,8 +443,11 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
   );
   await nextFrames(page, 2);
 
-  await setStage(page, "snapshot");
+  // One evaluate, so no frame is sampled between the stage's label and the
+  // delivery: every frame before it is still "granted" and gated.
   await page.evaluate(() => {
+    if (window.__newTaskRecorder !== undefined)
+      window.__newTaskRecorder.stage = "snapshot";
     window.__newTaskRealScreen?.deliverSnapshot();
   });
   await expect(page.getByTestId("task-panel-bot-row")).toContainText(

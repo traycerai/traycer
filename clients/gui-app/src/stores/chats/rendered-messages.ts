@@ -4456,16 +4456,19 @@ function renderPendingRows(
     );
   const timestamps = new Map<string, number>();
   if (opening !== null) {
-    timestamps.set(opening.message.messageId, opening.message.timestamp);
     for (const row of opening.followUps)
       timestamps.set(row.messageId, row.timestamp);
   }
   const rows = pendingUserMessages.map((message) => {
+    // The host can edit the queued prompt while the local copy still has
+    // its original text and attachments.
+    if (message.messageId === openingId)
+      return renderUnstoredUserRow(opening?.message ?? message, null, ctx);
     const timestamp = timestamps.get(message.messageId);
-    const shown = timestamp === undefined ? message : { ...message, timestamp };
-    return message.messageId === openingId
-      ? renderUnstoredUserRow(shown, null, ctx)
-      : renderPendingUserMessage(shown, ctx);
+    return renderPendingUserMessage(
+      timestamp === undefined ? message : { ...message, timestamp },
+      ctx,
+    );
   });
   if (opening === null) return rows;
   const drawn = new Set(rows.map((row) => row.id));

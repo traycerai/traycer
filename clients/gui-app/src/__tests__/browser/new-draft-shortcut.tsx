@@ -209,7 +209,8 @@ if (ownerTeam) {
   );
 }
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
-let createRequests = 0;
+/** Each `epic.create`'s opening message as plain text (null when it named none), in arrival order. */
+const createdMessages: Array<string | null> = [];
 
 /** A stream the page opened: its method, its params as JSON, and who opened it. */
 interface StreamOpen {
@@ -444,7 +445,12 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         }),
       }),
   "epic.create": (request) => {
-    createRequests += 1;
+    const initialMessage = request.chat?.initialMessage ?? null;
+    createdMessages.push(
+      initialMessage === null
+        ? null
+        : extractPlainTextFromComposerJSONContent(initialMessage.content),
+    );
     if (heldCreate !== null) return heldCreate.createHandler(request);
     if (pendingMode && !createSettled) return pendingCreate.promise;
     return new Promise<never>(() => undefined);
@@ -557,6 +563,7 @@ interface NewDraftShortcutApi {
     outcome: "personal" | "network-error",
   ) => void;
   readonly createRequests: () => number;
+  readonly createdMessages: () => ReadonlyArray<string | null>;
 }
 
 declare global {
@@ -627,7 +634,8 @@ window.__newDraftShortcut = {
         : { kind: "network-error" };
     for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
   },
-  createRequests: () => createRequests,
+  createRequests: () => createdMessages.length,
+  createdMessages: () => createdMessages,
 };
 
 function seedStartPage(): string {

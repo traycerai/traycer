@@ -707,6 +707,7 @@ describe("initial chat handoff route coordinator", () => {
     // A new task's record is saved at its press (`unsent`) and again at its
     // create, after the deferred upload settles. The host cannot project the
     // chat before the create goes out, so the 60s budget starts there.
+    vi.useFakeTimers();
     const pressedAt = Date.now();
     const handoff = {
       ...HANDOFF_SCOPE,
@@ -736,24 +737,24 @@ describe("initial chat handoff route coordinator", () => {
         makeMeta("owner"),
         Y.encodeStateAsUpdate(new Y.Doc()),
       );
+      epicCallbacks.onConnectionStatus("open", null, true, null);
     });
-    await waitFor(() => {
-      expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
-        1,
-      );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
     });
+    expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
+      1,
+    );
 
-    vi.useFakeTimers();
-    act(() => {
-      vi.advanceTimersByTime(61_000);
+    // Ready the whole unsent interval: the budget has not started.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
     });
+    expect(handoffStatus()).toBe("pending");
     act(() => {
       useInitialChatHandoffStore
         .getState()
         .register({ ...handoff, createdAt: Date.now() });
-    });
-    act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
     });
     expect(handoffStatus()).toBe("pending");
 

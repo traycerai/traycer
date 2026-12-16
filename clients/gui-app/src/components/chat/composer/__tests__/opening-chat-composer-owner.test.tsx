@@ -9,6 +9,8 @@ import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
 } from "../restored-chat-composer";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatComposerProps } from "../chat-composer";
 import type { RestoredComposerOwner } from "../restored-chat-composer-context";
 
@@ -19,7 +21,13 @@ import type { RestoredComposerOwner } from "../restored-chat-composer-context";
  */
 
 vi.mock("../chat-composer", () => ({
-  ChatComposer: () => <div data-chat-composer="" />,
+  ChatComposer: (props: ChatComposerProps) => (
+    <div
+      data-chat-composer={
+        props.activeTurnStatus === "running" ? "early" : "live"
+      }
+    />
+  ),
 }));
 
 const HOST_ID = "host-opening-owner";
@@ -37,7 +45,40 @@ const PRE_LIVE: OpeningComposerPreLive = {
   topSpacing: "normal",
   restoredDraft: undefined,
 };
-const LIVE_INPUT = { isActive: true } as ChatComposerProps;
+const LIVE_INPUT: ChatComposerProps = {
+  taskId: TILE.chatId,
+  currentEpicId: TILE.epicId,
+  viewTabId: TILE.viewTabId,
+  isActive: true,
+  sendDisabled: false,
+  sendDisabledHint: null,
+  mentionRoots: null,
+  runWorkingDirectory: null,
+  fallbackToGlobalMentionRoots: true,
+  settingsSeed: null,
+  fallbackSettingsSeed: null,
+  providerFallback: NO_PROVIDER_FALLBACK,
+  onSubmitMessage: null,
+  onSideChat: null,
+  onSettingsChange: null,
+  activeTurnStatus: null,
+  steerCapable: false,
+  steerProtocolSupported: false,
+  autoPermissionModeProtocolSupported: null,
+  ultracodeProtocolSupported: false,
+  getDraftBlobBridgeSupported: () => false,
+  getActiveTurnForSteer: () => null,
+  editingQueueItemId: null,
+  onCancelQueueEdit: null,
+  hasPendingApprovals: false,
+  stopDisabled: true,
+  onStopTurn: null,
+  workspaceControls: null,
+  workspaceAvailability: WORKSPACE_COMPOSER_READY,
+  topSpacing: "normal",
+  topSlot: null,
+  restingSandbox: null,
+};
 
 const seen: { owner: RestoredComposerOwner | null } = { owner: null };
 
@@ -80,7 +121,11 @@ function ownerNow(): RestoredComposerOwner {
 }
 
 function earlyBoxes(container: HTMLElement): number {
-  return container.querySelectorAll("[data-chat-composer]").length;
+  return container.querySelectorAll('[data-chat-composer="early"]').length;
+}
+
+function liveBoxes(container: HTMLElement): number {
+  return container.querySelectorAll('[data-chat-composer="live"]').length;
 }
 
 afterEach(() => {
@@ -125,13 +170,17 @@ describe("OpeningChatComposerOwner's early box", () => {
     expect(earlyBoxes(container)).toBe(0);
   });
 
-  it("stays when the live chat's box is registered before its lower rows are drawn", () => {
+  it("is replaced by the live chat's box once it registers, and that box stays when its lower rows are drawn", () => {
     const { container } = mount(true);
+
+    expect(liveBoxes(container)).toBe(1);
+    expect(earlyBoxes(container)).toBe(0);
 
     act(() => {
       ownerNow().lowerRowsDrawn();
     });
 
-    expect(earlyBoxes(container)).toBe(1);
+    expect(liveBoxes(container)).toBe(1);
+    expect(earlyBoxes(container)).toBe(0);
   });
 });

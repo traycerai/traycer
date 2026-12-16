@@ -21,6 +21,7 @@ import {
 } from "@/lib/browser-tab-identity";
 import { setMobileApp } from "@/lib/mobile-app";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
   prepareGuardedEpicTab,
@@ -489,7 +490,11 @@ describe("tab command coordinator transactions", () => {
   });
 
   describe("replaceDraftWithEpicGuarded with the draft's reserved tab", () => {
-    function replaceGuarded(draftId: string, reservedTab: EpicViewTab) {
+    function replaceGuarded(
+      draftId: string,
+      reservedTab: EpicViewTab,
+      draftCurrent: boolean,
+    ) {
       let state: "pre" | "consumed" = "pre";
       return tabCommandCoordinator.replaceDraftWithEpicGuarded({
         command: {
@@ -499,7 +504,7 @@ describe("tab command coordinator transactions", () => {
           epicName: undefined,
         },
         reservedTab,
-        current: () => state === "pre",
+        current: () => draftCurrent && state === "pre",
         postConsumeCurrent: () => state === "consumed",
         consume: () => {
           useLandingDraftStore.getState().deleteDraft(draftId);
@@ -520,7 +525,7 @@ describe("tab command coordinator transactions", () => {
       );
       useEpicCanvasStore.getState().reserveEpicTab(claim);
 
-      const result = replaceGuarded(draftRef.id, claim.tab);
+      const result = replaceGuarded(draftRef.id, claim.tab, true);
 
       expect(result.kind).toBe("replaced");
       const canvas = useEpicCanvasStore.getState();
@@ -549,7 +554,7 @@ describe("tab command coordinator transactions", () => {
         tabsById: { ...state.tabsById, "reserved-tab": other.tab },
       }));
 
-      const result = replaceGuarded(draftRef.id, claim.tab);
+      const result = replaceGuarded(draftRef.id, claim.tab, true);
 
       expect(result.kind).toBe("veto");
       expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
@@ -558,6 +563,79 @@ describe("tab command coordinator transactions", () => {
       expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toEqual([
         tabRefKey(draftRef),
       ]);
+    });
+
+    it("keeps the reservation out of openTabOrder when applyRemovals vetoes it, while the tab already placed stays", () => {
+      const placed = openEpicSource("epic-placed", "Placed");
+      const draftRef = openDraftSource();
+      const claim = prepareGuardedEpicTab(
+        "reserved-tab",
+        "epic-sent",
+        undefined,
+      );
+      useEpicCanvasStore.getState().reserveEpicTab(claim);
+
+      const result = replaceGuarded(draftRef.id, claim.tab, false);
+
+      expect(result.kind).toBe("veto");
+      const canvas = useEpicCanvasStore.getState();
+      expect(canvas.openTabOrder).not.toContain("reserved-tab");
+      expect(canvas.openTabOrder).toContain(placed.tabId);
+      const refs = flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey);
+      expect(refs).toContain(tabRefKey(placed.ref));
+      expect(refs).toContain(tabRefKey(draftRef));
+      expect(refs).not.toContain("epic:reserved-tab");
+    });
+
+    describe("discardUnissued on the adopted reservation", () => {
+      function adopt(beforeAdoption: () => void) {
+        const draftRef = openDraftSource();
+        const claim = prepareGuardedEpicTab(
+          "reserved-tab",
+          "epic-sent",
+          undefined,
+        );
+        useEpicCanvasStore.getState().reserveEpicTab(claim);
+        beforeAdoption();
+        const result = replaceGuarded(draftRef.id, claim.tab, true);
+        if (result.kind !== "replaced") throw new Error("expected a replace");
+        return result;
+      }
+
+      function drawIntoCanvas(): void {
+        useEpicCanvasStore.getState().openTileInTab(
+          "reserved-tab",
+          makeOpenableNodeRef({
+            id: "spec-drawn",
+            instanceId: "instance-drawn",
+            type: "spec",
+            name: "Drawn",
+            hostId: "host-1",
+          }),
+        );
+      }
+
+      it("refuses once the canvas changed after the adoption", () => {
+        const result = adopt(() => undefined);
+        drawIntoCanvas();
+
+        expect(result.discardUnissued(() => true)).toBe(false);
+        expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+          "reserved-tab",
+        );
+        expect(
+          useEpicCanvasStore.getState().tabsById["reserved-tab"],
+        ).toBeDefined();
+      });
+
+      it("discards a canvas that changed only before the adoption", () => {
+        const result = adopt(drawIntoCanvas);
+
+        expect(result.discardUnissued(() => true)).toBe(true);
+        const canvas = useEpicCanvasStore.getState();
+        expect(canvas.tabsById["reserved-tab"]).toBeUndefined();
+        expect(canvas.openTabOrder).not.toContain("reserved-tab");
+      });
     });
   });
 

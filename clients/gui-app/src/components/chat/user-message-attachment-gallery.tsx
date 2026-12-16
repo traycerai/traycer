@@ -1,5 +1,9 @@
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
-import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import {
+  sessionImageBytes,
+  sessionObjectUrl,
+} from "@/lib/composer/landing-image-store";
+import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
 import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import { ImageOff } from "lucide-react";
 
@@ -67,9 +71,11 @@ export function UserMessageAttachmentGallery({
       // both lack hash/dataUrl can't collide into the same React key.
       key: `${index}:${imageAttachmentRenderKey(attachment)}`,
       attachment,
+      preview:
+        attachment.hash === null ? null : (urls?.get(attachment.hash) ?? null),
       label: labels.get(String(index)),
     }));
-  }, [attachments, browserAnnotations]);
+  }, [attachments, browserAnnotations, urls]);
   const [viewer, setViewer] = useState<ImageSetViewerState>({
     open: false,
     index: 0,
@@ -96,11 +102,7 @@ export function UserMessageAttachmentGallery({
         {images.map((image, index) => (
           <ImageAttachmentThumb
             key={image.key}
-            preview={
-              image.attachment.hash === null
-                ? null
-                : (urls?.get(image.attachment.hash) ?? null)
-            }
+            preview={image.preview}
             attachment={image.attachment}
             displayLabel={image.label}
             onOpen={() => {
@@ -133,6 +135,7 @@ export function UserMessageAttachmentGallery({
           {/* Keyed so each image opens fitted, never at its neighbour's zoom. */}
           <ExpandedAttachmentImage
             key={shown.key}
+            preview={shown.preview}
             attachment={shown.attachment}
           />
         </ExpandedImageDialogContent>
@@ -169,12 +172,18 @@ function imageAttachmentRenderKey(attachment: ImageAttachment): string {
  */
 function useImageAttachmentSrc(
   attachment: ImageAttachment,
+  preview: string | null,
 ): AttachmentBlobSrcState {
-  return useChatAttachmentBlobSrc(
-    attachment.hash,
-    attachment.mediaType,
-    attachment.dataUrl,
-  );
+  const { hash, mediaType, dataUrl } = attachment;
+  const image = useChatAttachmentBlobSrc(hash, mediaType, dataUrl);
+  if (preview === null || hash === null || sessionObjectUrl(hash) !== preview)
+    return image;
+  // Expanded image actions need the type of the bytes they actually use.
+  const bytes = sessionImageBytes(hash);
+  const type = bytes === null ? null : sniffImageMimeType(bytes);
+  return type === null
+    ? image
+    : { status: "ready", src: preview, mediaType: type };
 }
 
 function ImageAttachmentThumb({
@@ -192,14 +201,9 @@ function ImageAttachmentThumb({
   const label =
     displayLabel ??
     fallbackImageAttachmentDisplayLabel({ id: "fallback", fileName: alt });
-  const image = useImageAttachmentSrc(attachment);
-  const local =
-    preview !== null &&
-    attachment.hash !== null &&
-    sessionObjectUrl(attachment.hash) === preview;
-  const src = local ? preview : image.src;
+  const { src, status } = useImageAttachmentSrc(attachment, preview);
   const triggerAriaLabel =
-    src === null && image.status === "unavailable"
+    src === null && status === "unavailable"
       ? `Open ${label.ariaLabel} (image unavailable)`
       : `Open ${label.ariaLabel}`;
   let thumbnail: ReactNode;
@@ -212,7 +216,7 @@ function ImageAttachmentThumb({
         draggable={false}
       />
     );
-  } else if (image.status === "loading") {
+  } else if (status === "loading") {
     thumbnail = (
       // muted-fill-ok: fills the timeline trigger below, same non-raised chat surface
       <div className="size-full animate-pulse bg-muted/60" aria-hidden />
@@ -267,10 +271,12 @@ function ImageAttachmentThumb({
  */
 function ExpandedAttachmentImage({
   attachment,
+  preview,
 }: {
   readonly attachment: ImageAttachment;
+  readonly preview: string | null;
 }): ReactNode {
-  const image = useImageAttachmentSrc(attachment);
+  const image = useImageAttachmentSrc(attachment, preview);
   return (
     <ExpandedImageBody
       alt={imageAttachmentAlt(attachment)}

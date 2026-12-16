@@ -361,20 +361,35 @@ async function watchForOpened(page: Page): Promise<void> {
     const opened: string[] = [];
     window.__openedSinceWatch = opened;
     const selector = '[role="dialog"], [role="menu"], [role="listbox"]';
+    // A popup counts once it is open: one mounted closed, or inside something
+    // hidden or closed, does not, and opening it by changing those attributes
+    // does.
+    const isOpen = (element: Element): boolean =>
+      element.closest(
+        '[hidden], [data-state="closed"], [aria-hidden="true"]',
+      ) === null;
+    const note = (root: Node): void => {
+      if (!(root instanceof Element)) return;
+      const hits = root.matches(selector)
+        ? [root, ...root.querySelectorAll(selector)]
+        : Array.from(root.querySelectorAll(selector));
+      for (const hit of hits)
+        if (isOpen(hit))
+          opened.push(
+            `${String(hit.getAttribute("role"))}: ${hit.textContent.slice(0, 40)}`,
+          );
+    };
     new MutationObserver((records) => {
       for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (!(node instanceof Element)) continue;
-          const hits = node.matches(selector)
-            ? [node, ...node.querySelectorAll(selector)]
-            : Array.from(node.querySelectorAll(selector));
-          for (const hit of hits)
-            opened.push(
-              `${String(hit.getAttribute("role"))}: ${hit.textContent.slice(0, 40)}`,
-            );
-        }
+        if (record.type === "attributes") note(record.target);
+        else record.addedNodes.forEach(note);
       }
-    }).observe(document.body, { childList: true, subtree: true });
+    }).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "data-state", "aria-hidden"],
+    });
   });
 }
 

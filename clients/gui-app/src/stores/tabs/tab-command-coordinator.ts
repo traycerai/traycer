@@ -1496,22 +1496,20 @@ export class TabCommandCoordinator {
       command,
       reservedTab,
     );
-    const openSource = (): boolean =>
-      prepared === null
-        ? useEpicCanvasStore.getState().adoptReservedEpicTab(sourceTab)
-        : useEpicCanvasStore.getState().openGuardedEpicTab(prepared);
-    /** A reservation's canvas is the one drawn into it since the Send. */
-    const discardSource = (): boolean => {
-      const canvas =
-        prepared?.canvas ??
-        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
-      return (
-        canvas !== undefined &&
-        useEpicCanvasStore
-          .getState()
-          .discardGuardedEpicTab({ tab: sourceTab, canvas })
-      );
+    // Keep changes made while reserved. An edit from adoption onward
+    // belongs to the opened tab, including edits from a store subscriber.
+    let claim = prepared;
+    const openSource = (): boolean => {
+      const state = useEpicCanvasStore.getState();
+      if (prepared !== null) return state.openGuardedEpicTab(prepared);
+      const canvas = state.canvasByTabId[sourceTab.tabId];
+      if (canvas === undefined) return false;
+      claim = { tab: sourceTab, canvas };
+      return state.adoptReservedEpicTab(sourceTab);
     };
+    const discardSource = (): boolean =>
+      claim !== null &&
+      useEpicCanvasStore.getState().discardGuardedEpicTab(claim);
     const result: {
       veto: boolean;
       uncertain: boolean;
@@ -1531,8 +1529,8 @@ export class TabCommandCoordinator {
       const canvas = useEpicCanvasStore.getState();
       return (
         canvas.tabsById[command.epicTabId] === sourceTab &&
-        (prepared === null ||
-          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
+        claim !== null &&
+        canvas.canvasByTabId[command.epicTabId] === claim.canvas &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
@@ -1564,7 +1562,15 @@ export class TabCommandCoordinator {
         useEpicCanvasStore.getState().activeTabId !== command.epicTabId
       )
         discardSource();
-      this.ledger = { ...this.ledger, reconciliationDirty: true };
+      // The compatibility projection includes outstanding additions. A
+      // vetoed reservation has a canvas record but no place in the strip.
+      const additions = new Map(this.ledger.reservedAdditions);
+      additions.delete(tabRefKey(nextRef));
+      this.ledger = {
+        ...this.ledger,
+        reservedAdditions: additions,
+        reconciliationDirty: true,
+      };
     };
     const transferred = (): boolean =>
       postConsumeCurrent() && noReplacementRow();

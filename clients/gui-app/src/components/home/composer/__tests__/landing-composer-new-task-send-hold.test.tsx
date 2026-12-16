@@ -714,14 +714,14 @@ describe("the ids of a Send that made no task", () => {
     createEpic.mockResolvedValue({ refusal: { message: "not now" } });
 
     press();
+    const { scope } = reservedTask();
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope),
+    ).not.toBeNull();
     await advance(0);
     const first = createEpic.mock.calls[0]?.[0];
     expect(
-      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
-        hostId: "host-test",
-        userId: null,
-        epicId: String(payloadAt(first, ["epic", "id"])),
-      }),
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope),
     ).toBeNull();
     expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
 
@@ -881,17 +881,13 @@ async function restorableDraftIds(): Promise<string[]> {
 
 it("places the task and consumes the draft as the answer is handled, leaving no draft for a reload to send again", async () => {
   const { answer, task } = await sendFromDraftInStrip();
-  vi.useRealTimers();
   // Persisted while the create is out, so the check below can see it go.
-  await vi.waitFor(async () => {
-    expect(await restorableDraftIds()).toContain(DRAFT_ID);
-  });
+  await advance(0);
+  expect(await restorableDraftIds()).toContain(DRAFT_ID);
 
-  answer.resolve({ roomInfo: null });
-  await vi.waitFor(() => {
-    expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
-  });
+  await answerCreate(answer);
 
+  expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
   expect(draftIsInStrip()).toBe(false);
   expect(useEpicCanvasStore.getState().openTabOrder).toContain(
     task.reservation.tabId,
@@ -940,9 +936,8 @@ it("places the task and tells the person the follow-up is still in the box when 
     description:
       "It is still in the message box. Send it before you close this window.",
   });
-  expect(error).not.toHaveBeenCalledWith(
+  expect(error.mock.calls.map(([message]) => message)).not.toContain(
     "Couldn't create task.",
-    expect.anything(),
   );
   expect(pendingTaskText(epicId)).toBeNull();
 });
