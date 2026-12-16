@@ -34,7 +34,11 @@ const TEAM: EnvironmentDescriptorV11 = {
   providerHandle: "acme",
 };
 
-function listed(id: string, title: string): ListTaskLight {
+function listed(
+  id: string,
+  title: string,
+  ownerEnvironmentId: string,
+): ListTaskLight {
   return {
     epic: {
       light: {
@@ -64,7 +68,7 @@ function listed(id: string, title: string): ListTaskLight {
     },
     pinned: false,
     home: "cloud",
-    ownerEnvironmentId: PERSONAL.environmentId,
+    ownerEnvironmentId,
     kind: "task",
   };
 }
@@ -72,16 +76,15 @@ function listed(id: string, title: string): ListTaskLight {
 /**
  * Answers the task list's two reads without a signed request context: the
  * environment directory (Personal and a team "acme") and the History listing,
- * whose rows each name Personal as their environment. A row is placed by that
- * environment alone, so it lands under Personal for no viewer id. The listing
- * is the replica's page for each of `hostIds`, the serving hosts the list may
- * read it as.
+ * whose rows name their owning environment. The listing is the replica's page
+ * for each of `hostIds`, the serving hosts the list may read it as.
  */
 export async function seedPersonalTasks(input: {
   readonly queryClient: QueryClient;
   readonly accountId: string;
   readonly hostIds: readonly string[];
   readonly tasks: readonly (readonly [id: string, title: string])[];
+  readonly teamTaskIds: readonly string[];
   /** The team's name in the directory, or `null` for the fixture's "acme". */
   readonly teamLabel: string | null;
 }): Promise<void> {
@@ -103,7 +106,15 @@ export async function seedPersonalTasks(input: {
     },
   );
   const page: ListTasksResponse = {
-    tasks: input.tasks.map(([id, title]) => listed(id, title)),
+    tasks: input.tasks.map(([id, title]) =>
+      listed(
+        id,
+        title,
+        input.teamTaskIds.includes(id)
+          ? TEAM.environmentId
+          : PERSONAL.environmentId,
+      ),
+    ),
     hasMore: false,
   };
   // Reads miss until the account's replica is warmed, as the app does at sign-in.
