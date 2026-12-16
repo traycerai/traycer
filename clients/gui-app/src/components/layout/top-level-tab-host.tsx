@@ -28,7 +28,11 @@ import {
   type StripItem,
 } from "@/stores/tabs/layout";
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
-import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import {
+  reservedEpicHeaderTab,
+  useHeaderTabs,
+} from "@/stores/tabs/use-header-tabs";
+import { useDraftTaskReservations } from "@/stores/home/pending-task";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
@@ -164,25 +168,47 @@ export function TopLevelTabHost() {
   const homeMount = useMemo<MountedTopLevelSurface>(
     () => ({
       tab: homeHeaderTab(),
+      owner: homeHeaderTab(),
       placement: homeIsActive ? { kind: "single" } : { kind: "hidden" },
       activity: { visible: homeIsActive, focused: homeIsActive },
     }),
     [homeIsActive],
   );
   const activateSurface = useTopLevelSurfaceActivator();
-  const mounts = mountedRefKeys.flatMap((key) => {
+  const pendingTaskTabs = usePendingTaskTabs();
+  // A hosted tile resolves the surface it is in; a pending task's surface is
+  // selected as its draft.
+  const ownersBySurfaceKey = useMemo(() => {
+    if (pendingTaskTabs.size === 0) return tabsByRefKey;
+    const owners = new Map(tabsByRefKey);
+    for (const [draftId, task] of pendingTaskTabs) {
+      const draft = tabsByRefKey.get(tabRefKey({ kind: "draft", id: draftId }));
+      if (draft !== undefined) owners.set(tabRefKey(task), draft);
+    }
+    return owners;
+  }, [pendingTaskTabs, tabsByRefKey]);
+  const mounts = mountedRefKeys.flatMap((key): MountedTopLevelSurface[] => {
     const tab = tabsByRefKey.get(key);
     if (tab === undefined) return [];
     const placement = placementForRef(renderedActiveItem, tab);
+    const activity = {
+      visible: placement.kind !== "hidden",
+      focused: refIsFocused(activeItem, tab),
+    };
+    const task = tab.kind === "draft" ? pendingTaskTabs.get(tab.id) : undefined;
+    if (task === undefined) return [{ tab, owner: tab, placement, activity }];
+    // From its Send until its create is answered, a draft's slot shows the
+    // task under the tab it will become, keyed by that tab, so the answer
+    // swaps the strip's ref under a surface that stays mounted. The draft
+    // stays mounted, hidden, for a Send that ends unsent.
     return [
       {
         tab,
-        placement,
-        activity: {
-          visible: placement.kind !== "hidden",
-          focused: refIsFocused(activeItem, tab),
-        },
+        owner: tab,
+        placement: { kind: "hidden" },
+        activity: { visible: false, focused: false },
       },
+      { tab: task, owner: tab, placement, activity },
     ];
   });
   useRemeasureMovedSurfaces(
@@ -228,7 +254,7 @@ export function TopLevelTabHost() {
       ))}
       {STABLE_TILE_SURFACE_HOST_ENABLED ? (
         <HostedTileSurfaceHostMount
-          tabsByRefKey={tabsByRefKey}
+          tabsByRefKey={ownersBySurfaceKey}
           activeItem={activeItem}
           activateSurface={activateSurface}
           surfaceFocusIntents={surfaceFocusIntents}
@@ -263,8 +289,12 @@ function HostedTileSurfaceHostMount(props: {
   // When a claim marks the hosted plane's focus intent, the surface it
   // activates gets the same mark, so that surface's own autofocus yields too.
   const markSurfaceFocusIntent = useCallback(
-    (tab: HeaderTab, target: EventTarget | null, owner: EventTarget | null) => {
-      surfaceFocusIntents.current.get(tabRefKey(tab))?.mark(target, owner);
+    (
+      surfaceKey: string,
+      target: EventTarget | null,
+      owner: EventTarget | null,
+    ) => {
+      surfaceFocusIntents.current.get(surfaceKey)?.mark(target, owner);
     },
     [surfaceFocusIntents],
   );
@@ -294,7 +324,7 @@ function HostedTileSurfaceHostMount(props: {
         activate:
           activateSurface === null
             ? null
-            : (tab) => {
+            : (tab, surfaceKey) => {
                 pendingTabRef.current = tab;
                 if (
                   claimActivationFocus({
@@ -303,7 +333,7 @@ function HostedTileSurfaceHostMount(props: {
                     target,
                   })
                 ) {
-                  markSurfaceFocusIntent(tab, target, owner);
+                  markSurfaceFocusIntent(surfaceKey, target, owner);
                 }
               },
       });
@@ -328,7 +358,7 @@ function HostedTileSurfaceHostMount(props: {
         activate:
           activateSurface === null
             ? null
-            : (tab) => {
+            : (tab, surfaceKey) => {
                 pendingTabRef.current = tab;
                 if (
                   claimActivationPointerDown({
@@ -337,7 +367,7 @@ function HostedTileSurfaceHostMount(props: {
                     target,
                   })
                 ) {
-                  markSurfaceFocusIntent(tab, target, owner);
+                  markSurfaceFocusIntent(surfaceKey, target, owner);
                 }
               },
       });
@@ -391,7 +421,10 @@ function HostedTileSurfaceHostMount(props: {
 }
 
 interface MountedTopLevelSurface {
+  /** What the surface draws. */
   readonly tab: HeaderTab;
+  /** The strip tab the surface is selected and activated as. */
+  readonly owner: HeaderTab;
   readonly placement: SurfacePlacement;
   readonly activity: {
     readonly visible: boolean;
@@ -408,8 +441,8 @@ function TopLevelSurfaceMount(props: {
 }): ReactNode {
   const { mount, activateSurface, surfaceFocusIntents } = props;
   const activate = useCallback(() => {
-    activateSurface?.(mount.tab);
-  }, [activateSurface, mount.tab]);
+    activateSurface?.(mount.owner);
+  }, [activateSurface, mount.owner]);
   const paneActivation = usePaneActivationOwnership({
     active: mount.activity.focused,
     activate,
@@ -769,4 +802,33 @@ function surfaceStyle(placement: SurfacePlacement): CSSProperties | undefined {
     case "right":
       return { left: placement.left, width: placement.width };
   }
+}
+
+/**
+ * The task each draft's pending Send shows, as the tab it becomes once its
+ * create is answered: the record reserved at the press (`reserveEpicTab`).
+ */
+function usePendingTaskTabs(): ReadonlyMap<string, HeaderTab> {
+  const reservations = useDraftTaskReservations();
+  const records = useEpicCanvasStore(
+    useShallow((state) =>
+      [...reservations.values()].map((reservation) =>
+        reservation.state === "reserved"
+          ? (state.tabsById[reservation.tabId] ?? null)
+          : null,
+      ),
+    ),
+  );
+  return useMemo(() => {
+    const tabs = new Map<string, HeaderTab>();
+    [...reservations.values()].forEach((reservation, index) => {
+      const record = records[index];
+      if (record === null) return;
+      tabs.set(
+        reservation.draftId,
+        reservedEpicHeaderTab(record, reservation.hostId),
+      );
+    });
+    return tabs;
+  }, [records, reservations]);
 }

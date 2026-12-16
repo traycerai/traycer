@@ -15,26 +15,42 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
+import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { fixtureTreeSlice } from "./chat-tree-fixture-session";
 
 /**
  * The host side of a new task's first moments on the Start Page fixture
  * (`?ack=held`), released by the spec one step at a time:
  *
- * - `acknowledge()` answers the held `epic.create`;
- * - `openSession()` registers the task's session with no snapshot yet and
- *   starts the app's session controller, which adopts it;
+ * - `acknowledge()` answers the held `epic.create`. The host registers the
+ *   task's session with no snapshot yet just before it answers, as a host that
+ *   opened the task would;
+ * - `grantOwnership()` answers the desktop ownership claim the placed tab
+ *   sends to the main process. Every claim is recorded (`claimsFor`) and every
+ *   other task's is answered at once; the reserved task's is held, so until it
+ *   is granted the app's session controller acquires nothing, and once it is
+ *   it adopts the warm handle. It refuses to grant a claim that has not
+ *   arrived, so an early claim cannot be answered ahead of its time;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
  *   no artifacts.
  *
- * Nothing else about the task is answered, so before `openSession()` the tab
- * has no session handle.
+ * Nothing else about the task is answered, so until the grant the tab has no
+ * session handle.
  */
 export interface NewTaskRealScreenApi {
   /** The ids the held `epic.create` named, once it reached the host. */
   readonly created: () => { epicId: string; chatId: string } | null;
   readonly acknowledge: () => void;
-  readonly openSession: () => void;
+  /** Whether the held `epic.create` has been answered. */
+  readonly answered: () => boolean;
+  /** Claims the window has made for `tabId` and `epicId`, held or not. */
+  readonly claimsFor: (tabId: string, epicId: string) => number;
+  /** The task the Send reserved: its epic and its tab. */
+  readonly reserved: () => { epicId: string; tabId: string } | null;
+  readonly grantOwnership: () => void;
   readonly deliverSnapshot: () => void;
 }
 
@@ -66,17 +82,66 @@ export function stackTerminalsUnderBots(): void {
 export function installNewTaskRealScreen(input: {
   readonly hostId: string;
   readonly userId: string;
-  /** Starts the app's session controller, which adopts the registered handle. */
-  readonly startController: () => void;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
   const acknowledged = Promise.withResolvers<void>();
+  const granted = Promise.withResolvers<void>();
+  let answered = false;
+  let heldClaim = false;
   let created: { epicId: string; chatId: string } | null = null;
+  const claims: string[] = [];
+  // On desktop the controller acquires a tab's session only once the main
+  // process grants the window its claim; the spec holds the reserved task's
+  // grant and every other claim is answered at once.
+  setDesktopEpicOwnershipBridge(
+    createDesktopWindowsBridgeForTests(
+      {
+        claims,
+        releases: [],
+        focusRequests: [],
+        perWindowUpdates: [] as DesktopPerWindowStatePatch[],
+      },
+      (_tabId, epicId) => {
+        if (created === null || epicId !== created.epicId)
+          return Promise.resolve({ ok: true as const });
+        heldClaim = true;
+        return granted.promise.then(() => ({ ok: true as const }));
+      },
+    ),
+  );
   let session: {
     readonly handle: OpenEpicStoreHandle;
     readonly callbacks: EpicStreamCallbacks;
   } | null = null;
+
+  const openSession = (epicId: string): void => {
+    const captured: { value: EpicStreamCallbacks | null } = { value: null };
+    const factory: EpicStreamClientFactory = (_id, callbacks) => {
+      captured.value = callbacks;
+      return {
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      };
+    };
+    const handle = openStoreForTestAtHost(
+      {
+        epicId,
+        userId: input.userId,
+        factories: { streamClientFactory: factory, laneSelection: null },
+        writeCommand: null,
+      },
+      input.hostId,
+    );
+    if (captured.value === null) throw new Error("stream factory not invoked");
+    handleHostIds.set(handle, input.hostId);
+    getOpenEpicRegistry().acquire(epicId, () => handle);
+    session = { handle, callbacks: captured.value };
+  };
 
   const requireCreated = (): { epicId: string; chatId: string } => {
     if (created === null) throw new Error("no epic.create reached the host");
@@ -88,35 +153,19 @@ export function installNewTaskRealScreen(input: {
     acknowledge: () => {
       acknowledged.resolve();
     },
-    openSession: () => {
-      const { epicId } = requireCreated();
-      const captured: { value: EpicStreamCallbacks | null } = { value: null };
-      const factory: EpicStreamClientFactory = (_id, callbacks) => {
-        captured.value = callbacks;
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      };
-      const handle = openStoreForTestAtHost(
-        {
-          epicId,
-          userId: input.userId,
-          factories: { streamClientFactory: factory, laneSelection: null },
-          writeCommand: null,
-        },
-        input.hostId,
-      );
-      if (captured.value === null)
-        throw new Error("stream factory not invoked");
-      handleHostIds.set(handle, input.hostId);
-      getOpenEpicRegistry().acquire(epicId, () => handle);
-      session = { handle, callbacks: captured.value };
-      input.startController();
+    answered: () => answered,
+    reserved: () => {
+      const [reservation = null] = taskReservationsSnapshot().values();
+      return reservation === null
+        ? null
+        : { epicId: reservation.epicId, tabId: reservation.tabId };
+    },
+    claimsFor: (tabId, epicId) =>
+      claims.filter((claim) => claim === `${tabId}:${epicId}`).length,
+    grantOwnership: () => {
+      if (!heldClaim)
+        throw new Error("the reserved task's ownership claim has not arrived");
+      granted.resolve();
     },
     deliverSnapshot: () => {
       const { epicId, chatId } = requireCreated();
@@ -169,6 +218,8 @@ export function installNewTaskRealScreen(input: {
       }
       created = { epicId: request.epic.id, chatId: request.chat.chatId };
       await acknowledged.promise;
+      openSession(request.epic.id);
+      answered = true;
       return { roomInfo: null, task: null, initialTurnStarted: false };
     },
   };

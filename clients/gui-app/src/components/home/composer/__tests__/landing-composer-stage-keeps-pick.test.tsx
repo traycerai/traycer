@@ -45,6 +45,7 @@ import type {
   LandingComposerSubmitArgs,
   LandingPlacementRefusal,
   LandingStagedSandboxTaskArgs,
+  LandingTaskBeginArgs,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import {
   createAccountHost,
@@ -118,6 +119,8 @@ const host = vi.hoisted(() => ({
   realSubmit: null as
     | ((args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null)
     | null,
+  /** The real press's reservation, beside `realSubmit`. */
+  realBeginTask: null as ((args: LandingTaskBeginArgs) => boolean) | null,
   clearEditor: vi.fn(),
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providersStatus: "success" as "pending" | "error" | "success",
@@ -382,6 +385,8 @@ vi.mock(
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
         admitIntroDraft: () => null,
+        beginTask: (args: LandingTaskBeginArgs) =>
+          host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
           host.submittedHost(target.resolvedHostId);
           return host.realSubmit === null
@@ -860,6 +865,7 @@ beforeEach(() => {
   host.providersFetchStatus = "idle";
   host.writePressBinding = null;
   host.realSubmit = null;
+  host.realBeginTask = null;
   host.placementHostId = null;
   host.placementClient = null;
   host.placementAdmits = true;
@@ -2712,6 +2718,7 @@ describe("a staged Send Again uses the press deadline", () => {
     host.realSubmit = (args) => {
       return actions.current.submit(args);
     };
+    host.realBeginTask = (args) => actions.current.beginTask(args);
 
     useStagedSandboxStore.getState().stage(SURFACE, {
       kind: "existing",
@@ -2996,6 +3003,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       },
     );
     host.realSubmit = (args) => actions.current.submit(args);
+    host.realBeginTask = (args) => actions.current.beginTask(args);
     host.editorJSON = imageContent;
     const view = mount(draftId, draftSettings(draftId));
     act(() => {

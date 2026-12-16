@@ -5,7 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { create, useStore } from "zustand";
+import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
 import {
   createMemoryHistory,
@@ -63,6 +63,10 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
+import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -202,19 +206,127 @@ if (ownerTeam) {
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
 
+/** A stream the page opened: its method, its params as JSON, and who opened it. */
+interface StreamOpen {
+  readonly method: string;
+  readonly params: string;
+  readonly opener: string;
+}
+const streamOpens: StreamOpen[] = [];
+
+/**
+ * Records every stream the app opens, which `MockHostMessenger.calls` does not
+ * see: they go through the durable stream transport's clients. The leaf
+ * clients are wrapped where a session is created, so a wrapper client that
+ * delegates is not counted twice.
+ */
+Error.stackTraceLimit = 60;
+function recordStreamOpens(prototype: object, names: readonly string[]): void {
+  for (const name of names) {
+    const original: unknown = Reflect.get(prototype, name);
+    if (typeof original !== "function") continue;
+    Reflect.set(
+      prototype,
+      name,
+      function recorded(this: object, ...args: unknown[]) {
+        const [method, ...rest] = args;
+        const params = rest.map((arg): unknown => {
+          if (typeof arg !== "function") return arg;
+          try {
+            return Reflect.apply(arg, undefined, []);
+          } catch {
+            return null;
+          }
+        });
+        streamOpens.push({
+          method: String(method),
+          params: JSON.stringify(params),
+          opener: (new Error().stack ?? "")
+            .split("\n")
+            .slice(2, 40)
+            .map((line) => line.trim())
+            .join(" | "),
+        });
+        const session: unknown = Reflect.apply(original, this, args);
+        return session;
+      },
+    );
+  }
+}
+recordStreamOpens(WsStreamClient.prototype, [
+  "subscribeWithParamsProviderInternal",
+]);
+recordStreamOpens(RemoteStreamClient.prototype, [
+  "subscribeAtVersion",
+  "subscribeWithParamsProvider",
+  "subscribeWithParamsProviderAtVersion",
+]);
+declare global {
+  interface Window {
+    __recordedStreams?: () => readonly StreamOpen[];
+  }
+}
+window.__recordedStreams = () => streamOpens;
+/** Every messenger the app built: their request logs are the page's own. */
+const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
+
 const pendingMode =
   new URLSearchParams(window.location.search).get("pending") === "1";
 const heldUploads = Promise.withResolvers<void>();
 let uploadCount = 0;
 let uploadReleased = false;
+/** In `?pending=1`, the held `epic.create`'s answer, settled by the spec. */
+const pendingCreate = Promise.withResolvers<{
+  readonly roomInfo: null;
+  readonly refusal?: {
+    readonly kind: "local-store-unavailable";
+    readonly message: string;
+    readonly remedy: string;
+  };
+}>();
+let createSettled = false;
+interface InstantTaskSendApi {
+  readonly uploads: () => number;
+  readonly released: () => boolean;
+  readonly release: () => void;
+  /** Answers the held `epic.create` as the host does once the task exists. */
+  readonly resolveCreate: () => void;
+  /** Answers the held `epic.create` with a refusal. */
+  readonly failCreate: () => void;
+  /** The draft's task reservation, as its Send fixed it. */
+  readonly reservation: () => {
+    readonly draftId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly tabId: string;
+    readonly state: "reserved" | "adopted";
+  } | null;
+  /** Requests of `method` whose params name `epicId`, over every messenger. */
+  readonly requestsFor: (method: string, epicId: string) => number;
+  /** Every request (`method`) and stream (`stream:method`) naming any of `ids`, in order. */
+  readonly methodsFor: (ids: readonly string[]) => readonly string[];
+  /** The name the strip would draw for the tab of `ref` (`draft:<id>`, `epic:<id>`). */
+  readonly headerTabName: (ref: string) => string | null;
+}
 declare global {
   interface Window {
-    __instantTaskSend?: {
-      readonly uploads: () => number;
-      readonly released: () => boolean;
-      readonly release: () => void;
-    };
+    __instantTaskSend?: InstantTaskSendApi;
   }
+}
+/** Requests and stream opens whose params name any of `ids`, streams as `stream:<method>`. */
+function callsFor(...ids: readonly string[]): readonly string[] {
+  const names = (params: string): boolean =>
+    ids.some((id) => params.includes(id));
+  return [
+    ...messengers.flatMap((messenger) =>
+      messenger.calls
+        .filter((call) => names(JSON.stringify(call.params)))
+        .map((call) => call.method),
+    ),
+    ...streamOpens
+      .filter((open) => names(open.params))
+      .map((open) => `stream:${open.method}`),
+  ];
 }
 if (pendingMode) {
   window.__instantTaskSend = {
@@ -224,10 +336,41 @@ if (pendingMode) {
       uploadReleased = true;
       heldUploads.resolve();
     },
+    resolveCreate: () => {
+      createSettled = true;
+      pendingCreate.resolve({ roomInfo: null });
+    },
+    failCreate: () => {
+      createSettled = true;
+      pendingCreate.resolve({
+        roomInfo: null,
+        refusal: {
+          kind: "local-store-unavailable",
+          message: "Unable to create epic.",
+          remedy: "Retry.",
+        },
+      });
+    },
+    reservation: () => {
+      const [reservation = null] = taskReservationsSnapshot().values();
+      return reservation === null
+        ? null
+        : {
+            draftId: reservation.draftId,
+            epicId: reservation.epicId,
+            chatId: reservation.chatId,
+            tabId: reservation.tabId,
+            state: reservation.state,
+          };
+    },
+    requestsFor: (method, epicId) =>
+      callsFor(epicId).filter((candidate) => candidate === method).length,
+    methodsFor: (ids) => callsFor(...ids),
+    headerTabName: (ref) =>
+      getHeaderTabs().find((tab) => `${tab.kind}:${tab.id}` === ref)?.name ??
+      null,
   };
 }
-
-const controllerStarted = create<boolean>(() => false);
 
 // `?ack=held`: the create is answered by the spec (`window.__newTaskRealScreen`).
 const ackHeld =
@@ -239,9 +382,6 @@ const heldCreate = ackHeld
   ? installNewTaskRealScreen({
       hostId: localHost.hostId,
       userId: FIXTURE_USER_ID,
-      startController: () => {
-        controllerStarted.setState(true);
-      },
     })
   : null;
 
@@ -295,18 +435,21 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
       }),
   "epic.create": (request) => {
     createRequests += 1;
-    return heldCreate === null
-      ? new Promise<never>(() => undefined)
-      : heldCreate.createHandler(request);
+    if (heldCreate !== null) return heldCreate.createHandler(request);
+    if (pendingMode && !createSettled) return pendingCreate.promise;
+    return new Promise<never>(() => undefined);
   },
 };
 
-const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
-  new MockHostMessenger<HostRpcRegistry>({
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `new-draft-shortcut-${String(++requestCounter)}`,
     handlers,
   });
+  messengers.push(messenger);
+  return messenger;
+};
 
 export function SignedIn(props: {
   readonly children: ReactNode;
@@ -579,11 +722,6 @@ export function AppSurface(): ReactElement {
   );
 }
 
-/** `?ack=held`: the app's session controller runs once the spec opens the session. */
-function ControllerAfterSession(): ReactElement | null {
-  return useStore(controllerStarted) ? <EpicSessionControllerBridge /> : null;
-}
-
 function buildRouter() {
   const rootRoute = createRootRoute({
     component: () => (
@@ -606,7 +744,7 @@ function buildRouter() {
                     <SignedIn>
                       <TabNavigationRouteBridge />
                       <NewTaskActionHost />
-                      <ControllerAfterSession />
+                      <EpicSessionControllerBridge />
                       <OwnershipAnswer>
                         <AppSurface />
                       </OwnershipAnswer>

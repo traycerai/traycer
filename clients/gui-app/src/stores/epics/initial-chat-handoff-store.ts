@@ -16,7 +16,10 @@ import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingSelectorRowV12,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
@@ -71,6 +74,18 @@ export interface InitialChatHandoff {
    */
   readonly worktreeIntent: WorktreeIntent | null;
   /**
+   * The folders a new task's Send picked, as the rows its create seeds into
+   * the task's `worktree.listBindingsForEpic` listing; shown until that
+   * listing answers. Absent when the sender seeds none.
+   */
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /**
+   * Saved at the press of a Send whose create has not gone out: the record
+   * stays in this window and out of storage until the create goes, so a quit
+   * before then leaves nothing for a task that never existed.
+   */
+  readonly unsent?: true;
+  /**
    * Explicit placement for the eager-opened chat tile, or `null` to let the
    * conversation tile-placement setting decide. Only the in-pane
    * PaneOpener names a pane; the sidebar `+`, the landing composer and the
@@ -106,6 +121,9 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /** The record is the press's: see {@link InitialChatHandoff.unsent}. */
+  readonly unsent?: true;
   readonly placement: ExplicitTilePlacement | null;
   readonly opensNewTask: boolean;
   readonly taskEnvironment?: TaskSyncTarget;
@@ -298,6 +316,19 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
+/** `stored`, with each of `held`'s unsent records storage has no row for. */
+function withUnsentHandoffs(
+  stored: Readonly<Record<string, InitialChatHandoff>>,
+  held: Readonly<Record<string, InitialChatHandoff>>,
+): Readonly<Record<string, InitialChatHandoff>> {
+  const unsent = Object.entries(held).filter(
+    ([key, handoff]) => handoff.unsent === true && !Object.hasOwn(stored, key),
+  );
+  return unsent.length === 0
+    ? stored
+    : { ...stored, ...Object.fromEntries(unsent) };
+}
+
 let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
 
 const handoffState: StateCreator<
@@ -336,6 +367,16 @@ const handoffState: StateCreator<
                 : { accountContext: input.accountContext }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
+              ...(input.workspaceBindings === undefined
+                ? {}
+                : { workspaceBindings: input.workspaceBindings }),
+              // A record already kept in storage stays kept: leaving it out
+              // would delete it there.
+              ...(input.unsent === true &&
+              (!Object.hasOwn(state.handoffs, key) ||
+                state.handoffs[key].unsent === true)
+                ? { unsent: true }
+                : {}),
               placement: input.placement,
               opensNewTask: input.opensNewTask,
               ...(input.taskEnvironment === undefined
@@ -346,6 +387,13 @@ const handoffState: StateCreator<
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              // The same message registered again (a new task's record is
+              // saved at its press and again at its create) keeps the
+              // follow-ups queued behind it meanwhile, and its first date.
+              ...sameMessageCarryOver(
+                Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null,
+                input,
+              ),
               ...(input.draftDeliveries === undefined
                 ? {}
                 : { draftDeliveries: input.draftDeliveries }),
@@ -365,7 +413,8 @@ const handoffState: StateCreator<
           return false;
         try {
           updateHandoff(set, scope, (row) => ({ ...row, followUps }));
-          if (!desktopUndeliveredSends()) return true;
+          if (!desktopUndeliveredSends() || previous.unsent === true)
+            return true;
           const stored = readStoredHandoff(scope);
           if (
             stored?.chatId === chatId &&
@@ -509,6 +558,16 @@ const handoffState: StateCreator<
           : localStorage,
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
+      // A rehydrate (another window wrote a record) brings what storage
+      // holds. This window's unsent records were never in storage and
+      // stay; what is not persisted (the openings) stays with them.
+      merge: (persisted, current) => ({
+        ...current,
+        handoffs: withUnsentHandoffs(
+          migrateInitialChatHandoffState(persisted).handoffs,
+          current.handoffs,
+        ),
+      }),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
       // handoff registered by this build is hash-only already — the composers
       // register the hash-only document and the resend resolves bytes through
@@ -524,10 +583,19 @@ const handoffState: StateCreator<
       // conversion inside a synchronous localStorage hydration.
       partialize: (state) => ({
         handoffs: Object.fromEntries(
-          Object.entries(state.handoffs).map(([key, handoff]) => [
-            key,
-            { ...handoff, content: stripBase64ImageNodes(handoff.content) },
-          ]),
+          Object.entries(state.handoffs).flatMap(([key, handoff]) =>
+            handoff.unsent === true
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      ...handoff,
+                      content: stripBase64ImageNodes(handoff.content),
+                    },
+                  ],
+                ],
+          ),
         ),
       }),
     },
@@ -581,7 +649,11 @@ export function registerInitialChatHandoff(
     if (!desktop) throw error;
     return false;
   }
-  if (desktop) {
+  const saved = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  if (desktop && saved?.unsent !== true) {
     const stored = readStoredHandoff(input);
     if (
       stored?.chatId !== input.chatId ||
@@ -844,6 +916,54 @@ function updateHandoff(
     };
   });
   return updated;
+}
+
+function sameMessageCarryOver(
+  previous: InitialChatHandoff | null,
+  input: RegisterInitialChatHandoffInput,
+): {
+  readonly followUps?: readonly TaskFollowUp[];
+  readonly createdAt?: number;
+} {
+  if (
+    previous === null ||
+    previous.status === "failed" ||
+    previous.chatId !== input.chatId ||
+    previous.messageId !== input.messageId ||
+    previous.clientActionId !== input.clientActionId
+  )
+    return {};
+  return previous.followUps === undefined
+    ? { createdAt: previous.createdAt }
+    : { followUps: previous.followUps, createdAt: previous.createdAt };
+}
+
+/**
+ * Deletes the record of a first message whose task does not exist (its create
+ * never went out, or the host refused it): there is nothing for it to open,
+ * and its text is back in the draft. Only this window's exact record is
+ * deleted, an imported one never.
+ */
+export function withdrawInitialChatHandoff(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+): void {
+  useInitialChatHandoffStore.setState((state) => {
+    const handoff = selectInitialChatHandoff(state, scope);
+    if (
+      handoff === null ||
+      handoff.hostId !== scope.hostId ||
+      (handoff.status !== "pending" && handoff.status !== "failed") ||
+      handoff.importedPending === true ||
+      handoff.chatId !== chatId ||
+      handoff.clientActionId !== clientActionId
+    )
+      return state;
+    const next = { ...state.handoffs };
+    delete next[handoff.key];
+    return { handoffs: next };
+  });
 }
 
 /** Fail only the still-pending handoff for a create that was never sent. */

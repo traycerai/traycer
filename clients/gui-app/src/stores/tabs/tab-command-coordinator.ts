@@ -29,7 +29,9 @@ import {
   resolveTabIdForPhaseMigration,
   useEpicCanvasStore,
   prepareGuardedEpicTab,
+  type GuardedEpicTabClaim,
 } from "@/stores/epics/canvas/store";
+import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -386,6 +388,26 @@ function primaryFailure(failures: ReadonlyArray<Error>): Error | null {
         : new AggregateError(causes, "Tab command cleanup failures"),
   });
   return primary;
+}
+
+/**
+ * The record a guarded replacement opens: the draft's reservation as it is,
+ * or a fresh tab and canvas prepared for this call (`prepared`).
+ */
+function guardedEpicSource(
+  command: ReplaceDraftWithEpicCommand,
+  reservedTab: EpicViewTab | null,
+): {
+  readonly tab: EpicViewTab;
+  readonly prepared: GuardedEpicTabClaim | null;
+} {
+  if (reservedTab !== null) return { tab: reservedTab, prepared: null };
+  const prepared = prepareGuardedEpicTab(
+    command.epicTabId,
+    command.epicId,
+    command.epicName,
+  );
+  return { tab: prepared.tab, prepared };
 }
 
 function sourceHasRef(ref: TabRef): boolean {
@@ -1444,6 +1466,11 @@ export class TabCommandCoordinator {
   /** Transfer the source before publishing its replacement in the strip. */
   replaceDraftWithEpicGuarded(input: {
     readonly command: ReplaceDraftWithEpicCommand;
+    /**
+     * The record the draft's task surface has drawn from since its Send
+     * (`reserveEpicTab`), opened as it is rather than replaced, or `null`.
+     */
+    readonly reservedTab: EpicViewTab | null;
     readonly current: () => boolean;
     readonly postConsumeCurrent: () => boolean;
     readonly consume: () => "consumed" | "veto" | "uncertain";
@@ -1452,6 +1479,7 @@ export class TabCommandCoordinator {
   }): GuardedDraftEpicResult {
     const {
       command,
+      reservedTab,
       current,
       postConsumeCurrent,
       consume,
@@ -1468,16 +1496,39 @@ export class TabCommandCoordinator {
     const activateOriginal =
       originalSelected !== null &&
       tabRefKey(originalSelected) === tabRefKey(previous);
-    if (
-      findStripItemForRef(original, nextRef) !== null ||
-      useEpicCanvasStore.getState().tabsById[command.epicTabId] !== undefined
-    )
+    /** No record under the tab id but the exact, unopened reservation. */
+    const sourceUnclaimed = (): boolean => {
+      const canvas = useEpicCanvasStore.getState();
+      const record = canvas.tabsById[command.epicTabId];
+      return (
+        record === undefined ||
+        (reservedTab !== null &&
+          record === reservedTab &&
+          !canvas.openTabOrder.includes(command.epicTabId))
+      );
+    };
+    if (findStripItemForRef(original, nextRef) !== null || !sourceUnclaimed())
       return { kind: "veto" };
-    const claim = prepareGuardedEpicTab(
-      command.epicTabId,
-      command.epicId,
-      command.epicName,
+    const { tab: sourceTab, prepared } = guardedEpicSource(
+      command,
+      reservedTab,
     );
+    const openSource = (): boolean =>
+      prepared === null
+        ? useEpicCanvasStore.getState().adoptReservedEpicTab(sourceTab)
+        : useEpicCanvasStore.getState().openGuardedEpicTab(prepared);
+    /** A reservation's canvas is the one drawn into it since the Send. */
+    const discardSource = (): boolean => {
+      const canvas =
+        prepared?.canvas ??
+        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
+      return (
+        canvas !== undefined &&
+        useEpicCanvasStore
+          .getState()
+          .discardGuardedEpicTab({ tab: sourceTab, canvas })
+      );
+    };
     const result: {
       veto: boolean;
       uncertain: boolean;
@@ -1496,8 +1547,9 @@ export class TabCommandCoordinator {
     const exactSource = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       return (
-        canvas.tabsById[command.epicTabId] === claim.tab &&
-        canvas.canvasByTabId[command.epicTabId] === claim.canvas &&
+        canvas.tabsById[command.epicTabId] === sourceTab &&
+        (prepared === null ||
+          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
@@ -1528,7 +1580,7 @@ export class TabCommandCoordinator {
         exactSource() &&
         useEpicCanvasStore.getState().activeTabId !== command.epicTabId
       )
-        useEpicCanvasStore.getState().discardGuardedEpicTab(claim);
+        discardSource();
       this.ledger = { ...this.ledger, reconciliationDirty: true };
     };
     const transferred = (): boolean =>
@@ -1558,7 +1610,7 @@ export class TabCommandCoordinator {
           return currentLayout();
         }
         if (
-          !useEpicCanvasStore.getState().openGuardedEpicTab(claim) ||
+          !openSource() ||
           !transferred() ||
           !exactSource() ||
           !originalPlacement()
@@ -1598,12 +1650,7 @@ export class TabCommandCoordinator {
       projectSourceCompatibility: true,
       applySources: () => undefined,
       applyRemovals: () => {
-        if (
-          !current() ||
-          !originalPlacement() ||
-          useEpicCanvasStore.getState().tabsById[command.epicTabId] !==
-            undefined
-        ) {
+        if (!current() || !originalPlacement() || !sourceUnclaimed()) {
           result.veto = true;
           discardUnplaced();
           return;
@@ -1685,9 +1732,7 @@ export class TabCommandCoordinator {
           applySources: () => undefined,
           applyRemovals: () => {
             if (isTabCloseLocked(nextRef) || !unchanged()) return;
-            removed.exact = useEpicCanvasStore
-              .getState()
-              .discardGuardedEpicTab(claim);
+            removed.exact = discardSource();
             if (removed.exact)
               this.ledger = { ...this.ledger, reconciliationDirty: true };
           },
