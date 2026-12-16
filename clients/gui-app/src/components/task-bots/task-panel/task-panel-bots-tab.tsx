@@ -84,12 +84,13 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
-import type {
-  ArchivedTaskBot,
-  TaskBotState,
-  TaskBotSummary,
-  TaskChatRow,
-  TaskThreadSummary,
+import {
+  NO_TASK_BOTS,
+  type ArchivedTaskBot,
+  type TaskBotState,
+  type TaskBotSummary,
+  type TaskChatRow,
+  type TaskThreadSummary,
 } from "./task-bots-model";
 import {
   TaskBotsSearchField,
@@ -295,7 +296,6 @@ function TaskBotsList(
     () => supportByHost(restoreSupport),
     [restoreSupport],
   );
-  const empty = props.bots.length === 0 && !loaded;
   // A teammate's threads are listed under All threads only: the person
   // started none of them.
   const teammateRows = useMemo(
@@ -334,6 +334,11 @@ function TaskBotsList(
       }),
     [epicId, open, teammateBots, threadFilter],
   );
+  // Loading rows until the task loads, then the sentence while nothing else
+  // is listed.
+  const empty =
+    props.bots.length === 0 &&
+    (!loaded || (teammateRows.length === 0 && removed.rows.length === 0));
   const rows = useMemo(
     () => [
       ...(empty ? [EMPTY_BOTS_ROW] : []),
@@ -399,7 +404,7 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
   key: "empty:bots",
   nodeId: null,
   estimate: 28,
-  content: <PanelEmpty text={null} action={null} />,
+  content: <PanelEmpty text={NO_TASK_BOTS} action={null} />,
 };
 
 /**

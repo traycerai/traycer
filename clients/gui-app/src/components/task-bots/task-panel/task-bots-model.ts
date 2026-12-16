@@ -17,6 +17,9 @@ import { chatFailureKey } from "@/stores/notifications/notification-indicator-st
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type { NeedsYouPrompt } from "@/stores/task-bots/needs-you-prompts";
 
+/** What a task with no bot to list says, wherever its bots are listed. */
+export const NO_TASK_BOTS = "No bots in this task yet.";
+
 /** One chat of a task, from the open task's store or its record list. */
 export interface TaskChatRow {
   readonly id: string;

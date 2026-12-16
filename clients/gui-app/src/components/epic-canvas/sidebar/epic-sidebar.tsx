@@ -102,11 +102,6 @@ import {
   botDeleteBlock,
   describeBotDeleteBlock,
 } from "@/lib/task-bots/bot-delete-guard";
-import {
-  leavingBotIds,
-  leavingBotIdsOf,
-  useBotLeavingStore,
-} from "@/stores/task-bots/bot-leaving-store";
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -1658,14 +1653,9 @@ function SidebarBulkDeleteController(props: {
           }),
     [pendingDeleteIds, recordById, tree],
   );
-  const botLeaving = useBotLeavingStore((state) => state.leaving);
   const botBlockedReason = useEpicStore((state) => {
     if (pendingBulkDeleteIds === null) return null;
-    const block = botDeleteBlock(
-      state,
-      pendingBulkDeleteIds,
-      leavingBotIdsOf(botLeaving, props.epicId),
-    );
+    const block = botDeleteBlock(state, pendingBulkDeleteIds);
     return block === null ? null : describeBotDeleteBlock(state, block);
   });
   const routeBlockedReason = useMemo(() => {
@@ -1703,8 +1693,8 @@ function SidebarBulkDeleteController(props: {
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
     const now = epicHandle.store.getState();
-    // The bots this deletes are leaving from here on, so no other bot's
-    // archive or delete counts on one of them.
+    // The bots this deletes are leaving from here on, so no other delete or
+    // archive of one of them starts meanwhile.
     const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
     if (leavingBots === null) return;
     const settleBots = (deletedIds: ReadonlySet<string>): void => {
@@ -1717,7 +1707,7 @@ function SidebarBulkDeleteController(props: {
         );
       }
     };
-    if (botDeleteBlock(now, deleteIds, leavingBotIds(props.epicId)) !== null) {
+    if (botDeleteBlock(now, deleteIds) !== null) {
       settleBots(new Set());
       return;
     }

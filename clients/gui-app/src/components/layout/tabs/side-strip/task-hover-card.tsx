@@ -25,6 +25,7 @@ import {
 } from "@/components/task-bots/task-panel-actions";
 import {
   needsYouByChat,
+  NO_TASK_BOTS,
   summarizeTaskBots,
   taskChatRowOf,
   threadsOf,
@@ -534,7 +535,7 @@ function CardNoBots(props: {
       ) : null}
       {!props.loading && !props.unavailable ? (
         <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-          No bots in this task yet.
+          {NO_TASK_BOTS}
         </p>
       ) : null}
     </>
