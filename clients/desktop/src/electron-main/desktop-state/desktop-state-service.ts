@@ -4348,7 +4348,7 @@ export class DesktopStateService {
 
   admitDraftAuthorEdit(
     edit: AuthoredDraftEdit,
-    input: "snapshot" | "edit",
+    input: "snapshot" | "held-snapshot" | "edit",
   ): (DraftTakeSlot & { readonly deferMirror?: boolean }) | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
@@ -4370,20 +4370,22 @@ export class DesktopStateService {
     )
       return null;
     // The prior preference write could replace an ordinary live row
-    // before authorship only when the lane was free. While it is busy,
+    // before authorship only once attached and with the lane free. Otherwise
     // the observed ID must still order a sibling Send. A hidden disk
     // row can never inherit fresh rights, even with the lane occupied.
     // Keep admitted slots and unused Send reservations. A disk-only
     // lease that was already used and then detached can be awaiting
     // host deletion. It no longer reserves an ID for fresh input.
     const replace =
-      input === "snapshot" &&
+      input !== "edit" &&
       address.kind === "chat-composer" &&
       taken === undefined &&
       current !== null &&
       current.draftId !== edit.draftId &&
       !this.draftTakeSlots.has(draftTakeSlotKey(address)) &&
-      ((current.row === null ? current.used : this.isDrained()) ||
+      ((current.row === null
+        ? current.used
+        : input === "snapshot" && this.isDrained()) ||
         this.landingStagingRetirements?.retiredState(current.draftId) !==
           "live");
     const slot = admitAuthoredDraftEdit(edit, replace ? null : current);

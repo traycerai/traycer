@@ -1047,25 +1047,7 @@ it("keeps the live paste while a late preference open replays an unconfirmed inp
     },
     null,
   );
-  const { launchDesktopDraftWindowAttachingLate } =
-    await import("./desktop-draft-window");
-  const late = await launchDesktopDraftWindowAttachingLate(
-    main,
-    "w2",
-    () => undefined,
-  );
-  const port = await import("../landing-sends-port");
-  port.installDesktopLandingSends(ledger.openWindow("w2").landingSends);
-  const { useAuthStore } = await import("@/stores/auth/auth-store");
-  useAuthStore.setState({
-    status: "signed-in",
-    profile: {
-      userId: identity.userId,
-      userName: "tester",
-      email: "tester@example.test",
-    },
-  });
-  const composer = await import("@/stores/composer/composer-draft-store");
+  const { late, composer } = await openBeforePreferences(main, ledger);
   const content = imageDocument({ b64content: "pending" });
   const selection = { from: 2, to: 2 };
   ledger.loseNextReply("w2", "author-composer-draft");
@@ -1516,4 +1498,58 @@ it("keeps a sibling quote moved by Send when an unconfirmed edit is carried away
     draftId: kept.draftId,
     content: quoted,
   });
+});
+
+async function openBeforePreferences(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
+  const { launchDesktopDraftWindowAttachingLate } =
+    await import("./desktop-draft-window");
+  const late = await launchDesktopDraftWindowAttachingLate(
+    main,
+    "w2",
+    () => undefined,
+  );
+  const port = await import("../landing-sends-port");
+  port.installDesktopLandingSends(ledger.openWindow("w2").landingSends);
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: identity.userId,
+      userName: "tester",
+      email: "tester@example.test",
+    },
+  });
+  const composer = await import("@/stores/composer/composer-draft-store");
+  return { late, composer };
+}
+
+it("allows Send of a saved row while a second window types before attaching preferences", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: { [key(identity.chatId)]: typedRow(identity.chatId, "original") },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+  );
+  const release = parkComposerProjection(main, "w1");
+  const sender = await harness.openRenderer(main, ledger, "w1");
+  const { late, composer } = await openBeforePreferences(main, ledger);
+  await main.flush();
+  const content = typedDocument("unseen edit");
+  composer.setAuthoredComposerSnapshot(address, identity.hostId, content, {
+    from: 2,
+    to: 2,
+  });
+  dispatchCaptured(sender);
+  release();
+  await late.attach(COMPOSER_KEY);
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
 });

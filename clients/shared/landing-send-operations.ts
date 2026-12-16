@@ -151,6 +151,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
     kind: z.literal("author-composer-draft"),
+    preferencesAttached: z.boolean(),
     edit: authoredDraftEditSchema.extend({ draftId: idSchema.nullable() }),
     accountId: idSchema.nullable(),
   }),

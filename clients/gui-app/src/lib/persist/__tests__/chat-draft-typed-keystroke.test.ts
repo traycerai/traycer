@@ -248,6 +248,14 @@ it("mirrors the final edit after main accepts it but its reply is lost", async (
   composer.type("a");
   await act(() => host.session.flush(null));
   await main.flush();
+  const checks = () =>
+    calls.mock.calls.filter(([request]) => request.kind === "check-draft")
+      .length;
+  composer.type("x");
+  calls.mockClear();
+  await act(() => host.session.flush(null));
+  const confirmed = checks();
+  await main.flush();
   ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
   composer.type("b");
   calls.mockClear();
@@ -255,9 +263,10 @@ it("mirrors the final edit after main accepts it but its reply is lost", async (
   const immediate = calls.mock.calls.map(([request]) => request.kind);
   await act(() => pass);
   expect(immediate).not.toContain("check-draft");
+  expect(checks()).toBe(confirmed);
   expect(host.upserts.at(-1)).toMatchObject({
     draftId: composer.row().draftId,
-    portable: { content: typed("ab") },
+    portable: { content: typed("axb") },
   });
 });
 

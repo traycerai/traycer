@@ -1240,6 +1240,8 @@ describe("DraftMirrorSession", () => {
       const pendingDeletes = new Set<string>();
       const writes: DraftDirtyWrite[] = [];
       const stream = createStreamHarness();
+      const sink = createSink({ dirty, writes, pendingDeletes });
+      const checks = vi.spyOn(sink, "isDeletePending");
       const session = new DraftMirrorSession({
         hostId: HOST_ID,
         rpc: createRpc({
@@ -1257,7 +1259,7 @@ describe("DraftMirrorSession", () => {
           delete: () => Promise.resolve({ deleted: true }),
         }),
         streamClient: stream.client,
-        sink: createSink({ dirty, writes, pendingDeletes }),
+        sink,
         timing: undefined,
         now: undefined,
       });
@@ -1266,19 +1268,30 @@ describe("DraftMirrorSession", () => {
       try {
         dirty.add("d1");
         writes.push({ write: landingWrite("d1", 0), generation: 1 });
-        session.noteComposerEdit("d1", "unconfirmed");
+        session.noteComposerEdit("d1", "admitted");
+        checks.mockClear();
         await session.flush(null);
-        expect(stream.sent.filter((frame) => frame.kind === "flush")).toEqual([
-          { kind: "flush", draftIds: ["d1"] },
-        ]);
+        const confirmed = checks.mock.calls.length;
+        session.noteComposerEdit("d1", "unconfirmed");
+        for (let pass = 0; pass < 2; pass++) {
+          checks.mockClear();
+          await session.flush(null);
+          expect(checks.mock.calls).toHaveLength(confirmed);
+        }
+        expect(stream.sent.filter((frame) => frame.kind === "flush")).toEqual(
+          Array.from({ length: 3 }, () => ({
+            kind: "flush",
+            draftIds: ["d1"],
+          })),
+        );
         // A retry or an acknowledgement of an older version re-armed
-        // this dirty draft. Retire it during the second collection.
+        // this dirty draft. Retire it during the next collection.
         const pass = session.flush(null);
         pendingDeletes.add("d1");
         await pass;
         expect(
           stream.sent.filter((frame) => frame.kind === "flush"),
-        ).toHaveLength(1);
+        ).toHaveLength(3);
       } finally {
         session.close();
       }

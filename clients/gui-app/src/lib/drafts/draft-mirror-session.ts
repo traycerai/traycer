@@ -195,6 +195,7 @@ type PendingFlush = {
 
 /** One active write and at most one latest, not-yet-started snapshot. */
 type PendingSend = {
+  canFlush: boolean;
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
@@ -263,7 +264,7 @@ export class DraftMirrorSession {
   private readonly pending = new Map<string, PendingFlush>();
   // Admission belongs to an edit, not the debounce timer. A flush removes
   // timers even when a failed write or newer content will need another.
-  private readonly unconfirmedComposerIds = new Set<string>();
+  private readonly unconfirmedComposerIds = new Map<string, symbol>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
   /** See `start()`: the account this session was established for. */
@@ -374,7 +375,8 @@ export class DraftMirrorSession {
     admission: "admitted" | "unconfirmed",
   ): void {
     if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
-    if (admission === "unconfirmed") this.unconfirmedComposerIds.add(draftId);
+    if (admission === "unconfirmed")
+      this.unconfirmedComposerIds.set(draftId, Symbol());
     else this.unconfirmedComposerIds.delete(draftId);
     this.schedule(draftId);
   }
@@ -398,22 +400,19 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     const requested =
       draftIds === null ? [...this.pending.keys()] : [...draftIds];
-    // Snapshot the flags before removing timers. A later edit can schedule
-    // its own timer while collection or dispatch is awaiting a reply.
-    const unconfirmed = new Set(
-      requested.filter((id) => this.unconfirmedComposerIds.has(id)),
-    );
+    // Each missing reply needs its own admission. A newer edit may
+    // schedule another timer while this flush is collecting or sending.
+    const unconfirmed = new Map(this.unconfirmedComposerIds);
+    const checked = new Set<string>();
     for (const draftId of requested) this.clearTimer(draftId);
-    await this.upsertDirty(requested, signal);
+    await this.upsertDirty(requested, signal, checked);
     if (!draftMirrorWriteIsCurrent(signal)) return;
-    // Upserts guard dispatch independently. Check uncertain IDs for the
-    // flush frame here so blur and pagehide do not wait on desktop IPC.
-    const ids = requested.filter(
-      (id) =>
-        !this.retiredDraftIds.has(id) &&
-        (!(unconfirmed.has(id) || this.unconfirmedComposerIds.has(id)) ||
-          !this.writeIsRetired(id)),
-    );
+    const ids = requested.filter((id) => {
+      if (this.retiredDraftIds.has(id)) return false;
+      const latest = this.unconfirmedComposerIds.get(id);
+      if (latest !== undefined && latest !== unconfirmed.get(id)) return false;
+      return !unconfirmed.has(id) || checked.has(id);
+    });
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
@@ -723,7 +722,7 @@ export class DraftMirrorSession {
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
       await this.retryPendingDeletes(signal);
-      await this.upsertDirty(null, signal);
+      await this.upsertDirty(null, signal, null);
     } catch (error: unknown) {
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
@@ -900,13 +899,14 @@ export class DraftMirrorSession {
       // The timer sends no flush frame. sendUpsert checks retirement
       // after collection and runUpsert checks again at dispatch.
       entry.firstScheduledAt = this.now();
-      void this.upsertDirty([entry.draftId], signal);
+      void this.upsertDirty([entry.draftId], signal, null);
     }, wait);
   }
 
   private async upsertDirty(
     draftIds: ReadonlyArray<string> | null,
     signal: AbortSignal,
+    checked: Set<string> | null,
   ): Promise<void> {
     if (!this.isCurrentWrite(signal)) return;
     const wanted = draftIds === null ? null : new Set(draftIds);
@@ -916,7 +916,12 @@ export class DraftMirrorSession {
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
       if (!this.isCurrentWrite(signal)) return;
-      await this.sendUpsert(entry, signal);
+      const pending = this.sendUpsert(entry, signal);
+      if (pending === null) continue;
+      await pending.promise;
+      // Reuse the last retirement check in this write, including the
+      // failed-write retry guard. Never carry admission into another flush.
+      if (pending.canFlush) checked?.add(entry.write.draftId);
     }
   }
 
@@ -929,25 +934,26 @@ export class DraftMirrorSession {
   private sendUpsert(
     entry: DraftDirtyWrite,
     signal: AbortSignal,
-  ): Promise<void> {
+  ): PendingSend | null {
     const draftId = entry.write.draftId;
-    if (this.writeIsRetired(draftId)) return Promise.resolve();
+    if (this.writeIsRetired(draftId)) return null;
     const outstanding = this.sendChain.get(draftId);
     if (
       outstanding !== undefined &&
       outstanding.signal === signal &&
       outstanding.highestGeneration >= entry.generation
     ) {
-      return outstanding.promise;
+      return outstanding;
     }
     if (outstanding !== undefined) {
       outstanding.highestGeneration = entry.generation;
       outstanding.signal = signal;
       outstanding.next = { entry, signal };
-      return outstanding.promise;
+      return outstanding;
     }
     const pending: PendingSend = {
       promise: Promise.resolve(),
+      canFlush: false,
       highestGeneration: entry.generation,
       signal,
       next: { entry, signal },
@@ -957,7 +963,7 @@ export class DraftMirrorSession {
         while (pending.next !== null) {
           const next = pending.next;
           pending.next = null;
-          await this.runUpsert(next.entry, next.signal);
+          pending.canFlush = await this.runUpsert(next.entry, next.signal);
         }
         // Retire the worker before its promise settles: a collector resumed
         // in the following microtask must start a new worker, not append to
@@ -972,16 +978,16 @@ export class DraftMirrorSession {
         }
       });
     this.sendChain.set(draftId, pending);
-    return pending.promise;
+    return pending;
   }
 
   private async runUpsert(
     entry: DraftDirtyWrite,
     signal: AbortSignal,
-  ): Promise<void> {
-    if (!this.isCurrentWrite(signal)) return;
+  ): Promise<boolean> {
+    if (!this.isCurrentWrite(signal)) return false;
     const draftId = entry.write.draftId;
-    if (this.writeIsRetired(draftId)) return;
+    if (this.writeIsRetired(draftId)) return false;
     try {
       const prepared = await this.sink.prepareWrite(
         this.hostId,
@@ -990,9 +996,10 @@ export class DraftMirrorSession {
       );
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
-      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+        return false;
       const response = await this.rpc.upsert(prepared, signal);
-      if (!this.isCurrentWrite(signal)) return;
+      if (!this.isCurrentWrite(signal)) return false;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1002,7 +1009,7 @@ export class DraftMirrorSession {
           revision: response.draft.revision,
         });
       }
-      if (this.writeIsRetired(draftId)) return;
+      if (this.writeIsRetired(draftId)) return false;
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
@@ -1019,20 +1026,21 @@ export class DraftMirrorSession {
       } else {
         this.unconfirmedComposerIds.delete(draftId);
       }
+      return true;
     } catch (error: unknown) {
-      if (!draftMirrorWriteIsCurrent(signal)) return;
+      if (!draftMirrorWriteIsCurrent(signal)) return false;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
-        return;
+        return false;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
         error: describeLogError(error),
       });
       // Dirty gate is correct (keep suppressing host frames) but it must
       // have a live retry behind it — re-arm with bounded backoff.
-      if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
-        this.scheduleRetry(draftId);
-      }
+      if (this.writeIsRetired(draftId)) return false;
+      if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
+      return true;
     }
   }
 
@@ -1079,7 +1087,7 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      void this.upsertDirty([draftId], signal);
+      void this.upsertDirty([draftId], signal, null);
     }, wait);
   }
 

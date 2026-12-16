@@ -10,6 +10,7 @@ import {
   serializeUnstampedMirroredDraft,
 } from "@traycer-clients/shared/landing-send-operations";
 import { moveDraftPayload } from "@traycer-clients/shared/draft-take-operations";
+import { isPreferenceServed } from "@/lib/persist/preference-storage";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
@@ -1375,6 +1376,7 @@ export function setAuthoredComposerSnapshot(
     { kind: "chat-composer", key },
     draft.draftId,
     row,
+    isPreferenceServed(COMPOSER_DRAFTS_KEY),
   );
   if (answer === null) {
     if (foreign) state.detachDraftIdentity(address);

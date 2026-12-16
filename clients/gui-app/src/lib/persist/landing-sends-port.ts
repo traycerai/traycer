@@ -313,9 +313,11 @@ function rememberAllocation(answer: {
 export function authorDesktopComposerDraft(
   edit: Omit<AuthoredDraftEdit, "draftId"> & { draftId: string | null },
   accountId: string | null,
+  preferencesAttached: boolean,
 ) {
   const answer = callLandingRetirement({
     kind: "author-composer-draft",
+    preferencesAttached,
     edit,
     accountId,
   });
