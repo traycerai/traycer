@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
-  routeNotificationForHost,
+  routeChatAtBlock,
   type NotificationNavigate,
 } from "@/lib/notifications";
 import type { SavedByAgent } from "@/lib/skill-store/skill-store-answers";
@@ -38,11 +38,7 @@ export function useOpenSkillSaveInChat(): (agent: SavedByAgent) => void {
  * A chat opens, and takes a jump, on the computer it lives on, and the save
  * names only the task, the chat and the block. The task's chat list knows the
  * computer, so the task opens first, and once its list holds the chat, the
- * chat opens on that computer at the save's `tool_call` block. That last step
- * is the route a feedback draft's notification takes to the `tool_call` block
- * it names, reused rather than restated: it focuses the chat's tile on that
- * computer or opens one bound to it, and parks the block jump the tile lands
- * and highlights.
+ * chat opens on that computer at the save's `tool_call` block.
  */
 function openSkillSaveInChat(
   navigate: NotificationNavigate,
@@ -58,10 +54,9 @@ function openSkillSaveInChat(
     agent.taskId,
     agent.chatId,
     (_handle, chat) => {
-      routeNotificationForHost(
+      routeChatAtBlock(
         navigate,
         {
-          kind: "feedbackDraft",
           epicId: agent.taskId,
           chatId: agent.chatId,
           blockId: agent.blockId,

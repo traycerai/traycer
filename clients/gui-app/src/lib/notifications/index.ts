@@ -2,6 +2,7 @@ export {
   buildPayloadFromEvent,
   isNotificationPayloadRoutable,
   parseNotificationPayload,
+  routeChatAtBlock,
   routeNotification,
   routeNotificationForHost,
   type ApprovalNotificationPayload,
