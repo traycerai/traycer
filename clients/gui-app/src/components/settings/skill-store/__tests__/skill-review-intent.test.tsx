@@ -650,6 +650,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       }),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
+        id: name,
         release: "app-v1",
         files: [
           {

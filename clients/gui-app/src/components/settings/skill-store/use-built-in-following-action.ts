@@ -60,6 +60,7 @@ async function targetFor(
   }
   const adopted = await caller.write({
     kind: "adopt",
+    builtInId: files.id,
     release: files.release,
     files: files.files,
   });

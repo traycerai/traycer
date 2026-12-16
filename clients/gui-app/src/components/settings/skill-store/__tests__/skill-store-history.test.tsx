@@ -1,8 +1,14 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  mountTeamPage,
+  poolSource,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  ENVIRONMENT_ID,
   SkillStoreShell,
   answered,
   byBot,
@@ -14,9 +20,11 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  signInAsPerson,
   unmountSkillsPage,
   type ListedSkill,
   type Place,
+  type SkillDerivation,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -373,5 +381,50 @@ describe("a removal in History", () => {
         name: "Restore this version",
       }),
     ).toBeTruthy();
+  });
+});
+
+describe("what the History read keeps of a copy", () => {
+  async function readHistoryOf(shell: SkillStoreShell, skillId: string) {
+    const harness = mountTeamPage(poolSource("admin"), {});
+    signInAsPerson(harness, shell);
+    shell.environmentId = ENVIRONMENT_ID;
+    const { result } = renderHook(
+      () => useSkillHistoryQuery(ENVIRONMENT_ID, skillId),
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    return result.current.data;
+  }
+
+  it.each<SkillDerivation>([
+    { kind: "skill", skillId: "notes", version: "v2", name: "notes" },
+    { kind: "skill", skillId: "gone", version: "v4", name: null },
+    { kind: "built_in", name: "traycer-review", release: "app-v1" },
+  ])(
+    "carries what a copied skill was drafted from: %j",
+    async (derivedFrom) => {
+      const shell = new SkillStoreShell();
+      shell.histories.set("copy", [historyVersion({ version: "copy-v1" })]);
+      shell.derivations.set("copy", derivedFrom);
+
+      const history = await readHistoryOf(shell, "copy");
+
+      expect(history?.derivedFrom).toEqual(derivedFrom);
+      expect(history?.versions.map((entry) => entry.version)).toEqual([
+        "copy-v1",
+      ]);
+    },
+  );
+
+  it("reads null from a History answer that does not say", async () => {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [historyVersion({ version: "v1" })]);
+
+    const history = await readHistoryOf(shell, "notes");
+
+    expect(history?.derivedFrom).toBeNull();
   });
 });

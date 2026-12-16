@@ -25,6 +25,7 @@
  */
 import { z } from "zod";
 import {
+  defineContextualUpgradePath,
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
@@ -1166,15 +1167,17 @@ export const environmentBuiltInSkillsListV10 = defineRpcContract({
 });
 
 /**
- * `environment.builtInSkills.read@1.0`: one built-in's files as the app on the
+ * `environment.builtInSkills.read@1.1`: one built-in's files as the app on the
  * asked computer ships them, each path inside the skill's folder with its
- * bytes in standard base64, `SKILL.md` among them, with that app's release;
- * `not_found` when that app ships no built-in of that name, `not_served` on a
- * computer that does not serve that environment.
+ * bytes in standard base64, `SKILL.md` among them, with that app's release
+ * and the built-in's fixed id; `not_found` when that app ships no built-in of
+ * that name, `not_served` on a computer that does not serve that environment.
+ * 1.0 answered without the id.
  *
  * The release travels with the files because the store records the two as
  * one pair: a release from an earlier `list` can belong to an app the
- * computer has since updated, or to another computer.
+ * computer has since updated, or to another computer. The id is what the
+ * store keeps the built-in's changed copy under, whatever its name.
  */
 const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
   z.object({
@@ -1182,10 +1185,13 @@ const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
     name: builtInSkillNameSchema,
   }),
 );
-const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("outcome", [
+function builtInSkillsReadResponseSchema<Read extends z.ZodRawShape>(
+  read: Read,
+) {
+  return z.discriminatedUnion("outcome", [
     z.object({
       outcome: z.literal("read"),
+      ...read,
       release: appReleaseSchema,
       files: z
         .array(
@@ -1197,7 +1203,10 @@ const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
     }),
     z.object({ outcome: z.literal("not_found") }),
     z.object({ outcome: z.literal("not_served") }),
-  ]),
+  ]);
+}
+const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
+  builtInSkillsReadResponseSchema({ id: builtInSkillNameSchema }),
 );
 export type EnvironmentBuiltInSkillsReadResponse = z.infer<
   typeof environmentBuiltInSkillsReadResponseSchema
@@ -1207,8 +1216,38 @@ export const environmentBuiltInSkillsReadV10 = defineRpcContract({
   method: "environment.builtInSkills.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentBuiltInSkillsReadRequestSchema,
+  responseSchema: lazySchema(() => builtInSkillsReadResponseSchema({})),
+});
+
+export const environmentBuiltInSkillsReadV11 = defineRpcContract({
+  method: "environment.builtInSkills.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentBuiltInSkillsReadRequestSchema,
   responseSchema: environmentBuiltInSkillsReadResponseSchema,
 });
+
+/**
+ * A computer from before ids answers none. A built-in's id is the name it
+ * first shipped under, and no built-in was renamed before ids existed, so the
+ * id of the one read is the name asked for.
+ */
+export const environmentBuiltInSkillsReadUpgradeV10ToV11 =
+  defineContextualUpgradePath<
+    typeof environmentBuiltInSkillsReadV10,
+    typeof environmentBuiltInSkillsReadV11
+  >({
+    from: environmentBuiltInSkillsReadV10.schemaVersion,
+    to: environmentBuiltInSkillsReadV11.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: (response, context) => {
+      if (response.outcome !== "read") return response;
+      if (context === undefined)
+        throw new Error(
+          "environment.builtInSkills.read 1.0 answers require the request when upgraded to 1.1",
+        );
+      return { ...response, id: context.request.name };
+    },
+  });
 
 /** authn's cap on a team policy document, in bytes. */
 export const ENVIRONMENT_POLICY_MAX_BYTES = 64 * 1024;
