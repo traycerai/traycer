@@ -4057,10 +4057,12 @@ export class DesktopStateService {
       // Like a Send, a carry closes this id to publication but still lets
       // an editor on the same chat submit unseen typing to its successor.
       this.detachedComposerIds.add(detached.draftId);
-      this.takenDraftAddresses.set(detached.draftId, {
+      const address: DraftTakeAddress = {
         kind: "chat-composer",
         key: detached.key,
-      });
+      };
+      this.takenDraftAddresses.set(detached.draftId, address);
+      this.forgetDraftSlot(draftTakeSlotKey(address), detached.draftId);
     }
     const published = this.publishRecord(
       requestId,
@@ -4473,12 +4475,7 @@ export class DesktopStateService {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
     const resolved = this.draftTakeSlot(address)?.draftId;
-    // No row write stands on the deleted id's edits any more, whether or not
-    // the cleared row has already landed.
-    if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
-      this.draftTakeSlots.delete(slotKey);
-      this.pendingDraftSlots.delete(slotKey);
-    }
+    this.forgetDraftSlot(slotKey, draftId);
     if (resolved !== draftId) return;
     this.releasedDraftIds.set(slotKey, draftId);
     this.runTurn(() => {
@@ -4626,6 +4623,15 @@ export class DesktopStateService {
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
     const lease = asRecordValue(leases?.[address.key] ?? null);
     return lease?.draftId === draftId && lease.released === true;
+  }
+
+  private forgetDraftSlot(slotKey: string, draftId: string): void {
+    // No row write stands on the deleted id's edits any more, whether or not
+    // the cleared row has already landed.
+    if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
+      this.draftTakeSlots.delete(slotKey);
+      this.pendingDraftSlots.delete(slotKey);
+    }
   }
 
   private installDraftTakeSlot(

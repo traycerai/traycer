@@ -102,6 +102,7 @@ export interface DraftMirrorSink {
   heldDraftIds(): ReadonlySet<string>;
   isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
+  observeRetiredUpsert?(document: DraftDocument): void;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
   /**
    * A pending delete retried by this session got an answer from `hostId`
@@ -974,30 +975,7 @@ export class DraftMirrorSession {
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
       const response = await this.rpc.upsert(prepared, signal);
       if (!this.isCurrentWrite(signal)) return;
-      // A committed write still advances the host frontier after retirement.
-      // Deletion derives its tombstone from this frontier, and another stream
-      // may already have delivered a newer row or tombstone while RPC awaited.
-      if (response.draft.revision > this.revisionOfHeld(draftId)) {
-        this.held.set(draftId, {
-          kind: "row",
-          revision: response.draft.revision,
-        });
-      }
-      if (this.writeIsRetired(draftId)) return;
-      this.sink.rememberSynced(
-        response.draft.draftId,
-        response.draft.revision,
-        entry.generation,
-        response.draft.ownerHostId,
-      );
-      // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
-      // this draft while the upsert was in flight, and a bare map delete
-      // leaves that handle out of `clearAllTimers()`'s reach - it would then
-      // fire after `close()`.
-      this.clearTimer(draftId);
-      if (this.sink.isDirty(response.draft.draftId)) {
-        this.schedule(response.draft.draftId);
-      }
+      this.recordCommittedUpsert(response.draft, entry.generation);
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
@@ -1012,6 +990,43 @@ export class DraftMirrorSession {
       if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
         this.scheduleRetry(draftId);
       }
+    }
+  }
+
+  private recordCommittedUpsert(
+    document: DraftDocument,
+    generation: number,
+  ): void {
+    const { draftId } = document;
+    // A committed write still advances the host frontier after retirement.
+    // Deletion derives its tombstone from this frontier, and another stream
+    // may already have delivered a newer row or tombstone while RPC awaited.
+    if (document.revision > this.revisionOfHeld(draftId)) {
+      this.held.set(draftId, {
+        kind: "row",
+        revision: document.revision,
+      });
+    }
+    if (this.writeIsRetired(draftId)) {
+      // A local delete waits for this worker. Another window's delete
+      // can already have answered absent before this create landed.
+      if (!this.deleteChain.has(draftId) && document.kind === "chat-composer")
+        this.sink.observeRetiredUpsert?.(document);
+      return;
+    }
+    this.sink.rememberSynced(
+      document.draftId,
+      document.revision,
+      generation,
+      document.ownerHostId,
+    );
+    // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
+    // this draft while the upsert was in flight, and a bare map delete
+    // leaves that handle out of `clearAllTimers()`'s reach - it would then
+    // fire after `close()`.
+    this.clearTimer(draftId);
+    if (this.sink.isDirty(document.draftId)) {
+      this.schedule(document.draftId);
     }
   }
 

@@ -7,6 +7,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -25,6 +26,7 @@ import {
   parkComposerProjection,
   identity,
   mountEchoHost,
+  mountSharedEchoHost,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
@@ -644,6 +646,148 @@ it("keeps the fork delete and ancestor retract together before the detach reply"
   bridge.holdReplies = false;
   bridge.releaseReplies();
   await submitted;
+});
+
+it("invalidates an outstanding Send when a sibling carries the draft", async () => {
+  const { main, renderer, ledger } = await openChatWithMainAuth(harness);
+  authorSource(renderer);
+  await main.flush();
+  const intent = renderer.composer.readComposerDraftSnapshot(address);
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  bindSource(sibling);
+  await sibling.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, typedDocument("new message"), null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const next = renderer.composer.readComposerDraftSnapshot(address);
+  expect(next.content).toEqual(typedDocument("new message"));
+  expect(next.resetEpoch).not.toBe(intent.resetEpoch);
+});
+
+it.each(["annotation", "quote"])(
+  "saves a new %s without a keystroke after a carry",
+  async (kind) => {
+    const { main, renderer, ledger } = await openChatWithMainAuth(harness);
+    bindSource(renderer);
+    const id = authorSource(renderer);
+    await main.flush();
+    await renderer.mirror.submitComposerDraft(address);
+    await main.flush();
+    const store = renderer.composer.useComposerDraftStore.getState();
+    if (kind === "annotation") {
+      const { payload } = createStubBrowserAnnotationPayloadFor({
+        annotationId: "new-note",
+        tabId: "tab",
+        sessionId: "session",
+        comment: "new note",
+      });
+      store.addBrowserAnnotation(address, {
+        ...payload,
+        kind: "browser-annotation",
+        source: {
+          kind: "browser",
+          tabId: payload.tabId,
+          sessionId: payload.sessionId,
+          origin: payload.origin,
+          pageUrl: payload.pageUrl,
+          pageTitle: payload.pageTitle,
+        },
+        imageHash: "a".repeat(64),
+        imageFileName: "note.png",
+      });
+    } else {
+      store.replaceDraft(address, typedDocument("new quote"), null);
+    }
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w2");
+    const row = reopened.composer.readComposerDraftSnapshot(address);
+    expect(reopened.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+      true,
+    );
+    if (kind === "annotation")
+      expect(row.browserAnnotations).toMatchObject([
+        { annotationId: "new-note" },
+      ]);
+    else expect(row.content).toEqual(typedDocument("new quote"));
+  },
+);
+
+it("owes a new delete if a sibling create reaches the host after the first delete", async () => {
+  const { main, renderer, ledger } = await openChatWithMainAuth(harness);
+  const live = new Set<string>();
+  async function connect(editor: Renderer) {
+    const host = mountSharedEchoHost(editor, identity.hostId, live);
+    harness.cleanup.push(() =>
+      editor.mirror.releaseDraftMirrorSession(identity.hostId),
+    );
+    await host.subscribed;
+    await host.session.refresh();
+    bindSource(editor);
+    return host;
+  }
+  const writer = await connect(renderer);
+  const pending = writer.parkUpsert();
+  const id = authorSource(renderer);
+  const uploading = writer.session.flush([id]);
+  await pending.sent;
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const other = await connect(sibling);
+  await sibling.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(other.deletes).toEqual([id]);
+  expect(live.has(id)).toBe(false);
+  pending.finish();
+  await uploading;
+  await main.flush();
+  expect(live.has(id)).toBe(true);
+  await ledger.close();
+  await main.quit();
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const reopened = await LandingSendsTestMain.attach(
+    restarted.service,
+    restarted.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = reopened;
+  const reader = await harness.openRenderer(restarted, reopened, "w3");
+  await connect(reader);
+  const delivery = reopened
+    .view()
+    .deliveries.find((entry) => entry.draftId === id);
+  if (!delivery?.deleteTarget) throw new Error("missing late create receipt");
+  reader.port.acknowledgeLandingDeliveries(delivery.revision, [id]);
+  expect(
+    await reader.mirror.deleteDeliveredLandingDraft(
+      delivery.deleteTarget,
+      id,
+      null,
+    ),
+  ).toBe("deleted");
+  reader.port.confirmDeliveredLandingDraftDelete(
+    id,
+    delivery.revision,
+    delivery.deleteTarget,
+  );
+  expect(live.has(id)).toBe(false);
+  expect(
+    reopened
+      .view()
+      .deliveries.some(
+        (entry) => entry.draftId === id && entry.deleteTarget !== null,
+      ),
+  ).toBe(false);
 });
 
 it("waits for a dispatched create before deleting the source", async () => {

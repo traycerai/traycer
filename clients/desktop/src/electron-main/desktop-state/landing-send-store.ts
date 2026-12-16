@@ -2427,11 +2427,29 @@ export class LandingSendStore {
     this.scheduleRetirementRetry();
   }
 
+  // A sibling may already have dispatched a create when another window
+  // carries the draft. Only the account and host that main admitted for
+  // publication can report that late create and rearm the delete.
+  private detachedDraftFence(draftId: string) {
+    const target = this.publishingDrafts.get(draftId);
+    if (
+      target === undefined ||
+      !this.options.ledger.composerDraftWasDetached?.(draftId)
+    )
+      return undefined;
+    return {
+      scopeHash: takenDraftScopeHash(draftId, target),
+      observedRevision: 0,
+      retract: false,
+    };
+  }
+
   private observeTakenDraft(request: TakenDraftOffer): LandingSendsAnswer {
     const { draftId, hostId, accountId, hostRevision } = request;
     const fence =
       this.takenDraftReceipts.get(draftId)?.fence ??
-      this.readyState().retirements.entries.get(draftId)?.taken;
+      this.readyState().retirements.entries.get(draftId)?.taken ??
+      this.detachedDraftFence(draftId);
     if (fence === undefined && !this.retirementReady()) {
       const key = JSON.stringify([draftId, hostId, accountId]);
       const previous = this.pendingTakenOffers.get(key);

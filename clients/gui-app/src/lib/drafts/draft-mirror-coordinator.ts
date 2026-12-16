@@ -748,6 +748,17 @@ function collectHeldDraftIds(): ReadonlySet<string> {
   return ids;
 }
 
+function observeRetiredUpsert(document: DraftDocument): void {
+  const accountId = currentDraftBlobOwnerId();
+  if (accountId !== null)
+    observeDesktopTakenDraftOnHost(
+      document.draftId,
+      document.ownerHostId,
+      accountId,
+      document.revision,
+    );
+}
+
 const sink: DraftMirrorSink = {
   heldDraftIds() {
     return collectHeldDraftIds();
@@ -781,21 +792,15 @@ const sink: DraftMirrorSink = {
     settleLandingDeleteOutcome(draftId, hostId, outcome);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   },
+  observeRetiredUpsert,
   async applyUpsert(document, stillCurrent) {
     if (!stillCurrent()) return;
-    if (document.kind === "chat-composer" || document.kind === "new-chat") {
-      const accountId = currentDraftBlobOwnerId();
-      if (
-        accountId !== null &&
-        desktopLandingDraftAdmission(document.draftId) !== "allowed"
-      )
-        observeDesktopTakenDraftOnHost(
-          document.draftId,
-          document.ownerHostId,
-          accountId,
-          document.revision,
-        );
-    }
+    if (
+      (document.kind === "chat-composer" || document.kind === "new-chat") &&
+      currentDraftBlobOwnerId() !== null &&
+      desktopLandingDraftAdmission(document.draftId) !== "allowed"
+    )
+      observeRetiredUpsert(document);
     // The sink contract is `void`: a stream frame has nobody to report an
     // abandonment to, and `rememberIncomingSynced` already re-derives what it
     // needs from `held`. The boolean exists for the CLOUD ingest caller, which

@@ -481,6 +481,10 @@ interface ReadRow {
  */
 let readRows = new Map<string, ReadRow>();
 
+// A mounted editor needs a reset even when the shared row disappears.
+// Keep the empty snapshot in this window only, until the next local edit.
+const projectedClears = new WeakMap<DraftState, DraftState>();
+
 /** Keeps `readRows` to the rows of the record just read. */
 function rememberReadRows(
   persistedState: unknown,
@@ -823,7 +827,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         }
         const drafts: Record<string, DraftState | string> = {};
         for (const [key, draft] of Object.entries(state.drafts)) {
-          if (draft !== undefined) drafts[key] = savedRow(draft);
+          if (draft !== undefined && !projectedClears.has(draft))
+            drafts[key] = savedRow(draft);
         }
         return {
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
@@ -857,15 +862,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           const draft = held[key] ?? decoded[key];
           if (draft !== undefined) drafts[key] = draft;
         }
+        preserveProjectedClears(drafts, currentState.drafts);
         for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
           if (held[key] !== undefined) continue;
           if (chatDraftAddressFromKey(key) === null) continue;
           const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
-          drafts[key] = {
+          const withCanvas = {
             ...draft,
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
+          if (projectedClears.has(draft))
+            projectedClears.set(withCanvas, draft);
+          drafts[key] = withCanvas;
         }
         Object.assign(
           drafts,
@@ -1239,6 +1248,30 @@ export function readStoredComposerDraftContent(
   return drafts[key]?.content ?? null;
 }
 
+function preserveProjectedClears(
+  drafts: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): void {
+  if (draftHome.kind !== "desktop") return;
+  for (const [key, current] of Object.entries(held)) {
+    if (current === undefined || drafts[key] !== undefined) continue;
+    // Canvas annotations are restored separately from the shared row.
+    const cleared = projectedClears.get(current);
+    if (cleared !== undefined) drafts[key] = cleared;
+    else if (current.draftId !== null) drafts[key] = clearedProjection(current);
+  }
+}
+
+function clearedProjection(current: DraftState): DraftState {
+  const cleared = {
+    ...EMPTY_COMPOSER_DRAFT,
+    resetEpoch: current.resetEpoch + 1,
+    revision: current.revision + 1,
+  };
+  projectedClears.set(cleared, cleared);
+  return cleared;
+}
+
 /**
  * The dispatch owns the editor projection. Main holds the shared draft
  * until delivery, so closing this editor cannot overwrite a sibling's edit.
@@ -1254,11 +1287,7 @@ export function detachComposerDraftAfterDispatch(
       return {
         drafts: {
           ...state.drafts,
-          [key]: {
-            ...EMPTY_COMPOSER_DRAFT,
-            resetEpoch: current.resetEpoch + 1,
-            revision: current.revision + 1,
-          },
+          [key]: clearedProjection(current),
         },
       };
     });
