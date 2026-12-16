@@ -1,88 +1,33 @@
-import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
-import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-
-/** Why a task's last bot is neither archived nor deleted. */
-export const LAST_BOT_REASON = "A task needs at least one bot.";
 
 /** Why a bot with another bot below it is not deleted. */
 export const NESTED_BOT_REASON = "Another bot is under this one.";
 
-/** A bot a delete would take that the task cannot lose, and why. */
-export interface BotDeleteBlock {
-  readonly botId: string;
-  readonly reason: "last" | "nested-bot";
-}
-
 /**
  * The one rule every delete of a task's chats keeps for its bots, whichever
  * surface sends it: no bot is deleted while another bot sits anywhere under
- * it, and none when no other bot of the task would be left. A survivor is
- * active and settled, not a provisional stand-in, not among `ids` and not
- * being deleted or archived elsewhere (`leavingBotIds`).
+ * it. The first bot among `ids` that has one, or `null`.
  */
 export function botDeleteBlock(
   state: OpenEpicState,
   ids: readonly string[],
-  leavingBotIds: ReadonlySet<string>,
-): BotDeleteBlock | null {
-  const doomedBots = botIdsAmong(state, ids);
-  if (doomedBots.length === 0) return null;
-  for (const botId of doomedBots) {
-    if (botHasBotBelow(state, botId)) {
-      return { botId, reason: "nested-bot" };
-    }
-  }
-  return keepsBot(state, ids, leavingBotIds)
-    ? null
-    : { botId: doomedBots[0], reason: "last" };
-}
-
-/**
- * Whether the task keeps a bot when `goneIds` go: another bot that is
- * active and settled, not a stand-in for a record still to come (provisional,
- * or a creation not landed yet), not among `goneIds` and not leaving
- * by a delete or an archive (`leavingBotIds`). Archive and every delete ask
- * this one question.
- */
-export function keepsBot(
-  state: OpenEpicState,
-  goneIds: readonly string[],
-  leavingBotIds: ReadonlySet<string>,
-): boolean {
-  const census = taskChatCensus(state);
-  const gone = new Set(goneIds);
-  const pending = new Set(state.recordStandIns.pendingChatIds);
-  const records = state.chats.allIds
-    .filter((id) => Object.hasOwn(state.chats.byId, id))
-    .map((id) => classifiableChat(state.chats.byId[id]));
-  return botsForPane(records, census).some(
-    (bot) =>
-      !gone.has(bot.id) &&
-      !leavingBotIds.has(bot.id) &&
-      !pending.has(bot.id) &&
-      !isProvisionalRecordRow(state, bot.id),
+): string | null {
+  return (
+    botIdsAmong(state, ids).find((botId) => botHasBotBelow(state, botId)) ??
+    null
   );
 }
 
-/** {@link botDeleteBlock}'s reason, for a surface that shows the one bot. */
-export function botDeleteBlockReason(block: BotDeleteBlock): string {
-  return block.reason === "last" ? LAST_BOT_REASON : NESTED_BOT_REASON;
-}
-
-/** {@link botDeleteBlock} as a sentence naming the bot, for a delete of several rows. */
+/** {@link botDeleteBlock}'s bot as a sentence naming it, for a delete of several rows. */
 export function describeBotDeleteBlock(
   state: OpenEpicState,
-  block: BotDeleteBlock,
+  botId: string,
 ): string {
-  const name = chatName(state, block.botId);
-  return block.reason === "last"
-    ? `“${name}” is the task's last bot. ${LAST_BOT_REASON}`
-    : `“${name}” has another bot under it.`;
+  return `“${chatName(state, botId)}” has another bot under it.`;
 }
 
 /** What deleting a bot takes, as its settings' Delete bot sends it. */

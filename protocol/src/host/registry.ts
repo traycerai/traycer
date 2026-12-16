@@ -64,7 +64,6 @@ import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-typ
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
 import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { courierLastSendsV10 } from "./courier/last-sends";
-import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type {
   NativeListResult,
@@ -203,7 +202,9 @@ import {
   agentListV101,
   agentListV102,
   agentListV103,
+  agentListV104,
   agentListUpgradeV102ToV103,
+  agentListUpgradeV103ToV104,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -214,6 +215,8 @@ import {
   agentSendMessageV10,
   agentSendMessageV11,
   agentSendMessageUpgradeV11ToV12,
+  agentSendMessageV13,
+  agentSendMessageUpgradeV12ToV13,
   agentSendMessageV12,
   agentStopV10,
   agentForkV10,
@@ -668,8 +671,6 @@ import {
   configWorktreesSetUpgradeV10ToV11,
   configWorktreesSetV10,
   configWorktreesSetV11,
-  configVisualizationGetV10,
-  configVisualizationSetV10,
   configSessionNamesGetV10,
   configSessionNamesSetV10,
   configCatalogGetV10,
@@ -738,7 +739,6 @@ import {
   portForwardListForHostV10,
   portForwardStopV10,
 } from "@traycer/protocol/host/port-forward";
-import { hostGetRuntimeCapabilitiesV10 } from "@traycer/protocol/host/runtime-capabilities/contracts";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import {
@@ -747,20 +747,16 @@ import {
   chatSearchV11,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
+  a2aReviewDecideV10,
+  a2aReviewListV10,
+  a2aReviewReadV10,
+  a2aReviewScreeningStatusV10,
+} from "@traycer/protocol/host/a2a-review/contracts";
+import {
   chatContinueHereV11,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
-import {
-  botListChangedV10,
-  botSubscribeV10,
-  botSubscribeV11,
-  botSubscribeV12,
-  botSubscribeV13,
-  botSubscribeV14,
-  botSubscribeV15,
-  botSubscribeV16,
-} from "@traycer/protocol/host/bot/contracts";
 import {
   draftsDeleteV10,
   draftsListV10,
@@ -807,6 +803,16 @@ import {
   hostUsageSummaryV20,
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
+import {
+  hostFactoryDashboardGetV10,
+  hostFactoryDashboardResetV10,
+  hostFactoryMetricsCustomV10,
+  hostFactoryMetricsPublishV10,
+  hostFactoryMetricsV10,
+  hostWorkItemsAttentionV10,
+  hostWorkItemsListV10,
+  hostWorkItemsReadV10,
+} from "@traycer/protocol/host/factory-dashboard/contracts";
 import {
   hostGetRateLimitUsageV10,
   hostGetRateLimitUsageV11,
@@ -1134,8 +1140,6 @@ import {
   workspaceMentionGitBranchesV10,
   workspaceMentionGitCommitsV10,
   workspaceMentionGitRootV10,
-  workspaceListDirectoryV10,
-  workspaceListFileTreeV10,
   workspacePrepareFoldersV10,
   workspacePrepareFoldersV11,
   workspacePrepareFoldersV12,
@@ -1294,23 +1298,9 @@ import {
   terminalPlainSubscribeListV21,
 } from "@traycer/protocol/host/terminal/plain-subscribe-list";
 import {
-  hostNotificationHooksSave,
-  hostNotificationHooksSaveV20,
-  hostNotificationHooksSaveV30,
-  hostNotificationHooksSaveUpgradeV2ToV3,
-  hostNotificationHooksSaveDowngradeV30ToV20,
-  hostNotificationHooksSaveDowngradeV30ToV10,
-  hostNotificationHooksSaveUpgradeV1ToV2,
-  hostNotificationHooksSaveDowngradeV20ToV10,
-  hostNotificationHooksStatus,
-  hostNotificationHooksStatusV20,
-  hostNotificationHooksStatusUpgradeV1ToV2,
-  hostNotificationHooksStatusDowngradeV20ToV10,
-  hostNotificationHooksTest,
   hostNotificationsClearAll,
   hostNotificationsClearAllUpgradeV10ToV11,
   hostNotificationsClearAllV11,
-  hostNotificationsGetConfig,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
   hostNotificationsIndicatorStateV10,
@@ -1338,8 +1328,6 @@ import {
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
   hostNotificationsMarkRead,
-  hostNotificationsResolve,
-  hostNotificationsSetConfig,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -1363,6 +1351,8 @@ import {
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV110,
+  hostNotificationsCloudFeedSubscribeV111,
+  hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1858,7 +1848,6 @@ import {
   type ProviderLoginCapabilityV70,
 } from "@traycer/protocol/host/provider-schemas";
 
-export { hostGetRuntimeCapabilitiesV10 };
 export { hostRebindLocalStoreV10 };
 export { hostGetRateLimitUsageV10 };
 export { hostUsageSummaryV10, hostUsageSummaryV20, hostUsageSummaryV30 };
@@ -7273,6 +7262,55 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // why none of them may enter `RELEASED_FLOOR_METHOD_NAMES`, and why neither
   // setting could live
   // in the CLI config's `features` block.
+  // A team environment's review queue of screened messages, read and decided
+  // by a current admin through their own host. Off-floor: a host that
+  // predates it does not advertise it, and the client offers no queue.
+  "a2aReview.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewListV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewReadV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.decide": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewDecideV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Whether Auto screening can be chosen for a team environment's bots, for
+  // its settings editor, asked by a current admin through their own host.
+  // Off-floor, like the queue.
+  "a2aReview.screening.status": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: a2aReviewScreeningStatusV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "autoJudge.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -7735,32 +7773,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: configBrowserSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.visualization.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configVisualizationGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.visualization.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: configVisualizationSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -8377,6 +8389,112 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The Task and Factory dashboard: optional like `host.usage.sandboxSummary`
+  // below. An older host lacks them and the client hides the work widgets.
+  "host.factory.metrics": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.publish": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsPublishV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.metrics.custom": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryMetricsCustomV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.reset": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.attention": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsAttentionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.work.items.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostWorkItemsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "host.usage.sandboxResources": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8544,19 +8662,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.getRuntimeCapabilities": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostGetRuntimeCapabilitiesV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.rebindLocalStore": {
     // A pre-durability host cannot repair a refused local WAL safely, so this
     // button is simply absent when its optional protocol method is unsupported.
@@ -8598,82 +8703,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.notificationHooks.status": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksStatus,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksStatusV20,
-          upgradeFromPreviousVersion: hostNotificationHooksStatusUpgradeV1ToV2,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksStatusDowngradeV20ToV10,
-      },
-    },
-  },
-  "host.notificationHooks.test": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksTest,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notificationHooks.save": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSave,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSaveV20,
-          upgradeFromPreviousVersion: hostNotificationHooksSaveUpgradeV1ToV2,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksSaveDowngradeV20ToV10,
-      },
-    },
-    3: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationHooksSaveV30,
-          upgradeFromPreviousVersion: hostNotificationHooksSaveUpgradeV2ToV3,
-        },
-      },
-      downgradePathsFromLatest: {
-        1: hostNotificationHooksSaveDowngradeV30ToV10,
-        2: hostNotificationHooksSaveDowngradeV30ToV20,
-      },
-    },
-  },
   "host.accountSettings.refresh": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8713,32 +8742,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "host.notifications.getConfig": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsGetConfig,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notifications.setConfig": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsSetConfig,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "host.notifications.markRead": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8746,19 +8749,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostNotificationsMarkRead,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.notifications.resolve": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsResolve,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -9390,7 +9380,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.sendMessage": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentSendMessageV10,
@@ -9407,6 +9397,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentSendMessageV12,
           upgradeFromPreviousVersion: agentSendMessageUpgradeV11ToV12,
+        },
+        // @1.3 adds `screening` to the response: a message held for a
+        // receiving team's review, with its review id. A caller below 1.3 is
+        // refused such a send before anything is held, never answered "sent".
+        3: {
+          contract: agentSendMessageV13,
+          upgradeFromPreviousVersion: agentSendMessageUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -9767,32 +9764,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         4: {
           contract: workspacePrepareFoldersV14,
           upgradeFromPreviousVersion: workspacePrepareFoldersUpgradeV13ToV14,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "workspace.listFileTree": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: workspaceListFileTreeV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "workspace.listDirectory": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: workspaceListDirectoryV10,
-          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -14997,8 +14968,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     //
     // @10.3 adds the concrete service tier inside `runConfig`; the upgrade
     // fills null for older hosts and the nine downgrade origins move with it.
+    //
+    // @10.4 adds the `screened` reach value: value growth, so the entry is
+    // projection-gated. The host answers `other_principal` in its place to a
+    // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
+    // identity, and the nine downgrade origins move to 10.4.
     10: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentListV100,
@@ -15015,6 +14991,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         3: {
           contract: agentListV103,
           upgradeFromPreviousVersion: agentListUpgradeV102ToV103,
+        },
+        4: {
+          contract: agentListV104,
+          upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {
@@ -16067,11 +16048,8 @@ type HostRpcNotificationMethodMap = {
 // cannot be dropped as unused (`tsc -b` reports TS6196 for one).
 type AssertNever<T extends never> = T;
 
-// Keep the already named profile sync family out of the large tail literal so
-// its versioned schemas do not push its declaration emission over TS7056.
-type HostRpcProfileMethods = typeof PROFILE_SYNC_LINK_RPC_METHODS;
-
-// The environment family, its own slot for the same reason.
+// The environment family, kept out of the large tail literal so its
+// versioned schemas do not push its declaration emission over TS7056.
 type HostRpcEnvironmentMethods = typeof ENVIRONMENT_RPC_METHODS;
 
 // The environments redesign's methods, a second environment slot.
@@ -16096,7 +16074,6 @@ type DuplicateHostRpcMethodNames =
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
-      | keyof HostRpcProfileMethods
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16108,7 +16085,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof HostRpcEnvironmentRedesignMethods,
       | keyof HostRpcEnvironmentMethods
-      | keyof HostRpcProfileMethods
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16119,17 +16095,6 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof HostRpcEnvironmentMethods,
-      | keyof HostRpcProfileMethods
-      | keyof HostRpcBaseMethods
-      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
-      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
-      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof HostRpcProfileMethods,
       | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
@@ -16214,7 +16179,6 @@ type DuplicateHostRpcMethodNames =
  * duplicate intersection is a no-op in the healthy case.
  */
 type HostRpcRegistryDefinition = HostRpcBaseMethods &
-  HostRpcProfileMethods &
   HostRpcEnvironmentMethods &
   HostRpcEnvironmentRedesignMethods &
   typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION &
@@ -16229,7 +16193,6 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
 const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_REGISTRY_BASE_DEFINITION,
   ...HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
-  ...PROFILE_SYNC_LINK_RPC_METHODS,
   ...ENVIRONMENT_RPC_METHODS,
   ...ENVIRONMENT_REDESIGN_RPC_METHODS,
   ...HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
@@ -16373,7 +16336,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 12,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16404,6 +16367,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         9: { contract: hostNotificationsCloudFeedSubscribeV19 },
         // `@1.10`: `request.opened`.
         10: { contract: hostNotificationsCloudFeedSubscribeV110 },
+        // `@1.11`: `a2a.review.decided`.
+        11: { contract: hostNotificationsCloudFeedSubscribeV111 },
+        // `@1.12`: `a2a.review.pending`.
+        12: { contract: hostNotificationsCloudFeedSubscribeV112 },
       },
     },
   },
@@ -16951,8 +16918,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
     },
   },
   // Additive stream, deliberately absent from every released host: a client
-  // whose open is rejected as an unknown method falls back to the unary
-  // `workspace.listFileTree` snapshot (see the contract's degrade note).
+  // whose open is rejected as an unknown method shows the file explorer as
+  // unavailable (see the contract's degrade note).
   "workspace.subscribeFileList": {
     1: {
       latestMinor: 0,
@@ -17436,62 +17403,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe` and `bot.listChanged` stay
-  // registered because released hosts advertise them on `/stream`. No client
-  // in this tree opens them. See `bot/contracts.ts`.
-  "bot.subscribe": {
-    1: {
-      // @1.1 says why a session failed or parked (`reason`, T69); @1.0 stays
-      // bound to its frozen frames so an older peer's re-parse strips it.
-      // @1.2 names the chats subscribed to the person's notification feed
-      // (`notificationSubscriptions`, T84); @1.1 is frozen without it.
-      // @1.3 says where each task came from (`spun`, `label`,
-      // `originRequestId`, `createdByChatId`, T82); @1.2 and earlier bind
-      // the task entry frozen without them.
-      // @1.4 carries when each notification subscription started (`since`);
-      // @1.3 is frozen without it.
-      // @1.5 carries what each task's agents wait on a person for
-      // (`inputNeeded`) and the subscriber's own card actions in flight
-      // (`surfaceActions`, T89); @1.4 is frozen without them.
-      // @1.6 lets a failed turn's reason offer `update-provider` (T71);
-      // @1.1-@1.5 bind activity frozen without it, and the host sends
-      // `none` in its place below 1.6.
-      latestMinor: 6,
-      versions: {
-        0: {
-          contract: botSubscribeV10,
-        },
-        1: {
-          contract: botSubscribeV11,
-        },
-        2: {
-          contract: botSubscribeV12,
-        },
-        3: {
-          contract: botSubscribeV13,
-        },
-        4: {
-          contract: botSubscribeV14,
-        },
-        5: {
-          contract: botSubscribeV15,
-        },
-        6: {
-          contract: botSubscribeV16,
-        },
-      },
-    },
-  },
-  "bot.listChanged": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botListChangedV10,
-        },
-      },
-    },
-  },
   "drafts.subscribe": {
     1: {
       latestMinor: 1,

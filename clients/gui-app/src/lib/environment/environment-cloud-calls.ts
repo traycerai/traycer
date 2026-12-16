@@ -14,6 +14,7 @@ import {
   deleteConfigurationMcpServer,
   listConfigurationMcpServers,
   listConfigurationPlans,
+  putA2aScreeningPolicy,
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
@@ -66,6 +67,7 @@ type EnvironmentCloudWriteMethod =
   | "environment.configuration.mcpServers.delete"
   | "environment.configuration.mcpServers.setEnabled"
   | "environment.configuration.policy.put"
+  | "environment.configuration.a2aScreeningPolicy.put"
   | "environment.members.invite"
   | "environment.members.setRole"
   | "environment.members.remove"
@@ -148,6 +150,7 @@ const WRITE_CALLS: {
   "environment.configuration.mcpServers.setEnabled": (cloud, request) =>
     setConfigurationMcpServerEnabled(cloud, request, null),
   "environment.configuration.policy.put": putConfigurationPolicy,
+  "environment.configuration.a2aScreeningPolicy.put": putA2aScreeningPolicy,
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,
   "environment.members.remove": removeConfigurationMember,
@@ -164,8 +167,18 @@ const WRITE_CALLS: {
     createSecret(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.verify": (cloud, request) =>
     verifySecret(cloud, namedEnvironment(request.environmentId), request),
-  "environment.secrets.replaceValue": (cloud, request) =>
-    replaceSecretValue(cloud, namedEnvironment(request.environmentId), request),
+  "environment.secrets.replaceValue": async (cloud, request) => {
+    const answer = await replaceSecretValue(
+      cloud,
+      namedEnvironment(request.environmentId),
+      request,
+    );
+    // The host's contract has no arm for a removed key: it stays a refusal.
+    if (answer.outcome === "refused") {
+      throw new EnvironmentCloudError("invalid", answer.message);
+    }
+    return answer;
+  },
   "environment.secrets.undo": (cloud, request) =>
     undoSecretVersion(cloud, namedEnvironment(request.environmentId), request),
   // The latest version may remove a secret's current version, as the host allows on @1.1.

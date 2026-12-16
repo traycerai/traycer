@@ -6,13 +6,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
+  chatDraftRestoreClaimSchema,
   chatDraftSendSchema,
   chatRecoveryDraftId,
+  sameChatDraftRestoreClaim,
   desktopDraftDeliverySchema,
   HELD_LANDING_SEND_DEADLINE_MS,
   parseMirroredDraftRow,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
+  ChatDraftRestoreClaim,
+  ChatDraftReturnDestination,
+  DraftRestoreExpectation,
   ChatDraftSend,
   ChatDraftSendScope,
   ChatDraftTakeProjection,
@@ -36,7 +41,10 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
+import type { DraftRestoreConflict, DraftTakeSlot } from "./draft-takes";
 import {
+  authoredDraftEditId,
+  draftTakeAddressSchema,
   draftTakeSchema,
   sameDraftTakeAddress,
   type AuthoredDraftEdit,
@@ -81,6 +89,7 @@ const UNPUBLISHED_DRAFT_ID_CAP = 10_000;
 const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
+  | "restore-draft"
   | "track-chat-send"
   | "retire-account"
   | "retire-draft"
@@ -171,6 +180,25 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
     .optional(),
   partialRecoveryFingerprint: z.string().optional(),
 });
+/**
+ * A restore saved here before its row reached the preference file: the row
+ * main installed, and whether what the restore owes was settled (the host
+ * told it landed, or its handoff released what it wrote). Put back on the
+ * next launch if that write was lost, and answers the same claim from any
+ * window as already restored.
+ */
+const restoreReceiptSchema = z.strictObject({
+  claim: chatDraftRestoreClaimSchema,
+  address: draftTakeAddressSchema,
+  draftId: z.string().min(1),
+  editId: z.string().min(1),
+  row: z.string(),
+  /** The clear generation it was saved under: a later clear discards it. */
+  clearGeneration: z.number().int().nonnegative(),
+  acknowledged: z.boolean(),
+});
+type RestoreReceipt = z.infer<typeof restoreReceiptSchema>;
+const RESTORE_RECEIPT_CAP = 256;
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
 
@@ -181,6 +209,7 @@ interface HeldChatSend {
 
 interface LandingSendsState {
   readonly chatSends: readonly TrackedChatSend[];
+  readonly restoreReceipts: readonly RestoreReceipt[];
   readonly deliveries: readonly StoredDelivery[];
   readonly deliveryRevision: number;
   readonly retirements: LandingDraftRetirements;
@@ -197,6 +226,24 @@ export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
   ): { readonly draftId: string } | null;
+  prepareDraftRestore?(
+    edit: AuthoredDraftEdit,
+    expected: DraftRestoreExpectation,
+  ):
+    | { readonly kind: "admit"; readonly slot: DraftTakeSlot }
+    | DraftRestoreConflict
+    | null;
+  installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
+  currentDraftSlotId?(address: DraftTakeAddress): string | null;
+  reinstallDraftRestore?(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly row: string;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): "present" | "reinstalled" | "superseded";
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
     address: DraftTakeAddress,
@@ -239,6 +286,7 @@ export interface LandingSendsAnswer {
 
 const EMPTY_STATE: LandingSendsState = {
   chatSends: [],
+  restoreReceipts: [],
   deliveries: [],
   deliveryRevision: 0,
   retirements: EMPTY_LANDING_DRAFT_RETIREMENTS,
@@ -280,6 +328,15 @@ export class LandingSendStore {
   private inMemoryDeliveryRevision = 0;
   /** Prevent the launch driver from judging a request this main is still dispatching. */
   private readonly originatedChatTakes = new Set<string>();
+  /** The window whose document dispatched each originated take. */
+  private readonly chatTakeOwners = new Map<string, string>();
+  /**
+   * Originated takes whose window's document ended before the take was
+   * settled (a reload, a crash, a closed window), each with the time its
+   * recovery is ready: the replacement session recovers them as it does a
+   * take from an earlier process.
+   */
+  private readonly abandonedChatTakes = new Map<string, number>();
   private readonly resumedRecoveryReadyAt: number;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
@@ -434,6 +491,7 @@ export class LandingSendStore {
     for (const { drafts } of this.readyState().chatSends)
       for (const { take } of drafts)
         if (take !== undefined) this.options.ledger.applyChatDraftTake?.(take);
+    this.reinstallSavedRestores();
     this.replayHeldChatSends();
     if (this.retirementReady()) {
       const offers = [...this.pendingTakenOffers.values()];
@@ -501,14 +559,19 @@ export class LandingSendStore {
       ({ accountId, sandboxReservation }) =>
         sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
+    // A retired account's saved restore would put its prompt back on launch.
+    const restoreReceipts = state.restoreReceipts.filter(
+      ({ claim }) => !this.isRetiredAccount(claim.accountId),
+    );
     if (
       deliveries === state.deliveries &&
-      chatSends.length === state.chatSends.length
+      chatSends.length === state.chatSends.length &&
+      restoreReceipts.length === state.restoreReceipts.length
     )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, deliveries, chatSends },
+        { ...state, deliveries, chatSends, restoreReceipts },
         "retire-account",
         fence.generation,
       )
@@ -655,19 +718,45 @@ export class LandingSendStore {
       if (!live.has(windowId)) this.acks.delete(windowId);
     for (const windowId of this.takeAcks.keys())
       if (!live.has(windowId)) this.takeAcks.delete(windowId);
+    // The fanned-out view carries the custody change to the windows left.
+    this.abandonChatTakes((owner) => !live.has(owner));
     this.prune();
   }
 
   documentEnded(windowId: string): void {
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
+    const abandoned = this.abandonChatTakes((owner) => owner === windowId);
     let released = false;
     for (const [actionId, owner] of this.preparingImageRetries) {
       if (owner !== windowId) continue;
       this.preparingImageRetries.delete(actionId);
       released = true;
     }
-    if (released && this.settleReturnedChatDrafts()) this.emit();
+    if ((released && this.settleReturnedChatDrafts()) || abandoned) this.emit();
+  }
+
+  /**
+   * The takes whose dispatching document is gone: nothing in that document
+   * can settle them any more, so they are recovered like a take from an
+   * earlier process, after the same grace for the host to answer the send.
+   */
+  private abandonChatTakes(ended: (owner: string) => boolean): boolean {
+    const readyAt = Math.max(
+      this.resumedRecoveryReadyAt,
+      this.options.clock.now() + HELD_LANDING_SEND_DEADLINE_MS,
+    );
+    let abandoned = false;
+    for (const [draftId, owner] of this.chatTakeOwners) {
+      if (!ended(owner)) continue;
+      this.chatTakeOwners.delete(draftId);
+      this.abandonedChatTakes.set(draftId, readyAt);
+      abandoned = true;
+    }
+    // A window still open recovers them from its idle snapshot: the custody
+    // revision it watches moves with them.
+    if (abandoned) this.displacedDraftRevision++;
+    return abandoned;
   }
 
   onRetirementRetryCommitted(
@@ -1035,6 +1124,11 @@ export class LandingSendStore {
         delivered: null,
       };
     }
+    if (request.kind === "restore-draft") return this.restoreDraft(request);
+    if (request.kind === "acknowledge-draft-restore")
+      return this.acknowledgeDraftRestore(request.claim);
+    if (request.kind === "read-chat-draft-return")
+      return this.readChatDraftReturn(request);
     if (request.kind === "occupy-draft-slot") {
       if (
         this.isCurrentDraftAccount(request.accountId) &&
@@ -1147,7 +1241,7 @@ export class LandingSendStore {
         request.queueEdit,
       );
     if (request.kind === "track-chat-draft-send")
-      return this.trackChatDraftSend(request.send);
+      return this.trackChatDraftSend(request.send, windowId);
     if (request.kind === "refuse-chat-draft-send")
       return this.refuseChatDraftSend(request, undefined);
     if (request.kind === "prepare-chat-image-retry")
@@ -1200,7 +1294,219 @@ export class LandingSendStore {
     }
   }
 
-  private trackChatDraftSend(send: ChatDraftSend): LandingSendsAnswer {
+  /**
+   * A prompt put back into a draft slot from outside its editor: admitted by
+   * the ledger only over the slot the restore observed. A claimed restore is
+   * saved here, row and claim together, before the slot is installed or the
+   * window is answered, so neither a lost preference write nor a second
+   * window can lose it or restore it twice.
+   */
+  private restoreDraft(
+    request: Extract<LandingSendsRequest, { kind: "restore-draft" }>,
+  ): LandingSendsAnswer {
+    const { edit, accountId, expected, claim } = request;
+    const refused = unchanged({
+      kind: "unavailable",
+      reason: "draft restore refused",
+    });
+    if (
+      !this.isCurrentDraftAccount(accountId) ||
+      this.isRetiredAccount(accountId) ||
+      (claim !== undefined && claim.accountId !== accountId) ||
+      (this.retiredState(edit.draftId) !== "retired" &&
+        !this.canUseComposerDraft(edit.draftId))
+    )
+      return refused;
+    if (claim !== undefined && !this.retirementReady()) return refused;
+    const state = this.readyState();
+    const saved =
+      claim === undefined
+        ? undefined
+        : state.restoreReceipts.find((receipt) =>
+            sameChatDraftRestoreClaim(receipt.claim, claim),
+          );
+    if (saved !== undefined)
+      return unchanged({
+        kind: "draft-restore-claimed",
+        acknowledged: saved.acknowledged,
+      });
+    const prepared = this.options.ledger.prepareDraftRestore?.(edit, expected);
+    if (prepared == null) return refused;
+    if (prepared.kind === "conflict")
+      return unchanged({
+        kind: "draft-restore-conflict",
+        draftId: prepared.draftId,
+        editId: prepared.editId,
+        row: prepared.row,
+      });
+    const { slot } = prepared;
+    const editId = authoredDraftEditId(edit);
+    const clearGeneration = this.options.ledger.clearFence()?.generation;
+    if (
+      claim !== undefined &&
+      (slot.row === null ||
+        clearGeneration === undefined ||
+        !this.commit(
+          {
+            ...state,
+            restoreReceipts: boundRestoreReceipts([
+              ...state.restoreReceipts,
+              {
+                claim,
+                address: edit.address,
+                draftId: slot.draftId,
+                editId,
+                row: slot.row,
+                clearGeneration,
+                acknowledged: claim.kind === "setup-interruption",
+              },
+            ]),
+          },
+          "restore-draft",
+        ))
+    )
+      return refused;
+    this.options.ledger.installDraftRestore?.(edit, slot);
+    this.admittedComposerIds.add(slot.draftId);
+    return unchanged({
+      kind: "draft-restored",
+      draftId: slot.draftId,
+      editId,
+    });
+  }
+
+  /** What a claimed restore owed is settled: nothing more is owed. */
+  private acknowledgeDraftRestore(
+    claim: ChatDraftRestoreClaim,
+  ): LandingSendsAnswer {
+    if (!this.retirementReady())
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft restores are not ready",
+      });
+    const state = this.readyState();
+    const restoreReceipts = state.restoreReceipts.map((receipt) =>
+      sameChatDraftRestoreClaim(receipt.claim, claim) && !receipt.acknowledged
+        ? { ...receipt, acknowledged: true }
+        : receipt,
+    );
+    if (
+      restoreReceipts.some(
+        (receipt, index) => receipt !== state.restoreReceipts[index],
+      ) &&
+      !this.commit({ ...state, restoreReceipts }, "restore-draft")
+    )
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft restore acknowledgement not saved",
+      });
+    return unchanged({ kind: "chat-draft-send-settled" });
+  }
+
+  /**
+   * Puts back each saved restore whose row a lost preference write left out,
+   * and forgets acknowledged ones the preference file already holds or a
+   * later write replaced. Restores of one row are saved in order, each merged
+   * over the one before, so only the latest is put back, over nothing or over
+   * an earlier one of them; every claim stays saved. A row whose latest
+   * restore is put back keeps all its receipts until a later start finds that
+   * restore in the preference file: the put-back is queued there, and the
+   * earlier ones name what it may be put back over again if it does not land.
+   * A retired account's restores are never put back.
+   */
+  private reinstallSavedRestores(): void {
+    const state = this.readyState();
+    const { ledger } = this.options;
+    if (state.restoreReceipts.length === 0) return;
+    const cutoff = ledger.clearFence()?.cutoff ?? 0;
+    const live = state.restoreReceipts.filter(
+      (receipt) =>
+        receipt.clearGeneration >= cutoff &&
+        !this.isRetiredAccount(receipt.claim.accountId),
+    );
+    const byRow = new Map<string, RestoreReceipt[]>();
+    for (const receipt of live) {
+      const row = restoreReceiptRow(receipt);
+      byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
+    }
+    const unsaved = new Set<string>();
+    for (const [row, saved] of byRow) {
+      const latest = saved[saved.length - 1];
+      const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
+      if (
+        latest !== undefined &&
+        ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
+      )
+        unsaved.add(row);
+    }
+    const kept = live.filter(
+      (receipt) =>
+        unsaved.has(restoreReceiptRow(receipt)) || !receipt.acknowledged,
+    );
+    if (kept.length !== state.restoreReceipts.length && this.retirementReady())
+      this.commit({ ...state, restoreReceipts: kept }, "prune");
+  }
+
+  /**
+   * A refused send's draft as main holds it now. Read by the window that was
+   * told `held`, which has no other way to learn that a retry or the
+   * account's return settled it since.
+   */
+  private readChatDraftReturn(
+    request: Extract<LandingSendsRequest, { kind: "read-chat-draft-return" }>,
+  ): LandingSendsAnswer {
+    const send = {
+      ...request.scope,
+      messageId: request.messageId,
+      queueEdit: request.queueEdit,
+    };
+    const matches = (row: TrackedChatSend): boolean =>
+      sameChatSendAction(row, send) &&
+      (request.clientActionId === undefined ||
+        (row.clientActionId ?? row.messageId) === request.clientActionId);
+    const held = [...this.heldChatSends.values()].find(
+      ({ send: row, outcome }) => outcome !== "refused" && matches(row),
+    );
+    const tracked = held?.send ?? this.knownChatSends.find(matches);
+    const take = tracked?.drafts.find(
+      (draft) => draft.take !== undefined,
+    )?.take;
+    if (tracked === undefined || take === undefined) {
+      const known = request.returnedTo;
+      return unchanged({
+        kind: "chat-draft-return",
+        returned: "gone",
+        returnedTo: known ?? null,
+        holdsReturn:
+          known !== undefined &&
+          this.options.ledger.currentDraftSlotId?.(known.address) ===
+            known.draftId,
+      });
+    }
+    const returned = tracked.returned;
+    const returnedTo =
+      returned === undefined
+        ? null
+        : chatDraftReturnedTo(tracked, take, returned);
+    const settled =
+      held === undefined && this.isCurrentDraftAccount(tracked.accountId);
+    return unchanged({
+      kind: "chat-draft-return",
+      returned: this.chatDraftTakeWasCleared(take)
+        ? "cleared"
+        : settledChatDraftReturn(settled ? returned : undefined),
+      returnedTo,
+      holdsReturn:
+        returnedTo !== null &&
+        this.options.ledger.currentDraftSlotId?.(returnedTo.address) ===
+          returnedTo.draftId,
+    });
+  }
+
+  private trackChatDraftSend(
+    send: ChatDraftSend,
+    windowId: string | null,
+  ): LandingSendsAnswer {
     const sandboxSendId = send.drafts.find(
       ({ sandboxSendId }) => sandboxSendId !== undefined,
     )?.sandboxSendId;
@@ -1342,6 +1648,8 @@ export class LandingSendStore {
       this.supersededByDraftId.delete(take.draftId);
       if (!this.retirementReady()) this.freshDraftIds.add(take.freshId);
       this.options.ledger.applyChatDraftTake?.(take);
+      if (windowId === null) this.chatTakeOwners.delete(take.draftId);
+      else this.chatTakeOwners.set(take.draftId, windowId);
     }
     let retiredRemapped = false;
     for (const {
@@ -1542,6 +1850,10 @@ export class LandingSendStore {
       this.isRetiredAccount(accountId)
     )
       return unchanged({ kind: "chat-draft-takes", takes: [] });
+    if (this.liveWindows !== null) {
+      const live = new Set(this.liveWindows());
+      if (this.abandonChatTakes((owner) => !live.has(owner))) this.emit();
+    }
     const state = this.readyState();
     const takes = state.chatSends.flatMap((send): ChatDraftTakeProjection[] => {
       if (
@@ -1569,7 +1881,9 @@ export class LandingSendStore {
                 messageId: send.messageId,
                 submitted: take.submitted,
                 returned: hasDisplacedReturn(send),
-                resumed: !this.originatedChatTakes.has(take.draftId),
+                resumed:
+                  !this.originatedChatTakes.has(take.draftId) ||
+                  this.abandonedChatTakes.has(take.draftId),
                 initialCreate:
                   send.sandboxReservation === undefined &&
                   (take.address.kind === "new-chat" ||
@@ -1577,7 +1891,9 @@ export class LandingSendStore {
                       sourceChatId !== send.chatId)),
                 queueEdit: send.queueEdit === true,
                 queueEditProof: send.queueEditProof,
-                resumedRecoveryReadyAt: this.resumedRecoveryReadyAt,
+                resumedRecoveryReadyAt:
+                  this.abandonedChatTakes.get(take.draftId) ??
+                  this.resumedRecoveryReadyAt,
                 clearRevision:
                   this.options.ledger.clearFence()?.revision ??
                   take.clearRevision,
@@ -1773,21 +2089,23 @@ export class LandingSendStore {
       const saved = this.recordChatDraftReturn(draftSend, returned);
       this.settleReturnedChatDrafts();
       this.scheduleRetirementRetry();
+      const outcome = cleared
+        ? "cleared"
+        : !saved ||
+            returned === "awaiting-account" ||
+            (!canRestore && !request.savedHandBack)
+          ? "held"
+          : returned === "chat-slot"
+            ? "slot"
+            : returned === "chat-displaced"
+              ? "displaced"
+              : returned;
+      const returnedTo = chatDraftReturnedTo(draftSend, take, returned);
       return {
-        response: {
-          kind: "chat-draft-send-settled",
-          returned: cleared
-            ? "cleared"
-            : !saved ||
-                returned === "awaiting-account" ||
-                (!canRestore && !request.savedHandBack)
-              ? "held"
-              : returned === "chat-slot"
-                ? "slot"
-                : returned === "chat-displaced"
-                  ? "displaced"
-                  : returned,
-        },
+        response:
+          outcome === "slot" && returnedTo !== null
+            ? { kind: "chat-draft-send-settled", returned: outcome, returnedTo }
+            : { kind: "chat-draft-send-settled", returned: outcome },
         changed: true,
         delivered: null,
       };
@@ -3177,7 +3495,11 @@ export class LandingSendStore {
         ),
       );
       for (const id of this.originatedChatTakes)
-        if (!retainedIds.has(id)) this.originatedChatTakes.delete(id);
+        if (!retainedIds.has(id)) {
+          this.originatedChatTakes.delete(id);
+          this.chatTakeOwners.delete(id);
+          this.abandonedChatTakes.delete(id);
+        }
     }
     this.knownChatSends = next.chatSends;
     this.fileGeneration = generation;
@@ -3320,6 +3642,43 @@ function hasDisplacedReturn(send: TrackedChatSend): boolean {
   );
 }
 
+/** What a saved, current-account return tells the window; `held` until then. */
+function settledChatDraftReturn(
+  returned: TrackedChatSend["returned"],
+): "slot" | "displaced" | "saved" | "held" {
+  switch (returned) {
+    case "slot":
+    case "chat-slot":
+      return "slot";
+    case "displaced":
+    case "chat-displaced":
+      return "displaced";
+    case "saved":
+      return "saved";
+    case undefined:
+    case "awaiting-account":
+    case "retry-preparing":
+      return "held";
+  }
+}
+
+/** The slot and id a refused send's draft went back to, when main put it in one. */
+function chatDraftReturnedTo(
+  send: TrackedChatSend,
+  take: DraftTake,
+  returned: NonNullable<TrackedChatSend["returned"]>,
+): ChatDraftReturnDestination | null {
+  const handBack =
+    returned === "slot"
+      ? take
+      : returned === "chat-slot"
+        ? boundChatHandBack(send, take)
+        : null;
+  return handBack === null
+    ? null
+    : { address: handBack.address, draftId: handBack.freshId };
+}
+
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
   return {
     ...take,
@@ -3396,6 +3755,7 @@ function fileText(state: LandingSendsState, generation: number): string {
     generation,
     body: {
       chatSends: state.chatSends,
+      restoreReceipts: state.restoreReceipts,
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
       retirements: {
@@ -3475,6 +3835,7 @@ function parseFile(text: string | null, now: number): ParsedFile {
     generation,
     state: {
       chatSends: readChatDraftSends(body.chatSends),
+      restoreReceipts: readRestoreReceipts(body.restoreReceipts),
       deliveries,
       deliveryRevision,
       retirements,
@@ -3550,6 +3911,33 @@ function sameChatSendAction(
     left.queueEdit === right.queueEdit &&
     sameChatDraftScope(left, right)
   );
+}
+
+function readRestoreReceipts(value: unknown): readonly RestoreReceipt[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    const parsed = restoreReceiptSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** The row a restore was written to: its slot and the draft it holds. */
+function restoreReceiptRow(receipt: RestoreReceipt): string {
+  return JSON.stringify([
+    receipt.address.kind,
+    receipt.address.key,
+    receipt.draftId,
+  ]);
+}
+
+/** Keeps the newest receipts, dropping acknowledged ones before owed ones. */
+function boundRestoreReceipts(
+  receipts: readonly RestoreReceipt[],
+): readonly RestoreReceipt[] {
+  if (receipts.length <= RESTORE_RECEIPT_CAP) return receipts;
+  const oldest = receipts.findIndex(({ acknowledged }) => acknowledged);
+  const drop = oldest === -1 ? 0 : oldest;
+  return boundRestoreReceipts(receipts.filter((_, index) => index !== drop));
 }
 
 function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {

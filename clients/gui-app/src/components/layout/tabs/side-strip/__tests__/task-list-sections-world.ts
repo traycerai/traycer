@@ -203,15 +203,12 @@ export function controller(): TabStripController {
             throw new Error("only lone tabs here");
           })(),
     ),
-    groups: undefined,
-    customizations: undefined,
     tabs: world.tabs,
     activeItemId: world.active,
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
     dropIndicatorIndex: null,
-    dropGroupId: null,
     dragSourceItemId: null,
     offsets: new Map(),
     indicators: {
@@ -222,7 +219,6 @@ export function controller(): TabStripController {
     },
     onNewTab: vi.fn(),
     onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
     dialogs: null,
   };
 }

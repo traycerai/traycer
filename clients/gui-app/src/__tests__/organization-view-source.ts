@@ -50,9 +50,7 @@ export function organizationViewHookOverrides(
     ) => selectTaskOrganization(readView(), taskId, fallback),
     useOrganizationTaskSlices: (): OrganizationTaskSlices | undefined => {
       const view = readView();
-      return view === undefined
-        ? undefined
-        : { groups: view.groups, taskLabels: view.taskLabels };
+      return view === undefined ? undefined : { taskLabels: view.taskLabels };
     },
   };
 }

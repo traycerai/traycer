@@ -306,7 +306,9 @@ export interface IpcPerWindowState
       | "landingMoveLifetime"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"
-      | "moveLandingDraft"
+      | "moveLandingDraftWhenReady"
+      | "pendingLandingWrite"
+      | "requestWrite"
       | "rollbackLandingDraftMove"
       | "beginLandingDraftRollback"
     > {
@@ -700,10 +702,6 @@ export interface IpcHostController {
     force: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>>;
-  installVersionFromSettingsFallback(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;

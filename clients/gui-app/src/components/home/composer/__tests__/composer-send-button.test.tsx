@@ -102,6 +102,52 @@ describe("ComposerSendButton mid-turn", () => {
     expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
   });
 
+  it("draws Stop as a live one, and inert, while nothing here can stop the turn", () => {
+    const live = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn: vi.fn(),
+    });
+    const liveStop = screen.getByTestId("chat-stop-button");
+    const liveClasses = liveStop.className;
+    live.unmount();
+    const onSubmit = vi.fn();
+
+    renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn: null,
+    });
+
+    const stop = screen.getByTestId("chat-stop-button");
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    expect(stop.className).toBe(liveClasses);
+    expect(stop.closest("[inert]")).not.toBeNull();
+    fireEvent.click(stop);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-stop-button")).toBe(stop);
+  });
+
+  it("disables Stop while the turn is stopping, though a handler is there", () => {
+    const onStopTurn = vi.fn();
+    renderButton({
+      activeTurnStatus: "stopping",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn,
+    });
+
+    const stopping = screen.getByRole("button", { name: "Stopping" });
+    expect(stopping.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(stopping);
+    expect(onStopTurn).not.toHaveBeenCalled();
+  });
+
   it("desktop keeps Stop immediately enabled without a hold when a running draft clears", () => {
     vi.useFakeTimers();
     const onStopTurn = vi.fn();

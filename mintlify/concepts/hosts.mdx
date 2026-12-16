@@ -7,7 +7,11 @@ A **host** is the Traycer process that connects the app to workspace folders, fi
 
 Traycer connects automatically to the host on this computer. If it can't reach that host, it tries another of your online hosts. If no computer is online, it connects to Traycer Cloud.
 
-You can still draft a new Task or agent in Traycer Cloud. When the picker suggests **New Personal sandbox**, check the cost before sending. Selecting it starts nothing. Sending starts the sandbox.
+You can still draft a new Task or agent in Traycer Cloud. When the picker suggests **New Personal sandbox**, check the rate below the draft. Opening the composer costs nothing.
+
+After you start typing, choose **Start once** to load models and commands for this draft, or **Always start when I type** to start automatically on future drafts for your account on this device. To change your mind, choose **Turn off automatic startup** below the composer. You can also start from **Select model** before typing.
+
+The sandbox uses credits while awake, even if you never send the draft. **Send** uses the same sandbox. To mention project files with `@`, add a folder containing the files on that sandbox.
 
 ## What The Host Owns
 
@@ -39,9 +43,9 @@ Traycer on native Windows and Traycer inside WSL are separate hosts, each with i
 | Place | What the host picker does |
 |---|---|
 | The start-page composer | Chooses where a new Task's first agent runs. |
-| The new agent dialog | Chooses where the new agent runs. |
+| The **Start a new bot** dialog | Chooses where the new bot runs. |
 | **New terminal** | Chooses the host and folder where the terminal opens. |
-| The **Fork agent** dialog | Chooses where the forked agent runs. |
+| The fork dialog | Chooses where the forked agent runs. |
 | Settings | Chooses which host's settings you view and change. |
 
 ## Tabs And Their Host

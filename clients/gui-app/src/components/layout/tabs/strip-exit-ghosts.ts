@@ -41,9 +41,9 @@ export interface StripExitGhost {
 }
 
 /**
- * One child of the strip in flow order: a member (`item:` or `chip:`) or a
- * spacer still closing (`ghost:`), with the start of its margin box in content
- * coordinates, so a chip's margins belong to the chip.
+ * One child of the strip in flow order: a member (`item:`) or a spacer still
+ * closing (`ghost:`), with the start of its margin box in content coordinates,
+ * so a member's margins belong to the member.
  */
 interface StripSlot {
   readonly key: string;
@@ -60,7 +60,7 @@ export function ghostSlotKey(ghostKey: string): string {
   return `ghost:${ghostKey}`;
 }
 
-/** A slot runs up to the next slot's start, so a chip's margins come with it. */
+/** A slot runs up to the next slot's start, so a member's margins come with it. */
 function slotSpan(geometry: StripGeometry, index: number): number {
   const slot = geometry.slots.at(index);
   if (slot === undefined) return 0;
@@ -141,9 +141,8 @@ export function ghostsForClose(input: {
 }
 
 function slotKeyOf(element: HTMLElement): string | null {
-  const { stripItemId, stripGroupChip, stripExitGhost } = element.dataset;
+  const { stripItemId, stripExitGhost } = element.dataset;
   if (stripItemId !== undefined) return `item:${stripItemId}`;
-  if (stripGroupChip !== undefined) return `chip:${stripGroupChip}`;
   if (stripExitGhost !== undefined) return ghostSlotKey(stripExitGhost);
   // Anything else (the absolute selection traveller) is not in the flow.
   return null;
@@ -197,10 +196,9 @@ function revealWhereItLands(scroller: HTMLElement): void {
 }
 
 /**
- * `drawnRowsKey` changes whenever the strip's rows or what it draws of them
- * do. That commit may be the one a close landed in, or one that stopped
- * drawing a spacer (its group collapsed), which is then forgotten rather than
- * replayed at full width when the group expands.
+ * `drawnRowsKey` changes whenever the strip's rows do. That commit may be the
+ * one a close landed in, or one that stopped drawing a spacer, which is then
+ * forgotten.
  */
 export function useStripExitGhosts(
   scrollerRef: RefObject<HTMLDivElement | null>,
@@ -264,7 +262,7 @@ export function useStripExitGhosts(
         });
       }
       // No close to answer for, but a spacer whose member left some other
-      // way (a drag, a split, a collapsed group) is no longer rendered;
+      // way (a drag, a split) is no longer rendered;
       // forget it.
       const present = new Set(after.slots.map((slot) => slot.key));
       const kept = current.filter((ghost) =>

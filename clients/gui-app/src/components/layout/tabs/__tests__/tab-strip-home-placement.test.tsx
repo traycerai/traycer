@@ -323,59 +323,6 @@ describe("<TabStrip /> - Home placement", () => {
     );
   });
 
-  // Tab groups and manual tab appearance are keyed by a strip REF
-  // (`stripItemGroupId` reads `customizations[tabRefKey(ref)]`), and Home has
-  // no ref - it is never in `items` or `stripOrder`. So "Home cannot be
-  // grouped" is a property of where it renders rather than a rule anyone
-  // enforces, and these pin that it stays true as the grouping feature grows.
-  it("keeps Home outside a group that spans every strip tab, and first in the tablist", async () => {
-    setHomeTabEnabled(true);
-    openEpicFixture("e-a", "Alpha");
-    openDraftFixture("draft-1");
-    const refEpic: TabRef = { kind: "epic", id: "e-a" };
-    const refDraft: TabRef = { kind: "draft", id: "draft-1" };
-    useTabsStore.setState({
-      version: 2,
-      items: [
-        { kind: "tab", id: tabItemId(refEpic), ref: refEpic },
-        { kind: "tab", id: tabItemId(refDraft), ref: refDraft },
-      ],
-      activeItemId: tabItemId(refEpic),
-      stripOrder: [refEpic, refDraft],
-      systemTabs: { history: null, settings: null },
-      // The account's group: only a stamped one is drawn (`drawnTabGroup`).
-      groups: {
-        g1: {
-          name: "Work",
-          color: "#336699",
-          collapsed: false,
-          organizationOwnerId: "user-1",
-        },
-      },
-      customizations: {
-        "epic:e-a": { groupId: "g1" },
-        "draft:draft-1": { groupId: "g1" },
-      },
-    });
-    const router = buildRouter("/epics/e-a/e-a");
-    render(<RouterProvider router={router} />);
-
-    const homeTab = await screen.findByTestId("tab-home");
-    const tablist = screen.getByTestId("tab-strip");
-    // Still the tablist's first child, and still ahead of the group's chip.
-    expect(tablist.children[0].contains(homeTab)).toBe(true);
-    const chip = screen.getByRole("button", {
-      name: "Work: collapse group",
-    });
-    expect(
-      homeTab.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    // No customization row can name Home: it has no ref to key one by.
-    expect(
-      Object.keys(useTabsStore.getState().customizations ?? {}),
-    ).not.toContain("home");
-  });
-
   it("draws no badge and keeps the plain accessible name with a prompt waiting on the feed", async () => {
     setHomeTabEnabled(true);
     openEpicFixture("e-a", "Alpha");

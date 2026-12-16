@@ -18,7 +18,7 @@ import {
   type Mock,
 } from "vitest";
 import type { ReactNode } from "react";
-import { createStore } from "zustand/vanilla";
+import userEvent from "@testing-library/user-event";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -40,7 +40,6 @@ import {
   epicCreateCommentThreadV12,
 } from "@traycer/protocol/host/epic/contracts";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import type { QuoteChatTarget } from "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -66,10 +65,20 @@ import {
   typeIntoEditor,
 } from "./comment-submit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
 
-// The popover and its Send to chat slot run for real. What is mocked lies
-// outside them: the chat roster, revealing a chat, the host's copy of the
-// source and the attach that finally writes the composer card.
+// The popover, its Send to button and its list run for real, over a real open
+// task. What is mocked lies outside them: revealing a chat, the host's copy of
+// the source and the attach that finally writes the composer card.
 
 vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
@@ -88,108 +97,15 @@ interface AttachInput {
 const outside = vi.hoisted(() => ({
   attach: vi.fn(),
   reveal: vi.fn(),
-  realMenu: { current: false },
 }));
 const attach = outside.attach as Mock<
   (input: AttachInput) => Promise<CanvasAnnotationRecord>
 >;
 const reveal = outside.reveal as Mock<(chatId: string) => void>;
 
-vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/providers/use-open-epic-handle")
-  >()),
-  useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
-}));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => ["chat-1"],
-}));
 vi.mock("@/components/epic-canvas/renderers/use-reveal-chat-in-tab", () => ({
   useRevealChatInTab: () => outside.reveal,
 }));
-vi.mock("@/stores/epics/canvas/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/stores/epics/canvas/store")>()),
-  useOpenTileContentIds: () => new Set<string>(),
-}));
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets")
-    >()),
-    resolveQuoteChatTargets: (): QuoteChatTarget[] => [
-      {
-        chatId: "chat-1",
-        title: "Chat one",
-        isOpen: true,
-        isLastFocused: true,
-        isOnOtherHost: false,
-      },
-    ],
-  }),
-);
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu")
-      >();
-    return {
-      // Only the regression case needs Radix's portalled menu; the rest use
-      // a stub that keeps the roster inside the box.
-      ChatTargetMenu: (props: Parameters<typeof actual.ChatTargetMenu>[0]) =>
-        outside.realMenu.current ? (
-          <actual.ChatTargetMenu {...props} />
-        ) : (
-          <StubChatTargetMenu {...props} />
-        ),
-    };
-  },
-);
-function StubChatTargetMenu(props: {
-  readonly trigger: ReactNode;
-  readonly targets: readonly QuoteChatTarget[];
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onSelectChat: (chatId: string) => void;
-  readonly onSelectNewChat: (() => void) | null;
-}) {
-  return (
-    <div>
-      <div
-        role="presentation"
-        onClick={() => props.onOpenChange(!props.open)}
-        onKeyDown={() => undefined}
-      >
-        {props.trigger}
-      </div>
-      {props.open ? (
-        <div role="menu">
-          {props.targets.map((target) => (
-            <button
-              key={target.chatId}
-              type="button"
-              role="menuitem"
-              onClick={() => props.onSelectChat(target.chatId)}
-            >
-              {target.title}
-            </button>
-          ))}
-          {props.onSelectNewChat === null ? null : (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={props.onSelectNewChat}
-            >
-              New agent
-            </button>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
 vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
   useArtifactObjectTextQuery: () => ({
     data: { kind: "text", text: `<p data-tid="t">Hello big world</p>` },
@@ -245,27 +161,46 @@ function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
   });
 }
 
+/** A task holding one bot, the recipient every pick below names. */
+const CHAT_ONE = chatProjection("chat-1", {
+  chatKind: "bot",
+  title: "Chat one",
+  hostId: SCOPE.hostId,
+});
+
+function popoverTree(
+  sendToChat: typeof SURFACE | null,
+  hostClient: HostClient<HostRpcRegistry> | null,
+): ReactNode {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("the task is not open");
+  return (
+    <EpicSessionContext.Provider value={task}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <AnchoredDraftPopover
+          epicId={EPIC_ID}
+          artifactId={ARTIFACT_ID}
+          tileId={TILE_ID}
+          hostClient={hostClient}
+          onCreated={() => undefined}
+          onClosed={onClosed}
+          sendToChat={sendToChat}
+        />
+      </QueryClientProvider>
+    </EpicSessionContext.Provider>
+  );
+}
+
 function renderPopover(
   sendToChat: typeof SURFACE | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): RenderResult {
-  return render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <AnchoredDraftPopover
-        epicId={EPIC_ID}
-        artifactId={ARTIFACT_ID}
-        tileId={TILE_ID}
-        hostClient={hostClient}
-        onCreated={() => undefined}
-        onClosed={onClosed}
-        sendToChat={sendToChat}
-      />
-    </QueryClientProvider>,
-  );
+  warmSendToTask(EPIC_ID, [CHAT_ONE]);
+  return render(popoverTree(sendToChat, hostClient));
 }
 
 function hostClientFor(hostId: string): HostClient<HostRpcRegistry> {
@@ -414,13 +349,36 @@ function hostClientForPendingPoolUnknown(
   };
 }
 
+const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
+
+/** The main part, which sends to the bot it names. */
 function sendButton(): HTMLElement {
-  return screen.getByRole("button", { name: "Send to agent" });
+  return screen.getByRole("button", SEND_TO_CHAT_ONE);
 }
 
-function chooseChatOne(): void {
-  fireEvent.click(sendButton());
-  fireEvent.click(screen.getByRole("menuitem", { name: "Chat one" }));
+function arrowButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Choose who to send to" });
+}
+
+// Raw pointer events, as the list is a real Radix menu portalled outside the
+// box: a press in it must read as inside the box.
+function openList(): void {
+  fireEvent.pointerDown(arrowButton(), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
+}
+
+function pickRow(row: HTMLElement): void {
+  fireEvent.pointerDown(row, { button: 0, pointerType: "mouse" });
+  fireEvent.pointerUp(row, { button: 0, pointerType: "mouse" });
+  fireEvent.click(row);
+}
+
+async function chooseChatOneFromList(): Promise<void> {
+  openList();
+  pickRow(await screen.findByRole("menuitem", { name: /Chat one/ }));
 }
 
 beforeEach(() => {
@@ -431,6 +389,10 @@ beforeEach(() => {
   onClosed.mockReset();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
+  useLastFocusedChatStore.setState(
+    useLastFocusedChatStore.getInitialState(),
+    true,
+  );
   resetNegotiatedManifests();
   useAuthStore
     .getState()
@@ -445,15 +407,15 @@ afterEach(() => {
   for (const dispose of hostClientDisposers.splice(0)) dispose();
   useNewConversationModalOpenStore.setState({ request: null });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
-  outside.realMenu.current = false;
   vi.restoreAllMocks();
   cleanup();
+  coolAllEpics();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
   useAuthStore.setState({ status: "signed-out" });
 });
 
-describe("the comment draft box's Send to agent", () => {
+describe("the comment draft box's Send to", () => {
   it.each([
     [POOL_HOST_ID, "The comment could not be saved. Try again."],
     ["comment-computer", "Update the host to comment on this artifact."],
@@ -523,23 +485,7 @@ describe("the comment draft box's Send to agent", () => {
     );
     expect(dispatchedComment.authority.endpoint.hostId).toBe(POOL_HOST_ID);
 
-    view.rerender(
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
-        <AnchoredDraftPopover
-          epicId={EPIC_ID}
-          artifactId={ARTIFACT_ID}
-          tileId={TILE_ID}
-          hostClient={hostClientFor("comment-computer")}
-          onCreated={() => undefined}
-          onClosed={onClosed}
-          sendToChat={SURFACE}
-        />
-      </QueryClientProvider>,
-    );
+    view.rerender(popoverTree(SURFACE, hostClientFor("comment-computer")));
     rejectUnknown();
 
     await waitFor(() => {
@@ -661,7 +607,7 @@ describe("the comment draft box's Send to agent", () => {
     renderPopover(SURFACE, null);
     expect(sendButton().hasAttribute("disabled")).toBe(false);
 
-    chooseChatOne();
+    await chooseChatOneFromList();
 
     await waitFor(() => {
       expect(reveal).toHaveBeenCalledWith("chat-1");
@@ -683,12 +629,28 @@ describe("the comment draft box's Send to agent", () => {
     ).toEqual([{ type: "paragraph" }]);
   });
 
+  it("sends the element and the typed text to the bot the main part names, in one click", async () => {
+    storeDraft({});
+    renderPopover(SURFACE, null);
+    typeIntoEditor(composerEditorAt(0), "make this bolder");
+
+    await userEvent.click(sendButton());
+
+    await waitFor(() => {
+      expect(reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(attach).toHaveBeenCalledOnce();
+    expect(attach.mock.calls[0][0].record.comment).toBe("make this bolder");
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+    expect(onClosed).toHaveBeenCalledOnce();
+  });
+
   it("attaches the typed text to the element in the chosen chat", async () => {
     storeDraft({});
     renderPopover(SURFACE, null);
     typeIntoEditor(composerEditorAt(0), "make this bolder");
 
-    chooseChatOne();
+    await chooseChatOneFromList();
 
     await waitFor(() => {
       expect(reveal).toHaveBeenCalledWith("chat-1");
@@ -705,7 +667,7 @@ describe("the comment draft box's Send to agent", () => {
     renderPopover(SURFACE, null);
     typeIntoEditor(composerEditorAt(0), "make this bolder");
 
-    chooseChatOne();
+    await chooseChatOneFromList();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Composer unavailable",
@@ -718,22 +680,13 @@ describe("the comment draft box's Send to agent", () => {
     ).toEqual([{ type: "paragraph" }]);
   });
 
-  it("keeps a click in the real picker inside the box: no discard prompt, one send", async () => {
-    outside.realMenu.current = true;
+  it("keeps a click in the list inside the box: no discard prompt, one send", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     storeDraft({});
     renderPopover(SURFACE, null);
     typeIntoEditor(composerEditorAt(0), "make this bolder");
 
-    fireEvent.pointerDown(sendButton(), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    const item = await screen.findByRole("menuitem", { name: /Chat one/ });
-    fireEvent.pointerDown(item, { button: 0, pointerType: "mouse" });
-    fireEvent.pointerUp(item, { button: 0, pointerType: "mouse" });
-    fireEvent.click(item);
+    await chooseChatOneFromList();
 
     await waitFor(() => {
       expect(reveal).toHaveBeenCalledWith("chat-1");
@@ -750,7 +703,10 @@ describe("the comment draft box's Send to agent", () => {
   it("is absent on a surface that cannot capture elements", () => {
     storeDraft({});
     renderPopover(null, null);
-    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
+    expect(screen.queryByRole("button", SEND_TO_CHAT_ONE)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Choose who to send to" }),
+    ).toBeNull();
   });
 
   it("is absent on a draft pinned to a canvas point, which has no element", () => {
@@ -759,16 +715,19 @@ describe("the comment draft box's Send to agent", () => {
       anchor: { kind: "canvas-point", page: "flow", x: 1, y: 2, label: "Pin" },
     });
     renderPopover(SURFACE, null);
-    expect(screen.queryByRole("button", { name: "Send to agent" })).toBeNull();
+    expect(screen.queryByRole("button", SEND_TO_CHAT_ONE)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Choose who to send to" }),
+    ).toBeNull();
   });
 });
 
-describe("the draft box's New agent", () => {
+describe("the draft box's New bot", () => {
   async function openPicker(): Promise<void> {
     storeDraft({});
     renderPopover(SURFACE, null);
     typeIntoEditor(composerEditorAt(0), "make this bolder");
-    fireEvent.click(sendButton());
+    openList();
     await screen.findByRole("menuitem", { name: "Chat one" });
   }
 
@@ -778,7 +737,7 @@ describe("the draft box's New agent", () => {
     });
     await openPicker();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "New agent" }));
+    pickRow(screen.getByRole("menuitem", { name: "New bot" }));
 
     await waitFor(() => {
       expect(onClosed).toHaveBeenCalledOnce();
@@ -805,13 +764,13 @@ describe("the draft box's New agent", () => {
   it.each([
     ["a host below the minor", { major: 1, minor: 4 }],
     ["a host that has not negotiated", null],
-  ])("offers no New agent for %s", async (_name, version) => {
+  ])("offers no New bot for %s", async (_name, version) => {
     if (version !== null)
       recordNegotiatedHostManifest(SCOPE.hostId, {
         "epic.createChat": version,
       });
     await openPicker();
 
-    expect(screen.queryByRole("menuitem", { name: "New agent" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "New bot" })).toBeNull();
   });
 });

@@ -56,6 +56,8 @@ const WORKSPACE_SEND_DISPATCH: HostRpcDispatch = {
  * `traycer agent send` - hand a prompt to another agent
  * (`agent.sendMessage`).
  *
+ *   - A message to a bot in another environment is held for that team's
+ *     review and reported with its review id (`screening`), never as sent.
  *   - `--expect-reply` opens (or reuses) a thread keyed on the
  *     (sender, receiver) pair; the host returns a `responseId` identifying
  *     that outgoing thread for follow-ups from this sender.
@@ -97,20 +99,51 @@ export function buildAgentSendCommand(opts: {
     ).catch((error: unknown) => {
       throw withWorkspaceHint(error, workspace);
     });
-    const { responseId } = parseCanonicalHostResponse(
+    const { responseId, screening } = parseCanonicalHostResponse(
       "agent.sendMessage",
       sendAgentMessageResponseSchema,
       result,
     );
-    // Success means the host accepted the message, not that the receiver has
-    // it: an agent on another host may be offline, and a same-host send gets
-    // the same response, so the line claims neither "delivered" nor "queued".
+    // A message to a bot in another environment is not sent: it is held for
+    // that team's review, and the decision arrives later as a message from
+    // Traycer. Otherwise success means the host accepted the message, not
+    // that the receiver has it: an agent on another host may be offline, and
+    // a same-host send gets the same response, so the line claims neither
+    // "delivered" nor "queued".
     const human =
-      responseId === null
-        ? `Message accepted for ${opts.to}`
-        : `Message accepted for ${opts.to} (responseId: ${responseId})`;
-    return { data: { responseId }, human, exitCode: 0 };
+      screening !== null
+        ? heldLine(opts.to, screening)
+        : responseId === null
+          ? `Message accepted for ${opts.to}`
+          : `Message accepted for ${opts.to} (responseId: ${responseId})`;
+    return { data: { responseId, screening }, human, exitCode: 0 };
   };
+}
+
+/**
+ * A held message's line. `decided` is a retry of a message the team already
+ * decided: it is neither pending nor described as undelivered, since an
+ * approval may already have released it. A terminal agent reads the decision
+ * only once it has moved into a chat.
+ */
+function heldLine(
+  to: string,
+  screening: {
+    readonly reviewId: string;
+    readonly status: "pending" | "decided";
+    readonly decisionAfterConversion: boolean;
+  },
+): string {
+  if (screening.status === "pending") {
+    return `Message held for review by ${to}'s team (review: ${screening.reviewId}). It was not sent to the bot; the team's decision will arrive as a message from Traycer${
+      screening.decisionAfterConversion
+        ? " after this agent moves into a chat"
+        : ""
+    }.`;
+  }
+  return screening.decisionAfterConversion
+    ? `${to}'s team has already decided this message (review: ${screening.reviewId}). Its decision will arrive as a message from Traycer after this agent moves into a chat.`
+    : `${to}'s team has already decided this message (review: ${screening.reviewId}). Its decision has reached this agent, or will, as a message from Traycer.`;
 }
 
 /**

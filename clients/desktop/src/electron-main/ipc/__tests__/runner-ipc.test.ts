@@ -1068,6 +1068,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.backgroundRenderingSet,
           RunnerHostInvoke.perWindowStateGet,
           RunnerHostInvoke.perWindowStateCapabilities,
+          RunnerHostInvoke.perWindowStateRequestWrite,
           RunnerHostInvoke.perWindowStateUpdate,
           RunnerHostInvoke.perWindowStateClear,
           RunnerHostInvoke.authSessionGet,
@@ -1131,14 +1132,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
-          // The maintenance-RPC projections the GUI's local fallback serves
-          // when a local host too old for the v1.2.0 `host.*` maintenance
-          // family negotiated it away. Registered by the same
-          // `registerHostManagementIpc` call as the block above.
-          RunnerHostInvoke.traycerMaintenanceUpdateCheck,
-          RunnerHostInvoke.traycerMaintenanceDoctor,
-          RunnerHostInvoke.traycerMaintenanceInstallationInfo,
-          RunnerHostInvoke.traycerMaintenanceInstallVersion,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -9162,7 +9155,7 @@ exit 1
     }
   });
 
-  it("keeps a replaced host's Doctor recovery instruction through main and preload", async () => {
+  it("keeps a replaced host's recovery instruction through main and preload", async () => {
     const { RunnerIpcBridge } = await import("../register-runner-ipc");
     const dir = await mkdtemp(join(tmpdir(), "doctor-identity-"));
     const host = new FakeHost();
@@ -9183,10 +9176,10 @@ exit 1
       window: buildWindow(),
     });
     bridge.install();
-    const channel = RunnerHostInvoke.traycerMaintenanceDoctor;
+    const channel = RunnerHostInvoke.traycerHostLogs;
     const handler = ipcMainState.handlers.get(channel);
-    if (handler === undefined) throw new Error("Doctor handler missing");
-    const request = { expectedHostId: "original" };
+    if (handler === undefined) throw new Error("host logs handler missing");
+    const request = { tailLines: 200, expectedHostId: "original" };
     const transport = vi
       .spyOn(ipcRenderer, "invoke")
       .mockImplementation((_channel, payload) =>
@@ -9200,7 +9193,7 @@ exit 1
         },
       });
       const guidance = buildHostManagementBridge()
-        .maintenanceDoctor(request)
+        .getHostLogs(request)
         .catch(runnerHostRecoveryGuidance);
       await expect(guidance).resolves.toBe(
         "This computer's host changed while that was open. Reopen Settings and try again.",
@@ -9371,8 +9364,11 @@ exit 1
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
+    const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
     const perWindowState = new DeferredPerWindowState();
+    const requestWrite = vi.spyOn(perWindowState, "requestWrite");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -9389,24 +9385,47 @@ exit 1
     });
     bridge.install();
     windowA.sentMessages.length = 0;
+    windowB.sentMessages.length = 0;
 
     const updateHandler = ipcMainState.handlers.get(
       RunnerHostInvoke.perWindowStateUpdate,
     );
-    if (updateHandler === undefined) {
-      throw new Error("perWindowStateUpdate handler missing");
-    }
+    const requestWriteHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.perWindowStateRequestWrite,
+    );
+    if (updateHandler === undefined || requestWriteHandler === undefined)
+      throw new Error("per-window state IPC handlers missing");
 
     const first = Promise.resolve(
-      updateHandler(sender(101), { activeTabId: "tab-a" }),
+      updateHandler(sender(101), { activeTabId: "tab-a" }, "projection"),
     );
+    const sibling = Promise.resolve(
+      updateHandler(sender(202), { activeRoute: "/settings" }),
+    );
+    requestWriteHandler(sender(101));
+    const stillWaiting = requestWrite.mock.calls[0]?.[0];
+    if (stillWaiting === undefined)
+      throw new Error("requestWrite wait predicate missing");
+    expect(stillWaiting()).toBe(true);
     const second = Promise.resolve(
       updateHandler(sender(101), { activeTabId: "tab-b" }),
     );
     perWindowState.settleNext();
     await first;
+    expect(stillWaiting()).toBe(false);
+    // A delayed hint cannot claim the independent update either.
+    requestWriteHandler(sender(101));
+    expect(requestWrite).toHaveBeenCalledTimes(1);
+    perWindowState.settleNext();
+    await sibling;
     perWindowState.settleNext();
     await second;
+
+    expect(
+      windowB.sentMessages.filter(
+        (message) => message.channel === RunnerHostEvent.perWindowStateChange,
+      ),
+    ).toEqual([]);
 
     expect(
       windowA.sentMessages.filter(
@@ -9414,8 +9433,7 @@ exit 1
       ),
     ).toEqual([]);
 
-    // Once nothing is in flight, a main-initiated change still reaches the
-    // window - the counter must reach zero, not latch on.
+    // Once the last receipt arrives, main can publish changes again.
     perWindowState.emitChange("window-a");
     expect(
       windowA.sentMessages.filter(

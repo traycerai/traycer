@@ -123,13 +123,8 @@ export interface SideTabRowProps {
   readonly active: boolean;
   /** Set only on the sample-workspace tab: its session state (L-163). */
   readonly session: "active" | "rest" | null;
-  /** The tab's colours as they draw (`effectiveTabColors`), in order. */
+  /** The tab's colours as they draw, in order. */
   readonly colors: readonly string[];
-  /**
-   * The row sits inside its group's block or column, which carries the group's
-   * colour, so it draws no colour bar or ring of its own.
-   */
-  readonly inBlock: boolean;
   /**
    * Expanded: what draws before the title, inline, with its own space after it
    * (a component icon); the title starts on the row's padding otherwise.
@@ -296,7 +291,7 @@ export function SideTabRow(props: SideTabRowProps) {
             tint={props.colors.at(0) ?? null}
           />
         )}
-        {props.session === null && !props.inBlock ? (
+        {props.session === null ? (
           <SideTabAccent variant={props.variant} colors={accent} />
         ) : null}
         {collapsed ? (
@@ -519,11 +514,7 @@ function CornerBadge(props: { readonly badge: SideTabRowProps["badge"] }) {
     <span
       className={cn(SIDE_TAB_RAIL_BADGE_POSITION_CLASS, "pointer-events-none")}
     >
-      <SideTabRailBadge
-        kind={props.badge}
-        size="tile"
-        testId="side-tab-rail-badge"
-      />
+      <SideTabRailBadge kind={props.badge} testId="side-tab-rail-badge" />
     </span>
   );
 }

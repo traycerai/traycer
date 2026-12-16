@@ -11,7 +11,7 @@ import {
 } from "@/hooks/use-write-press";
 
 /** What a refused open names: every worktree delete stream is this method's. */
-const WORKTREE_DELETE_STREAM_METHOD = "worktree.deleteByPath";
+const WORKTREE_DELETE_STREAM_METHOD = "worktree.deleteBatchByPath";
 
 /** The worktree delete streams one press may open, each on that press alone. */
 export type WorktreeDeleteStreamOpener = (
@@ -19,14 +19,13 @@ export type WorktreeDeleteStreamOpener = (
 ) => (hostId: string) => DurableStreamTransport;
 
 /**
- * Opener for the Settings ▸ Worktrees `worktree.deleteByPath` stream transport.
+ * Opener for the `worktree.deleteBatchByPath` stream transport.
  *
  * The delete is a ONE-SHOT, side-effecting host operation (teardown script + git
  * removal). It must survive the Worktrees tile unmounting so a backgrounded
  * delete keeps its socket (ownership lives in `useWorktreeDeleteRun`), but it
  * must NOT silently re-run if the machine sleeps/wakes or the host respawns -
- * every reconnect re-sends the stream's `subscribe` frame, which re-runs the
- * pipeline host-side. So unlike the chat/terminal durable factory this wires no
+ * every reconnect re-sends the stream's `subscribe` frame. So unlike the chat/terminal durable factory this wires no
  * wake/endpoint re-dial and passes `auth: null` (see `openOneShotStreamTransport`):
  * a dropped socket surfaces the failure instead of re-issuing the delete.
  *

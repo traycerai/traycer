@@ -1490,14 +1490,9 @@ describe("the auto-update row — no longer a caption on the version card; the s
   });
 
   it("stays visible when updates aren't manageable here — it is an account write, not a host capability — while the degrade notice replaces the answer and Update now/Check now withdraw", async () => {
-    // REMOTE, deliberately: `resolveOverviewMethodDegrade` withholds the
-    // degrade when the local maintenance fallback route can still serve the
-    // method (`host-overview-panel.tsx`'s `useOverviewCapabilities`), and
-    // that fallback only exists for the local machine. A remote host has no
-    // fallback route, so leaving `host.update.install` off the negotiated
-    // manifest is the one fixture shape that actually degrades here — the
-    // same reason `host-overview-installation-tab.test.tsx` uses a remote
-    // host for its own unsupported-method pin.
+    // A remote host, deliberately, as `host-overview-installation-tab.test.tsx`
+    // uses for its own unsupported-method pin: leaving `host.update.install`
+    // off the negotiated manifest is what degrades it.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: false,

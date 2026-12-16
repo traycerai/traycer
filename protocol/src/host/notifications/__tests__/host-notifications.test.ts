@@ -7,7 +7,6 @@ import {
   HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
   hostNotificationsClearAll,
   hostNotificationEntrySchema,
-  hostNotificationsGetConfig,
   hostNotificationsIndicatorState,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateV10,
@@ -23,11 +22,14 @@ import {
   hostNotificationsListDowngradeV27ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkRead,
-  hostNotificationsSetConfig,
   hostNotificationsSubscribeV10,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedRowSchema,
+  hostNotificationCloudEntrySchemaV210,
+  hostNotificationCloudEntrySchemaV211,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV110,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedEntryRequestSchema,
   hostNotificationsCloudFeedClearAllRequestSchema,
@@ -1196,12 +1198,6 @@ describe("host.notifications registry membership", () => {
 
   it("registers one flat unary contract per non-list method", () => {
     expect(
-      hostRpcRegistry["host.notifications.getConfig"][1].versions[0].contract,
-    ).toBe(hostNotificationsGetConfig);
-    expect(
-      hostRpcRegistry["host.notifications.setConfig"][1].versions[0].contract,
-    ).toBe(hostNotificationsSetConfig);
-    expect(
       hostRpcRegistry["host.notifications.markRead"][1].versions[0].contract,
     ).toBe(hostNotificationsMarkRead);
     expect(
@@ -1588,5 +1584,106 @@ describe("collab.* kinds are cloud-only: cloudFeed@1.9+ only, every other surfac
       title: "Collaboration",
       body: "Your access to a task was removed",
     });
+  });
+});
+
+describe("a2a.review.decided is cloud-only: cloudFeed@1.11 only, every other surface hides it", () => {
+  const ENTRY = {
+    id: "a2a-review-entry-1",
+    updatedAt: 1_700_000_000_000,
+    readAt: null,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    kind: "a2a.review.decided" as const,
+    sourceRef: "a2a-review:review-1",
+    severity: "info" as const,
+    outcome: "completed" as const,
+    payload: {
+      kind: "a2a_review_decided",
+      reviewId: "review-1",
+      decision: "approved",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-1",
+      surface: "chat",
+    },
+  };
+
+  it("parses on the V211 entry union and is refused by the frozen V210 one", () => {
+    expect(hostNotificationCloudEntrySchemaV211.safeParse(ENTRY).success).toBe(
+      true,
+    );
+    expect(hostNotificationCloudEntrySchemaV210.safeParse(ENTRY).success).toBe(
+      false,
+    );
+  });
+
+  it("carries the row on a @1.11 frame and refuses it on a @1.10 frame", () => {
+    const frame = {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 1,
+      rows: [
+        {
+          entryId: "entry-1",
+          originHostId: "00000000-0000-0000-0000-000000000000",
+          coalesceKey: "a2a-review:review-1",
+          entry: ENTRY,
+          presentation: { epicTitle: null, chatTitle: null },
+        },
+      ],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+    };
+    expect(
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV111.safeParse(frame)
+        .success,
+    ).toBe(true);
+    expect(
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV110.safeParse(frame)
+        .success,
+    ).toBe(false);
+  });
+
+  it("is hidden at cloudFeed @1.10 and visible from @1.11", () => {
+    const surface: HostNotificationsSurface = {
+      method: "host.notifications.cloudFeed.subscribe",
+    };
+    const at10 = { major: 1, minor: 10 };
+    expect(visibleHostNotificationKinds(surface, at10)).not.toContain(
+      "a2a.review.decided",
+    );
+    expect(hiddenHostNotificationKinds(surface, at10)).toContain(
+      "a2a.review.decided",
+    );
+    for (const minor of [11, 12]) {
+      const version = { major: 1, minor };
+      expect(visibleHostNotificationKinds(surface, version)).toContain(
+        "a2a.review.decided",
+      );
+      expect(hiddenHostNotificationKinds(surface, version)).not.toContain(
+        "a2a.review.decided",
+      );
+    }
+  });
+
+  it("stays hidden on list @2.7 and feed @1.11", () => {
+    for (const { surface, version } of [
+      {
+        surface: { method: "host.notifications.list" } as const,
+        version: { major: 2, minor: 7 },
+      },
+      {
+        surface: { method: "host.notifications.feed.subscribe" } as const,
+        version: { major: 1, minor: 11 },
+      },
+    ]) {
+      expect(visibleHostNotificationKinds(surface, version)).not.toContain(
+        "a2a.review.decided",
+      );
+      expect(hiddenHostNotificationKinds(surface, version)).toContain(
+        "a2a.review.decided",
+      );
+    }
   });
 });

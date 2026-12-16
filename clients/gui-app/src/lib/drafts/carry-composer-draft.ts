@@ -1,17 +1,13 @@
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import { submitComposerDraft } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 
 /**
- * Moves a chat composer's unsent draft to the composer of the chat that
- * continues it - a clone on another host - and retires it here exactly as a
- * send would, so it neither stays behind nor lands in Drafts. Nothing is sent:
- * the clone's composer shows it, and that composer's own Send judges it. A
- * composer with nothing to send moves nothing.
+ * Prefill the clone after "Choose another host". Only an explicit
+ * Send or Delete may retire the original draft.
  */
 export function carryComposerDraft(
   from: ChatDraftAddress,
@@ -26,5 +22,4 @@ export function carryComposerDraft(
   const store = useComposerDraftStore.getState();
   store.replaceDraft(to, draft.content, draft.selection);
   store.restoreBrowserAnnotations(to, draft.browserAnnotations);
-  void submitComposerDraft(from);
 }

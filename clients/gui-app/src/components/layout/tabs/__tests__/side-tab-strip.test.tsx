@@ -117,7 +117,7 @@ import {
 } from "@/stores/layout/layout-store";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
+import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -227,7 +227,7 @@ vi.mock(
   },
 );
 
-// The strip's indicator batch, per epic: what a collapsed group's badge reads.
+// The strip's indicator batch, per epic.
 const indicatorState = vi.hoisted(
   (): { value: SurfaceNotificationIndicators } => ({
     value: { epics: {}, chats: {} },
@@ -680,8 +680,8 @@ async function renderStrip(
 /**
  * The shipped layout with the sidebar open in a new tab - the join cases hold
  * a task's pane with its panel open as well as collapsed -
- * and the strip in Tabs only, the view the row and group cases are written
- * about; `setSideStripView` picks the one listing the agents.
+ * and the strip in Tabs only, the view the row cases are written about;
+ * `setSideStripView` picks the one listing the agents.
  */
 const OPEN_SIDEBAR_SNAPSHOT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -781,57 +781,6 @@ function setSideStripView(view: "layered" | "activity"): void {
       ...useLayoutStore.getState().arrangement,
       tabStripPlacement: "left",
       sideStripView: view,
-    },
-  });
-}
-
-/**
- * A group holding a tab and a full split, then an ungrouped tab:
- * One, [Two | Three], Four.
- */
-function openGroupWithTabAndSplit(): void {
-  const seed = (name: string): TabRef => {
-    const id = `e-${name.toLowerCase()}`;
-    useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
-    return { kind: "epic", id };
-  };
-  const one = seed("One");
-  const two = seed("Two");
-  const three = seed("Three");
-  const four = seed("Four");
-  const refs = [one, two, three, four];
-  const member = { groupId: "g" };
-  useTabsStore.setState({
-    version: 2,
-    items: [
-      { kind: "tab", id: tabItemId(one), ref: one },
-      {
-        kind: "split",
-        id: "split-g",
-        left: { kind: "tab", ref: two },
-        right: { kind: "tab", ref: three },
-        focusedSide: "left",
-        routeBackingSide: "left",
-        leftRatio: 0.5,
-      },
-      { kind: "tab", id: tabItemId(four), ref: four },
-    ],
-    activeItemId: tabItemId(four),
-    stripOrder: refs,
-    systemTabs: { history: null, settings: null },
-    // The account's group: the strip draws no other kind.
-    groups: {
-      g: {
-        name: "Work",
-        color: "#8ab4f8",
-        collapsed: false,
-        organizationOwnerId: "user-1",
-      },
-    },
-    customizations: {
-      [tabRefKey(one)]: member,
-      [tabRefKey(two)]: member,
-      [tabRefKey(three)]: member,
     },
   });
 }
@@ -940,10 +889,6 @@ function seedTabColors(ref: TabRef, colors: ReadonlyArray<string>): void {
     ref.id,
     colors.map((color, index) => ownTaskLabel(`Label ${String(index)}`, color)),
   );
-}
-
-function seedTabColor(ref: TabRef, color: string): void {
-  seedTabColors(ref, [color]);
 }
 
 const BAR_COLORS = ["#111111", "#222222", "#333333", "#444444", "#555555"];
@@ -1213,69 +1158,6 @@ describe("<SideTabStrip />", () => {
           "side-tab-waiting-chip",
         ),
       ).toBeNull();
-    });
-
-    it("draws a group holding a tab and a split as one block with its header and no colour bars, and folds", async () => {
-      openGroupWithTabAndSplit();
-      // A member's own colour is kept but not drawn while it is grouped.
-      seedTabColor({ kind: "epic", id: "e-one" }, "#ff0000");
-      // Two flagged members, so the folded badge has to pick the worst:
-      // waiting outranks a failure.
-      indicatorState.value = {
-        epics: {
-          "e-one": {
-            unreadFailure: false,
-            unreadDone: false,
-            pendingApproval: true,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadCount: 1,
-          },
-          "e-three": {
-            unreadFailure: true,
-            unreadDone: false,
-            pendingApproval: false,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadCount: 1,
-          },
-        },
-        chats: {},
-      };
-      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-      const block = screen.getByTestId("side-tab-group-block-g");
-      const header = within(block).getByTestId("side-tab-group-header-g");
-      expect(
-        within(header).getByTestId("side-tab-group-name").textContent,
-      ).toBe("Work");
-      expect(within(header).queryByTestId("side-tab-group-count")).toBeNull();
-      for (const id of ["e-one", "e-two", "e-three"]) {
-        const row = within(block).getByTestId(`tab-epic-${id}`);
-        expect(within(row).queryByTestId("side-tab-accent")).toBeNull();
-      }
-      expect(within(block).queryByTestId("tab-epic-e-four")).toBeNull();
-      expect(
-        within(screen.getByTestId("tab-epic-e-four")).queryByTestId(
-          "side-tab-accent",
-        ),
-      ).not.toBeNull();
-      expect(screen.queryByTestId("side-tab-group-badge")).toBeNull();
-
-      fireEvent.click(header);
-
-      for (const id of ["e-one", "e-two", "e-three"]) {
-        expect(screen.queryByTestId(`tab-epic-${id}`)).toBeNull();
-      }
-      expect(screen.getByTestId("tab-epic-e-four")).toBeDefined();
-      expect(
-        within(screen.getByTestId("side-tab-group-block-g")).getByTestId(
-          "side-tab-group-header-g",
-        ),
-      ).toBeDefined();
-      expect(
-        screen.getByTestId("side-tab-group-badge").getAttribute("data-kind"),
-      ).toBe("approval");
     });
   });
 
@@ -2632,48 +2514,6 @@ describe("<SideTabStrip />", () => {
     expect(strip.className).not.toContain(easingClass);
   });
 
-  it("draws the rail's group as one column around its header tile and its tiles, with no rings, and leaves an ungrouped tile its ring", async () => {
-    openGroupWithTabAndSplit();
-    const own = { kind: "epic", id: "e-one" } as const;
-    seedTabColor(own, "#ff0000");
-    seedTabColor({ kind: "epic", id: "e-four" }, "#00aa00");
-    useSideTabStripStore.setState({ collapsed: true });
-    await renderStrip("/elsewhere", LEFT_STRIP);
-
-    const column = screen.getByTestId("side-tab-group-column-g");
-    expect(within(column).getByTestId("side-tab-group-header-g")).toBeDefined();
-    for (const id of ["e-one", "e-two", "e-three"]) {
-      const tile = within(column).getByTestId(`tab-epic-${id}`);
-      expect(within(tile).queryByTestId("side-tab-accent")).toBeNull();
-    }
-    const four = screen.getByTestId("tab-epic-e-four");
-    expect(column.contains(four)).toBe(false);
-    expect(
-      within(four)
-        .getByTestId("side-tab-accent")
-        .style.getPropertyValue("--side-tab-accent"),
-    ).toBe("#00aa00");
-  });
-
-  it("keeps a folded group's header tile and badge inside its column", async () => {
-    openGroupWithTabAndSplit();
-    useTabsStore.getState().setGroupCollapsed("g", true);
-    indicatorState.value = {
-      epics: { "e-one": { ...NO_FLAGS, pendingApproval: true } },
-      chats: {},
-    };
-    useSideTabStripStore.setState({ collapsed: true });
-    await renderStrip("/elsewhere", LEFT_STRIP);
-
-    const column = screen.getByTestId("side-tab-group-column-g");
-    expect(within(column).queryAllByRole("tab")).toHaveLength(0);
-    expect(
-      within(column)
-        .getByTestId("side-tab-group-badge")
-        .getAttribute("data-kind"),
-    ).toBe("approval");
-  });
-
   describe("the Activity view's sections", () => {
     const MINUTE_MS = 60_000;
 
@@ -3124,81 +2964,6 @@ describe("<SideTabStrip />", () => {
         expect(activateSpy.mock.calls[0]?.[0]).toMatchObject({
           feedId: "host:approval-elsewhere",
         });
-      });
-
-      it("counts a prompt of a task in a collapsed group as that task's own, not a row of its own", async () => {
-        openGroupWithTabAndSplit();
-        useTabsStore.getState().setGroupCollapsed("g", true);
-        indicatorState.value = {
-          epics: { "e-one": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-        seedPrompts([
-          {
-            id: "approval-one",
-            epicId: "e-one",
-            chatId: "c-one",
-            agentTitle: "Deploy agent",
-            taskTitle: "One",
-            minutesAgo: 1,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(screen.queryByTestId("strip-needs-you-prompt")).toBeNull();
-        expect(
-          within(screen.getByTestId("tab-epic-e-one")).getByTestId(
-            "side-tab-section-detail",
-          ).textContent,
-        ).toBe("Approve · Deploy agent");
-      });
-
-      it("draws a group in its section as a block under a label-only header, with no colour bars and a split pair still one unit", async () => {
-        openGroupWithTabAndSplit();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const block = screen.getByTestId("side-tab-group-block-g");
-        const label = within(block).getByTestId("side-tab-group-label-g");
-        expect(label.textContent).toBe("Work");
-        expect(within(label).queryByRole("button")).toBeNull();
-        expect(screen.queryByTestId("side-tab-group-header-g")).toBeNull();
-        for (const row of within(block).getAllByRole("tab")) {
-          expect(within(row).queryByTestId("side-tab-accent")).toBeNull();
-        }
-        expect(
-          within(screen.getByTestId("tab-epic-e-four")).queryByTestId(
-            "side-tab-accent",
-          ),
-        ).not.toBeNull();
-        expect(screen.getAllByTestId(/^split-tab-group-/)).toHaveLength(1);
-        expect(
-          within(block)
-            .getByTestId("split-tab-group-split-g")
-            .querySelectorAll('[role="tab"]'),
-        ).toHaveLength(2);
-      });
-
-      it("gives a group whose tasks fall in two sections a block in each, named and uncounted", async () => {
-        openGroupWithTabAndSplit();
-        isWorking("e-one", "c-one");
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(listed()).toEqual([
-          "side-strip-section-working",
-          "side-tab-group-block-g",
-          "side-strip-section-idle",
-          "side-tab-group-block-g",
-          "tab-epic-e-four",
-        ]);
-        const [working, idle] = screen.getAllByTestId("side-tab-group-block-g");
-        expect(
-          within(working).getByTestId("side-tab-group-label-g").textContent,
-        ).toBe("Work");
-        expect(within(working).getAllByRole("tab")).toHaveLength(1);
-        expect(
-          within(idle).getByTestId("side-tab-group-label-g").textContent,
-        ).toBe("Work");
-        expect(within(idle).getAllByRole("tab")).toHaveLength(2);
       });
 
       it("nests no needs-you rows under a Needs you task and, expanded, lists all its agents with the waiting one first, which then says the request in place of the task's line", async () => {
@@ -3664,7 +3429,7 @@ describe("<SideTabStrip />", () => {
         }
       });
 
-      it("leaves the Layered view in the user's tab order, under its group headers and its Tasks label", async () => {
+      it("leaves the Layered view in the user's tab order, under its Tasks label", async () => {
         openSectionedTasks();
         setSideStripView("layered");
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
@@ -3739,15 +3504,6 @@ describe("<SideTabStrip />", () => {
             .map((agent) => agent.getAttribute("data-status")),
         ).toEqual(["waiting", "failed", "turn"]);
       });
-
-      it("keeps a collapsed group's members in their sections", async () => {
-        openGroupWithTabAndSplit();
-        useTabsStore.getState().setGroupCollapsed("g", true);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(screen.getAllByRole("tab")).toHaveLength(4);
-        expect(screen.queryByTestId("side-tab-group-header-g")).toBeNull();
-      });
     });
 
     /** A task's second line, or `null` when it has none. */
@@ -3758,29 +3514,6 @@ describe("<SideTabStrip />", () => {
         )?.textContent ?? null
       );
     }
-
-    it("draws the rail's group runs as a column in each section, with no rings, and no column for an ungrouped tile", async () => {
-      openGroupWithTabAndSplit();
-      isWorking("e-one", "c-one");
-      seedTabColor({ kind: "epic", id: "e-four" }, "#00aa00");
-      useSideTabStripStore.setState({ collapsed: true });
-      await renderStrip("/elsewhere", LEFT_STRIP);
-
-      const [working, idle] = screen.getAllByTestId("side-tab-group-column-g");
-      expect(within(working).getAllByRole("tab")).toHaveLength(1);
-      expect(within(idle).getAllByRole("tab")).toHaveLength(2);
-      for (const tile of [
-        ...within(working).getAllByRole("tab"),
-        ...within(idle).getAllByRole("tab"),
-      ]) {
-        expect(within(tile).queryByTestId("side-tab-accent")).toBeNull();
-      }
-      const four = screen.getByTestId("tab-epic-e-four");
-      expect(
-        four.closest('[data-testid^="side-tab-group-column-"]'),
-      ).toBeNull();
-      expect(within(four).getByTestId("side-tab-accent")).toBeDefined();
-    });
 
     /** What a nested agent row says after its name. */
     function trailingOf(agentId: string): ReadonlyArray<string | null> {

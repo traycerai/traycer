@@ -250,15 +250,12 @@ function controller(): TabStripController {
     ...HANDLERS,
     headerItemIds: itemIds,
     layoutItems: ITEMS,
-    groups: undefined,
-    customizations: undefined,
     tabs: TABS,
     activeItemId: itemIds[0] ?? null,
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
     dropIndicatorIndex: null,
-    dropGroupId: null,
     dragSourceItemId: null,
     offsets: new Map(),
     indicators: {
@@ -269,7 +266,6 @@ function controller(): TabStripController {
     },
     onNewTab: vi.fn(),
     onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
     dialogs: null,
   };
 }

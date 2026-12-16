@@ -2,7 +2,10 @@ import {
   workspaceComposerCanStart,
   type WorkspaceComposerAvailability,
 } from "@/lib/composer/workspace-composer-availability";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  preparingDraft,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 
 export interface StagedWorkspaceGate {
   readonly canStart: boolean;
@@ -31,11 +34,21 @@ export function useStagedWorkspaceGate(
   surfaceKey: string | null,
   availability: WorkspaceComposerAvailability,
 ): StagedWorkspaceGate {
-  const stagedAhead = useStagedSandboxStore((s) => {
-    const stage = surfaceKey === null ? undefined : s.bySurface[surfaceKey];
-    return stage !== undefined && stage.phase !== "handoff";
-  });
-  if (stagedAhead) return EMPTY_SANDBOX_GATE;
+  const stage = useStagedSandboxStore((s) =>
+    surfaceKey === null ? undefined : s.bySurface[surfaceKey],
+  );
+  if (stage !== undefined) {
+    if (preparingDraft(stage) && stage.phase !== "staged")
+      return {
+        canStart: false,
+        stagedAhead: true,
+        disabledHint:
+          stage.failure === null
+            ? "Wait for the sandbox to start."
+            : "Check the sandbox setup to continue.",
+      };
+    if (stage.phase !== "handoff") return EMPTY_SANDBOX_GATE;
+  }
   return {
     canStart: workspaceComposerCanStart(availability),
     disabledHint: availability.disabledHint,

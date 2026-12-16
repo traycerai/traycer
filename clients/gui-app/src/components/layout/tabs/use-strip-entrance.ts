@@ -16,7 +16,6 @@ const LABEL_RISE_PX = 6;
 
 interface EntranceRequest {
   readonly node: HTMLElement;
-  readonly kind: "tab" | "chip";
   readonly delayMs: number;
   readonly keys: ReadonlyArray<string>;
 }
@@ -42,14 +41,11 @@ const opening = new WeakMap<HTMLElement, Animation>();
 /**
  * Registers a strip member that the coordinator marked as opened or reopened;
  * `useOpenStripEntrances` opens it. `markKeys` is space-separated: every ref
- * the item shows (a split has two), or a group chip's key. A `"tab"` also
- * lifts its label in once there is room; a `"chip"` is too small for that and
- * fades in with its box.
+ * the item shows (a split has two). Its label lifts in once there is room.
  */
 export function useStripEntrance(
   nodeRef: RefObject<HTMLElement | null>,
   markKeys: string,
-  kind: "tab" | "chip",
 ): void {
   const reduceMotion = useReducedMotion() === true;
   useLayoutEffect(() => {
@@ -64,7 +60,6 @@ export function useStripEntrance(
     }
     const request: EntranceRequest = {
       node,
-      kind,
       delayMs: entrance.delayMs,
       keys,
     };
@@ -72,7 +67,7 @@ export function useStripEntrance(
     return () => {
       pending.delete(request);
     };
-  }, [nodeRef, markKeys, kind, reduceMotion]);
+  }, [nodeRef, markKeys, reduceMotion]);
 }
 
 /**
@@ -141,7 +136,7 @@ function measureSlot(node: HTMLElement): SlotSize {
  * strip's own flex sizing, which is the size it was measured at.
  */
 function openSlot(request: EntranceRequest, size: SlotSize): Animation {
-  const { node, kind, delayMs } = request;
+  const { node, delayMs } = request;
   const held = {
     flexGrow: "0",
     flexShrink: "0",
@@ -158,7 +153,6 @@ function openSlot(request: EntranceRequest, size: SlotSize): Animation {
         marginRight: "0px",
         paddingLeft: "0px",
         paddingRight: "0px",
-        ...(kind === "chip" ? { opacity: "0" } : {}),
       },
       {
         ...held,
@@ -167,7 +161,6 @@ function openSlot(request: EntranceRequest, size: SlotSize): Animation {
         marginRight: `${size.marginRight}px`,
         paddingLeft: `${size.paddingLeft}px`,
         paddingRight: `${size.paddingRight}px`,
-        ...(kind === "chip" ? { opacity: "1" } : {}),
       },
     ],
     {
@@ -177,7 +170,7 @@ function openSlot(request: EntranceRequest, size: SlotSize): Animation {
       fill: "both",
     },
   );
-  if (kind === "tab" && node.firstElementChild instanceof HTMLElement) {
+  if (node.firstElementChild instanceof HTMLElement) {
     node.firstElementChild.animate(
       [
         { opacity: "0", transform: `translateY(${LABEL_RISE_PX}px)` },

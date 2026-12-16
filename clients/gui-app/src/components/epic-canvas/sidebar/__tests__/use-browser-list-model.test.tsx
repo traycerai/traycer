@@ -11,6 +11,10 @@ import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/br
 import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useBrowserPanelStore } from "@/stores/epics/browser-panel-store";
 import { useBrowserListModel } from "../use-browser-list-model";
 
@@ -187,6 +191,7 @@ const RECORDS = [
 describe("useBrowserListModel", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    useInitialChatHandoffStore.getState().resetForTests();
     useBrowserPanelStore.setState({ preferences: {} });
     useAuthStore.setState({
       profile: { userId: "user-a", userName: "A", email: "a@example.com" },
@@ -382,6 +387,56 @@ describe("useBrowserListModel", () => {
     );
     expect(result.current.status).toBe("loading");
     expect(result.current.loading).toBe(true);
+  });
+
+  it("lists the first catalog answer at once under a just-sent task's mark, which drew the empty state until then", () => {
+    expect(
+      registerInitialChatHandoff({
+        hostId: "host-local",
+        userId: "user-a",
+        epicId: EPIC,
+        chatId: "chat-first",
+        content: { type: "doc", content: [] },
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-sonnet",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        messageId: "message-first",
+        clientActionId: "action-first",
+        createdAt: 1,
+      }),
+    ).toBe(true);
+    const answers = { current: catalog([], { status: "loading" }) };
+    const wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <BrowserCatalogContext.Provider value={answers.current}>
+        <BrowserSessionsContext.Provider value={idleLive()}>
+          {children}
+        </BrowserSessionsContext.Provider>
+      </BrowserCatalogContext.Provider>
+    );
+    const view = renderHook(() => useBrowserListModel(EPIC, "", null), {
+      wrapper,
+    });
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.groups).toEqual([]);
+
+    answers.current = catalog(RECORDS, {});
+    view.rerender();
+
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.groups.map((group) => group.hostId)).toEqual([
+      "host-local",
+      "host-work",
+    ]);
   });
 
   it("keeps the last known groups when a refetch fails", () => {

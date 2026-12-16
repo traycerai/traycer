@@ -227,7 +227,7 @@ function unstartedDeliveryPhase(
  * `initialHostId` preselects (`null` is the source chat's own host),
  * `onlyHostIds` narrows the list (a team's hosts; `null` is every host), and
  * `stagedSandbox` is a New sandbox picked in the chat's host chip, which the
- * fork lands on. `carriesComposerDraft` moves the source composer's unsent
+ * fork lands on. `carriesComposerDraft` copies the source composer's unsent
  * draft to the clone once the clone exists.
  */
 export interface ForkDialogOpening {
@@ -247,7 +247,7 @@ export const FORK_ON_SOURCE_HOST: ForkDialogOpening = {
 
 /**
  * A sandbox refusal's "Choose another host": the whole chat, its host picked
- * in the dialog, and the refused message moved to the clone's composer unsent.
+ * in the dialog, and the refused message copied to the clone's composer unsent.
  */
 const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
   ...FORK_ON_SOURCE_HOST,

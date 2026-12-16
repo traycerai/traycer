@@ -524,7 +524,11 @@ export function publishedChatSessionState(
     stateFailedSendRestoration: () => undefined,
     markNoticeDelivered: () => undefined,
     takeSetupFailedRestoration: () => null,
-    takeMessageDeliveryRestoration: () => null,
+    peekSetupFailedRestoration: () => null,
+    peekMessageDeliveryRestoration: () => null,
+    settleMessageDeliveryRestoration: () => undefined,
+    bindComposerRestoreTarget: () => () => undefined,
+    draftRestoreClaim: () => null,
     setCurrentComposerSettings: () => undefined,
     dispose: () => undefined,
   };

@@ -317,14 +317,17 @@ vi.mock("../composer-attachment-drop-zone", () => ({
   ComposerAttachmentDropZone: (props: { readonly children: ReactNode }) =>
     props.children,
 }));
-// The shell keeps only its editor slot: the toolbar and menus around it need a
-// host runtime and say nothing about where a draft is saved.
+// The shell keeps only its attachment strip and editor slots: the toolbar and
+// menus around it need a host runtime and say nothing about where a draft is
+// saved.
 vi.mock("@/components/home/composer/composer-shell", () => ({
   ComposerShell: (props: {
+    readonly attachmentsStrip: ReactNode;
     readonly editor: ReactNode;
     readonly toolbar: ReactNode;
   }) => (
     <>
+      {props.attachmentsStrip}
       {props.editor}
       {answers.showToolbar ? props.toolbar : null}
     </>

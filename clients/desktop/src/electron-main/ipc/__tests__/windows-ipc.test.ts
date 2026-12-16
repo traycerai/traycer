@@ -1103,6 +1103,8 @@ async function checkMoveDisposition(
   let replyDuringWrite: unknown;
   let secondClaim: unknown;
   let pickRenames = 0;
+  let followupWindowSave: Promise<void> | null = null;
+  let stopFollowup: (() => void) | null = null;
   const renameSpy = vi
     .spyOn(nodeDesktopStateFs, "rename")
     .mockImplementation(async (from, to) => {
@@ -1125,13 +1127,22 @@ async function checkMoveDisposition(
     });
   try {
     const outstanding =
-      outcome === "busy window file"
+      outcome === "busy window file settles" ||
+      outcome === "busy window file stays busy"
         ? snapshots.setWindowSnapshots({}, [], null)
+        : null;
+    stopFollowup =
+      outcome === "busy window file stays busy"
+        ? snapshots.onWindowFileSaved(() => {
+            if (followupWindowSave !== null) return;
+            followupWindowSave = snapshots.setWindowSnapshots({}, [], null);
+          })
         : null;
     const answer = await finish(completion);
     if (outstanding !== null) await outstanding;
     const initialized =
       outcome === "finish before reply" ||
+      outcome === "busy window file settles" ||
       outcome === "reload during pick write";
     const competing = outcome === "competing pick";
     if (releaseCreate !== null) {
@@ -1142,7 +1153,10 @@ async function checkMoveDisposition(
       expect(secondClaim).toBe(false);
     }
     expect(answer).toBe(
-      outcome === "move" || outcome === "rollback" || releaseCreate !== null,
+      outcome === "move" ||
+        outcome === "rollback" ||
+        outcome === "busy window file settles" ||
+        releaseCreate !== null,
     );
     expect(pickRenames).toBe(initialized || competing ? 1 : 0);
     if (initialized) expect(pickState(inherited)).toBe("match");
@@ -1163,8 +1177,10 @@ async function checkMoveDisposition(
       }),
     ).toBe(false);
   } finally {
+    stopFollowup?.();
     renameSpy.mockRestore();
     initializeSpy.mockRestore();
+    await followupWindowSave;
   }
 }
 
@@ -1209,7 +1225,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     "throw after acceptance",
     "no edit",
     "different draft",
-    "busy window file",
+    "busy window file settles",
+    "busy window file stays busy",
     "changed caret",
     "changed pick",
     "finish before reply",
@@ -2875,7 +2892,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     }
   });
 
-  it("keeps a delayed A route and draft label out of B after the window rebinds", async () => {
+  it("keeps a delayed A route and layout out of B after the window rebinds", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-account-route-"));
     const windows = await registerDraftWindows(directory, true, true);
     const initialAdmission = windows.accounts.current();
@@ -2892,11 +2909,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           ref: { kind: "draft", id: draftId },
         },
       ],
-      customizations: {
-        [`draft:${draftId}`]: { label: "Account A synthetic label" },
-      },
       activationHistory: [{ kind: "draft", id: draftId }],
-      groups: {},
     };
     const draft = {
       ...buildDraft(draftId),
@@ -2933,10 +2946,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         },
       ],
       activationHistory: [{ kind: "epic", id: "account-b-tab" }],
-      customizations: {
-        "epic:account-b-tab": { label: "Account B synthetic label" },
-      },
-      groups: {},
     };
     try {
       await loadDraftPicks(windows, 101);
@@ -3012,13 +3021,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         activeRoute: "/epics/account-b-epic/account-b-tab",
         tabStripLayout: accountBLayout,
       });
-      expect(JSON.stringify(projection)).not.toContain(
-        "Account A synthetic label",
-      );
+      expect(JSON.stringify(projection)).not.toContain(`tab:draft:${draftId}`);
       expect(JSON.stringify(projection)).not.toContain(
         "Account A synthetic text",
       );
-      expect(JSON.stringify(projection)).toContain("Account B synthetic label");
+      expect(JSON.stringify(projection)).toContain("tab:epic:account-b-tab");
       expect(JSON.stringify(projection)).toContain("Account B synthetic text");
     } finally {
       await closeDraftWindows(windows);
@@ -3173,10 +3180,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           },
         ],
         activationHistory: [{ kind: "draft", id: draftId }],
-        customizations: {
-          [`draft:${draftId}`]: { label: "Saved draft placement" },
-        },
-        groups: {},
       };
       const neutralLayout = {
         version: 2,
@@ -3189,8 +3192,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           },
         ],
         activationHistory: [{ kind: "epic", id: "neutral-epic" }],
-        customizations: {},
-        groups: {},
       };
       const writer = new DesktopStateStore({ filePath, logger });
       await writer.load();
@@ -5512,7 +5513,7 @@ describe("locally closed account draft moves", () => {
   });
 });
 
-describe("account-aware per-window reset and organization projection", () => {
+describe("account-aware per-window reset", () => {
   it("clears neutral layout through IPC after Clear and rebind while retaining the new account draft", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-account-window-clear-"),
@@ -5558,13 +5559,23 @@ describe("account-aware per-window reset and organization projection", () => {
           ],
         },
       };
+      const neutralLayout = {
+        version: 2,
+        items: [
+          {
+            kind: "tab",
+            id: "tab:epic:neutral-tab",
+            ref: { kind: "epic", id: "neutral-tab" },
+          },
+        ],
+      };
       await admittedWindowUpdate(windows, 101, {
         epicTabs: [
           { id: "neutral-tab", epicId: "epic-after-clear", name: "Work" },
         ],
         activeTabId: "neutral-tab",
         canvasByTabId: { "neutral-tab": { layout: "split" } },
-        tabStripLayout: { groups: { "neutral-group": { label: "Work" } } },
+        tabStripLayout: neutralLayout,
         activeRoute: "/epic/epic-after-clear",
         landingDraftEdits: [
           { kind: "create", draft, clearRevision: appliedClearRevision },
@@ -5580,7 +5591,7 @@ describe("account-aware per-window reset and organization projection", () => {
         epicTabs: [{ id: "neutral-tab", epicId: "epic-after-clear" }],
         activeTabId: "neutral-tab",
         canvasByTabId: { "neutral-tab": { layout: "split" } },
-        tabStripLayout: { groups: { "neutral-group": { label: "Work" } } },
+        tabStripLayout: neutralLayout,
         activeRoute: "/epic/epic-after-clear",
         landingDrafts: [draft],
         activeLandingDraftId: draft.id,
@@ -5630,126 +5641,6 @@ describe("account-aware per-window reset and organization projection", () => {
         await reopenedStore.flush();
       }
     } finally {
-      await closeDraftWindows(windows);
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("withholds organization layout on unbound get and account-reset publication until retirement evidence is ready", async () => {
-    const directory = await mkdtemp(
-      join(tmpdir(), "traycer-org-layout-evidence-"),
-    );
-    const windows = await registerDraftWindows(directory, true, true);
-    let evidenceReady = windows.preferences.sharedAccountRecordsReady();
-    windows.snapshots.setAccountRetirementEvidence(() => evidenceReady);
-    const stopEvidence = windows.preferences.onRetirementLifetimeChanged(() => {
-      const next = windows.preferences.sharedAccountRecordsReady();
-      if (next === evidenceReady) return;
-      evidenceReady = next;
-      if (next) windows.perWindowState.accountRetirementEvidenceChanged();
-    });
-    const stopRetirement = windows.preferences.onAccountRetirementCleanup(
-      async (hash) => windows.perWindowState.retireAccount(hash),
-    );
-    try {
-      await loadWindowAccount(windows, 101, ACCOUNT, "bind-layout-owner");
-      const layout = {
-        groups: {
-          "foreign-owner-group": {
-            organizationOwnerId: ACCOUNT,
-            label: "Synthetic organization group",
-          },
-          "neutral-group": { label: "Unowned layout group" },
-        },
-        customizations: {
-          "foreign-owner-customization": {
-            organizationOwnerId: ACCOUNT,
-            color: "violet",
-          },
-          "neutral-customization": { color: "slate" },
-        },
-      };
-      await admittedWindowUpdate(windows, 101, { tabStripLayout: layout });
-      // The owner-bearing maps of a projected layout, compared exactly.
-      const layoutOf = (value: unknown): unknown => {
-        const projected =
-          typeof value === "object" &&
-          value !== null &&
-          "tabStripLayout" in value
-            ? value.tabStripLayout
-            : null;
-        return typeof projected === "object" &&
-          projected !== null &&
-          "groups" in projected &&
-          "customizations" in projected
-          ? {
-              groups: projected.groups,
-              customizations: projected.customizations,
-            }
-          : undefined;
-      };
-      expect(
-        layoutOf(
-          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-        ),
-      ).toEqual(layout);
-      const neutralLayout = {
-        groups: { "neutral-group": { label: "Unowned layout group" } },
-        customizations: { "neutral-customization": { color: "slate" } },
-      };
-
-      windows.source.sentMessages.length = 0;
-      const retirement = windows.preferences.retireAccount({
-        requestId: "synthetic-account-retirement-held",
-        accountId: ACCOUNT,
-        accepted: () => undefined,
-      });
-      expect(windows.preferences.sharedAccountRecordsReady()).toBe(false);
-      setAccountSession(
-        windows.session,
-        "account-b",
-        "synthetic-account-b",
-        true,
-      );
-
-      const resetNotice = windows.source.sentMessages.find(
-        ({ channel, payload }) =>
-          channel === RunnerHostEvent.perWindowStateChange &&
-          typeof payload === "object" &&
-          payload !== null &&
-          "landingAccountChanged" in payload,
-      );
-      expect(resetNotice?.payload).toMatchObject({
-        landingAccountChanged: true,
-      });
-      expect(layoutOf(resetNotice?.payload)).toEqual(neutralLayout);
-      expect(
-        layoutOf(
-          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-        ),
-      ).toEqual(neutralLayout);
-
-      await retirement;
-      expect(windows.preferences.sharedAccountRecordsReady()).toBe(true);
-      const layoutNotice = windows.source.sentMessages.findLast(
-        ({ channel, payload }) =>
-          channel === RunnerHostEvent.perWindowStateChange &&
-          typeof payload === "object" &&
-          payload !== null &&
-          "organizationLayoutOnly" in payload,
-      );
-      expect(layoutNotice?.payload).toMatchObject({
-        organizationLayoutOnly: true,
-      });
-      expect(layoutOf(layoutNotice?.payload)).toEqual(neutralLayout);
-      expect(
-        layoutOf(
-          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-        ),
-      ).toEqual(neutralLayout);
-    } finally {
-      stopRetirement();
-      stopEvidence();
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
     }

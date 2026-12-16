@@ -73,7 +73,7 @@ import type {
   DesktopEpicVisibilityEntry,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
-import { createElement } from "react";
+import { createElement, useMemo } from "react";
 import {
   act as reactAct,
   cleanup as reactCleanup,
@@ -82,6 +82,7 @@ import {
 import { ChatTileErrorNoticeToasts } from "@/components/epic-canvas/renderers/chat-tile-error-notice-toasts";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 // Pins 9c/9d drive the REAL toast layer, which speaks through sonner; the
@@ -112,9 +113,15 @@ function HandoffAndToasts(props: {
     readonly epicId: string;
   };
 }) {
+  const chatId = props.handle.store.getState().chatId;
+  const draftTarget = useMemo(
+    () => plainRestoreTarget(props.handle.epicId, chatId),
+    [chatId, props.handle.epicId],
+  );
   useInitialChatHandoffDriver({
     handle: props.handle,
-    nodeId: props.handle.store.getState().chatId,
+    nodeId: chatId,
+    draftTarget,
     scope: props.scope,
     profileUserId: "user-1",
     // Never consulted here: this file registers no handoff, so the driver's

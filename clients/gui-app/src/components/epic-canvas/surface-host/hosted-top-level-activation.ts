@@ -10,12 +10,16 @@ import {
 } from "@/stores/tabs/layout";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import { resolveHostedTileOwningTab } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
-import type { TopLevelSurfaceActivator } from "@/components/layout/top-level-surface-activation-context";
 
 export interface HostedTopLevelActivationContext {
+  /**
+   * The strip tab each top-level surface is selected as, by the surface's
+   * ref key: its own tab, or for a draft's pending task, the draft.
+   */
   readonly tabsByRefKey: ReadonlyMap<string, HeaderTab>;
   readonly activeItem: StripItem | null;
-  readonly activate: TopLevelSurfaceActivator | null;
+  /** Activates `tab`, the owner of the surface keyed `surfaceKey`. */
+  readonly activate: ((tab: HeaderTab, surfaceKey: string) => void) | null;
 }
 
 export function refsMatch(ref: TabRef | SplitSide, tab: HeaderTab): boolean {
@@ -45,9 +49,10 @@ export function activateHostedTopLevelSurface(
   if (!(target instanceof Element)) return;
   const owningTab = resolveHostedTileOwningTab(target);
   if (owningTab === null) return;
-  const tab = context.tabsByRefKey.get(tabRefKey(owningTab));
+  const surfaceKey = tabRefKey(owningTab);
+  const tab = context.tabsByRefKey.get(surfaceKey);
   if (tab === undefined || refIsFocused(context.activeItem, tab)) return;
-  context.activate(tab);
+  context.activate(tab, surfaceKey);
 }
 
 /**

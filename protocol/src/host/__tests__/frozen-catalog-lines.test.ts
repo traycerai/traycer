@@ -14,6 +14,7 @@ import {
   listAgentsResponseSchemaV100,
   listAgentsResponseSchemaV101,
   listAgentsResponseSchemaV102,
+  listAgentsResponseSchemaV103,
   listAgentsResponseSchema,
 } from "@traycer/protocol/host/agent/shared";
 import {
@@ -175,9 +176,12 @@ const LIVE_FROZEN_EXPORTS = {
   // 10.2 froze when 10.3 opened for serviceTier; its dump did not change by
   // the freeze.
   "agent.list@10.2": listAgentsResponseSchemaV102,
+  // 10.3 froze when 10.4 opened for the `screened` reach; its dump did not
+  // change by the freeze.
+  "agent.list@10.3": listAgentsResponseSchemaV103,
   // The head line. It dumps LIVE, so the next attempt to grow the agent
   // summary goes red on this line.
-  "agent.list@10.3": listAgentsResponseSchema,
+  "agent.list@10.4": listAgentsResponseSchema,
   "providers.list@1.0": providersListResponseSchemaV10,
   "providers.list@2.0": providersListResponseSchemaV20,
   "providers.list@3.0": providersListResponseSchemaV30,

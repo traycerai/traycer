@@ -143,6 +143,7 @@ function fakeEditor(
     removeImageAttachmentById: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -211,6 +212,8 @@ function mountSubmit(args: {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
+      textOnly: false,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -689,6 +692,8 @@ function mountSubmitRerenderable(initial: {
       useChatComposerSubmit({
         taskId: initial.taskId,
         draftAddress: epic1Chat(initial.taskId),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: initial.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -1054,6 +1059,8 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
       useChatComposerSubmit({
         taskId,
         draftAddress: epic1Chat(taskId),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: fakeEditor(doc, null) },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

@@ -38,7 +38,11 @@ import {
   type LandingComposerActions,
   type LandingStagedSandboxResult,
 } from "@/components/home/hooks/use-landing-composer-actions";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import {
   flushLandingDraftProjection,
   useLandingDraftStore,
@@ -145,6 +149,37 @@ describe("useLandingComposerActions", () => {
           settled: null,
           toolbar: defaultToolbar(),
         });
+      });
+    }
+
+    /** The press of Send: reserves the task and saves its first message. */
+    function pressTask(
+      result: { readonly current: LandingComposerActions },
+      draftId: string,
+    ): { readonly epicId: string } {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected the draft's runtime");
+      act(() => {
+        expect(
+          result.current.beginTask({
+            runtime,
+            content: jsonContentForPrompt(SUBMITTED_PROMPT),
+            hostId: TEST_HOST_ID,
+            toolbar: defaultToolbar(),
+            slashCatalog: null,
+          }),
+        ).toBe(true);
+      });
+      const reservation = taskReservationsSnapshot().get(draftId);
+      if (reservation === undefined) throw new Error("expected a reservation");
+      return { epicId: reservation.epicId };
+    }
+
+    function handoffOf(epicId: string) {
+      return selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+        hostId: TEST_HOST_ID,
+        userId: useAuthStore.getState().profile?.userId ?? null,
+        epicId,
       });
     }
 
@@ -437,86 +472,109 @@ describe("useLandingComposerActions", () => {
       }
     });
 
-    it("keeps the draft when a create answer is lost, and gives it up when the 90 second look finds nothing", async () => {
-      await openDesktopWindow("user-landing", null);
-      const draftId = "draft-held";
-      openDraftTab(draftId);
-      await flushLandingDraftProjection();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      vi.mocked(toast).mockClear();
-      const createGate = deferred<unknown>();
-      const createStarted = deferred<void>();
-      landingMocks.request.mockImplementation((method) => {
-        if (method === "epic.create") {
-          createStarted.resolve();
-          return createGate.promise;
-        }
-        if (method === "epic.getTaskContexts") {
-          const epicId = createdEpicIdFromRequests();
-          return Promise.resolve({
-            tasks: { [epicId]: { status: "confirmed-absent" } },
-          });
-        }
-        return Promise.resolve({});
-      });
-      const { result, queryClient } = renderActions();
-      const { decision, finished, stop } = watchAttempt(
-        draftId,
-        queryClient,
-        () => {
-          createGate.resolve({ roomInfo: null });
-        },
-      );
-      try {
-        submitDraft(result, draftId);
-        await untilAborted(
-          Promise.race([createStarted.promise, finished.promise]),
-          testSignal,
+    it.each([
+      { entry: "a submit alone", pressed: false },
+      {
+        entry: "a press that reserved the task, then the submit",
+        pressed: true,
+      },
+    ])(
+      "keeps the draft when a create answer is lost, and gives it up when the 90 second look finds nothing, from $entry",
+      async ({ pressed }) => {
+        await openDesktopWindow("user-landing", null);
+        const draftId = "draft-held";
+        openDraftTab(draftId);
+        await flushLandingDraftProjection();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        vi.mocked(toast).mockClear();
+        const createGate = deferred<unknown>();
+        const createStarted = deferred<void>();
+        landingMocks.request.mockImplementation((method) => {
+          if (method === "epic.create") {
+            createStarted.resolve();
+            return createGate.promise;
+          }
+          if (method === "epic.getTaskContexts") {
+            const epicId = createdEpicIdFromRequests();
+            return Promise.resolve({
+              tasks: { [epicId]: { status: "confirmed-absent" } },
+            });
+          }
+          return Promise.resolve({});
+        });
+        const { result, queryClient } = renderActions();
+        const { decision, finished, stop } = watchAttempt(
+          draftId,
+          queryClient,
+          () => {
+            createGate.resolve({ roomInfo: null });
+          },
         );
-        expect(createCalls()).toHaveLength(1);
-        await act(() => {
-          createGate.reject(
-            new RetryableTransportError({
-              code: "RPC_ERROR",
-              message: "connection refused",
-              requestId: "dial",
-              method: "epic.create",
-              fatalDetails: null,
-              replaySafetyFromKey: false,
-            }),
+        try {
+          const task = pressed ? pressTask(result, draftId) : null;
+          submitDraft(result, draftId);
+          await untilAborted(
+            Promise.race([createStarted.promise, finished.promise]),
+            testSignal,
           );
-          return Promise.resolve();
-        });
-        expect(vi.mocked(toast)).not.toHaveBeenCalled();
-        expect(toast.error).not.toHaveBeenCalled();
-        expect(
-          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
-            .isSubmitting,
-        ).toBe(true);
-        expect(
-          useLandingDraftStore.getState().drafts.map(({ id }) => id),
-        ).toContain(draftId);
+          if (task !== null) {
+            // The Send went out under the ids the press reserved, record saved.
+            expect(createdEpicIdFromRequests()).toBe(task.epicId);
+            expect(handoffOf(task.epicId)).not.toBeNull();
+          }
+          expect(createCalls()).toHaveLength(1);
+          await act(() => {
+            createGate.reject(
+              new RetryableTransportError({
+                code: "RPC_ERROR",
+                message: "connection refused",
+                requestId: "dial",
+                method: "epic.create",
+                fatalDetails: null,
+                replaySafetyFromKey: false,
+              }),
+            );
+            return Promise.resolve();
+          });
+          expect(vi.mocked(toast)).not.toHaveBeenCalled();
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(
+            draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+              .isSubmitting,
+          ).toBe(true);
+          expect(
+            useLandingDraftStore.getState().drafts.map(({ id }) => id),
+          ).toContain(draftId);
 
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
-        });
-        await untilAborted(finished.promise, testSignal);
-        expect(await decision()).toBe("deadline-absent");
-        expect(toast.error).toHaveBeenCalledTimes(1);
-        expect(toast.error).toHaveBeenCalledWith("Couldn't create task.");
-        expect(vi.mocked(toast)).not.toHaveBeenCalled();
-        expect(landingMocks.navigate).not.toHaveBeenCalled();
-        expect(
-          useLandingDraftStore.getState().drafts.map(({ id }) => id),
-        ).toContain(draftId);
-        expect(
-          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
-            .isSubmitting,
-        ).toBe(false);
-      } finally {
-        await stop();
-      }
-    });
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+          });
+          await untilAborted(finished.promise, testSignal);
+          expect(await decision()).toBe("deadline-absent");
+          expect(toast.error).toHaveBeenCalledTimes(1);
+          expect(toast.error).toHaveBeenCalledWith("Couldn't create task.");
+          expect(vi.mocked(toast)).not.toHaveBeenCalled();
+          expect(landingMocks.navigate).not.toHaveBeenCalled();
+          expect(
+            useLandingDraftStore.getState().drafts.map(({ id }) => id),
+          ).toContain(draftId);
+          expect(
+            draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+              .isSubmitting,
+          ).toBe(false);
+          // The create made nothing: its record is withdrawn, and the draft
+          // keeps what was typed.
+          if (task !== null) expect(handoffOf(task.epicId)).toBeNull();
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === draftId)?.content,
+          ).toEqual(jsonContentForPrompt(SUBMITTED_PROMPT));
+        } finally {
+          await stop();
+        }
+      },
+    );
 
     it("places the task when a create that never answered is found after 90 seconds", async () => {
       const signal = testSignal;

@@ -507,10 +507,10 @@ function refusalKindText(
       return null;
     case "worktree_missing":
       return hostLabel === null
-        ? `This ${noun}'s worktree no longer exists on its host. Start a new agent from this task.`
-        : `This ${noun}'s worktree no longer exists on ${hostLabel}. Start a new agent from this task.`;
+        ? `This ${noun}'s worktree no longer exists on its host. Start a new bot from this task.`
+        : `This ${noun}'s worktree no longer exists on ${hostLabel}. Start a new bot from this task.`;
     case "no_workspace":
-      return `This ${noun} has no folder to run in any more. Start a new agent from this task.`;
+      return `This ${noun} has no folder to run in any more. Start a new bot from this task.`;
     case "message_changed":
       return "The original message changed, so it can't be replayed. Send it again from the composer.";
     case "message_unreplayable":

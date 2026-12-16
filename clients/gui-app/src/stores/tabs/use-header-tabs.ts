@@ -27,6 +27,13 @@ import {
   getEpicSessionHostId,
 } from "@/lib/registries/epic-session-registry";
 import { useHeaderTabAppearance } from "@/hooks/appearance/use-header-tab-appearance";
+import {
+  taskReservationsSnapshot,
+  useDraftTaskReservation,
+  useDraftTaskReservations,
+  type TaskReservation,
+} from "@/stores/home/pending-task";
+import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
 
 /**
  * Revision over "which host serves which open epic".
@@ -91,6 +98,8 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
   );
   const draftTabs = useOpenLandingDrafts();
   const systemTabs = useTabsStore(useShallow((s) => s.systemTabs));
+  // A draft whose Send is pending is named as its task; see `draftHeaderTab`.
+  const taskReservations = useDraftTaskReservations();
 
   const epicTabsById = useMemo(
     () => new Map<string, EpicViewTab>(epicTabs.map((t) => [t.tabId, t])),
@@ -111,6 +120,7 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
           systemTabs,
           structuralLockRevision,
           epicSessionHostRevision: epicSessionHostRevisionValue,
+          taskReservations,
         }),
       ),
     [
@@ -120,6 +130,7 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
       stripOrder,
       structuralLockRevision,
       systemTabs,
+      taskReservations,
     ],
   );
 }
@@ -173,6 +184,7 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
   );
   const draftTabs = useOpenLandingDrafts();
   const systemTabs = useTabsStore(useShallow((s) => s.systemTabs));
+  const taskReservations = useDraftTaskReservations();
   const epicTabsById = useMemo(
     () => new Map<string, EpicViewTab>(epicTabs.map((tab) => [tab.tabId, tab])),
     [epicTabs],
@@ -192,6 +204,7 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
           systemTabs,
           structuralLockRevision,
           epicSessionHostRevision: epicSessionHostRevisionValue,
+          taskReservations,
         }),
       ),
     [
@@ -201,6 +214,7 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
       items,
       structuralLockRevision,
       systemTabs,
+      taskReservations,
     ],
   );
 }
@@ -353,10 +367,12 @@ export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
   );
   // A host-only row rewrite keeps the mounted tab model when the displayed
   // fields are equal. The last model belongs to this subscription.
+  const sendingTask =
+    useDraftTaskReservation(ref?.kind === "draft" ? ref.id : null) !== null;
   const draft = useLandingDraftRetirements(
     useShallow(() =>
       cachedDraft !== null && isOpenLandingDraft(cachedDraft)
-        ? draftHeaderTab(cachedDraft)
+        ? draftHeaderTab(cachedDraft, sendingTask)
         : null,
     ),
   );
@@ -453,8 +469,34 @@ const epicHeaderTabCache = new WeakMap<
   Map<EpicHeaderTabCacheKey, HeaderTab>
 >();
 const draftHeaderTabCache = new WeakMap<LandingDraftTab, HeaderTab>();
-function draftHeaderTab(draft: LandingDraftTab): HeaderTab {
-  return memoizedHeaderTab(draftHeaderTabCache, draft, TAB_KINDS.draft.build);
+const sendingDraftHeaderTabCache = new WeakMap<LandingDraftTab, HeaderTab>();
+/**
+ * A draft whose Send is pending shows, in its tab, the task it opens, so the
+ * tab is named and marked as that task from the press (`sendingTask`).
+ */
+function draftHeaderTab(
+  draft: LandingDraftTab,
+  sendingTask: boolean,
+): HeaderTab {
+  return sendingTask
+    ? memoizedHeaderTab(sendingDraftHeaderTabCache, draft, (source) => ({
+        ...TAB_KINDS.draft.build(source),
+        name: UNTITLED_EPIC_TITLE,
+        icon: null,
+      }))
+    : memoizedHeaderTab(draftHeaderTabCache, draft, TAB_KINDS.draft.build);
+}
+
+/** The header tab of a task's reserved record, the tab its draft becomes. */
+export function reservedEpicHeaderTab(
+  view: EpicViewTab,
+  hostId: string | null,
+): HeaderTab {
+  return memoizedEpicHeaderTab(
+    view,
+    hostId,
+    headerTabLockState({ kind: "epic", id: view.tabId }),
+  );
 }
 const historyHeaderTabCache = new WeakMap<SystemTab, HeaderTab>();
 const settingsHeaderTabCache = new WeakMap<SystemTab, HeaderTab>();
@@ -485,6 +527,8 @@ interface HeaderTabSources {
    * memo above it, exactly as `structuralLockRevision` does for the locks.
    */
   readonly epicSessionHostRevision: number;
+  /** Each draft's task reservation; a sending draft is named as its task. */
+  readonly taskReservations: ReadonlyMap<string, TaskReservation>;
 }
 
 function memoizedEpicHeaderTab(
@@ -522,7 +566,7 @@ function resolveRef(
   ref: TabRef,
   sources: HeaderTabSources,
 ): ReadonlyArray<HeaderTab> {
-  const { epicTabsById, draftTabsById, systemTabs } = sources;
+  const { epicTabsById, draftTabsById, systemTabs, taskReservations } = sources;
   if (ref.kind === "sample-workspace")
     return [TAB_KINDS["sample-workspace"].build(null)];
   if (ref.kind === "epic") {
@@ -539,7 +583,12 @@ function resolveRef(
   if (ref.kind === "draft") {
     const source = draftTabsById.get(ref.id);
     if (source === undefined) return [];
-    return [draftHeaderTab(source)];
+    return [
+      draftHeaderTab(
+        source,
+        taskReservations.get(ref.id)?.state === "reserved",
+      ),
+    ];
   }
   if (ref.kind === "history") {
     const source = systemTabs.history;
@@ -581,6 +630,7 @@ export function getHeaderTabs(): ReadonlyArray<HeaderTab> {
       systemTabs,
       structuralLockRevision: getTabStructuralLockRevision(),
       epicSessionHostRevision: getEpicSessionHostRevision(),
+      taskReservations: taskReservationsSnapshot(),
     }),
   );
 }

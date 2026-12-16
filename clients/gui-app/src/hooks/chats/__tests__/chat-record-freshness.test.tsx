@@ -51,6 +51,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { useChatViewPending } from "@/components/courier/use-courier-chat";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   invalidateEpicChatRecords,
@@ -393,6 +394,24 @@ async function settleFirstRead(): Promise<void> {
     );
   });
 }
+
+describe("opening a chat without a local record", () => {
+  it("waits only while a task is reading its first list, across shared tabs", () => {
+    const options = { wrapper: fixture.Wrapper };
+    const view = renderHook(
+      () => useChatViewPending("missing", false),
+      options,
+    );
+    expect(view.result.current).toBe(false);
+
+    const first = renderHook(() => useEpicSyncChatRecords(EPIC_ID), options);
+    const second = renderHook(() => useEpicSyncChatRecords(EPIC_ID), options);
+    first.unmount();
+    expect(view.result.current).toBe(true);
+    second.unmount();
+    expect(view.result.current).toBe(false);
+  });
+});
 
 describe("record-list deletion authority", () => {
   it("treats an unsupported initial list as authoritative doc-only data without retrying", async () => {

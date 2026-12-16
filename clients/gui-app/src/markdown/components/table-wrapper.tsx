@@ -1,5 +1,9 @@
+import {
+  horizontalScrollFadeClass,
+  useHorizontalScrollEdges,
+} from "@/hooks/ui/use-horizontal-scroll-edges";
 import { cn } from "@/lib/utils";
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
 
 interface TableProps {
   children?: ReactNode;
@@ -7,16 +11,16 @@ interface TableProps {
   [key: string]: unknown;
 }
 
-/*
- * The chrome for all of these lives in `index.css` under the same class names,
- * which the elements already carried. Only the per-cell alignment is decided
- * here, because it comes from the markdown itself.
- */
-
 export function TableWrapper({ children }: TableProps) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const edges = useHorizontalScrollEdges(scrollerRef, tableRef);
   return (
-    <div className="traycer-md-table-wrap">
-      <table>{children}</table>
+    <div
+      ref={scrollerRef}
+      className={cn("traycer-md-table-wrap", horizontalScrollFadeClass(edges))}
+    >
+      <table ref={tableRef}>{children}</table>
     </div>
   );
 }

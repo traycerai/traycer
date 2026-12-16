@@ -1,6 +1,5 @@
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
-import { movedTabLayout } from "../windows/moved-tab-layout";
 import { dialog, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import { config } from "../../config";
@@ -276,11 +275,7 @@ async function openEpicInNewWindow(
             bridge.perWindowState.update(windowId, {
               epicTabs: [destinationTab],
               activeTabId: movedTabId,
-              tabStripLayout: movedTabLayout(
-                sourceSnapshot.tabStripLayout,
-                "epic",
-                movedTabId,
-              ),
+              tabStripLayout: null,
               canvasByTabId:
                 destinationCanvas === undefined
                   ? {}
@@ -474,7 +469,7 @@ async function openDraftInNewWindow(
           return;
         }
         move.started = true;
-        const transfer = bridge.perWindowState.moveLandingDraft(
+        const transfer = await bridge.perWindowState.moveLandingDraftWhenReady(
           sourceWindowId,
           windowId,
           request,

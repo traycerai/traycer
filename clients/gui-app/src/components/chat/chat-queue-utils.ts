@@ -124,6 +124,19 @@ export function splitWaitingPersonSends(
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
 
 /**
+ * Prefixes the queue row of a message a new task queued behind its first one,
+ * drawn before the chat's own queue holds it. No host knows this id, so
+ * nothing in the panel may act while one is listed.
+ */
+export const OPENING_QUEUE_ITEM_ID_PREFIX = "opening-follow-up:";
+
+export function isOpeningQueueItem(
+  item: Pick<OpenChatQueuedItem, "queueItemId">,
+): boolean {
+  return item.queueItemId.startsWith(OPENING_QUEUE_ITEM_ID_PREFIX);
+}
+
+/**
  * Prompt ids the host still holds in the queue.
  *
  * While one of these ids is queued, that queue row is the prompt's only

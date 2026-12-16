@@ -774,18 +774,11 @@ function filterHistoryItemsLocally(
     const names = new Set(
       item.organization?.labels.map((label) => label.name.toLowerCase()) ?? [],
     );
-    const labelMatches =
+    return (
       labels.length === 0 ||
       (search.labelMode === "all"
         ? labels.every((name) => names.has(name.toLowerCase()))
-        : labels.some((name) => names.has(name.toLowerCase())));
-    const groups = search.groupIds ?? [];
-    const groupId = item.organization?.group?.groupId;
-    return (
-      labelMatches &&
-      ((groups.length === 0 && !search.includeUngrouped) ||
-        (groupId !== undefined && groups.includes(groupId)) ||
-        (groupId === undefined && !!search.includeUngrouped))
+        : labels.some((name) => names.has(name.toLowerCase())))
     );
   });
 }

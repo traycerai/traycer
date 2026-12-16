@@ -1,12 +1,14 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { inspect } from "node:util";
+import { setImmediate as waitImmediate } from "node:timers/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type {
+  JsonValue,
   PerWindowLandingDraft,
   PerWindowSnapshot,
 } from "../../../ipc-contracts/window-types";
@@ -441,6 +443,75 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("leaves a sibling batch timed when the requesting window finishes first", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    let stillWaiting = true;
+    const first = windows.update("window-a", { activeRoute: "/epics/first" });
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const sibling = windows.update("window-b", {
+      activeRoute: "/epics/sibling",
+    });
+    windows.requestWrite(() => stillWaiting);
+
+    await first;
+    stillWaiting = false;
+    await waitImmediate();
+    expect(faults.tempOpens).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await sibling;
+    expect(faults.tempOpens).toBe(2);
+    expect(store.durableWindowSnapshots()?.["window-b"]?.activeRoute).toBe(
+      "/epics/sibling",
+    );
+  });
+
+  it.each(["local", "already sent", "queued during write", "unawaited"])(
+    "bypasses the batch timer only for a drain (%s)",
+    async (lane) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const windows = new PerWindowState(store);
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: () => {
+          throw new Error("Expected a projection");
+        },
+        project: (patch) => windows.update("window-a", patch),
+        requestWrite: () => {
+          windows.requestWrite(() => true);
+          return Promise.resolve();
+        },
+      });
+      try {
+        const first =
+          lane === "queued during write"
+            ? windows.update("window-b", { activeRoute: "/settings" })
+            : null;
+        if (first !== null) vi.advanceTimersByTime(WRITE_BATCH_MS);
+        const update = projection.update({ activeRoute: "/epics/second" });
+        if (lane === "already sent") await vi.advanceTimersByTimeAsync(20);
+        if (lane === "unawaited") {
+          await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+          expect(faults.tempOpens).toBe(0);
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          await projection.flush();
+        }
+        await Promise.all([first, update]);
+        expect(faults.tempOpens).toBe(first === null ? 1 : 2);
+        expect(store.durableWindowSnapshots()?.["window-a"]?.activeRoute).toBe(
+          "/epics/second",
+        );
+      } finally {
+        projection.dispose();
+        await store.flush();
+      }
+    },
+  );
+
   it("does not put back a draft main moved out after a projection whose write failed", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
@@ -552,6 +623,82 @@ describe("DesktopStateStore across an account switch", () => {
     ).toEqual(["alice-draft"]);
     asAlice.stop();
     await asAlice.store.flush();
+  });
+
+  it("drops the groups another account saved in an older tab layout, from what a window is served, the next save and an archived copy", async () => {
+    const items: readonly JsonValue[] = [
+      {
+        kind: "tab",
+        id: "tab:epic:tab-c",
+        ref: { kind: "epic", id: "tab-c" },
+      },
+      {
+        kind: "split",
+        id: "split-1",
+        left: { kind: "tab", ref: { kind: "epic", id: "tab-a" } },
+        right: { kind: "tab", ref: { kind: "epic", id: "tab-b" } },
+        focusedSide: "left",
+        routeBackingSide: "left",
+        leftRatio: 0.4,
+      },
+    ];
+    const keptLayout = {
+      version: 2,
+      items,
+      activeItemId: "split-1",
+      systemTabs: { history: null, settings: null },
+    } satisfies JsonValue;
+    const olderLayout = {
+      ...keptLayout,
+      customizations: {
+        "epic:tab-a": { color: "#8ab4f8", icon: null, groupId: "alices-group" },
+      },
+      groups: {
+        "alices-group": {
+          name: "Alice's private group",
+          color: "#8ab4f8",
+          collapsed: false,
+        },
+      },
+    } satisfies JsonValue;
+    const retiredText = [
+      '"groups"',
+      '"customizations"',
+      "Alice's private group",
+    ];
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        tabStripLayout: olderLayout,
+      }),
+    );
+    const olderFile = await readFile(filePath, "utf8");
+    for (const text of retiredText) expect(olderFile).toContain(text);
+    const archivePath = join(tempDir, "desktop-windows.unreadable-1.json");
+    await writeFile(archivePath, olderFile);
+
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const state = new PerWindowState(store);
+    expect(state.get("window-a").tabStripLayout).toEqual(keptLayout);
+
+    await afterBatch(
+      state.update("window-a", { activeRoute: "/epics/epic-a/tab-a" }),
+    );
+    const saved = await readFile(filePath, "utf8");
+    for (const text of retiredText) expect(saved).not.toContain(text);
+    expect(JSON.parse(saved)).toMatchObject({
+      windows: { "window-a": { tabStripLayout: keptLayout } },
+    });
+
+    await afterBatch(store.retireAccount(credentialAccountHash("alice")));
+    const archive = await readFile(archivePath, "utf8");
+    for (const text of retiredText) expect(archive).not.toContain(text);
+    expect(JSON.parse(archive)).toMatchObject({
+      windows: { "window-a": { tabStripLayout: keptLayout } },
+    });
   });
 });
 

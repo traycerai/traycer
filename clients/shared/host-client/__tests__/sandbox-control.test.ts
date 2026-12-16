@@ -15,6 +15,7 @@ import {
 import {
   SANDBOX_FROZEN_MESSAGE,
   createSandboxViaHttp,
+  createStagingLinuxCandidateViaHttp,
   destroySandboxViaHttp,
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
@@ -1164,6 +1165,91 @@ describe("the other sandbox routes parse or fail the same way", () => {
     ).toEqual({
       kind: "network-error",
       detail: "the sandbox catalogue did not match the contract",
+    });
+  });
+
+  describe("staging Linux candidate create", () => {
+    const server = "https://server.dev.traycer.ai";
+    const proof = ["e30", "A".repeat(86), "B".repeat(4412)].join(".");
+    const request = {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: 51200,
+      region: "us-west1",
+      displayName: "check",
+      burst: true,
+      environmentId: "personal",
+      clientRequestId: "request",
+      createdByTaskId: "task",
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      createdByAgentId: null,
+      createdByHostId: null,
+    } as const;
+    const response = {
+      sandboxId: SUMMARY.id,
+      hostId: SUMMARY.hostId,
+      sandbox: SUMMARY,
+    };
+
+    it("sends a private approval only on the staging POST and refuses a replay", async () => {
+      let status = 202;
+      const send = stubFetch(async () => jsonResponse(status, response));
+      const submit = () =>
+        createStagingLinuxCandidateViaHttp(
+          server,
+          BEARER,
+          "proxy",
+          request,
+          proof,
+        );
+      expect((await submit()).kind).toBe("ok");
+      expect(send.mock.calls[0][0]).toBe(server + "/api/sandboxes");
+      expect(send.mock.calls[0][1]).toMatchObject({
+        method: "POST",
+        redirect: "manual",
+        body: JSON.stringify(request),
+        headers: {
+          "Proxy-Authorization": "Bearer proxy",
+          Authorization: "Bearer " + BEARER,
+          "x-traycer-sandbox-candidate-proof": proof,
+        },
+      });
+      status = 200;
+      expect((await submit()).kind).toBe("replayed");
+      expect(
+        (await createSandboxViaHttp(server, BEARER, "proxy", request)).kind,
+      ).toBe("ok");
+      expect(send.mock.calls[2][1]?.headers).not.toHaveProperty(
+        "x-traycer-sandbox-candidate-proof",
+      );
+      expect(send).toHaveBeenCalledTimes(3);
+    });
+
+    it("never sends an unbound request or falls back to default creation", async () => {
+      const send = stubFetch(async () => jsonResponse(202, response));
+      for (const [base, proxy, body, approval] of [
+        [BASE, "proxy", request, proof],
+        [server, "", request, proof],
+        [server, "proxy", { ...request, burst: false }, proof],
+        [server, "proxy", { ...request, createdByTaskId: null }, proof],
+        [server, "proxy", request, ""],
+        [server, "proxy", request, proof + "\n"],
+      ] as const) {
+        expect(
+          (
+            await createStagingLinuxCandidateViaHttp(
+              base,
+              BEARER,
+              proxy,
+              body,
+              approval,
+            )
+          ).kind,
+        ).toBe("network-error");
+      }
+      expect(send).not.toHaveBeenCalled();
     });
   });
 

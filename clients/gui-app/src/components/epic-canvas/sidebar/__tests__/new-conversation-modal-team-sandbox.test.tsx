@@ -361,6 +361,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     dismissActiveSuggestion: () => testState.dismissSuggestion(),
     draftGeneration: () => 0,
   };

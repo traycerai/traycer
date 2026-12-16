@@ -31,6 +31,96 @@ describe("notification activation envelope", () => {
     });
   });
 
+  it("round-trips a terminal agent's chat route through JSON, keeping what marks it a terminal", () => {
+    const envelope = buildNotificationActivationEnvelope({
+      route: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-b",
+        surface: "terminal",
+      },
+      feed: { source: "cloud", id: "review-1" },
+      chimeEventType: "needs_action",
+      originHostId: null,
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    expect(parsed).toMatchObject({
+      kind: "v1",
+      envelope: {
+        route: {
+          kind: "chat",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-b",
+          surface: "terminal",
+        },
+      },
+    });
+  });
+
+  it("round-trips an explicit chat surface through JSON", () => {
+    const envelope = buildNotificationActivationEnvelope({
+      route: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-b",
+        surface: "chat",
+      },
+      feed: { source: "cloud", id: "review-1" },
+      chimeEventType: "needs_action",
+      originHostId: null,
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    if (parsed.kind !== "v1") throw new Error("expected a V1 envelope");
+    expect(parsed.envelope.route).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-b",
+      surface: "chat",
+    });
+  });
+
+  it("parses an ordinary chat route without a surface", () => {
+    const envelope = buildNotificationActivationEnvelope({
+      route: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-b",
+      },
+      feed: { source: "cloud", id: "review-1" },
+      chimeEventType: "needs_action",
+      originHostId: null,
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    if (parsed.kind !== "v1") throw new Error("expected a V1 envelope");
+    expect(parsed.envelope.route).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-b",
+    });
+    expect(Object.hasOwn(parsed.envelope.route, "surface")).toBe(false);
+  });
+
   it("round-trips a parked browser session's route", () => {
     // The route stored on the envelope is the NORMALIZED payload
     // (`browserSession`), not the raw host kind (`browser_human_needed`), and
