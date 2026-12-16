@@ -168,12 +168,20 @@ interface ResolvedKey {
   readonly frame: ScreencastKeyboardInput;
 }
 
+/** A native touch frame, with the gesture it belongs to. */
+interface NativeTouchInput {
+  readonly kind: "touch";
+  readonly contact: NativeContact;
+  readonly frame: ScreencastPointerInput;
+}
+
 type ControllerInput =
   | ResolvedKey
+  | NativeTouchInput
   | Exclude<ScreencastInputFrame, ScreencastKeyboardInput>;
 
 function wireFrame(input: ControllerInput): ScreencastInputFrame {
-  return input.kind === "key" ? input.frame : input;
+  return input.kind === "key" || input.kind === "touch" ? input.frame : input;
 }
 
 export type ScreencastDialog = Extract<
@@ -669,12 +677,39 @@ interface NativeContact {
 
 /**
  * Whether a native contact did, or still could, act as a tap, which is what
- * can move the page's focus: the one definition of a native press, for the
- * live gesture and for input held for the grant alike. A second finger,
- * travel past the slop or a cancel rules the tap out for good.
+ * can move the page's focus: the one definition of a native press. The live
+ * gesture asks it, and so do dropping held input, sending it, and admitting
+ * typing behind it. A second finger, travel past the slop or a cancel rules
+ * the tap out for good.
  */
 function nativeContactIsPress(contact: NativeContact): boolean {
   return !contact.secondFinger && !contact.travelled && !contact.cancelled;
+}
+
+/**
+ * Whether input leaving for the page may move its focus: a pointer down, or
+ * the start of a native contact that could still tap.
+ */
+function mayMoveFocus(input: ControllerInput): boolean {
+  if (input.kind === "touch")
+    return (
+      input.frame.type === "touchStart" && nativeContactIsPress(input.contact)
+    );
+  return input.kind === "pointer" && input.type === "down";
+}
+
+/**
+ * Whether input leaving for the page is a press that reaches it, which makes
+ * the person's text target known again: a pointer down, or the lift of a
+ * native contact that was a tap. A native start goes before the contact's
+ * outcome is known, so it does not.
+ */
+function landsPress(input: ControllerInput): boolean {
+  if (input.kind === "touch")
+    return (
+      input.frame.type === "touchEnd" && nativeContactIsPress(input.contact)
+    );
+  return input.kind === "pointer" && input.type === "down";
 }
 
 /** The one finger a touch gesture is being translated from. */
@@ -805,11 +840,7 @@ type PendingInput =
       readonly gesture: HeldPointer;
       readonly frame: ScreencastPointerInput;
     }
-  | {
-      readonly kind: "touch";
-      readonly contact: NativeContact;
-      readonly frame: ScreencastPointerInput;
-    }
+  | NativeTouchInput
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
   | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
@@ -1244,6 +1275,25 @@ export function createScreencastController(options: {
     else if (frame.type === "keyUp") sentKeyDowns.delete(identity);
   };
 
+  /**
+   * A press can move the page's focus, and leaves only once nothing made
+   * before it is held (`inputIsHeld`, `flushPendingInput`). Typing still
+   * waiting ahead of it, the undecided key, is settled for the field it was
+   * typed in first. Owed releases and what is typed after it are untouched.
+   * Only a press that reaches the page makes the text target known again.
+   */
+  const notePressLeaving = (input: ControllerInput): void => {
+    if (
+      mayMoveFocus(input) &&
+      settleTyping({
+        kind: "retire",
+        why: { kind: "retarget", why: "press" },
+      })
+    )
+      tellTypingDropped();
+    if (landsPress(input)) textTargetLost = false;
+  };
+
   const sendAllowedWireInput = (
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
@@ -1251,20 +1301,7 @@ export function createScreencastController(options: {
     if (!inputEnabled || activeArmEpoch === null) return;
     trackSentKey(input);
     const frame = wireFrame(input);
-    // A press can move the page's focus, and leaves only once nothing made
-    // before it is held (`inputIsHeld`, `flushPendingInput`). Typing still
-    // waiting ahead of it, the undecided key, is settled for the field it was
-    // typed in first. Owed releases and what is typed after it are untouched.
-    if (isPointerPressStart(frame)) {
-      textTargetLost = false;
-      if (
-        settleTyping({
-          kind: "retire",
-          why: { kind: "retarget", why: "press" },
-        })
-      )
-        tellTypingDropped();
-    }
+    notePressLeaving(input);
     if (frame.kind === "insertText") engageControl();
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
     // mux would have carried, so the host has a single parse path.
@@ -1505,13 +1542,27 @@ export function createScreencastController(options: {
 
   /**
    * Whether the grant queue holds input the page must see in the order it
-   * was made: anything but a scroll or a claim. Input made now waits behind
-   * it there, and typing names no field, since a press before it can move the
-   * page's focus: the field's queue only ever holds input made earlier.
+   * was made: anything but a scroll or a claim. A press or a navigation made
+   * now waits behind it there (`inputIsHeld`).
    */
   const grantHoldsOrder = (): boolean =>
     pendingInput.some(
       (entry) => entry.kind !== "wheel" && entry.kind !== "claim",
+    );
+
+  /**
+   * Whether typing made now waits behind input the grant queue holds, naming
+   * no field, since a press there can move the page's focus. A scroll, a
+   * claim and a native contact that can no longer tap
+   * (`nativeContactIsPress`) cannot, and typing keeps no order with them: it
+   * keeps its field and is admitted as if they were not there.
+   */
+  const typingWaitsForGrant = (): boolean =>
+    pendingInput.some(
+      (entry) =>
+        entry.kind !== "wheel" &&
+        entry.kind !== "claim" &&
+        (entry.kind !== "touch" || nativeContactIsPress(entry.contact)),
     );
 
   /**
@@ -1524,7 +1575,8 @@ export function createScreencastController(options: {
    * (`replayHeldInput`). Typing made before the lost press is never asked:
    * whether it still goes is its own field's check.
    */
-  const typingTargetLost = (): boolean => textTargetLost && !grantHoldsOrder();
+  const typingTargetLost = (): boolean =>
+    textTargetLost && !typingWaitsForGrant();
 
   /** Whether the field's queue holds input, or an operation not yet sent. */
   const fieldQueueHolds = (): boolean =>
@@ -2004,7 +2056,7 @@ export function createScreencastController(options: {
    * - `release`: to the target it was typed for, in the order it was made:
    *   the field's queue first, then the grant queue, which goes only while
    *   the field's queue is empty (`flushPendingInput`). What is typed after
-   *   input the grant queue holds joins it there (`grantHoldsOrder`), so
+   *   input the grant queue holds joins it there (`typingWaitsForGrant`), so
    *   that is the order it was made in; a key's release follows its key.
    * - `retire`: nowhere it was meant for. The page stopped taking text, or
    *   its target can change (K6): what carries no identity goes, told once
@@ -2138,7 +2190,7 @@ export function createScreencastController(options: {
       return;
     // A caret moved after input the grant queue holds, or after a lost press,
     // is not this field's.
-    if (grantHoldsOrder() || typingTargetLost()) {
+    if (typingWaitsForGrant() || typingTargetLost()) {
       keyInput()?.setSelectionRange(
         mirrorValue.selectionStart,
         mirrorValue.selectionEnd,
@@ -2310,13 +2362,13 @@ export function createScreencastController(options: {
 
   /**
    * What is typed or pasted while a page dialog is open, after input the
-   * grant queue holds (`grantHoldsOrder`), or after a lost press
+   * grant queue holds (`typingWaitsForGrant`), or after a lost press
    * (`typingTargetLost`), never becomes an edit of this field, now or later:
    * the field shows what it held and the drop is told. A word under way is
    * not taken from here on (`tellDisplacedWord`). Answers whether it refused.
    */
   const refusesMirrorInput = (input: ScreencastTextControl): boolean => {
-    if (activeDialog === null && !grantHoldsOrder() && !typingTargetLost())
+    if (activeDialog === null && !typingWaitsForGrant() && !typingTargetLost())
       return false;
     if (mirrorComposing) {
       const before = beforeMirrorInput ?? mirrorValue;
@@ -3095,7 +3147,7 @@ export function createScreencastController(options: {
       case "pointer":
         return replayHeldPointer(entry);
       case "touch":
-        sendInput(entry.frame);
+        sendInput(entry);
         break;
       case "lostPress":
         noteLostPress();
@@ -3141,8 +3193,10 @@ export function createScreencastController(options: {
    *
    * This is the one place that keeps the two queues in the order their input
    * was made: the field's queue holds only input made before what this one
-   * holds (`grantHoldsOrder`), so this one goes only once the field's queue
-   * is empty. What it sends names no field, and waits for nothing more.
+   * holds (`typingWaitsForGrant`), so this one goes only once the field's
+   * queue is empty. A native contact that can no longer tap keeps no order
+   * with typing, so typing made after it may go first. What this one sends
+   * names no field, and waits for nothing more.
    */
   const flushPendingInput = (): void => {
     if (
@@ -3362,7 +3416,7 @@ export function createScreencastController(options: {
       if (droppedTypingClaims()) armForGesture();
       return;
     }
-    const followsGrantQueue = grantHoldsOrder();
+    const followsGrantQueue = typingWaitsForGrant();
     const holds = shouldHoldFieldInput() && !followsGrantQueue;
     const drops = refusesUnchecked() || (!holds && losesTextTarget());
     // Typing that is about to be dropped keeps the notice up.
@@ -3915,13 +3969,13 @@ export function createScreencastController(options: {
 
   /**
    * A press refused before it reached the page, in the order it was made:
-   * behind input the grant queue holds, which the replay notes in its turn,
-   * or at once.
+   * behind input the grant queue holds that typing waits for
+   * (`typingWaitsForGrant`), which the replay notes in its turn, or at once.
    */
   const noteLostPress = (): void => {
     // A press the page never received breaks its multi-click chain.
     pointerClickCount = null;
-    if (activeArmEpoch === null || grantHoldsOrder()) {
+    if (activeArmEpoch === null || typingWaitsForGrant()) {
       pendingInput.push({ kind: "lostPress" });
       return;
     }
@@ -4706,6 +4760,7 @@ export function createScreencastController(options: {
     contact: NativeContact,
     frame: ScreencastPointerInput,
   ): void => {
+    const input: NativeTouchInput = { kind: "touch", contact, frame };
     // The arm grant can precede the field snapshot. Both fingers must
     // follow the first start, including every sample of a buffered flick.
     if (
@@ -4715,8 +4770,8 @@ export function createScreencastController(options: {
         (entry) => entry.kind === "touch" && entry.contact === contact,
       )
     )
-      pendingInput.push({ kind: "touch", contact, frame });
-    else sendInput(frame);
+      pendingInput.push(input);
+    else sendInput(input);
   };
 
   const cancelNativeTouch = (at: number): void => {
@@ -4975,7 +5030,7 @@ export function createScreencastController(options: {
   };
 
   const forwardKeyDown = (identity: string, down: ForwardedKeyDown): void => {
-    if (grantHoldsOrder()) {
+    if (typingWaitsForGrant()) {
       pendingInput.push({ kind: "key", identity, down });
       publishFieldInput();
       return;
@@ -5026,7 +5081,7 @@ export function createScreencastController(options: {
     if (key === null) return;
     // Typed after input the grant queue holds: its text waits behind it,
     // naming no field, and a mirrored field shows what it held.
-    if (grantHoldsOrder()) {
+    if (typingWaitsForGrant()) {
       const input = keyInput();
       if (input !== null) restoreMirrorControl(input);
       holdTextForGrant(key.down.key, key.stamp);
@@ -5371,7 +5426,7 @@ export function createScreencastController(options: {
       tellTypingDropped();
       return;
     }
-    const followsGrantQueue = grantHoldsOrder();
+    const followsGrantQueue = typingWaitsForGrant();
     if (shouldHoldFieldInput() && !followsGrantQueue) {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       sendInput({ kind: "key", identity, frame: down.frame });
@@ -6371,13 +6426,6 @@ function rafCoalescer(
       cancelRaf();
     },
   };
-}
-
-function isPointerPressStart(frame: ScreencastInputFrame): boolean {
-  return (
-    frame.kind === "pointer" &&
-    (frame.type === "down" || frame.type === "touchStart")
-  );
 }
 
 /**
