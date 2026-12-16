@@ -212,6 +212,62 @@ describe("useSandboxVerb", () => {
     },
   );
 
+  it.each([
+    { verb: "start" as const, rest: "stopped" as const },
+    { verb: "resume" as const, rest: "suspended" as const },
+  ])(
+    "keeps a non-opted $verb on the legacy call, and trusts a settled reply only when it is awake",
+    async ({ verb, rest }) => {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      const summary = sandboxSummaryFixture({ state: rest });
+      const replies = [
+        { name: "malformed (no state)", reply: null, outcome: "observed" },
+        { name: "moving (starting)", reply: "starting", outcome: "observed" },
+        { name: "moving (resuming)", reply: "resuming", outcome: "observed" },
+        { name: "resting (stopped)", reply: "stopped", outcome: "observed" },
+        {
+          name: "resting (suspended)",
+          reply: "suspended",
+          outcome: "observed",
+        },
+        { name: "resting (released)", reply: "released", outcome: "observed" },
+        { name: "awake", reply: "awake", outcome: "settled" },
+      ] as const;
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+
+      for (const { name, reply, outcome } of replies) {
+        binding.auth.runSandboxVerb.mockClear();
+        binding.auth.runSandboxVerb.mockResolvedValueOnce({
+          kind: "ok",
+          settled: true,
+          state: reply,
+        });
+        let answer: SandboxVerbOutcome | null = null;
+        await act(async () => {
+          answer = await result.current.mutateAsync(verb);
+        });
+        expect(
+          binding.auth.runSandboxVerb,
+          name,
+        ).toHaveBeenCalledExactlyOnceWith(
+          "sbx_1",
+          verb,
+          null,
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        );
+        expect(answer, name).toEqual(
+          outcome === "settled"
+            ? { kind: "settled", state: "awake" }
+            : { kind: "observed" },
+        );
+      }
+    },
+  );
+
   it("sends the verb for its own sandbox and resolves settled on 200", async () => {
     const { wrapper } = setup();
     const { result } = renderHook(() => useSandboxVerb("sbx_1"), { wrapper });

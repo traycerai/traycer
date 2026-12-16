@@ -75,7 +75,7 @@ export async function finishPoolSandboxStart(
     const listed = watch<"dialable">(
       () => {
         const entry = directory.findById(hostId);
-        if (entry === null) return null;
+        if (entry === null && !joining) return null;
         if (!wakeRequested && (joining || !ready(hostId))) {
           const wake = wakeSandboxOnPickWithNotice(
             entry,
@@ -116,7 +116,9 @@ export async function finishPoolSandboxStart(
             });
           }
         }
-        return wakePending || dialableHostEndpoint(entry) === null
+        return wakePending ||
+          entry === null ||
+          dialableHostEndpoint(entry) === null
           ? null
           : "dialable";
       },

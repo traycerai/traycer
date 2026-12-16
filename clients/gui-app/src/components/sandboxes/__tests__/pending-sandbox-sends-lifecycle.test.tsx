@@ -2978,6 +2978,49 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it.each([
+    {
+      order: "replaced before the claim",
+      listed: operationB,
+      issued: operationB,
+    },
+    { order: "replaced at issue", listed: operationA, issued: operationB },
+    { order: "still current", listed: operationA, issued: operationA },
+  ])(
+    "writes a first-press create once only while its staged wake A stays current ($order)",
+    async ({ listed, issued }) => {
+      seed({ ...SEEDED, target: RESUME_TARGET });
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { wakeOperationId: operationA });
+      answerSandboxRows(
+        [{ ...rowIn("awake"), wakeOperationId: listed }],
+        FRESH,
+      );
+      mocks.issueRows = [{ ...rowIn("awake"), wakeOperationId: issued }];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      if (issued === listed && listed === operationA) {
+        await waitForCreateChats(1);
+        expect(createChatCalls()[0]).toMatchObject({ issueGuarded: true });
+        return;
+      }
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "uncertain" });
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ text: "fix the login bug", delivery: null });
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        wakeOperationId: operationA,
+      });
+    },
+  );
+
   it.each([false, true])(
     "checks wake A at issue after reload (replaced at issue: %s)",
     async (replaced) => {

@@ -186,6 +186,7 @@ type CreditRefusal = Extract<
 
 const FIRST_WAIT = "b5957226-e21d-49c7-b9da-cb2162f0505b";
 const NEXT_WAIT = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+const OLDER_WAIT = "7c1f6f0e-4f0a-4c5e-9d63-3a1b8f2d5e90";
 
 function waitingSandbox(operationId: string): SandboxSummary {
   return sandboxSummaryFixture({
@@ -196,7 +197,7 @@ function waitingSandbox(operationId: string): SandboxSummary {
   });
 }
 
-function openCreatedWait() {
+function openCreatedWait(preloaded: SandboxListResponse) {
   const summary = waitingSandbox(FIRST_WAIT);
   const binding = createFakeSandboxBinding();
   const { auth } = binding;
@@ -214,7 +215,7 @@ function openCreatedWait() {
   const client = render(<SandboxDetailsDrawerHost />);
   const queryKey = sandboxQueryKeys.list(auth, "user-a");
   client.setQueryDefaults(queryKey, { staleTime: Infinity });
-  client.setQueryData(queryKey, { sandboxes: [] });
+  client.setQueryData(queryKey, preloaded);
   act(() => openSandboxDetails({ summary, listBoundary: 0 }));
   const cancel = screen.getByRole("button", { name: "Cancel" });
   return { binding, client, summary, cancel, queryKey };
@@ -222,7 +223,7 @@ function openCreatedWait() {
 
 describe("<SandboxDetailsDrawerHost />", () => {
   it("proves the just-created wait before cancelling and rereads after the write", async () => {
-    const { binding, summary, cancel } = openCreatedWait();
+    const { binding, summary, cancel } = openCreatedWait({ sandboxes: [] });
     const { auth } = binding;
     auth.listSandboxes
       .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [summary] } })
@@ -246,7 +247,9 @@ describe("<SandboxDetailsDrawerHost />", () => {
   });
 
   it("rereads before cancelling when the cached list holds the same row without the wait, and cancels A only once verified", async () => {
-    const { binding, client, cancel, queryKey, summary } = openCreatedWait();
+    const { binding, client, cancel, queryKey, summary } = openCreatedWait({
+      sandboxes: [],
+    });
     const { auth } = binding;
     client.setQueryData(queryKey, {
       sandboxes: [sandboxSummaryFixture({ state: "stopped" })],
@@ -273,7 +276,9 @@ describe("<SandboxDetailsDrawerHost />", () => {
   });
 
   it("leaves a replacement wait untouched and explains that the wait changed", async () => {
-    const { binding, cancel, queryKey, client, summary } = openCreatedWait();
+    const { binding, cancel, queryKey, client, summary } = openCreatedWait({
+      sandboxes: [],
+    });
     const { auth } = binding;
     const older = Promise.withResolvers<SandboxListFetchResult>();
     auth.listSandboxes
@@ -300,8 +305,72 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
 
+  it("shows the accepted wait over a preloaded stopped row before any read", () => {
+    const { binding, cancel } = openCreatedWait({
+      sandboxes: [sandboxSummaryFixture({ state: "stopped" })],
+    });
+    expect(cancel.isConnected).toBe(true);
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a preloaded older wait and cancels only the verified accepted wait", async () => {
+    const { binding, cancel, summary } = openCreatedWait({
+      sandboxes: [{ ...waitingSandbox(OLDER_WAIT), displayName: "old-name" }],
+    });
+    const { auth } = binding;
+    expect(
+      screen.getByRole("heading", { name: summary.displayName }),
+    ).toBeTruthy();
+    expect(auth.listSandboxes).not.toHaveBeenCalled();
+    auth.listSandboxes
+      .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [summary] } })
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: {
+          sandboxes: [sandboxSummaryFixture({ state: "suspended" })],
+        },
+      });
+
+    fireEvent.click(cancel);
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+
+    expect(auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+      summary.id,
+      FIRST_WAIT,
+    );
+    expect(auth.listSandboxes.mock.invocationCallOrder[0]).toBeLessThan(
+      auth.cancelSandboxWake.mock.invocationCallOrder[0],
+    );
+    expect(mocks.warning).not.toHaveBeenCalled();
+  });
+
+  it("leaves a genuine replacement alone when refreshing a preloaded older wait", async () => {
+    const { binding, client, cancel, queryKey } = openCreatedWait({
+      sandboxes: [waitingSandbox(OLDER_WAIT)],
+    });
+    const { auth } = binding;
+    auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [waitingSandbox(NEXT_WAIT)] },
+    });
+
+    fireEvent.click(cancel);
+    await waitFor(() =>
+      expect(mocks.warning).toHaveBeenCalledWith(
+        "A different wait is active. Nothing was cancelled.",
+      ),
+    );
+
+    expect(auth.listSandboxes).toHaveBeenCalledTimes(1);
+    expect(auth.cancelSandboxWake).not.toHaveBeenCalled();
+    expect(
+      client.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0]
+        .wakeOperationId,
+    ).toBe(NEXT_WAIT);
+  });
+
   it("shows an inline failure if the just-created wait cannot be verified", async () => {
-    const { binding, cancel } = openCreatedWait();
+    const { binding, cancel } = openCreatedWait({ sandboxes: [] });
     binding.auth.listSandboxes.mockResolvedValueOnce({
       kind: "network-error",
       detail: "offline",
@@ -314,7 +383,9 @@ describe("<SandboxDetailsDrawerHost />", () => {
   });
 
   it("stops without writing or reporting to a new account during the refresh", async () => {
-    const { binding, summary, client, cancel } = openCreatedWait();
+    const { binding, summary, client, cancel } = openCreatedWait({
+      sandboxes: [],
+    });
     const read = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockReturnValueOnce(read.promise);
     fireEvent.click(cancel);

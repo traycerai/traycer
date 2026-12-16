@@ -228,21 +228,67 @@ describe("runSandboxVerbViaHttp", () => {
     },
   );
 
-  it("keeps a 200 settled for a Start that did not opt in", async () => {
-    stubFetch(async () => jsonResponse(200, {}));
+  describe("a Start or Resume that did not opt in", () => {
+    it.each([
+      { verb: "start", state: "stopped" },
+      { verb: "resume", state: "suspended" },
+      { verb: "start", state: "awake" },
+    ] as const)(
+      "keeps a valid 200 for $verb that reads $state settled",
+      async ({ verb, state }) => {
+        stubFetch(async () =>
+          jsonResponse(200, { sandbox: { ...SUMMARY, id: ULID, state } }),
+        );
 
-    const result = await runSandboxVerbViaHttp(
-      BASE,
-      BEARER,
-      null,
-      ULID,
-      "start",
-      null,
-      VERB_TIMEOUT_MS,
-      false,
+        const result = await runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          verb,
+          null,
+          VERB_TIMEOUT_MS,
+          false,
+        );
+
+        expect(result).toMatchObject({ kind: "ok", settled: true, state });
+      },
     );
 
-    expect(result).toMatchObject({ kind: "ok", settled: true });
+    it.each([
+      { name: "no row", body: {}, asked: ULID },
+      { name: "a malformed row", body: { sandbox: { id: ULID } }, asked: ULID },
+      {
+        name: "another sandbox's row",
+        body: { sandbox: { ...SUMMARY, id: ULID, state: "stopped" } },
+        asked: "sbx_other",
+      },
+      {
+        name: "a row still moving",
+        body: { sandbox: { ...SUMMARY, id: ULID, state: "resuming" } },
+        asked: ULID,
+      },
+    ])(
+      "never calls a 200 that carries $name settled, for Start or Resume",
+      async ({ body, asked }) => {
+        for (const verb of ["start", "resume"] as const) {
+          stubFetch(async () => jsonResponse(200, body));
+
+          const result = await runSandboxVerbViaHttp(
+            BASE,
+            BEARER,
+            null,
+            asked,
+            verb,
+            null,
+            VERB_TIMEOUT_MS,
+            false,
+          );
+
+          expect(result).toMatchObject({ kind: "ok", settled: false });
+        }
+      },
+    );
   });
 
   it("POSTs the verb to the sandbox's own path with the user bearer, and an empty JSON object without a gesture", async () => {
@@ -2532,6 +2578,121 @@ describe("ensureSandboxAwake", () => {
         expect(outcome.kind).toBe("failed");
       },
     );
+
+    describe("a POST that answers after the list has already read", () => {
+      const awakeA = awakeBound;
+      const awakeB: SandboxDialFacts = {
+        ...awake,
+        wakeOperationId: replacement,
+        lastTransitionAt: queued.lastTransitionAt + 2,
+      };
+
+      /**
+       * A held POST for A that answers on the next macrotask, and reads that
+       * show `before` until it has, then `after`: only a read made after the
+       * reply can tell whose Awake it is.
+       */
+      function lateReply(
+        before: SandboxDialFacts,
+        after: SandboxDialFacts,
+        reply: typeof proofA,
+      ) {
+        const held = Promise.withResolvers<typeof reply>();
+        const answered = { value: false, scheduled: false };
+        const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(() => held.promise);
+        // The first read schedules the answer, so the reply always lands
+        // after a read that predates it and before the next one.
+        const readFacts = vi.fn(async () => {
+          if (!answered.scheduled) {
+            answered.scheduled = true;
+            setTimeout(() => {
+              answered.value = true;
+              held.resolve(reply);
+            }, 0);
+          }
+          return answered.value ? after : before;
+        });
+        const base = deps({ initial: supported, wake, reads: [before] });
+        return {
+          wake,
+          deps: {
+            ...base,
+            readFacts,
+            sleep: async (ms: number) => {
+              base.clock.t += ms;
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            },
+            supportsCapacityWait: true,
+          },
+        };
+      }
+      const proofA = {
+        kind: "ok" as const,
+        settled: false,
+        wakeOperationId: WAKE_OPERATION_ID,
+      };
+
+      it("hands off A only on a fresh read of A's Awake after the reply", async () => {
+        const run = lateReply(awakeA, awakeA, proofA);
+
+        expect(await ensureSandboxAwake(run.deps)).toEqual({
+          kind: "awake",
+          wakeOperationId: WAKE_OPERATION_ID,
+        });
+        expect(run.wake).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not hand off when the read after A's reply shows B's Awake, and sends no second verb", async () => {
+        const run = lateReply(awakeA, awakeB, proofA);
+
+        expect((await ensureSandboxAwake(run.deps)).kind).toBe("failed");
+        expect(run.wake).toHaveBeenCalledTimes(1);
+      });
+
+      const cancelledByB: NonNullable<SandboxDialFacts["operation"]> = {
+        at: queued.lastTransitionAt + 1,
+        fromState: "suspended",
+        state: "suspended",
+        cause: "wake",
+        outcomeCause: "failure",
+        outcomeDetail: "capacity-wait-cancelled",
+        actor: null,
+        gesture: "send",
+      };
+
+      it.each([
+        { name: "enriched", operation: cancelledByB },
+        { name: "not enriched", operation: null },
+      ])(
+        "does not take a cancellation of B ($name) arriving while A's POST is pending as A's",
+        async ({ operation }) => {
+          const cancelledB: SandboxDialFacts = {
+            ...supported,
+            failureCode: "capacity-wait-cancelled",
+            wakeOperationId: replacement,
+            lastTransitionAt: queued.lastTransitionAt + 1,
+            operation,
+          };
+          const run = lateReply(cancelledB, cancelledB, proofA);
+
+          const outcome = await ensureSandboxAwake(run.deps);
+
+          expect(outcome.kind).toBe("failed");
+          expect(run.wake).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it("fails a supported active row that carries no operation id and no queue", async () => {
+        const unnamed: SandboxDialFacts = {
+          ...supported,
+          state: "resuming",
+          lastTransitionAt: queued.lastTransitionAt + 1,
+        };
+        const run = lateReply(unnamed, unnamed, proofA);
+
+        expect((await ensureSandboxAwake(run.deps)).kind).toBe("failed");
+      });
+    });
 
     it("observes a queue past the launch budget while the POST is pending", async () => {
       const held = heldPost(WAKE_OPERATION_ID);

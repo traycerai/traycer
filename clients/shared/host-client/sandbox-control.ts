@@ -1028,8 +1028,8 @@ export async function runSandboxVerbViaHttpWithSignal(
   waitForCapacity: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
-  const optedIn =
-    waitForCapacity === true && (verb === "start" || verb === "resume");
+  const wake = verb === "start" || verb === "resume";
+  const optedIn = wake && waitForCapacity === true;
   const raw = await call(
     sandboxesUrl(serverBaseUrl, `/${sandboxId}/${verb}`),
     {
@@ -1057,14 +1057,22 @@ export async function runSandboxVerbViaHttpWithSignal(
   return {
     kind: "ok",
     settled:
-      raw.status !== 202 &&
-      (!optedIn ||
-        (sandbox?.state === "awake" && sandbox.wakeOperationId !== undefined)),
+      raw.status !== 202 && (!wake || wakeReplySettled(sandbox, optedIn)),
     state: sandbox?.state ?? null,
     ...(sandbox?.wakeOperationId === undefined
       ? {}
       : { wakeOperationId: sandbox.wakeOperationId }),
   };
+}
+
+function wakeReplySettled(
+  row: SandboxSummary | null,
+  optedIn: boolean,
+): boolean {
+  if (row === null) return false;
+  if (optedIn)
+    return row.state === "awake" && row.wakeOperationId !== undefined;
+  return row.state === "awake" || isSandboxAtRest(row.state);
 }
 
 /** Cancel only the queued operation the person saw, never a replacement. */
@@ -1172,6 +1180,14 @@ export function sandboxWakeMatches(
   row: SandboxDialFacts,
   operationId: string | null | undefined,
 ): boolean {
+  if (
+    row.capacityWaitSupported === true &&
+    (row.state === "starting" || row.state === "resuming") &&
+    !sandboxCancelWakeRequestSchema.safeParse({
+      operationId: row.wakeOperationId,
+    }).success
+  )
+    return false;
   if (row.capacityWait !== undefined && sandboxCapacityWait(row) === null)
     return false;
   if (typeof operationId !== "string") return true;
@@ -1481,7 +1497,9 @@ export async function ensureSandboxAwake(
     return outcomeOfWakeFailure(result);
   }
 
-  async function observe(): Promise<SandboxWakeOutcome> {
+  async function observe(
+    posted: Promise<SandboxWakeOutcome | null> | undefined,
+  ): Promise<SandboxWakeOutcome> {
     let latestTransition = initial.lastTransitionAt;
     const renew = sandboxWakeRenewal();
     let reported = false;
@@ -1498,6 +1516,7 @@ export async function ensureSandboxAwake(
     while (!wait.signal.aborted && wait.requestMs() > 0) {
       await untilAborted(deps.sleep(deps.pollIntervalMs), wait.signal);
       if (wait.signal.aborted) break;
+      const proofAtRead = requestedId;
       const facts = await readWakeFacts(deps, wait);
       if (wait.signal.aborted || wait.requestMs() <= 0) break;
       if (facts === null) return { kind: "not-wakeable", state: null };
@@ -1533,8 +1552,30 @@ export async function ensureSandboxAwake(
 
       latestTransition = facts.lastTransitionAt;
       const outcome = settledOutcome(facts);
+      if (
+        outcome?.kind === "awake" &&
+        posted !== undefined &&
+        proofAtRead === undefined
+      ) {
+        // The read predates the POST reply. Even Awake A can become
+        // obsolete while we wait for the server to attribute this press.
+        const rejection = await posted;
+        if (rejection !== null) return rejection;
+        if (requestedId === undefined) return WAKE_UNCONFIRMED;
+        if (nextId !== requestedId) return WAKE_REPLACED;
+        continue;
+      }
       if (outcome !== null) return outcome;
-      if (atRest) return wakeAtRest(facts);
+      if (atRest) {
+        const rest = wakeAtRest(facts);
+        if (
+          posted !== undefined &&
+          rest.kind === "stopped" &&
+          (requestedId === undefined || requestedId !== nextId)
+        )
+          return WAKE_ENDED_AT_REST;
+        return rest;
+      }
 
       if (facts.state !== "starting" && facts.state !== "resuming") continue;
       operationId ??= nextId;
@@ -1544,19 +1585,13 @@ export async function ensureSandboxAwake(
   }
 
   try {
-    if (verb === null) return await observe();
+    if (verb === null) return await observe(undefined);
     const posted = request(verb);
-    if (!waitForCapacity) return (await posted) ?? (await observe());
+    if (!waitForCapacity) return (await posted) ?? (await observe(undefined));
     // The server can hold the POST while the queue is already cancellable.
     // Start one observer alongside it, and keep it across a late 202 or 409.
-    const observed = observe();
-    const outcome =
-      (await Promise.race([posted, observed])) ?? (await observed);
-    if (outcome.kind !== "awake") return outcome;
-    const rejection = await posted;
-    if (rejection !== null) return rejection;
-    if (requestedId === undefined) return WAKE_UNCONFIRMED;
-    return outcome.wakeOperationId === requestedId ? outcome : WAKE_REPLACED;
+    const observed = observe(posted);
+    return (await Promise.race([posted, observed])) ?? (await observed);
   } catch (error) {
     if (wait.signal.aborted && error === wait.signal.reason)
       return wait.endedOutcome;

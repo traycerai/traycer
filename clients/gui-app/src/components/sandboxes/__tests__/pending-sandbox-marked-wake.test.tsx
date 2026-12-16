@@ -11,7 +11,9 @@ import {
   mount,
   reloadFromMain,
   seedMarkedClaim,
+  seedMarkedFirstPress,
   servedPending,
+  servedStage,
   subsequencePrefix,
   syncCount,
   syncKinds,
@@ -281,6 +283,57 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
         );
       }
       expect(mocks.wake).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      order: "replaced before the claim",
+      listed: operationB,
+      issued: operationB,
+      creates: 0,
+    },
+    {
+      order: "replaced at issue",
+      listed: operationA,
+      issued: operationB,
+      creates: 0,
+    },
+    {
+      order: "still current",
+      listed: operationA,
+      issued: operationA,
+      creates: 1,
+    },
+  ])(
+    "writes a first-press marked create only while its staged wake A stays current ($order)",
+    async ({ listed, issued, creates }) => {
+      const row = await seedMarkedFirstPress(operationA);
+      const awake = mocks.sandboxes[0];
+      mocks.sandboxes = [{ ...awake, state: "awake", wakeOperationId: listed }];
+      mocks.issueRows = [{ ...awake, state: "awake", wakeOperationId: issued }];
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      if (creates === 1) {
+        await waitForCreateChats(1);
+        await Promise.all(markedRuns());
+        expect(createChatCalls()).toHaveLength(1);
+        return;
+      }
+      await waitFor(() => {
+        expect(servedPending(row)).toMatchObject({
+          dispatch: { status: "uncertain" },
+        });
+      });
+      await Promise.all(markedRuns());
+      expect(createChatCalls()).toEqual([]);
+      expect(servedPending(row)).toMatchObject({
+        dispatch: {
+          input: { initialMessage: { content: MESSAGE_CONTENT } },
+        },
+      });
+      expect(servedStage(row)).toMatchObject({ wakeOperationId: operationA });
     },
   );
 });

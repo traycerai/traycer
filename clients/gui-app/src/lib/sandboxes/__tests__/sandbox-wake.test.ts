@@ -1302,6 +1302,64 @@ describe("startSandboxWake reporting the wake's identity", () => {
     expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "the first", withdrawn: 0, at: "null" },
+    { name: "the second", withdrawn: 1, at: "null" },
+    { name: "the first", withdrawn: 0, at: "A" },
+    { name: "the second", withdrawn: 1, at: "A" },
+  ] as const)(
+    "gives two listeners on one held POST the same proof, and $name listener's withdrawal at $at never stops the survivor",
+    async ({ withdrawn, at }) => {
+      const events: (string | null)[][] = [[], []];
+      const listener =
+        (index: number) =>
+        (id: string | null): boolean => {
+          events[index].push(id);
+          if (index !== withdrawn) return true;
+          // Withdrawn at the pending proof, or only once A's proof arrives.
+          return at === "A" && id === null;
+        };
+      const first = supportedBinding(listener(0));
+      const post = deferred<SandboxLifecycleVerbFetchResult>();
+      first.binding.auth.runSandboxVerb.mockReturnValue(post.promise);
+      first.binding.auth.listSandboxes
+        .mockImplementationOnce(
+          listOf({ state: "suspended", capacityWaitSupported: true }),
+        )
+        .mockImplementation(
+          listOf({ state: "awake", wakeOperationId: OPERATION_A }),
+        );
+
+      const wakes = [
+        startSandboxWake(queryClient, first.wired, HOST_ID, "send"),
+        startSandboxWake(
+          queryClient,
+          { ...first.wired, onWakeIdentity: listener(1) },
+          HOST_ID,
+          "send",
+        ),
+      ];
+      await settleWake();
+      post.resolve({
+        kind: "ok",
+        settled: false,
+        state: null,
+        wakeOperationId: OPERATION_A,
+      });
+      await settleWake();
+
+      const survivor = 1 - withdrawn;
+      expect(await wakes[survivor]).toEqual({
+        kind: "awake",
+        wakeOperationId: OPERATION_A,
+      });
+      expect((await wakes[withdrawn])?.kind).not.toBe("awake");
+      expect(events[survivor].at(-1)).toBe(OPERATION_A);
+      if (at === "null") expect(events[withdrawn]).not.toContain(OPERATION_A);
+      expect(first.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("joins an active queue for A with no verb, reporting only A", async () => {
     const reported: (string | null)[] = [];
     const { binding, wired } = supportedBinding((id) => {

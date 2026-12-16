@@ -1,18 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 
 const mocks = vi.hoisted(() => ({
   opened: true,
   hasRuntime: true,
-  wake: vi.fn<(hostId: string, gesture: SandboxVerbGesture | null) => void>(),
+  wake: vi.fn<
+    (
+      hostId: string,
+      gesture: SandboxVerbGesture | null,
+      provenance: NestedFocusProvenance,
+    ) => void
+  >(),
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-wake-on-tile-open", () => ({
   useSandboxWakeForOpenedTile: (
     hostId: string,
     gesture: SandboxVerbGesture | null,
-  ) => mocks.wake(hostId, gesture),
+    provenance: NestedFocusProvenance,
+  ) => mocks.wake(hostId, gesture, provenance),
 }));
 vi.mock(
   "@/lib/canvas/tile-open/tile-open-provenance",
@@ -20,7 +28,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/lib/canvas/tile-open/tile-open-provenance")
     >()),
-    useTileOpenRequested: () => mocks.opened,
+    useTileOpenProvenance: () => (mocks.opened ? "user" : null),
   }),
 );
 vi.mock("@/lib/host", () => ({
@@ -47,7 +55,7 @@ describe("<SandboxWakeOnTileOpen />", () => {
       />,
     );
 
-    expect(mocks.wake).toHaveBeenCalledWith("host-sbx-1", null);
+    expect(mocks.wake).toHaveBeenCalledWith("host-sbx-1", null, "user");
     expect(container.innerHTML).toBe("");
   });
 
@@ -60,7 +68,11 @@ describe("<SandboxWakeOnTileOpen />", () => {
       />,
     );
 
-    expect(mocks.wake).toHaveBeenCalledWith("host-sbx-1", "open-terminal");
+    expect(mocks.wake).toHaveBeenCalledWith(
+      "host-sbx-1",
+      "open-terminal",
+      "user",
+    );
   });
 
   it("renders nothing and never calls the wake with no host runtime above the tile", () => {

@@ -71,7 +71,9 @@ const wakesInFlight = new Map<
   string,
   {
     readonly answer: Promise<SandboxWakeOutcome>;
-    readonly listen: (listener: WakeIdentityListener | undefined) => boolean;
+    readonly listen: (
+      listener: WakeIdentityListener | undefined,
+    ) => () => boolean;
     readonly current: () => boolean;
   }
 >();
@@ -216,7 +218,9 @@ async function wakeSandboxHost(
   }
   const initial = first.facts;
   const supportsCapacityWait =
-    initial.capacityWaitSupported === true && auth.supportsCapacityWait();
+    origin.automatic !== true &&
+    initial.capacityWaitSupported === true &&
+    auth.supportsCapacityWait();
   const list = supportsCapacityWait
     ? sandboxListQueryOptions(auth, origin.userId, true)
     : null;
@@ -300,6 +304,7 @@ function startBudget(ms: number): SandboxWakeBudget {
 }
 
 interface WakeOrigin {
+  readonly automatic?: boolean;
   readonly offered?: SandboxSummary;
   readonly onWakeIdentity?: WakeIdentityListener;
   readonly client: QueryClient;
@@ -313,20 +318,31 @@ function wakeIdentityListeners() {
   const listeners = new Set<WakeIdentityListener>();
   let identity: string | null | undefined;
   return {
-    listen: (listener: WakeIdentityListener | undefined): boolean => {
-      if (listener === undefined) return true;
-      if (identity !== undefined && !listener(identity)) return false;
-      listeners.add(listener);
-      return true;
+    listen: (listener: WakeIdentityListener | undefined): (() => boolean) => {
+      // Each caller may withdraw independently, even if its persistence
+      // refused the operation after the others had accepted the press.
+      const accept = (id: string | null): boolean => listener?.(id) !== false;
+      if (identity === undefined || accept(identity)) listeners.add(accept);
+      return () => listeners.has(accept);
     },
     record: (operationId: string | null): boolean => {
       identity = operationId;
       for (const listener of listeners) {
-        if (!listener(operationId)) return false;
+        if (!listener(operationId)) listeners.delete(listener);
       }
-      return true;
+      return listeners.size > 0;
     },
   };
+}
+
+async function forListener(
+  accepted: () => boolean,
+  answer: Promise<SandboxWakeOutcome>,
+  joined: boolean,
+): Promise<SandboxWakeRun> {
+  if (!accepted()) return { outcome: { kind: "stopped" }, joined };
+  const outcome = await answer;
+  return { outcome: accepted() ? outcome : { kind: "stopped" }, joined };
 }
 
 async function runSharedWake(
@@ -340,12 +356,14 @@ async function runSharedWake(
   const key = wakeKey(userId, hostId);
   const running = wakesInFlight.get(key);
   if (running?.current()) {
-    if (!running.listen(origin.onWakeIdentity))
-      return { outcome: { kind: "stopped" }, joined: true };
-    return { outcome: await running.answer, joined: true };
+    return forListener(
+      running.listen(origin.onWakeIdentity),
+      running.answer,
+      true,
+    );
   }
   const identity = wakeIdentityListeners();
-  identity.listen(origin.onWakeIdentity);
+  const accepted = identity.listen(origin.onWakeIdentity);
   const attempt = startWakeAttempt(
     auth,
     hostId,
@@ -359,7 +377,7 @@ async function runSharedWake(
       wakesInFlight.delete(key);
     }
   });
-  return { outcome: await attempt.outcome, joined: false };
+  return forListener(accepted, attempt.outcome, false);
 }
 
 /** `null`: nothing is said as the person's own credits. */
@@ -457,6 +475,7 @@ export function toastWakeFailed(): void {
 
 /** What a wake reads from the host runtime binding. */
 interface SandboxWakeBinding {
+  readonly automatic?: boolean;
   readonly onWakeIdentity?: WakeIdentityListener;
   readonly offered?: SandboxSummary;
   readonly auth: AuthService;
@@ -540,6 +559,27 @@ export function startSandboxWake(
   });
 }
 
+/** Automatic opens retain the bounded legacy wake, even on a capable peer. */
+export function startFiniteSandboxWake(
+  client: QueryClient,
+  binding: SandboxWakeBinding | null,
+  hostId: string,
+  gesture: SandboxVerbGesture | null,
+): Promise<SandboxWakeOutcome | null> {
+  return startSandboxWake(
+    client,
+    binding === null
+      ? null
+      : {
+          auth: binding.auth,
+          directory: binding.directory,
+          automatic: true,
+        },
+    hostId,
+    gesture,
+  );
+}
+
 function startSandboxWakeWithNotice(input: {
   readonly client: QueryClient;
   readonly binding: SandboxWakeBinding | null;
@@ -602,6 +642,7 @@ function runSandboxWake(input: {
     client,
     onWakeIdentity: binding.onWakeIdentity,
     offered: binding.offered,
+    automatic: binding.automatic,
     userId: startedBy,
     current,
     acceptsPick:
@@ -699,20 +740,25 @@ export function wakeSandboxForTerminal(
 
 /** The pool start owns the notice while its readiness deadline is running. */
 export function wakeSandboxOnPickWithNotice(
-  entry: HostDirectoryEntry,
+  entry: HostDirectoryEntry | null,
   sandbox: SandboxSummary,
   report: (show: () => void) => void,
   onOriginSignIn: () => boolean,
 ): Promise<SandboxWakeOutcome | null> | null {
-  if (!onOriginSignIn() || !isRemoteHostDirectoryEntry(entry)) return null;
-  if (sandbox.hostId !== entry.hostId) return null;
+  if (!onOriginSignIn()) return null;
   const joining = sandbox.state === "starting" || sandbox.state === "resuming";
-  const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
-  if (
-    (!joining && !isSandboxAsleep(state)) ||
-    isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
-  )
-    return null;
+  if (entry === null) {
+    if (!joining) return null;
+  } else {
+    if (!isRemoteHostDirectoryEntry(entry) || sandbox.hostId !== entry.hostId)
+      return null;
+    const state = sandboxStateOf(entry.sandbox?.state ?? null, sandbox);
+    if (
+      (!joining && !isSandboxAsleep(state)) ||
+      isSandboxFrozenInEffect(state, entry.sandbox?.frozen ?? sandbox.frozen)
+    )
+      return null;
+  }
   const binding = getHostBindingSnapshot();
   return startSandboxWakeWithNotice({
     client: queryClient,
@@ -720,7 +766,7 @@ export function wakeSandboxOnPickWithNotice(
       joining && binding !== null
         ? { auth: binding.auth, directory: binding.directory, offered: sandbox }
         : binding,
-    hostId: entry.hostId,
+    hostId: sandbox.hostId,
     gesture: null,
     pickedHost: null,
     report,

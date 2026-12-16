@@ -1323,10 +1323,21 @@ export function seed(options: SeedOptions): void {
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
 
+/** The read a dispatch checks at the frame: the signed-in account's scoped sandbox list, cached from `mocks.issueRows`. */
+function seedScopedSandboxList(client: QueryClient): void {
+  if (mocks.issueRows === null) return;
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  const key = sandboxQueryKeys.list(hostBinding.auth, userId);
+  // The mocked list hook mounts no observer, so gcTime 0 would drop the entry before the final issue check reads it.
+  client.setQueryDefaults(key, { gcTime: Infinity });
+  client.setQueryData(key, { sandboxes: mocks.issueRows });
+}
+
 export function mount() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  seedScopedSandboxList(client);
   return render(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
@@ -1460,6 +1471,7 @@ export function mountInChat() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  seedScopedSandboxList(client);
   return render(
     <QueryClientProvider client={client}>
       <PendingSandboxSendsDriver />

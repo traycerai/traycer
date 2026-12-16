@@ -223,8 +223,9 @@ function openTileThrough(
   // in this session, not what the placement decided. A tile the persisted
   // layout restored never reaches this line, which is the whole distinction.
   // See `tile-open-provenance.ts`.
+  const request = { node: intent.node, provenance: options.provenance };
   if (intent.addressAuthority === undefined)
-    markTileOpenRequested(intent.node.instanceId);
+    markTileOpenRequested(intent.node.instanceId, request);
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId] ?? createEmptyCanvas();
   const plan = resolveTileOpen({
@@ -237,38 +238,41 @@ function openTileThrough(
     singleTileViewport: isMobileViewport(),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
   });
-  if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
+  if (intent.addressAuthority === undefined)
+    markExistingOpenRequested(plan, request);
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({
     plan,
-    node: intent.node,
+    ...request,
     source: intent.source,
     store,
     navigateNested,
     epicId,
     pipOrigin: options.pipOrigin,
-    provenance: options.provenance,
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
     addressAuthority: intent.addressAuthority,
   });
   // And again on the id it landed under: into a pane, the canvas mints one of
   // its own, because a row's ref outlives one open.
   if (target?.tileInstanceId !== undefined) {
-    markTileOpenRequested(target.tileInstanceId);
+    markTileOpenRequested(target.tileInstanceId, request);
   }
   return target;
 }
 
 /** Ordinary focus wakes its existing instance. Address opens wait for validation. */
-function markExistingOpenRequested(plan: TileOpenPlan): void {
+function markExistingOpenRequested(
+  plan: TileOpenPlan,
+  request: Pick<ExecuteTileOpenArgs, "node" | "provenance">,
+): void {
   if (plan.kind === "focus-existing") {
-    markTileOpenRequested(plan.instanceId);
+    markTileOpenRequested(plan.instanceId, request);
   } else if (
     plan.kind === "show-in-mobile-secondary" &&
     plan.existingInstanceId !== null
   ) {
-    markTileOpenRequested(plan.existingInstanceId);
+    markTileOpenRequested(plan.existingInstanceId, request);
   }
 }
 

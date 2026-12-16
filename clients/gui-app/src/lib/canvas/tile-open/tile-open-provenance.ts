@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 
 /**
  * Which tiles on this canvas somebody ASKED for in this session, as opposed to
@@ -15,7 +16,7 @@ import { useCallback, useSyncExternalStore } from "react";
  * separates them is whether anything CALLED the open seam for that tile in
  * this session, and that is what this records.
  *
- * ## Why it is a session set and not a field on the tile
+ * ## Why the record lives in memory
  *
  * The tile refs are persisted (`partialize` in the canvas store), so a flag
  * written onto one would be restored with it and every tile would read as
@@ -45,11 +46,10 @@ import { useCallback, useSyncExternalStore } from "react";
  * would answer for the restore forever and never hear the open, which is the
  * user opening a tile and watching its sandbox stay asleep.
  *
- * Hence {@link subscribeTileOpenRequested}. The set only ever GROWS, so the
- * answer for one instance can go `false -> true` and never back: a tile that
- * has decided to wake its sandbox cannot be un-decided by anything here.
+ * Keep the actor of the latest request. A host push can have an explicit
+ * placement gesture, but only a person's open can ask to wait for capacity.
  */
-const requestedInstanceIds = new Set<string>();
+const requestedBy = new Map<string, NestedFocusProvenance>();
 // Opening a new terminal can itself have already waited for the wake.
 // A stale directory on mount must not turn that press into a second verb.
 const satisfiedWakeIds = new Set<string>();
@@ -65,17 +65,20 @@ export function tileWakeSatisfied(instanceId: string): boolean {
 const listenersByInstanceId = new Map<string, Set<() => void>>();
 
 /**
- * Record that this tile instance was opened by a request rather than restored,
- * and tell a mounted tile for that instance. Called by the open seam; nothing
- * else should.
- *
- * Idempotent, and that is load-bearing rather than tidy: the seam marks on
- * every open, and re-notifying an instance already marked would re-render
- * every tile watching it for no change.
+ * A pane can mint a different id from the intent's. Copy a completed wake
+ * before notifying the tile under the id it actually received.
  */
-export function markTileOpenRequested(instanceId: string): void {
-  if (requestedInstanceIds.has(instanceId)) return;
-  requestedInstanceIds.add(instanceId);
+export function markTileOpenRequested(
+  instanceId: string,
+  request: {
+    readonly node: { readonly instanceId: string };
+    readonly provenance: NestedFocusProvenance;
+  },
+): void {
+  if (tileWakeSatisfied(request.node.instanceId))
+    markTileWakeSatisfied(instanceId);
+  if (requestedBy.get(instanceId) === request.provenance) return;
+  requestedBy.set(instanceId, request.provenance);
   // Snapshotted, so a listener that unsubscribes while being notified cannot
   // mutate the set mid-iteration.
   for (const listener of [...(listenersByInstanceId.get(instanceId) ?? [])]) {
@@ -89,7 +92,7 @@ export function markTileOpenRequested(instanceId: string): void {
  * render, which is what a mount-time decision needs.
  */
 export function wasTileOpenRequested(instanceId: string): boolean {
-  return requestedInstanceIds.has(instanceId);
+  return requestedBy.has(instanceId);
 }
 
 /**
@@ -99,7 +102,7 @@ export function wasTileOpenRequested(instanceId: string): boolean {
  * terminal tile on the canvas would otherwise re-render on every open
  * anywhere, and the answer they would re-read is unchanged for all but one.
  */
-export function subscribeTileOpenRequested(
+function subscribeTileOpenRequested(
   instanceId: string,
   onChange: () => void,
 ): () => void {
@@ -114,9 +117,7 @@ export function subscribeTileOpenRequested(
 }
 
 /**
- * {@link wasTileOpenRequested} as a live read: `false` for a restored tile on
- * its very first render, flipping to `true` if the open seam later marks this
- * instance.
+ * A restored tile has no requester until an open lands on it.
  *
  * `useSyncExternalStore` rather than an effect, so the first render already
  * has the right answer - a tile that WAS requested must not render one frame
@@ -126,13 +127,15 @@ export function subscribeTileOpenRequested(
  * would have to be edited together, and the tile that consumes it is already
  * at its complexity budget.
  */
-export function useTileOpenRequested(instanceId: string): boolean {
+export function useTileOpenProvenance(
+  instanceId: string,
+): NestedFocusProvenance | null {
   const subscribe = useCallback(
     (onChange: () => void) => subscribeTileOpenRequested(instanceId, onChange),
     [instanceId],
   );
   const read = useCallback(
-    () => wasTileOpenRequested(instanceId),
+    () => requestedBy.get(instanceId) ?? null,
     [instanceId],
   );
   return useSyncExternalStore(subscribe, read, read);

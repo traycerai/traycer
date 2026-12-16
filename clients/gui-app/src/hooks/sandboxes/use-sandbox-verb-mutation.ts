@@ -177,8 +177,19 @@ async function directWake(
       ?.sandboxes.find((item) => item.id === id);
   const initial = listed() ?? (typeof target === "string" ? undefined : target);
   if (initial !== undefined && wakeAlreadyInProgress(initial)) return null;
-  if (initial?.capacityWaitSupported !== true || !auth.supportsCapacityWait())
-    return auth.runSandboxVerb(id, verb, null, SANDBOX_VERB_FETCH_TIMEOUT_MS);
+  if (initial?.capacityWaitSupported !== true || !auth.supportsCapacityWait()) {
+    const reply = await auth.runSandboxVerb(
+      id,
+      verb,
+      null,
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+    // Older transports can mark any 200 settled. A wake succeeded only
+    // when the matching row actually reached Awake.
+    if (reply.kind === "ok" && reply.settled && reply.state !== "awake")
+      return null;
+    return reply;
+  }
   const request = requestSandboxWake({
     auth,
     row: initial,

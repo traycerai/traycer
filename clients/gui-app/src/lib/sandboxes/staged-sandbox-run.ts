@@ -773,7 +773,11 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  const { result, missingRowAfter, wakeConfirmed } = await createSandbox(
+    run,
+    request,
+    deps,
+  );
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -788,6 +792,10 @@ async function startTarget(
           : null,
       ),
     );
+    return null;
+  }
+  if (!wakeConfirmed) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
     return null;
   }
   const { sandboxId, hostId } = result.accepted;
@@ -826,6 +834,26 @@ async function environmentIdFor(
     : undefined;
 }
 
+/** An idempotent Create can return a sandbox already in someone else's wake.
+ * Bind the accepted operation before invalidating any lists. */
+function retainAcceptedWake(
+  run: StagedRun,
+  accepted: Extract<SandboxCreateFetchResult, { kind: "ok" }>["accepted"],
+): boolean {
+  const { sandbox } = accepted;
+  if (sandbox.state !== "starting" && sandbox.state !== "resuming") return true;
+  if (
+    sandbox.id !== accepted.sandboxId ||
+    sandbox.hostId !== accepted.hostId ||
+    !sandboxWakeMatches(sandbox, undefined)
+  )
+    return false;
+  return (
+    sandbox.wakeOperationId === undefined ||
+    saveWakeIdentity(run, sandbox.wakeOperationId)
+  );
+}
+
 /**
  * The create, as the app's create mutation runs it (`useSandboxCreate`):
  * keyed, and refreshing the directory and the lists once it settles, a
@@ -838,8 +866,13 @@ function createSandbox(
   run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
-): Promise<{ result: SandboxCreateFetchResult; missingRowAfter: number }> {
+): Promise<{
+  result: SandboxCreateFetchResult;
+  missingRowAfter: number;
+  wakeConfirmed: boolean;
+}> {
   const { auth, directory, queryClient } = deps;
+  let wakeConfirmed = true;
   let missingRowAfter = 0;
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
@@ -865,7 +898,10 @@ function createSandbox(
         } else {
           result = await retainCreateForCleanup(run, request, deps);
         }
-        if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
+        if (result.kind === "ok") {
+          missingRowAfter = sandboxListReadBoundary();
+          wakeConfirmed = retainAcceptedWake(run, result.accepted);
+        }
         return result;
       },
       onSettled: (result) => {
@@ -895,7 +931,7 @@ function createSandbox(
       kind: "network-error",
       detail: error instanceof Error ? error.message : String(error),
     }))
-    .then((result) => ({ result, missingRowAfter }))
+    .then((result) => ({ result, missingRowAfter, wakeConfirmed }))
     .finally(unsubscribe);
 }
 

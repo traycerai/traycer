@@ -1,19 +1,25 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext } from "react";
 import { toast } from "sonner";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxListResponse,
-  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+
+/** Only Details can display a wait newer than the list it opened over. */
+export const SandboxWaitListBoundary = createContext<number | null>(null);
 
 /** A cancel belongs to the displayed operation, even if a new wake replaces it. */
 export function useSandboxCancelWake(
@@ -23,6 +29,7 @@ export function useSandboxCancelWake(
 ) {
   const client = useQueryClient();
   const binding = useHostBinding();
+  const boundary = useContext(SandboxWaitListBoundary);
   return usePressCapturedMutation<void, Error, void, PressSignIn | null>(
     () => (binding === null ? null : pressSignIn(binding.auth)),
     {
@@ -39,15 +46,21 @@ export function useSandboxCancelWake(
           press.isCurrent() && signedInUserId() === userId;
         if (!current() || !auth.supportsCapacityWait()) return;
         const queryKey = sandboxQueryKeys.list(auth, userId);
-        const listed = (): SandboxSummary | undefined =>
-          client
-            .getQueryData<SandboxListResponse | null>(queryKey)
-            ?.sandboxes.find((row) => row.id === sandboxId);
         const listedWait = (): string | undefined => {
-          const row = listed();
-          return row === undefined
-            ? undefined
-            : sandboxCapacityWait(row)?.operationId;
+          const list = client.getQueryData<SandboxListResponse | null>(
+            queryKey,
+          );
+          if (!list) return undefined;
+          const row = list.sandboxes.find((entry) => entry.id === sandboxId);
+          if (row === undefined) return undefined;
+          const id = sandboxCapacityWait(row)?.operationId;
+          if (
+            id !== operationId &&
+            boundary !== null &&
+            (sandboxListReadSequence(list) ?? 0) <= boundary
+          )
+            return undefined;
+          return id;
         };
         const stillQueued = (): boolean =>
           current() && listedWait() === operationId;

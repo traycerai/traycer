@@ -1139,6 +1139,133 @@ describe("readyTaskSandbox", () => {
           );
         });
 
+        describe("a held POST that answers after the list has read", () => {
+          const OTHER = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+          const awakeFor = (id: string): SandboxSummary => ({
+            ...supported,
+            state: "awake",
+            wakeOperationId: id,
+            lastTransitionAt: queued.lastTransitionAt + 2,
+          });
+          const cancelledFor = (id: string): SandboxSummary => ({
+            ...supported,
+            state: "stopped",
+            failureCode: "capacity-wait-cancelled",
+            wakeOperationId: id,
+            lastTransitionAt: queued.lastTransitionAt + 1,
+          });
+
+          afterEach(() => {
+            verbMock.mockReset();
+            listMock.mockReset();
+          });
+          // The first LIST schedules the reply, so it necessarily predates
+          // the proof. A finite fixture also bounds a broken observer.
+          function holdPost(before: SandboxSummary, after: SandboxSummary) {
+            const held = deferred<SandboxLifecycleVerbFetchResult>();
+            const answered = { value: false, scheduled: false };
+            verbMock.mockReturnValue(held.promise);
+            listMock.mockImplementation(async () => {
+              if (listMock.mock.calls.length > 4)
+                throw new Error("unexpected extra wake poll");
+              if (!answered.scheduled) {
+                answered.scheduled = true;
+                globalThis.setTimeout(() => {
+                  answered.value = true;
+                  held.resolve({
+                    kind: "ok",
+                    settled: false,
+                    state: "starting",
+                    wakeOperationId: OPERATION_ID,
+                  });
+                }, 0);
+              }
+              return {
+                kind: "ok",
+                response: { sandboxes: [answered.value ? after : before] },
+              };
+            });
+            // Each poll yields a macrotask, so the reply can land between reads.
+            vi.mocked(sleep).mockImplementation(
+              () =>
+                new Promise((resolve) => {
+                  globalThis.setTimeout(resolve, 0);
+                }),
+            );
+            return () => {
+              vi.mocked(sleep).mockImplementation(async (ms) => {
+                if (vi.isFakeTimers()) vi.advanceTimersByTime(ms ?? 0);
+              });
+            };
+          }
+
+          async function ready() {
+            return readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            );
+          }
+
+          it("hands off only after a fresh read of A's Awake follows the reply", async () => {
+            const restore = holdPost(
+              awakeFor(OPERATION_ID),
+              awakeFor(OPERATION_ID),
+            );
+            try {
+              await ready();
+            } finally {
+              restore();
+            }
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(waitMock).toHaveBeenCalledTimes(1);
+            expect(listMock).toHaveBeenCalledTimes(2);
+          });
+
+          it("does not hand off when the read after A's reply shows B's Awake", async () => {
+            const restore = holdPost(awakeFor(OPERATION_ID), awakeFor(OTHER));
+            try {
+              const error = await rejection(ready);
+              expect(error.message).toContain("couldn't wake the sandbox");
+            } finally {
+              restore();
+            }
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(waitMock).not.toHaveBeenCalled();
+          });
+
+          it("does not take B's cancellation arriving while A's POST is pending as A's", async () => {
+            const restore = holdPost(cancelledFor(OTHER), cancelledFor(OTHER));
+            try {
+              const error = await rejection(ready);
+              expect(error).not.toBeInstanceOf(CommandCancelled);
+              expect(error.message).not.toContain("cancel");
+            } finally {
+              restore();
+            }
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(waitMock).not.toHaveBeenCalled();
+          });
+
+          it("fails a supported active row that carries no operation id and no queue", async () => {
+            const unnamed: SandboxSummary = {
+              ...supported,
+              state: "starting",
+              lastTransitionAt: queued.lastTransitionAt + 1,
+            };
+            const restore = holdPost(unnamed, unnamed);
+            try {
+              const error = await rejection(ready);
+              expect(error.message).toContain("couldn't wake the sandbox");
+            } finally {
+              restore();
+            }
+            expect(verbMock).toHaveBeenCalledTimes(1);
+            expect(waitMock).not.toHaveBeenCalled();
+          });
+        });
+
         it("does not take an Awake that lost the operation id it bound", async () => {
           verbMock.mockResolvedValue({
             kind: "ok",

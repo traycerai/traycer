@@ -118,6 +118,8 @@ export interface PendingSandboxSendDelivery {
 export interface PendingSandboxSendDispatch {
   readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
+  /** A legacy claim can outlive the handoff stage that proved this wake. */
+  readonly wakeOperationId?: string;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
@@ -713,6 +715,7 @@ export function pendingSandboxDispatchCurrent(
     return false;
   }
   return (
+    stored.dispatch.wakeOperationId === dispatch.wakeOperationId &&
     JSON.stringify(stored.dispatch.input) === JSON.stringify(dispatch.input)
   );
 }

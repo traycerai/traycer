@@ -3393,6 +3393,130 @@ describe("a retained sandbox's wake identity", () => {
   });
 });
 
+describe("a Create answer that already carries queue A", () => {
+  const OPERATION_A = "550e8400-e29b-41d4-a716-446655440000";
+  const OPERATION_B = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+  const queuedA = row({
+    state: "starting",
+    capacityWaitSupported: true,
+    wakeOperationId: OPERATION_A,
+    capacityWait: { operationId: OPERATION_A, since: 1_000_000 },
+  });
+  const awakeB = row({
+    state: "awake",
+    guestConfigured: true,
+    wakeOperationId: OPERATION_B,
+  });
+
+  function createWith(
+    lists: SandboxListFetchResult[],
+    sandbox: SandboxSummary,
+  ) {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const accepted: typeof created = {
+      kind: "ok",
+      accepted: { ...created.accepted, sandbox },
+    };
+    const built = harness({ createSandbox: () => accepted, lists }, true);
+    vi.spyOn(built.auth, "supportsCapacityWait").mockReturnValue(true);
+    return built;
+  }
+
+  it("persists A before the first list read, then hands off on A's Awake", async () => {
+    const { deps, auth } = createWith(
+      [
+        listOf(queuedA),
+        listOf(
+          row({
+            state: "awake",
+            guestConfigured: true,
+            wakeOperationId: OPERATION_A,
+          }),
+        ),
+      ],
+      queuedA,
+    );
+    const persistedAtFirstRead: (string | null)[] = [];
+    const read = auth.listSandboxes.bind(auth);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      persistedAtFirstRead.push(stageOf().wakeOperationId ?? null);
+      return read();
+    });
+
+    await run(true, deps);
+
+    expect(persistedAtFirstRead[0]).toBe(OPERATION_A);
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      wakeOperationId: OPERATION_A,
+    });
+  });
+
+  it.each([
+    {
+      name: "B's Awake",
+      first: row({
+        state: "awake",
+        guestConfigured: true,
+        wakeOperationId: OPERATION_B,
+      }),
+    },
+    {
+      name: "an unmarked Awake",
+      first: row({ state: "awake", guestConfigured: true }),
+    },
+    {
+      name: "B's queue",
+      first: row({
+        state: "starting",
+        capacityWaitSupported: true,
+        wakeOperationId: OPERATION_B,
+        capacityWait: { operationId: OPERATION_B, since: 1_000_000 },
+      }),
+    },
+  ])(
+    "fails, with no handoff, when the first list read is $name",
+    async ({ first }) => {
+      // B's Awake after the first read keeps a regression from queueing forever.
+      const { deps } = createWith([listOf(first), listOf(awakeB)], queuedA);
+
+      await run(true, deps);
+
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "failed", code: "wake" },
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: "no id",
+      sandbox: row({ state: "starting", capacityWaitSupported: true }),
+    },
+    {
+      name: "an invalid id",
+      sandbox: row({
+        state: "starting",
+        capacityWaitSupported: true,
+        wakeOperationId: "not-an-operation-id",
+      }),
+    },
+  ])(
+    "fails before the handoff when the accepted active row carries $name and no queue",
+    async ({ sandbox }) => {
+      const { deps } = createWith([listOf(awakeB)], sandbox);
+
+      await run(true, deps);
+
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "failed", code: "wake" },
+      });
+    },
+  );
+});
+
 describe("a setup draft's own stage once its draft is gone", () => {
   const DRAFT_ID = "draft-orphan";
   const OWN_KEY = landingDraftOwnSurfaceKey(DRAFT_ID);

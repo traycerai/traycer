@@ -157,6 +157,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
+import * as hostClientForHostId from "@/hooks/host/use-host-client-for-host-id";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -3496,6 +3497,58 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(sendFrames()).toHaveLength(1);
     });
 
+    const OPERATION_A = "550e8400-e29b-41d4-a716-446655440001";
+    const OPERATION_B = "550e8400-e29b-41d4-a716-446655440002";
+
+    /** The staged wake A, a list that shows `listed` awake, and an issue-time row that shows `issued`. */
+    function seedStagedWakeMessage(listed: string, issued: string): void {
+      seedAwakeMessage();
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { wakeOperationId: OPERATION_A });
+      mocks.sandboxes = [{ ...rowIn("awake"), wakeOperationId: listed }];
+      mocks.issueRows = [{ ...rowIn("awake"), wakeOperationId: issued }];
+      session.openAsOwner();
+    }
+
+    it.each([
+      { order: "replaced before the claim", listed: OPERATION_B },
+      { order: "replaced at issue", listed: OPERATION_A },
+    ])(
+      "holds a first-press message as uncertain, sending nothing, when its staged wake A is replaced ($order)",
+      async ({ listed }) => {
+        seedStagedWakeMessage(listed, OPERATION_B);
+        mountInChat();
+
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+          ).toMatchObject({ status: "uncertain" });
+        });
+        expect(sendFrames()).toEqual([]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({ request: MESSAGE_REQUEST, delivery: null });
+      },
+    );
+
+    it("sends a first-press message once through its session while its staged wake A stays current, and delivers it on the host's acknowledgement", async () => {
+      seedStagedWakeMessage(OPERATION_A, OPERATION_A);
+      mountInChat();
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      session.acknowledgeSend(onlyPendingActionId());
+      await waitFor(() => {
+        const { sends } = usePendingSandboxSendStore.getState();
+        expect(
+          Object.hasOwn(sends, SEND_ID) && sends[SEND_ID].delivery === null,
+        ).toBe(false);
+      });
+      expect(sendFrames()).toHaveLength(1);
+    });
+
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
       seedAwakeMessage();
       mocks.requestContextUserId = "user-other";
@@ -4374,9 +4427,19 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       .mockImplementation((_client, owner) =>
         real.useEpicCreateChatForPendingSandbox(targetClient, owner),
       );
+    // The replay's guard needs the dispatch's own client to be the one the
+    // create runs on, and the scoped sandbox list the claim's row came from.
+    const hostClientFor = hostClientForHostId.useHostClientForHostId;
+    const useClient = vi
+      .spyOn(hostClientForHostId, "useHostClientForHostId")
+      .mockImplementation((hostId) =>
+        hostId === SANDBOX_HOST ? targetClient : hostClientFor(hostId),
+      );
     onTestFinished(() => {
       useCreate.mockRestore();
+      useClient.mockRestore();
     });
+    mocks.issueRows = mocks.sandboxes;
     recordNegotiatedHostManifest(SANDBOX_HOST, {
       "epic.createChat": { major: 1, minor: 4 },
     });
