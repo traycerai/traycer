@@ -331,7 +331,8 @@ function sourceSelection(
       return null;
     const listed = skills.find((skill) => skill.skillId === source.skillId);
     if (listed === undefined) return null;
-    if (listed.inUse !== null) return { kind: "skill", skillId: listed.skillId };
+    if (listed.inUse !== null)
+      return { kind: "skill", skillId: listed.skillId };
     return listed.builtIn === null
       ? null
       : { kind: "built-in", name: listed.builtIn.name };

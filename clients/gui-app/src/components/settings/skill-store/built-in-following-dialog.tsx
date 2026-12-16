@@ -118,7 +118,7 @@ export function BuiltInFollowingDialog(props: {
       onRemove={(base, done) =>
         action.mutate({ kind: "remove", base, onFailed: () => done(false) })
       }
-      reset={null}
+      onReset={null}
     />
   );
 }

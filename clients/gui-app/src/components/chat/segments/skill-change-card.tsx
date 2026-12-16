@@ -79,7 +79,9 @@ function SkillChangeCardAt(props: {
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change, home } = props;
-  const skills = useListAnsweredSinceShown(home?.environment.environmentId ?? null);
+  const skills = useListAnsweredSinceShown(
+    home?.environment.environmentId ?? null,
+  );
   const state = skillCardState(change, home, skills);
   if (state.decided && home !== null)
     return (
