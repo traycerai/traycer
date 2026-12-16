@@ -252,24 +252,15 @@ export function ComposerQueueDockFixture(): ReactElement {
               backgroundSessionStopPending={false}
               activeTurnStatus="running"
               canAct
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
               readOnly={false}
               editingQueueItemId={null}
               topSpacing="normal"
               scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-              onQueuePause={() => {
-                setQueue((current) => ({ ...current, status: "paused" }));
-                return null;
-              }}
-              onQueueResume={() => {
-                setQueue((current) => ({ ...current, status: "running" }));
-                return null;
-              }}
               onQueueEdit={sampleNoop}
               onQueueCancel={cancel}
               onQueueAbortSteer={sampleNoop}
               onQueueReorder={sampleNoop}
+              onQueueLegacyResume={null}
               onQueueSteerNow={sampleNoop}
               onBackgroundItemClick={sampleNoop}
               onBackgroundItemStop={sampleNoopAction}

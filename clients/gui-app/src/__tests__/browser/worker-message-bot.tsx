@@ -367,10 +367,6 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "running", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: sampleNoop,
       onAbortSteer: sampleNoop,
@@ -379,6 +375,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {
