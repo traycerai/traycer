@@ -185,7 +185,13 @@ describe("Add skill dialog", () => {
       "environment.builtInSkills.list": () => ({
         outcome: "listed",
         release: "app-v1",
-        skills: [{ name: "traycer-plan", description: "Built-in." }],
+        skills: [
+          {
+            id: "traycer-plan",
+            name: "traycer-plan",
+            description: "Built-in.",
+          },
+        ],
       }),
     });
     const user = userEvent.setup();
@@ -239,7 +245,6 @@ describe("Add skill dialog", () => {
             description: "Checklist before shipping.",
             places: [WHOLE_ENVIRONMENT],
             changedAt: minutesAgo(0),
-            usedInstead: null,
           },
         }),
       ];

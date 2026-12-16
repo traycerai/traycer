@@ -152,7 +152,7 @@ function mountBuiltInPage(shell: SkillStoreShell, name: string) {
     "environment.builtInSkills.list": () => ({
       outcome: "listed",
       release: "app-v1",
-      skills: [{ name, description: "Shipped instructions." }],
+      skills: [{ id: name, name, description: "Shipped instructions." }],
     }),
     "environment.builtInSkills.read": () => ({
       outcome: "read",
@@ -287,7 +287,6 @@ describe("Applies to in an opened skill", () => {
           description: null,
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(1),
-          usedInstead: null,
         },
       }),
     ];
@@ -335,7 +334,6 @@ describe("Applies to in an opened skill", () => {
         description: null,
         places: [RELEASE_BOT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     });
     const shell = shellWithSkill(skill);
@@ -371,7 +369,6 @@ describe("Applies to in an opened skill", () => {
         description: null,
         places: [REVIEW_BOT, HIDDEN_BOT],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     });
     const shell = shellWithSkill(skill);
