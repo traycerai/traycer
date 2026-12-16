@@ -76,6 +76,8 @@ import {
   nativeFingerUpFar,
   nativeFingerCancelled,
   INERT_CONTACTS,
+  FRAME_7,
+  unarmedDesktop,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
 /**
@@ -486,25 +488,6 @@ cell("row 4 · keys-mode keys · during · W", () => row4("W"), [], 1);
 cell("row 4 · keys-mode keys · during · L", () => row4("L"), [], 1);
 
 // Rows 5 and 6: text and text-changing keys held for the grant (a desktop tile).
-const FRAME_7 = {
-  offsetTop: 0,
-  pageScaleFactor: 1,
-  deviceWidth: 800,
-  deviceHeight: 600,
-  scrollOffsetX: 0,
-  scrollOffsetY: 0,
-  timestamp: 8,
-} as const;
-
-function unarmedDesktop(): MountedController {
-  const mounted = mountController(undefined);
-  mounted.controller.setVisible(true);
-  const run = mounted.controller.noteFrameArrived(7, FRAME_7);
-  mounted.controller.notePresentedFrame({ sequence: 7, run });
-  mounted.imeInput.focus();
-  return mounted;
-}
-
 function typeForGrant(mounted: MountedController): void {
   typeIme(mounted, "x", "x");
   tap(mounted, "Enter", "Enter");

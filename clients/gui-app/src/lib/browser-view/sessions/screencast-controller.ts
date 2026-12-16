@@ -707,10 +707,9 @@ function mayMoveFocus(input: ControllerInput): boolean {
 }
 
 /**
- * Whether input leaving for the page is a press that reaches it, which makes
- * the person's text target known again: a pointer down, or the lift of a
- * native contact that was a tap. A native start goes before the contact's
- * outcome is known, so it does not.
+ * Whether input leaving for the page is a press that reaches it: a pointer
+ * down, or the lift of a native contact that was a tap. A native start goes
+ * before the contact's outcome is known, so it does not.
  */
 function landsPress(input: ControllerInput): boolean {
   if (input.kind === "touch")
@@ -1150,9 +1149,9 @@ export function createScreencastController(options: {
   /**
    * The last press the person made never reached the page, so its focus is
    * still on whatever field was chosen before that. Typing goes nowhere until
-   * a press lands: it was meant for the field the lost press would have
-   * chosen. Survives the grant and a lost arm, because neither moves the
-   * page's focus.
+   * input that can move focus reaches the page (`movesFocusOnPage`): it was
+   * meant for the field the lost press would have chosen. Survives the grant
+   * and a lost arm, because neither moves the page's focus.
    */
   let textTargetLost = false;
   /** Read only through `focusMayHaveMoved`. */
@@ -1334,8 +1333,9 @@ export function createScreencastController(options: {
    * before it is held (`inputIsHeld`, `flushPendingInput`). Typing still
    * waiting ahead of it, the undecided key, is settled for the field it was
    * typed in first. Owed releases and what is typed after it are untouched.
-   * Only a press that reaches the page makes the text target known again,
-   * and from then the page's focus may have moved (`focusMayHaveMoved`).
+   * Input that can move the page's focus, once the page has it, makes the
+   * text target known again, and from then the focus may have moved
+   * (`focusMayHaveMoved`).
    */
   const notePressLeaving = (input: ControllerInput): void => {
     if (
@@ -1346,11 +1346,18 @@ export function createScreencastController(options: {
       })
     )
       tellTypingDropped();
-    if (landsPress(input)) textTargetLost = false;
-    if (movesFocusOnPage(input)) openFocusWindow();
+    if (!movesFocusOnPage(input)) return;
+    textTargetLost = false;
+    openFocusWindow();
   };
 
-  /** Input that can move the page's focus once the page has it (K13). */
+  /**
+   * K14, the one list of input that can move the page's focus: a press, a
+   * Tab, a navigation command. Each decision about such input asks it: once
+   * the page has it, the text target is known again and the window opens
+   * (`notePressLeaving`); held and dropped unsent, it is a lost press
+   * (`startsPress`).
+   */
   const movesFocusOnPage = (input: ControllerInput): boolean =>
     landsPress(input) || isTabDown(input) || isNavigationFrame(input);
 
@@ -1638,13 +1645,14 @@ export function createScreencastController(options: {
 
   /**
    * The one admission check for new typing. After a press that never reached
-   * the page (`textTargetLost`), the person's target is unknown until a fresh
-   * press does. Every way typing enters asks this before taking anything, a
-   * kept mirror included, and refuses what is made and tells once. Typing made
-   * behind input the grant queue holds is not refused here: it waits there,
-   * since a press in it may be that fresh press, and is asked in its turn
-   * (`replayHeldInput`). Typing made before the lost press is never asked:
-   * whether it still goes is its own field's check.
+   * the page (`textTargetLost`), the person's target is unknown until input
+   * that can move focus does (`movesFocusOnPage`). Every way typing enters
+   * asks this before taking anything, a kept mirror included, and refuses
+   * what is made and tells once. Typing made behind input the grant queue
+   * holds is not refused here: it waits there, since input in it may be what
+   * ends the loss, and is asked in its turn (`replayHeldInput`). Typing made
+   * before the lost press is never asked: whether it still goes is its own
+   * field's check.
    */
   const typingTargetLost = (): boolean =>
     textTargetLost && !typingWaitsForGrant();
@@ -1657,7 +1665,8 @@ export function createScreencastController(options: {
    * a refusal, a reset of the arm or a new stream may leave it unanswered.
    * The tab's one input path applies the read after the input, so its answer
    * and every sample after it postdate the input. A lost press opens
-   * nothing: the target is unknown until a fresh press (`typingTargetLost`).
+   * nothing: the target is unknown until input that can move focus reaches
+   * the page (`typingTargetLost`).
    * While it is open and the stream is down, typing names no field and
    * cannot be sent, so it is told (`refusesUnchecked`): the input that
    * opened it went under an arm since lost, so a draft bound to the old
@@ -1998,17 +2007,23 @@ export function createScreencastController(options: {
   });
 
   /**
-   * Whether `why` retires this entry of the grant queue: text and
-   * text-changing keys at every edge, and the desktop words' operations at
-   * every edge but another word's and a change of target, which they
-   * survive until the host withdraws theirs. Typing made while focus may
-   * have moved names no field, so only an edge that can change the document
-   * or lose the press it follows drops it: not a change of field, which it
-   * expects, nor a URL changed in place.
+   * Whether `why` retires this entry of the grant queue: the desktop words'
+   * operations at every edge but another word's and a change of target,
+   * which they survive until the host withdraws theirs. Text and
+   * text-changing keys there name no field (`typingNamesNoField`) when they
+   * are behind a press held for the grant (`startsPress`), or while focus may
+   * have moved, so only an edge that can change the document, lose the
+   * press they follow, or let the keyboard go drops them: not a change of
+   * field, nor a URL changed in place. They share the fate of that press:
+   * one dropped unsent is a lost press, and what is behind it leaves with it
+   * or is refused in its turn (`leaveHeldInputAtUrlUpdate`,
+   * `typingTargetLost`). Typing held with no press ahead of it was typed for
+   * the field focused then, and is retired at every edge.
    */
   const retiresFromGrant = (
     entry: PendingInput,
     why: TypingRetirement,
+    followsPress: boolean,
   ): boolean => {
     if (entry.kind !== "composition")
       return (
@@ -2017,7 +2032,7 @@ export function createScreencastController(options: {
         !(
           why.kind === "retarget" &&
           (why.why === "field" || why.why === "urlUpdated") &&
-          focusMayHaveMoved()
+          (followsPress || focusMayHaveMoved())
         )
       );
     if (sparesDesktopWords(why)) return false;
@@ -2036,18 +2051,20 @@ export function createScreencastController(options: {
     const released = new Set<string>();
     const dropped: PendingInput[] = [];
     const openWord = openComposition?.mirror?.compositionId;
+    let followsPress = false;
     pendingInput = pendingInput.flatMap((entry): PendingInput[] => {
       if (entry.kind === "keyUp")
         return released.delete(entry.identity) ? [] : [entry];
-      if (!retiresFromGrant(entry, why)) return [entry];
+      const retires = retiresFromGrant(entry, why, followsPress);
+      followsPress ||= startsPress(entry);
+      if (!retires) return [entry];
       if (entry.kind === "key") released.add(entry.identity);
       if (
         entry.kind !== "composition" ||
         entry.frame.compositionId !== openWord
       )
         dropped.push(entry);
-      return why.kind === "retarget" &&
-        (why.why === "navigated" || why.why === "urlUpdated")
+      return why.kind === "retarget" && why.why === "navigated"
         ? [{ kind: "claim" }]
         : [];
     });
@@ -2771,11 +2788,12 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Nothing typed against the field as it was, nor anything that names no
-   * field, carries into `frame`, its first sample included: unsent typing is
-   * cut, typing with no identity retired, and an unbound word refused through
-   * its own end. A desktop word keeps to its own target. Answers whether
-   * typing was dropped.
+   * Nothing typed against the field as it was carries into `frame`, its
+   * first sample included: unsent typing is cut, held typing with no
+   * identity retired, and an unbound word refused through its own end.
+   * Typing that names no field waits on for wherever focus is
+   * (`retiresFromGrant`), and a desktop word keeps to its own target.
+   * Answers whether typing was dropped.
    */
   const leaveFieldState = (frame: TextField): boolean => {
     cancelFieldSelection();
@@ -3285,15 +3303,16 @@ export function createScreencastController(options: {
   /**
    * A key held for the grant, or its release. Typing after a press the page
    * never received goes nowhere, as a live key does (`typingTargetLost`),
-   * and a release goes only where its key went. Held here, it names no field
-   * and waits for nothing more.
+   * and a release goes only where its key went; a Tab goes as a press does
+   * (`refuseUntargetedKey`). Held here, it names no field and waits for
+   * nothing more.
    */
   const replayHeldKey = (
     entry: Extract<PendingInput, { kind: "key" | "keyUp" }>,
   ): void => {
     if (entry.kind === "key") {
       const { identity, down } = entry;
-      if (!typingTargetLost()) {
+      if (isHeldTab(entry) || !typingTargetLost()) {
         forwardedKeyDowns.set(identity, down);
         sendUnheld({ kind: "key", identity, frame: down.frame });
       } else if (keyChangesText(down.key)) tellTypingDropped();
@@ -3505,28 +3524,50 @@ export function createScreencastController(options: {
   };
 
   /**
-   * A held entry whose leaving unsent loses a press the person made. A
-   * native contact counts at its start, and only while it is a press as a
-   * whole. A Tab counts: it can move the page's focus as a press can (K13).
+   * A held entry whose leaving unsent loses a press the person made: a loss
+   * already recorded, or input that would move the page's focus once the
+   * page had it (`movesFocusOnPage`). A native contact goes in pieces, so it
+   * counts at its start, while it is a press as a whole: its lift may not be
+   * held yet.
    */
-  const startsPress = (entry: PendingInput): boolean =>
-    entry.kind === "tap" ||
-    entry.kind === "lostPress" ||
-    isHeldTab(entry) ||
-    (entry.kind === "pointer" && entry.frame.type === "down") ||
-    (entry.kind === "touch" &&
-      entry.frame.type === "touchStart" &&
-      nativeContactIsPress(entry.contact));
+  const startsPress = (entry: PendingInput): boolean => {
+    switch (entry.kind) {
+      case "lostPress":
+        return true;
+      case "tap":
+        return movesFocusOnPage(entry.down);
+      case "pointer":
+      case "nav":
+        return movesFocusOnPage(entry.frame);
+      case "key":
+        return movesFocusOnPage({
+          kind: "key",
+          identity: entry.identity,
+          frame: entry.down.frame,
+        });
+      case "touch":
+        return (
+          entry.frame.type === "touchStart" &&
+          nativeContactIsPress(entry.contact)
+        );
+      case "wheel":
+      case "claim":
+      case "text":
+      case "composition":
+      case "keyUp":
+        return false;
+    }
+  };
 
   /**
    * The one way input held for the grant leaves it unsent: `drops` names what
-   * leaves, and what stays keeps its order. A press among what leaves (a
-   * pointer down, a native contact that could tap, a tap, a Tab, or a loss
-   * already recorded) is lost. It stays as a `lostPress` in its place, which the
-   * replay notes in its turn (`noteLostPress`), so typing made before it still
-   * goes and typing made after it does not (`typingTargetLost`). With nothing
-   * else left to order it against, it closes new typing at once. A native
-   * contact whose start leaves is retired: its later frames go nowhere.
+   * leaves, and what stays keeps its order. What leaves that could have moved
+   * the page's focus (`startsPress`) is a lost press. It stays as a
+   * `lostPress` in its place, which the replay notes in its turn
+   * (`noteLostPress`), so typing made before it still goes and typing made
+   * after it does not (`typingTargetLost`). With nothing else left to order
+   * it against, it closes new typing at once. A native contact whose start
+   * leaves is retired: its later frames go nowhere.
    */
   const dropHeldInput = (drops: (entry: PendingInput) => boolean): void => {
     const kept: PendingInput[] = [];
@@ -3587,19 +3628,31 @@ export function createScreencastController(options: {
   };
 
   /**
-   * The page navigated under the input held for the grant, after its typing
-   * was retired and left a claim in its place. Typing the retirement spared
-   * (`retiresFromGrant`) names no field and stays, with its keys' releases.
-   * A held Tab leaves as a lost press, since it could have moved focus. A
-   * claim, and any other key left there that changes no text, go no further
-   * than taking control (`claimControl`). A click, a tap and a scroll name the
-   * frame they were made on, so they go as they were made and the host
-   * refuses them if that page is gone; an older host would land some of
-   * them, so there only a tap is kept, judged on its frame when it is
-   * replayed (`pressStillAimed`). A native touch is dropped, a lost press
-   * only if it could tap. A nav is a request about no page at all. A mirrored
-   * word stays in order with those requests until the host withdraws its
-   * target.
+   * A held mouse or pen press that left goes no further, nor does its
+   * pointer until it presses again.
+   */
+  const suppressHeldPointers = (): void => {
+    for (const [button, pointer] of pointerDowns) {
+      if (pointer.kind !== "held") continue;
+      pointerDowns.delete(button);
+      suppressedPointers.add(pointer.pointerId);
+    }
+  };
+
+  /**
+   * The page loaded under the input held for the grant, after the
+   * retirement (`retiresFromGrant`) left a claim in place of each piece of
+   * typing it dropped. Typing it spared names no field and stays, with its
+   * keys' releases. A held Tab leaves as a lost press: the document it would
+   * have moved focus in may be gone. A claim, and any other key left there
+   * that changes no text, go no further than taking control
+   * (`claimControl`). A click, a tap and a scroll name the frame they were
+   * made on, so they go as they were made and the host refuses them if that
+   * page is gone; an older host would land some of them, so there only a tap
+   * is kept, judged on its frame when it is replayed (`pressStillAimed`). A
+   * native touch is dropped, a lost press only if it could tap. A nav is a
+   * request about no page at all. A mirrored word stays in order with those
+   * requests until the host withdraws its target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
@@ -3609,19 +3662,59 @@ export function createScreencastController(options: {
         isHeldTab(entry) ||
         (!judged && entry.kind === "pointer"),
     );
-    if (!judged) {
-      for (const [button, pointer] of pointerDowns) {
-        if (pointer.kind !== "held") continue;
-        pointerDowns.delete(button);
-        suppressedPointers.add(pointer.pointerId);
-      }
-    }
+    if (!judged) suppressHeldPointers();
     const held = pendingInput;
     pendingInput = [];
     const keptKeys = new Set<string>();
     for (const entry of held)
       retainInputAcrossNavigation(entry, judged, keptKeys);
     settlePressWaiters();
+  };
+
+  /**
+   * A URL changed in place is not a navigation for held input that names no
+   * picture: the page, its fields and its focus are the ones it was made
+   * for, so it stays held and goes in its order, keys included. What names
+   * a picture leaves only as at a load: a native touch, and a mouse or pen
+   * press the host cannot judge. Typing leaves where the retirement would
+   * drop it (`retiresFromGrant`). Nothing made for the page is delivered
+   * past a press or typing that leaves, since its meaning depends on what
+   * was ahead of it: what is behind leaves with it, a press as a lost press
+   * (`dropHeldInput`), a key with its release, typing told. A navigation
+   * command names the tab, not the page's focus, so it stays and goes in
+   * its turn, ending the loss there (`movesFocusOnPage`). Runs ahead of the
+   * retirement, which then finds no grant typing to drop. Answers whether
+   * typing left.
+   */
+  const leaveHeldInputAtUrlUpdate = (): boolean => {
+    const judged = readHostJudgesStalePress();
+    const why: TypingRetirement = { kind: "retarget", why: "urlUpdated" };
+    const left: PendingInput[] = [];
+    const leftKeys = new Set<string>();
+    let followsPress = false;
+    let gap = false;
+    dropHeldInput((entry) => {
+      const leaves =
+        entry.kind === "keyUp"
+          ? leftKeys.has(entry.identity)
+          : entry.kind !== "nav" &&
+            (gap ||
+              entry.kind === "touch" ||
+              (!judged && entry.kind === "pointer") ||
+              retiresFromGrant(entry, why, followsPress));
+      const press = startsPress(entry);
+      gap ||= leaves && (press || isGrantTyping(entry));
+      followsPress ||= press;
+      if (!leaves) return false;
+      left.push(entry);
+      if (entry.kind === "key") leftKeys.add(entry.identity);
+      return true;
+    });
+    if (!judged) suppressHeldPointers();
+    settlePressWaiters();
+    const typingLeft = left.some(isGrantTyping) || wordsLeaveText(left);
+    if (typingLeft) claimControl();
+    return typingLeft;
   };
 
   /**
@@ -5044,8 +5137,9 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Keeps a finger the page will not get off the wire, as a contact its lift
-   * judges (`endRefusedTouch`). A finger joining a refused gesture is its
+   * Keeps a finger the page will not get off the wire, or a pen press the
+   * live path would take as one, as a contact its lift judges
+   * (`endRefusedTouch`). A finger joining a refused gesture is its
    * second finger. One joining a live gesture is not part of what the page
    * sees, which goes on as it was, and records nothing.
    */
@@ -5101,8 +5195,9 @@ export function createScreencastController(options: {
   };
 
   /**
-   * A new first finger proves every finger of a refused gesture lifted, its
-   * lift unseen here: judged where it last was.
+   * A new first contact, a finger or a pen taken as one, proves every
+   * contact of a refused gesture lifted, its lift unseen here: judged where
+   * it last was.
    */
   const endRefusedGesture = (): void => {
     const gesture = refusedTouches.values().next().value;
@@ -5469,11 +5564,13 @@ export function createScreencastController(options: {
   /**
    * A key refused by the one admission check (`typingTargetLost`) is never
    * forwarded, so neither is its release, and it tells if it changes text.
+   * A Tab is not typing: it goes as a press does, and can end the loss
+   * (`movesFocusOnPage`).
    */
   const refuseUntargetedKey = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): boolean => {
-    if (!typingTargetLost()) return false;
+    if (event.key === "Tab" || !typingTargetLost()) return false;
     event.preventDefault();
     if (keyChangesText(event.key)) tellTypingDropped();
     return true;
@@ -6289,17 +6386,26 @@ export function createScreencastController(options: {
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
         invalidateLegacyTextTarget("navigated");
-        if (
-          settleTyping({
-            kind: "retire",
-            why: {
-              kind: "retarget",
-              why: loading || navLoading ? "navigated" : "urlUpdated",
-            },
-          })
-        )
-          tellTypingDropped();
-        carryHeldInputAcrossNavigation();
+        if (loading || navLoading) {
+          if (
+            settleTyping({
+              kind: "retire",
+              why: { kind: "retarget", why: "navigated" },
+            })
+          )
+            tellTypingDropped();
+          carryHeldInputAcrossNavigation();
+        } else {
+          const lost = leaveHeldInputAtUrlUpdate();
+          if (
+            settleTyping({
+              kind: "retire",
+              why: { kind: "retarget", why: "urlUpdated" },
+            }) ||
+            lost
+          )
+            tellTypingDropped();
+        }
       }
       navUrl = url;
       navLoading = loading;
@@ -6363,17 +6469,18 @@ export function createScreencastController(options: {
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
         if (!inputEnabled) return;
-        if (event.pointerType === "touch" && event.isPrimary)
-          endRefusedGesture();
+        const contact =
+          event.pointerType === "touch" ||
+          (event.pointerType === "pen" &&
+            event.button === 0 &&
+            followsPageTextFocus());
+        if (contact && event.isPrimary) endRefusedGesture();
         // A press the page cannot take now never reaches it (K11): a mouse or
-        // pen button is lost at its down, a finger only if it lifts as a tap.
-        // A finger joining a refused gesture is refused with it, whatever the
-        // gate says by then.
-        if (
-          inputAccess !== "all" ||
-          (event.pointerType === "touch" && refusedTouches.size > 0)
-        ) {
-          if (event.pointerType === "touch") refuseTouch(event);
+        // pen button is lost at its down, a contact only if it lifts as a tap.
+        // A contact joining a refused gesture is refused with it, whatever
+        // the gate says by then.
+        if (inputAccess !== "all" || (contact && refusedTouches.size > 0)) {
+          if (contact) refuseTouch(event);
           else noteLostPress();
           return;
         }
@@ -6381,12 +6488,7 @@ export function createScreencastController(options: {
           onNativeTouchDown(event);
           return;
         }
-        if (
-          event.pointerType === "touch" ||
-          (event.pointerType === "pen" &&
-            event.button === 0 &&
-            followsPageTextFocus())
-        ) {
+        if (contact) {
           onTouchPointerDown(event);
           return;
         }
