@@ -86,7 +86,7 @@ function renderIcon(
       tab={tab}
       worker={<span data-testid="worker-node" />}
       fallback={<span data-testid="existing-icon" />}
-      botStateMark={false}
+      botStateTile={null}
     />,
     { wrapper: Session },
   );
@@ -137,19 +137,19 @@ describe("TaskChatTabIcon", () => {
             tab={live("bot")}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="bot-fallback" />}
-            botStateMark={false}
+            botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("thread")}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="thread-fallback" />}
-            botStateMark={false}
+            botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("agent")}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="agent-fallback" />}
-            botStateMark={false}
+            botStateTile={null}
           />
         </div>
       );

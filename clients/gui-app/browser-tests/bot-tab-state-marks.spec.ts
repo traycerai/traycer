@@ -14,7 +14,7 @@ declare global {
 }
 
 const SHOTS_DIR = process.env.BOT_TAB_STATE_MARKS_SHOTS_DIR;
-const LIMIT = 1.001;
+const LIMIT = 0.01;
 test.use({ viewport: { width: 900, height: 120 } });
 
 async function saveStrip(page: Page, filename: string): Promise<void> {
@@ -29,7 +29,7 @@ function tab(strip: Locator, title: string): Locator {
 }
 
 async function visit(page: Page, theme: "light" | "dark"): Promise<Locator> {
-  await page.goto(fixture(`bot-tab-state-marks?theme=${theme}`));
+  await page.goto(`${fixture("bot-tab-state-marks")}?theme=${theme}`);
   const strip = page.getByTestId("tab-strip");
   await expect(strip).toBeVisible();
   await expect
@@ -76,6 +76,10 @@ test("the five bot tabs carry the seeded state marks", async ({ page }) => {
 test("the mark keeps the tab width and title offset", async ({ page }) => {
   const strip = await visit(page, "light");
   const marked = tab(strip, "Reply bot");
+  await expect(marked.getByTestId("bot-tab-state-mark")).toHaveAttribute(
+    "data-mark",
+    "reply",
+  );
   const title = marked.getByText("Reply bot", { exact: true }).first();
   const beforeTab = await marked.boundingBox();
   const beforeTitle = await title.boundingBox();
@@ -154,6 +158,7 @@ for (const theme of ["light", "dark"] as const) {
       await failedTab.click();
       await page.evaluate(() => window.__activateBotTab("bot-failed-tile"));
       await settleAnimations(page);
+      await expect(failedTab).toHaveAttribute("aria-selected", "true");
       const active = await readColors(failedTab);
       expect(active.disc).toBe(active.strip);
       expect(active.overlay).toBe(active.tab);

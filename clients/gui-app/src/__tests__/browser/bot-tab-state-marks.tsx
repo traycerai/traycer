@@ -74,12 +74,6 @@ const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry: args.registry,
     requestId: () => `fixture-req-${Math.random().toString(36).slice(2, 8)}`,
-    // No handlers registered: this fixture's blank tab never issues an RPC
-    // (reachability short-circuits on the unknown-host placeholder before
-    // reaching the directory, and nothing else in the strip queries a host
-    // for a blank tile). An unhandled call would reject with a
-    // `HostRpcError`, not throw synchronously, so leaving this empty is safe
-    // even if some future tab kind starts one.
     handlers: {},
   });
 
@@ -94,7 +88,7 @@ function chat(
     parentId: null,
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
-    userId: null,
+    userId: "fixture-owner",
     ownedByViewer: true,
     hostId: FIXTURE_HOST_ID,
     pendingMove: false,
@@ -180,10 +174,30 @@ __setAgentActivityStateForTests(
 const botTabStates = createBotTabStatesStore();
 botTabStates.setState(
   new Map([
-    ["bot-working", { mark: "working", hostId: FIXTURE_HOST_ID }],
-    ["bot-reply", { mark: "reply", hostId: FIXTURE_HOST_ID }],
-    ["bot-approval", { mark: "approval", hostId: FIXTURE_HOST_ID }],
-    ["bot-failed", { mark: "failed", hostId: FIXTURE_HOST_ID }],
+    [
+      "bot-working",
+      {
+        mark: "working",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: "fixture-owner",
+      },
+    ],
+    [
+      "bot-reply",
+      { mark: "reply", hostId: FIXTURE_HOST_ID, ownerUserId: "fixture-owner" },
+    ],
+    [
+      "bot-approval",
+      {
+        mark: "approval",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: "fixture-owner",
+      },
+    ],
+    [
+      "bot-failed",
+      { mark: "failed", hostId: FIXTURE_HOST_ID, ownerUserId: "fixture-owner" },
+    ],
   ]),
   true,
 );
@@ -201,7 +215,12 @@ window.__setBotTabMark = (chatId, mark) => {
   botTabStates.setState((previous) => {
     const next = new Map(previous);
     if (mark === null) next.delete(chatId);
-    else next.set(chatId, { mark, hostId: FIXTURE_HOST_ID });
+    else
+      next.set(chatId, {
+        mark,
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: "fixture-owner",
+      });
     return next;
   }, true);
 };
@@ -215,7 +234,7 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
-function FixtureTabStrip(): ReactNode {
+export function FixtureTabStrip(): ReactNode {
   const [activeTabId, setActiveTabId] = useState(TILES[0].instanceId);
   return (
     <TabStrip

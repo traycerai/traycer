@@ -2,7 +2,10 @@ import { act } from "@testing-library/react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
@@ -32,7 +35,8 @@ export function holdChatSession(args: {
   readonly chatId: string;
   readonly connectionStatus: StreamConnectionStatus;
   readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
-}): void {
+  readonly readOnlyPool?: boolean;
+}): ChatSessionStoreHandle {
   const handle = __getChatSessionRegistryForTests().acquire(
     {
       epicId: args.epicId,
@@ -40,8 +44,8 @@ export function holdChatSession(args: {
       hostId: "host-a",
       scopeKey: "held-chat-session",
     },
-    (epicId, chatId) =>
-      createChatSessionStore({
+    (epicId, chatId) => {
+      const baseHandle = createChatSessionStore({
         environment: CHAT_STORE_TEST_ENVIRONMENT,
         hostId: "host-a",
         epicId,
@@ -60,7 +64,11 @@ export function holdChatSession(args: {
           heldRecordsLine: () => null,
           close: () => undefined,
         }),
-      }),
+      });
+      return args.readOnlyPool === true
+        ? { ...baseHandle, readOnlyPool: true as const }
+        : baseHandle;
+    },
   );
   act(() => {
     handle.store.setState({
@@ -71,4 +79,5 @@ export function holdChatSession(args: {
       pendingInterviews: [],
     });
   });
+  return handle;
 }
