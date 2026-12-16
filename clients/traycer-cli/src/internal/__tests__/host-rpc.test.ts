@@ -77,7 +77,6 @@ import {
 } from "@traycer/protocol/host/agent/profiles";
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
-import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
   hostNotificationsSubscribeServerFrameSchemaV111,
@@ -2773,31 +2772,16 @@ describe("parseCanonicalHostResponse", () => {
   });
 });
 
-describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
-  it("worktreeDeleteByPathServerFrameSchemaV13 is the canonical serverFrameSchema for worktree.deleteByPath", () => {
-    expect(
-      latestStreamServerFrameSchema(
-        hostStreamRpcRegistry["worktree.deleteByPath"],
-      ),
-    ).toBe(worktreeDeleteByPathServerFrameSchemaV13);
-  });
-
-  // The v1.0 -> v1.1 diff on this method is an OPTIONAL field
-  // (`worktreeBusyHoldersWireFieldSchema` is `.optional().catch(undefined)`)
-  // added to one arm of a discriminated union, not a new required field on
-  // the whole response. A `ZodType<...>` compile-time constraint would not
-  // reject the v1.0 schema in that shape, so this identity check (mirroring
-  // `canonicalResponseSchemaFor`'s unary-registry traversal, but over
-  // `hostStreamRpcRegistry`) is the only thing that would have caught this
-  // specific skew.
-  it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage outside the negotiated-dispatch allowlist", () => {
-    // `worktree-delete.ts` names `worktreeDeleteByPathServerFrameSchemaV13`
-    // explicitly, verified canonical by the assertion above.
-    const ALLOWLIST = new Set(["worktree-delete.ts"]);
+describe("versioned stream frame schemas in commands", () => {
+  // A hand-picked `*ServerFrameSchemaV<N>` can fall behind the registry's
+  // canonical latest and silently strip a later minor's optional fields, which
+  // a `ZodType<...>` compile-time constraint would not reject. A command that
+  // needs one pairs it with an identity assertion like the suites below.
+  it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage", () => {
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
-      if (!file.endsWith(".ts") || ALLOWLIST.has(file)) continue;
+      if (!file.endsWith(".ts")) continue;
       const source = readFileSync(join(COMMANDS_DIR, file), "utf8");
       if (versionedFrameSchemaPattern.test(source)) offenders.push(file);
     }
@@ -2805,8 +2789,7 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
       offenders,
       `${offenders.join(", ")} reference a versioned *ServerFrameSchemaV<N> ` +
         "directly. Confirm it is the registry's canonical latest for that " +
-        "stream method (see the identity assertion above) or justify the " +
-        "addition in this allowlist.",
+        "stream method with an identity assertion in this file.",
     ).toEqual([]);
   });
 });

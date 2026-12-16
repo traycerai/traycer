@@ -12,7 +12,7 @@ import {
 
 /**
  * Builds a module-ownable host stream transport for a ONE-SHOT, side-effecting
- * host operation (Settings ▸ Worktrees `worktree.deleteByPath`) that must
+ * host operation (a `worktree.deleteBatchByPath` delete) that must
  * OUTLIVE the React tile that started it - so a backgrounded delete keeps its
  * socket when the panel unmounts - but must NOT silently re-issue itself.
  *

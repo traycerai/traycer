@@ -19,8 +19,11 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
+import type {
+  WorktreeDeleteBatchOutputChannel,
+  WorktreeDeleteBatchPhase,
+} from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
-import type { WorktreeDeleteStreamCallbacks } from "@traycer-clients/shared/host-transport/worktree-delete-stream-client";
 import type { WorktreeDeleteBatchStreamCallbacks } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/index";
@@ -61,32 +64,38 @@ import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/clie
 // (started / phase / output / complete / failed) and assert the modal + cache
 // behaviour without a real socket.
 //
-// Tests drive PER-TARGET callbacks even though the current host path opens one
-// batch command: the mock adapts the command's path-tagged callbacks into the
+// Tests drive PER-TARGET callbacks even though the host opens one batch
+// command: the mock adapts the command's path-tagged callbacks into the
 // per-target shape and synthesizes the terminal `command.complete` once every
 // target has settled, exactly as the host does. That keeps these tests about
-// what the panel shows, not about which wire shape carried it - and the same
-// shims serve the older-host fallback, which really is per-target.
+// what the panel shows, not about which wire shape carried it.
+interface PerTargetCallbacks {
+  readonly onStarted: (hasTeardown: boolean) => void;
+  readonly onPhase: (phase: WorktreeDeleteBatchPhase) => void;
+  readonly onOutput: (
+    channel: WorktreeDeleteBatchOutputChannel,
+    chunk: string,
+  ) => void;
+  readonly onComplete: (deleted: boolean) => void;
+  readonly onFailed: (
+    reason: string,
+    holders: ReadonlyArray<WorktreeBusyHolder> | undefined,
+    code: "WORKTREE_BUSY" | undefined,
+  ) => void;
+}
+
 const streamMock = vi.hoisted(() => ({
-  callbacks: null as WorktreeDeleteStreamCallbacks | null,
-  callbacksByPath: new Map<string, WorktreeDeleteStreamCallbacks>(),
+  callbacks: null as PerTargetCallbacks | null,
+  callbacksByPath: new Map<string, PerTargetCallbacks>(),
   paths: [] as string[],
   scriptsByPath: new Map<string, WorktreeEntryScripts | null>(),
   throwForPaths: new Set<string>(),
-  /** Paths whose command must report "this host has no such method". */
-  unsupportedForPaths: new Set<string>(),
   /**
    * The last command's RAW callbacks. Tests use these to play a re-attached
    * observer: the host does not replay per-target frames, so `onCommandComplete`
    * can legitimately arrive for targets whose own frames were never delivered.
    */
   commandCallbacks: null as WorktreeDeleteBatchStreamCallbacks | null,
-  /**
-   * Paths opened through the RELEASED per-target client only. `paths` records
-   * both wires, so this is what distinguishes "the older-host fallback ran a
-   * stream for this path" from "a command covered it".
-   */
-  legacyPaths: [] as string[],
   closeCount: 0,
   commandCount: 0,
   stopOwnersByPath: new Map<string, boolean>(),
@@ -199,36 +208,6 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 });
 
 vi.mock(
-  "@traycer-clients/shared/host-transport/worktree-delete-stream-client",
-  () => ({
-    WorktreeDeleteStreamClient: class {
-      constructor(options: {
-        readonly worktreePath: string;
-        readonly scripts: WorktreeEntryScripts | null;
-        readonly stopOwners: boolean;
-        readonly callbacks: WorktreeDeleteStreamCallbacks;
-      }) {
-        streamMock.paths.push(options.worktreePath);
-        streamMock.legacyPaths.push(options.worktreePath);
-        streamMock.stopOwnersByPath.set(
-          options.worktreePath,
-          options.stopOwners,
-        );
-        if (streamMock.throwForPaths.has(options.worktreePath)) {
-          throw new Error(`cannot subscribe ${options.worktreePath}`);
-        }
-        streamMock.scriptsByPath.set(options.worktreePath, options.scripts);
-        streamMock.callbacks = options.callbacks;
-        streamMock.callbacksByPath.set(options.worktreePath, options.callbacks);
-      }
-      close(): void {
-        streamMock.closeCount += 1;
-      }
-    },
-  }),
-);
-
-vi.mock(
   "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client",
   () => ({
     WorktreeDeleteBatchStreamClient: class {
@@ -244,12 +223,6 @@ vi.mock(
         streamMock.commandCount += 1;
         streamMock.commandCallbacks = options.callbacks;
         const paths = options.targets.map((target) => target.worktreePath);
-        if (paths.some((path) => streamMock.unsupportedForPaths.has(path))) {
-          // Reported before any path is recorded: the real client learns this
-          // from the openAck, so the host was never asked to delete anything.
-          options.callbacks.onUnsupported();
-          return;
-        }
         paths.forEach((path) => streamMock.paths.push(path));
         if (paths.some((path) => streamMock.throwForPaths.has(path))) {
           throw new Error(`cannot subscribe ${paths.join(", ")}`);
@@ -277,7 +250,7 @@ vi.mock(
         };
 
         paths.forEach((path) => {
-          const perTarget: WorktreeDeleteStreamCallbacks = {
+          const perTarget: PerTargetCallbacks = {
             onStarted: (hasTeardown) =>
               options.callbacks.onTargetStarted(path, hasTeardown),
             onPhase: (phase) => options.callbacks.onTargetPhase(path, phase),
@@ -300,16 +273,6 @@ vi.mock(
               });
               settleTarget(path, false);
             },
-            onDroppedAfterStart: () => undefined,
-            onBackoffEntered: () => undefined,
-            onConnectionStatus: (status, reason) =>
-              options.callbacks.onConnectionStatus({
-                status,
-                reason,
-                retryCause: null,
-                continuity: null,
-                startSent: status !== "connecting",
-              }),
           };
           streamMock.callbacksByPath.set(path, perTarget);
           streamMock.callbacks = perTarget;
@@ -649,7 +612,7 @@ function selectRows(branches: readonly string[]): void {
   }
 }
 
-function callbacksFor(path: string): WorktreeDeleteStreamCallbacks {
+function callbacksFor(path: string): PerTargetCallbacks {
   const callbacks = streamMock.callbacksByPath.get(path);
   if (callbacks === undefined) {
     throw new Error(`expected callbacks for ${path}`);
@@ -913,9 +876,7 @@ describe("WorktreesList delete flow", () => {
     streamMock.paths = [];
     streamMock.scriptsByPath.clear();
     streamMock.throwForPaths.clear();
-    streamMock.unsupportedForPaths.clear();
     streamMock.commandCallbacks = null;
-    streamMock.legacyPaths = [];
     streamMock.closeCount = 0;
     streamMock.commandCount = 0;
     streamMock.stopOwnersByPath.clear();
@@ -2261,51 +2222,6 @@ describe("WorktreesList delete flow", () => {
     );
   });
 
-  it("falls back to per-target streams when the host has no batch command method", () => {
-    const multiRepoWorktrees = [
-      ...WORKTREES,
-      entry({
-        repoLabel: "acme/api",
-        repoIdentifier: { owner: "acme", repo: "api" },
-        worktreePath: "/wt/api-clean",
-        branch: "feat-api-clean",
-      }),
-    ];
-    streamMock.unsupportedForPaths.add("/wt/clean");
-    renderList({
-      hostId: "host-a",
-      queryClient: new QueryClient(),
-      worktrees: multiRepoWorktrees,
-      enrichedByPath: undefined,
-      erroredPaths: undefined,
-      seededPaths: undefined,
-      onVisiblePathsChange: undefined,
-      taskTitlesByEpicId: undefined,
-    });
-
-    selectRows(["feat-clean", "feat-dirty", "feat-api-clean"]);
-    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-
-    // The command was attempted and rejected before the host was asked to
-    // delete anything, so no target ran under it - the fallback then meters
-    // the per-target streams two at a time, client-side, as before.
-    expect(streamMock.commandCount).toBe(1);
-    expect(streamMock.paths).toEqual(["/wt/clean", "/wt/dirty"]);
-    screen.getByText("0/3 deleted");
-
-    act(() => {
-      callbacksFor("/wt/clean").onComplete(true);
-    });
-
-    expect(streamMock.paths).toEqual([
-      "/wt/clean",
-      "/wt/dirty",
-      "/wt/api-clean",
-    ]);
-    screen.getByText("1/3 deleted");
-  });
-
   it("settles targets whose frames were missed while disconnected when the aggregate arrives", () => {
     renderDefault();
 
@@ -2344,45 +2260,7 @@ describe("WorktreesList delete flow", () => {
     screen.getByText("1/2 deleted, 1 failed");
   });
 
-  it("hands only still-unsettled targets to the fallback, so a settled one cannot hijack a newer run for its path", () => {
-    renderDefault();
-
-    selectRows(["feat-clean", "feat-dirty"]);
-    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    const firstCommand = streamMock.commandCallbacks;
-    expect(streamMock.commandCount).toBe(1);
-    expect(streamMock.legacyPaths).toEqual([]);
-
-    // `/wt/clean` settles under the ORIGINAL command and releases its
-    // reservation, so the user can act on that path again.
-    act(() => {
-      callbacksFor("/wt/clean").onFailed("busy", undefined, undefined);
-    });
-
-    // They do: a fresh single delete opens its own command, whose record sits
-    // in `queued` until the host reports `target.started`.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Delete worktree feat-clean" }),
-    );
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(streamMock.commandCount).toBe(2);
-
-    // Only now does the FIRST command discover it is talking to a host without
-    // the batch method - the replacement-host case, where the observe session's
-    // compatibility check is what reports it.
-    act(() => {
-      firstCommand?.onUnsupported();
-    });
-
-    // The fallback runs the one target that never settled. `/wt/clean` is not
-    // re-queued: its stale entry would otherwise find the NEW command's queued
-    // record and start a second, uncoordinated per-target stream for a run it
-    // has nothing to do with.
-    expect(streamMock.legacyPaths).toEqual(["/wt/dirty"]);
-  });
-
-  it("invalidates after a replacement host reports unsupported once every target already settled", () => {
+  it("invalidates when a replacement host closes the observe session once every target already settled", () => {
     const queryClient = new QueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
     renderList({
@@ -2401,9 +2279,9 @@ describe("WorktreesList delete flow", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
     const command = streamMock.commandCallbacks;
 
-    // A replacement host can make the reattached observer learn that the
-    // batch method disappeared after it already received both target frames,
-    // but before it receives the aggregate command frame.
+    // A replacement host can close the reattached observer after it already
+    // received both target frames, but before it receives the aggregate command
+    // frame.
     act(() => {
       command?.onTargetComplete("/wt/clean", true, undefined, undefined);
       command?.onTargetComplete("/wt/dirty", true, undefined, undefined);
@@ -2411,71 +2289,23 @@ describe("WorktreesList delete flow", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
 
     act(() => {
-      command?.onUnsupported();
+      command?.onConnectionStatus({
+        status: "closed",
+        reason: {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: STREAM_FATAL,
+        },
+        retryCause: null,
+        continuity: null,
+        startSent: true,
+      });
     });
 
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: hostQueryKeys.methodScope("host-a", "worktree.listAllForHost"),
       refetchType: "active",
     });
-  });
-
-  it("keeps fallback reservations in step with the queue, so drained and dismissed targets can be deleted again", () => {
-    const multiRepoWorktrees = [
-      ...WORKTREES,
-      entry({
-        repoLabel: "acme/api",
-        repoIdentifier: { owner: "acme", repo: "api" },
-        worktreePath: "/wt/api-clean",
-        branch: "feat-api-clean",
-      }),
-    ];
-    // Older host: every command is rejected up front and the per-target queue
-    // takes over, running two at a time.
-    ["/wt/clean", "/wt/dirty", "/wt/api-clean"].forEach((path) =>
-      streamMock.unsupportedForPaths.add(path),
-    );
-    renderList({
-      hostId: "host-a",
-      queryClient: new QueryClient(),
-      worktrees: multiRepoWorktrees,
-      enrichedByPath: undefined,
-      erroredPaths: undefined,
-      seededPaths: undefined,
-      onVisiblePathsChange: undefined,
-      taskTitlesByEpicId: undefined,
-    });
-
-    selectRows(["feat-clean", "feat-dirty", "feat-api-clean"]);
-    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(streamMock.paths).toEqual(["/wt/clean", "/wt/dirty"]);
-
-    // The queued third target starts only once a slot frees, and every target
-    // releases its reservation as it settles.
-    act(() => {
-      callbacksFor("/wt/clean").onFailed("busy", undefined, undefined);
-    });
-    expect(streamMock.paths).toEqual([
-      "/wt/clean",
-      "/wt/dirty",
-      "/wt/api-clean",
-    ]);
-    act(() => {
-      callbacksFor("/wt/dirty").onFailed("busy", undefined, undefined);
-      callbacksFor("/wt/api-clean").onFailed("busy", undefined, undefined);
-    });
-
-    // All three failed, so all three are selectable and deletable again - a
-    // reservation that outlived its run would make them permanently
-    // un-deletable for the rest of the session.
-    fireEvent.click(screen.getByTestId("worktree-delete-progress-dismiss"));
-    streamMock.paths = [];
-    streamMock.callbacksByPath.clear();
-    selectRows(["feat-clean", "feat-dirty", "feat-api-clean"]);
-    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(streamMock.paths).toEqual(["/wt/clean", "/wt/dirty"]);
   });
 
   it("keeps a background batch's total stable as the list drops already-deleted rows mid-batch, and prunes the whole group only once every member has settled", () => {
@@ -2880,15 +2710,12 @@ describe("WorktreesList delete flow", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Stop all & delete" }));
     expect(streamMock.commandCount).toBe(2);
-    expect(streamMock.legacyPaths).toEqual([]);
     expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(true);
   });
 
-  it("offers force delete for a per-path @1.1 busy frame with holders and no code", () => {
-    streamMock.unsupportedForPaths.add("/wt/clean");
+  it("offers force delete for a busy frame with holders and no code", () => {
     renderDefault();
     confirmDelete("feat-clean");
-    expect(streamMock.legacyPaths).toEqual(["/wt/clean"]);
 
     act(() => {
       streamMock.callbacks?.onFailed(
@@ -2929,7 +2756,6 @@ describe("WorktreesList delete flow", () => {
       "Lost connection to the host before this delete was confirmed.",
     );
     expect(streamMock.commandCount).toBe(1);
-    expect(streamMock.legacyPaths).toEqual([]);
   });
 
   it("reports a batch command closed before its start was sent as a lost connection", () => {
@@ -2955,55 +2781,7 @@ describe("WorktreesList delete flow", () => {
     );
   });
 
-  it("reports an unconfirmed delete and refreshes the list when an older host's stream drops after the request went out", () => {
-    streamMock.unsupportedForPaths.add("/wt/clean");
-    const queryClient = new QueryClient();
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    renderList({
-      hostId: "host-a",
-      queryClient,
-      worktrees: WORKTREES,
-      enrichedByPath: undefined,
-      erroredPaths: undefined,
-      seededPaths: undefined,
-      onVisiblePathsChange: undefined,
-      taskTitlesByEpicId: undefined,
-    });
-    confirmDelete("feat-clean");
-    expect(streamMock.legacyPaths).toEqual(["/wt/clean"]);
-
-    act(() => {
-      callbacksFor("/wt/clean").onDroppedAfterStart();
-    });
-
-    expect(screen.getByTestId("worktree-delete-error").textContent).toContain(
-      "Check the refreshed list to see whether this worktree was removed.",
-    );
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope("host-a", "worktree.listAllForHost"),
-      refetchType: "active",
-    });
-    expect(streamMock.legacyPaths).toEqual(["/wt/clean"]);
-  });
-
-  it("falls back to a per-path force delete on an older host", () => {
-    streamMock.unsupportedForPaths.add("/wt/clean");
-    renderDefault();
-    confirmDelete("feat-clean");
-    act(() => {
-      streamMock.callbacks?.onFailed(
-        "Worktree is in use",
-        BUSY_HOLDERS,
-        "WORKTREE_BUSY",
-      );
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Stop all & delete" }));
-    expect(streamMock.commandCount).toBe(2);
-    expect(streamMock.legacyPaths).toEqual(["/wt/clean", "/wt/clean"]);
-    expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(true);
-  });
-
-  it("keeps the old-host toast path when a busy refusal has no holders", () => {
+  it("shows the host's reason in the modal when a busy refusal has no holders", () => {
     renderDefault();
     confirmDelete("feat-clean");
     act(() => {
@@ -3019,7 +2797,6 @@ describe("WorktreesList delete flow", () => {
     expect(screen.getByTestId("worktree-delete-error").textContent).toContain(
       "in use by an active agent session",
     );
-    expect(streamMock.legacyPaths).toEqual([]);
   });
 
   it("leaves the worktree untouched when the force-delete dialog is cancelled", () => {
@@ -3036,7 +2813,6 @@ describe("WorktreesList delete flow", () => {
     expect(
       screen.queryByRole("dialog", { name: "Delete worktree feat-clean?" }),
     ).toBeNull();
-    expect(streamMock.legacyPaths).toEqual([]);
     expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(false);
     screen.getByRole("button", { name: "Delete worktree feat-clean" });
   });

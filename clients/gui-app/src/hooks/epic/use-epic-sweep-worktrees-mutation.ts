@@ -47,7 +47,7 @@ export interface SweepTargetWorktree {
    * the host could not identify the repo (no parseable origin).
    */
   readonly repoIdentifier: RemovedBranchRepo | null;
-  /** In-use rows the user selected deliberately: deleteByPath with stopOwners. */
+  /** In-use rows the user selected deliberately: deleted with stopOwners. */
   readonly stopOwners: boolean;
 }
 
