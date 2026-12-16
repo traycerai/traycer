@@ -219,9 +219,9 @@ export function SkillsSettingsPage(props: {
  * What opens a copy's source over the list, as its own row opens it: a skill
  * in use here or a built-in's copy (which opens as the app ships it when
  * nothing of it is in use), or a built-in, which the Built-in tab lists by
- * name even with nothing in the store. A skill not in use here (removed,
- * waiting to be restored, or not this person's to see), or a built-in removed
- * here, has nothing to open.
+ * name even with nothing in the store. A skill removed here (even with its
+ * restore waiting), not in use here, or not this person's to see, and a
+ * built-in removed here, have nothing to open.
  */
 function sourceOpener(
   skills: readonly ListedSkill[],
@@ -233,6 +233,8 @@ function sourceOpener(
   },
 ): (() => void) | null {
   if (source.kind === "skill") {
+    if (removedHere.some((skill) => skill.skillId === source.skillId))
+      return null;
     const listed = skills.find(
       (skill) =>
         skill.skillId === source.skillId &&
