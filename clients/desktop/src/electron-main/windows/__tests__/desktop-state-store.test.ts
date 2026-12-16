@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { inspect } from "node:util";
+import { setImmediate as waitImmediate } from "node:timers/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -442,6 +443,75 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("leaves a sibling batch timed when the requesting window finishes first", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    let stillWaiting = true;
+    const first = windows.update("window-a", { activeRoute: "/epics/first" });
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const sibling = windows.update("window-b", {
+      activeRoute: "/epics/sibling",
+    });
+    windows.requestWrite(() => stillWaiting);
+
+    await first;
+    stillWaiting = false;
+    await waitImmediate();
+    expect(faults.tempOpens).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await sibling;
+    expect(faults.tempOpens).toBe(2);
+    expect(store.durableWindowSnapshots()?.["window-b"]?.activeRoute).toBe(
+      "/epics/sibling",
+    );
+  });
+
+  it.each(["local", "already sent", "queued during write", "unawaited"])(
+    "bypasses the batch timer only for a drain (%s)",
+    async (lane) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const windows = new PerWindowState(store);
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: () => {
+          throw new Error("Expected a projection");
+        },
+        project: (patch) => windows.update("window-a", patch),
+        requestWrite: () => {
+          windows.requestWrite(() => true);
+          return Promise.resolve();
+        },
+      });
+      try {
+        const first =
+          lane === "queued during write"
+            ? windows.update("window-b", { activeRoute: "/settings" })
+            : null;
+        if (first !== null) vi.advanceTimersByTime(WRITE_BATCH_MS);
+        const update = projection.update({ activeRoute: "/epics/second" });
+        if (lane === "already sent") await vi.advanceTimersByTimeAsync(20);
+        if (lane === "unawaited") {
+          await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+          expect(faults.tempOpens).toBe(0);
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          await projection.flush();
+        }
+        await Promise.all([first, update]);
+        expect(faults.tempOpens).toBe(first === null ? 1 : 2);
+        expect(store.durableWindowSnapshots()?.["window-a"]?.activeRoute).toBe(
+          "/epics/second",
+        );
+      } finally {
+        projection.dispose();
+        await store.flush();
+      }
+    },
+  );
+
   it("does not put back a draft main moved out after a projection whose write failed", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
