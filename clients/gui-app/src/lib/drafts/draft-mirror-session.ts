@@ -187,7 +187,6 @@ export interface DraftMirrorSessionOptions {
 }
 
 type PendingFlush = {
-  unconfirmed?: boolean;
   readonly draftId: string;
   timer: TimerHandle | null;
   firstScheduledAt: number;
@@ -262,6 +261,9 @@ export class DraftMirrorSession {
   private listedScopeId: string | null = null;
   private readonly held = new Map<string, DraftHeldRevisionState>();
   private readonly pending = new Map<string, PendingFlush>();
+  // Admission belongs to an edit, not the debounce timer. A flush removes
+  // timers even when a failed write or newer content will need another.
+  private readonly unconfirmedComposerIds = new Set<string>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
   /** See `start()`: the account this session was established for. */
@@ -372,7 +374,9 @@ export class DraftMirrorSession {
     admission: "admitted" | "unconfirmed",
   ): void {
     if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
-    this.schedule(draftId).unconfirmed = admission === "unconfirmed";
+    if (admission === "unconfirmed") this.unconfirmedComposerIds.add(draftId);
+    else this.unconfirmedComposerIds.delete(draftId);
+    this.schedule(draftId);
   }
 
   /** Capture writes a host may still apply before close clears the chain. */
@@ -397,7 +401,7 @@ export class DraftMirrorSession {
     // Snapshot the flags before removing timers. A later edit can schedule
     // its own timer while collection or dispatch is awaiting a reply.
     const unconfirmed = new Set(
-      requested.filter((id) => this.pending.get(id)?.unconfirmed),
+      requested.filter((id) => this.unconfirmedComposerIds.has(id)),
     );
     for (const draftId of requested) this.clearTimer(draftId);
     await this.upsertDirty(requested, signal);
@@ -405,7 +409,10 @@ export class DraftMirrorSession {
     // Upserts guard dispatch independently. Check uncertain IDs for the
     // flush frame here so blur and pagehide do not wait on desktop IPC.
     const ids = requested.filter(
-      (id) => !unconfirmed.has(id) || !this.writeIsRetired(id),
+      (id) =>
+        !this.retiredDraftIds.has(id) &&
+        (!(unconfirmed.has(id) || this.unconfirmedComposerIds.has(id)) ||
+          !this.writeIsRetired(id)),
     );
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
@@ -521,6 +528,7 @@ export class DraftMirrorSession {
     run: () => Promise<DraftDeleteOutcome>,
   ): Promise<DraftDeleteOutcome> {
     this.retiredDraftIds.add(draftId);
+    this.unconfirmedComposerIds.delete(draftId);
     this.clearTimer(draftId);
     const pending = this.sendChain.get(draftId);
     if (pending !== undefined) pending.next = null;
@@ -829,7 +837,7 @@ export class DraftMirrorSession {
     );
   }
 
-  private schedule(draftId: string): PendingFlush {
+  private schedule(draftId: string): void {
     const existing = this.pending.get(draftId);
     const now = this.now();
     if (existing === undefined) {
@@ -841,11 +849,10 @@ export class DraftMirrorSession {
       };
       this.pending.set(draftId, entry);
       this.armTimer(entry);
-      return entry;
+      return;
     }
     existing.retryCount = 0;
     this.armTimer(existing);
-    return existing;
   }
 
   private rememberIncomingSynced(document: DraftDocument): void {
@@ -1009,6 +1016,8 @@ export class DraftMirrorSession {
       this.clearTimer(draftId);
       if (this.sink.isDirty(response.draft.draftId)) {
         this.schedule(response.draft.draftId);
+      } else {
+        this.unconfirmedComposerIds.delete(draftId);
       }
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
@@ -1336,5 +1345,6 @@ export class DraftMirrorSession {
       if (entry.timer !== null) clearTimeout(entry.timer);
     }
     this.pending.clear();
+    this.unconfirmedComposerIds.clear();
   }
 }

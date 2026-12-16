@@ -1233,6 +1233,58 @@ describe("DraftMirrorSession", () => {
     ).toEqual([]);
   });
 
+  it.each(["failed", "older"])(
+    "keeps an unconfirmed retry out of flush frames after retirement (%s upsert)",
+    async (outcome) => {
+      const dirty = new Set<string>();
+      const pendingDeletes = new Set<string>();
+      const writes: DraftDirtyWrite[] = [];
+      const stream = createStreamHarness();
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () =>
+            Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+          upsert: (write) =>
+            outcome === "failed"
+              ? Promise.reject(new Error("transient"))
+              : Promise.resolve({
+                  draft: landingDocument({
+                    draftId: write.draftId,
+                    revision: 1,
+                  }),
+                }),
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: stream.client,
+        sink: createSink({ dirty, writes, pendingDeletes }),
+        timing: undefined,
+        now: undefined,
+      });
+      session.start();
+      await session.refresh();
+      try {
+        dirty.add("d1");
+        writes.push({ write: landingWrite("d1", 0), generation: 1 });
+        session.noteComposerEdit("d1", "unconfirmed");
+        await session.flush(null);
+        expect(stream.sent.filter((frame) => frame.kind === "flush")).toEqual([
+          { kind: "flush", draftIds: ["d1"] },
+        ]);
+        // A retry or an acknowledgement of an older version re-armed
+        // this dirty draft. Retire it during the second collection.
+        const pass = session.flush(null);
+        pendingDeletes.add("d1");
+        await pass;
+        expect(
+          stream.sent.filter((frame) => frame.kind === "flush"),
+        ).toHaveLength(1);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
   it("re-arms a bounded retry after a failed upsert", async () => {
     let attempts = 0;
     let listed = false;
