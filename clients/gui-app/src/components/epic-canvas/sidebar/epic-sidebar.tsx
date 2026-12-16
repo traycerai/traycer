@@ -2133,7 +2133,6 @@ function useCollapseAllPanelAction(
 
 export function TreePanelActions(props: TreePanelActionsProps) {
   const handoff = useNewTaskHandoff(props.epicId);
-  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2295,9 +2294,9 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     isDisconnected,
   );
   const artifactsAddDisabled = !canMutate || addIsPending;
+  // The role can arrive after the snapshot.
   const awaitingPermission =
     handoff !== null &&
-    !snapshotLoaded &&
     permissionRole === null &&
     !isDisconnected &&
     !addIsPending;

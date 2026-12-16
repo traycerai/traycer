@@ -348,7 +348,10 @@ function PanelTaskHeaderRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(props.epicId);
   const handoff = useNewTaskHandoff(props.epicId);
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const opening = handoff !== null && !snapshotLoaded;
+  const permissionRole = useRegisteredEpicPermissionRole(props.epicId);
+  // The role can arrive after the snapshot.
+  const opening =
+    handoff !== null && (!snapshotLoaded || permissionRole === null);
   const awaitingRenamePermission = opening && !rename.titleBusy;
   const teamId = useEpicOwningTeamId(props.epicId);
   const appearance = tabAppearance(props.tab);
