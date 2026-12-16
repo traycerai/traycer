@@ -64,11 +64,21 @@ import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  MARK_HOST_ID,
+  THREAD_ID,
+  warmMarkTask,
+  WORKER_ID,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 
 const createdHandles: ChatSessionStoreHandle[] = [];
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   mockSessionState.activityTiers.clear();
   mockSessionState.existingHandle = null;
   for (const handle of createdHandles.splice(0)) {
@@ -124,6 +134,24 @@ describe("<ChatProgressIcon />", () => {
     expect(icon?.getAttribute("class")).not.toContain("text-red-");
     expect(icon?.getAttribute("class")).not.toContain("text-orange-");
     expect(icon?.getAttribute("class")).not.toContain("text-green-");
+  });
+
+  it.each([
+    [BOT_ID, "bot"],
+    [THREAD_ID, "thread"],
+    [WORKER_ID, "worker"],
+  ])("names the lock of a viewer's %s read-only", (chatId, noun) => {
+    const handle = createHandle();
+    setChatAccess(handle, "viewer");
+    mockSessionState.existingHandle = handle;
+
+    renderIconInTask(chatId);
+
+    const lock = screen.getByRole("status", { name: `Read-only ${noun}` });
+    expect(tooltipTextNear(lock)).toBe(`Read-only ${noun}`);
+    expect(
+      screen.queryByRole("status", { name: "Read-only agent" }),
+    ).toBeNull();
   });
 
   it("does not show the unopened-chat fallback lock until session access is known", () => {
@@ -329,6 +357,24 @@ function renderIcon() {
       testId={TEST_ID}
       defaultIcon={undefined}
     />,
+  );
+}
+
+// A chat's kind is the open task's reading of it, so the icon of a bot, a
+// thread and a worker is drawn inside the session of a task that holds them.
+function renderIconInTask(chatId: string) {
+  return render(
+    <MarkTask handle={warmMarkTask(EPIC_ID, MARK_HOST_ID)}>
+      <ChatProgressIcon
+        chatId={chatId}
+        className={undefined}
+        epicId={EPIC_ID}
+        hostId="host-1"
+        mutedClassName="text-muted-foreground"
+        testId={TEST_ID}
+        defaultIcon={undefined}
+      />
+    </MarkTask>,
   );
 }
 

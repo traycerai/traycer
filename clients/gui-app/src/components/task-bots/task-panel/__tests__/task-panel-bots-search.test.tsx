@@ -258,7 +258,7 @@ describe("TaskPanelBotsTab task search", () => {
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(empty.getByText("No agents match your search.")).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
     expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
   });
@@ -608,7 +608,7 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
     const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
-    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(empty.getByText("No agents match your search.")).toBeTruthy();
     expect(empty.getByText("…and no messages match.")).toBeTruthy();
   });
 

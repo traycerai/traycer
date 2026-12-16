@@ -1005,17 +1005,26 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     ["chat-1", "bot"],
     ["chat-2", "thread"],
     ["chat-3", "worker"],
-  ] as const)("names %s a %s in the set-aside notice", (chatId, noun) => {
-    inTask(
-      taskWithKinds(),
-      <ChatTileSetAside chatId={chatId} testId={TEST_ID} />,
-    );
-    expect(
-      screen.getByText(
-        `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
-      ),
-    ).toBeTruthy();
-  });
+  ] as const)(
+    "names %s a %s in the set-aside notice and in its report",
+    (chatId, noun) => {
+      inTask(
+        taskWithKinds(),
+        <ChatTileSetAside chatId={chatId} testId={TEST_ID} />,
+      );
+      expect(
+        screen.getByText(
+          `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
+        ),
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+
+      expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+        `This ${noun} couldn't be updated`,
+      );
+    },
+  );
 
   it("says agent in the set-aside notice for a chat the task does not hold, and outside a task", () => {
     inTask(

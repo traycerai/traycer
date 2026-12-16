@@ -17,6 +17,7 @@ import {
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import {
   CHAT_ACTION_REPORT_CONTEXT,
   showErrorNoticeToast,
@@ -147,6 +148,7 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
         false,
       ),
       false,
+      chatTitleKindForTask(address.epicId, address.chatId),
     );
   }
   releaseComposerContentImageRoots(imageRootsHolder(send));

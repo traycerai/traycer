@@ -13,7 +13,7 @@ import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-stor
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   chatPowersNotice,
-  SET_ASIDE_REPORT_CONTEXT,
+  setAsideReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import {
   hostIsBehindClient,
@@ -311,7 +311,7 @@ export function ChatTileSetAside(props: {
         {chatPowersNotice("set-aside", chatKind)}
       </p>
       <ReportIssueAction
-        context={SET_ASIDE_REPORT_CONTEXT}
+        context={setAsideReportContext(chatKind)}
         presentation="text"
         className={undefined}
       />

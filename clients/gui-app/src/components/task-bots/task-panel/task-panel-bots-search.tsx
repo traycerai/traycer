@@ -482,7 +482,7 @@ function opensFromList(
   }
 }
 
-const NO_MATCHES = "No bots or chats match your search.";
+const NO_MATCHES = "No agents match your search.";
 
 function searchStatusLine(total: number, waiting: boolean): string {
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;

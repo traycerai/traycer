@@ -257,7 +257,7 @@ import {
 } from "@/lib/reportable-error-toast";
 import {
   chatPowersNotice,
-  UNCHECKED_REPORT_CONTEXT,
+  uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
@@ -2029,7 +2029,7 @@ function olderComputerSend(
 }
 
 const CAPTURE_HOST_UPDATE_LINE =
-  "Update the host to start an agent with this capture.";
+  "Update the host to start a bot with this capture.";
 
 const CAPTURE_PREPARATION_FAILURES = {
   unsupported: {
@@ -2982,7 +2982,7 @@ function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
         undefined,
-        UNCHECKED_REPORT_CONTEXT,
+        uncheckedReportContext(chatKind),
       );
       return;
     case "CHAT_BEING_UPDATED":

@@ -204,7 +204,7 @@ function AgentStopRow(props: {
 }
 
 /**
- * The Active agents panel's rows. The current agent is the topmost row; its
+ * The Workers panel's rows. The current agent is the topmost row; its
  * active descendants follow, indented, each individually stoppable.
  *
  * Every row carries a trailing icon-only stop occupying the same slot, so the

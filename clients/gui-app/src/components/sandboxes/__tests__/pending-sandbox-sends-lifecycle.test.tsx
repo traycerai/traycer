@@ -5010,9 +5010,9 @@ describe("the record of an accepted create and the row it was seen as", () => {
 describe("a task with no chat whose message came back to its own composer on a sandbox at rest", () => {
   const FRESH = Date.now() + 60_000;
   const EXACT_SUSPENDED =
-    "build-box is suspended. Your message wasn't sent; it's in Add agent.";
+    "build-box is suspended. Your message wasn't sent; it's in Add bot.";
   const EXACT_STOPPED =
-    "build-box is stopped. Your message wasn't sent; it's in Add agent.";
+    "build-box is stopped. Your message wasn't sent; it's in Add bot.";
   const LINE = "rested-task-message-line";
 
   afterEach(() => {
@@ -5044,7 +5044,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     ["suspended", EXACT_SUSPENDED],
     ["stopped", EXACT_STOPPED],
   ] as const)(
-    "says the message is in Add agent on a %s sandbox, with the action and no toast",
+    "says the message is in Add bot on a %s sandbox, with the action and no toast",
     async (state, exact) => {
       openTask(true, []);
       messageBackOn(RESUME_TARGET);
@@ -5054,7 +5054,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       const line = await screen.findByTestId(LINE);
       expect(line.textContent).toContain(exact);
       expect(
-        within(line).getByRole("button", { name: "Add agent" }),
+        within(line).getByRole("button", { name: "Add bot" }),
       ).toBeDefined();
       expect(toastSpies.show).not.toHaveBeenCalled();
     },
@@ -5071,7 +5071,7 @@ describe("a task with no chat whose message came back to its own composer on a s
     expect(line.textContent).toContain(EXACT_SUSPENDED);
   });
 
-  it("opens this task's new-conversation modal on Add agent, unnamed, with the message in place", async () => {
+  it("opens this task's new-conversation modal on Add bot, unnamed, with the message in place", async () => {
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");
@@ -5079,7 +5079,7 @@ describe("a task with no chat whose message came back to its own composer on a s
 
     fireEvent.click(
       within(await screen.findByTestId(LINE)).getByRole("button", {
-        name: "Add agent",
+        name: "Add bot",
       }),
     );
 

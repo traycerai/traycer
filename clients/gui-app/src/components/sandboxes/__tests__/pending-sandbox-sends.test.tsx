@@ -54,7 +54,7 @@ import {
   userSignedIn,
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
@@ -66,10 +66,7 @@ import {
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  CHAT_POWERS_NOTICE,
-  chatPowersNotice,
-} from "@/lib/bots-in-tasks/chat-powers";
+import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatProjection,
   coolAllEpics,
@@ -2924,6 +2921,22 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
   });
 });
 
+/** The title of the report a toast's Report issue action opens, or null when it offers none. */
+function reportTitleOfToast(options: ExternalToast | undefined): string | null {
+  useDesktopDialogStore.setState({ reportIssueContext: null });
+  const cancel = options?.cancel;
+  if (typeof cancel === "object" && cancel !== null && "onClick" in cancel) {
+    const action = render(
+      <button type="button" onClick={cancel.onClick}>
+        Report
+      </button>,
+    );
+    fireEvent.click(action.getByRole("button", { name: "Report" }));
+    action.unmount();
+  }
+  return useDesktopDialogStore.getState().reportIssueContext?.title ?? null;
+}
+
 describe("a message for an existing chat whose sandbox rests", () => {
   const FRESH = Date.now() + 60_000;
   const MESSAGE_REQUEST = { kind: "message", chatId: "existing-chat" } as const;
@@ -3509,8 +3522,12 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it.each([
-      [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
-      ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+      [
+        CHAT_NOT_CHECKED_CODE,
+        chatPowersNotice("unchecked", "chat"),
+        "Report issue",
+      ],
+      ["CHAT_BEING_UPDATED", chatPowersNotice("updating", "chat"), null],
       ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
     ])(
       "says a %s refusal of its message as the chat's tile does, and keeps the message in its Not sent line",
@@ -3569,11 +3586,16 @@ describe("a message for an existing chat whose sandbox rests", () => {
       afterEach(coolAllEpics);
 
       it.each([
-        [CHAT_NOT_CHECKED_CODE, "unchecked", "Report issue"],
-        ["CHAT_BEING_UPDATED", "updating", null],
+        [
+          CHAT_NOT_CHECKED_CODE,
+          "unchecked",
+          "Report issue",
+          `Couldn't finish checking this ${noun}`,
+        ],
+        ["CHAT_BEING_UPDATED", "updating", null, null],
       ] as const)(
-        "names it in a %s refusal's toast",
-        async (code, powers, report) => {
+        "names it in a %s refusal's toast and in its report",
+        async (code, powers, report, reportTitle) => {
           const reportable =
             useDesktopDialogStore.getState().reportIssueAvailable;
           useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -3602,6 +3624,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           expect(options?.cancel ?? null).toEqual(
             report === null ? null : expect.objectContaining({ label: report }),
           );
+          expect(reportTitleOfToast(options)).toBe(reportTitle);
         },
       );
 
@@ -4066,7 +4089,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     mount();
     expect(
       await within(screen.getByTestId("sandbox-refusal-line")).findByText(
-        "Update the host to start an agent with this capture.",
+        "Update the host to start a bot with this capture.",
       ),
     ).toBeDefined();
     expect(createChatCalls()).toEqual([]);
@@ -4362,7 +4385,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     ).toEqual(claim?.input);
     expect(
       await screen.findByText(
-        "Update the host to start an agent with this capture.",
+        "Update the host to start a bot with this capture.",
       ),
     ).toBeDefined();
   });
@@ -4519,8 +4542,12 @@ describe("a new agent's message on its task's own computer, which runs an older 
 
 describe("a new agent's message its chat's host refuses because the chat is closed to people", () => {
   it.each([
-    [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
-    ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+    [
+      CHAT_NOT_CHECKED_CODE,
+      chatPowersNotice("unchecked", "chat"),
+      "Report issue",
+    ],
+    ["CHAT_BEING_UPDATED", chatPowersNotice("updating", "chat"), null],
     ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
   ] as const)(
     "is refused for good on %s, not held as uncertain: it says the chat's sentence, and the message waits as Not sent",

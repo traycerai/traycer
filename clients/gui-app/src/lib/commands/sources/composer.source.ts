@@ -8,7 +8,7 @@
  *     "Select PC") - selecting pushes a cmdk page with the
  *     provider / model / device list. Item dispatch writes to the
  *     registered composer's setter.
- *   - Immediate row ("New agent") - visible only when `activeTabId !== null`.
+ *   - Immediate row ("New bot") - visible only when `activeTabId !== null`.
  *     It opens the shared New Conversation modal; the modal composes the first prompt and creates the result on submit,
  *     which lands wherever the conversation tile-placement setting says.
  *
@@ -252,9 +252,9 @@ function buildNewChatReplaceItem(args: {
   const { epicId, tabId } = args;
   return {
     id: "composer:new-chat:replace",
-    label: "New agent",
+    label: "New bot",
     description:
-      "Compose a new agent; it lands where the conversation tile-placement setting says.",
+      "Compose a new bot; it lands where the conversation tile-placement setting says.",
     keywords: ["new", "chat", "agent", "replace"],
     group: "suggested",
     scope: "actions",

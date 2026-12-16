@@ -1,7 +1,10 @@
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicChatMigrationChat } from "@traycer/protocol/host/epic/status-subscribe";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
-import { createReportIssueContext } from "@/lib/report-issue-context";
+import {
+  createReportIssueContext,
+  type ReportIssueContext,
+} from "@/lib/report-issue-context";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -90,17 +93,6 @@ export function chatPowersNotice(
   }
 }
 
-/** {@link chatPowersNotice} where the chat's kind is not known: "agent". */
-export const CHAT_POWERS_NOTICE: Readonly<
-  Record<Exclude<ChatPowers, "full">, string>
-> = {
-  unknown: chatPowersNotice("unknown", "chat"),
-  older: chatPowersNotice("older", "chat"),
-  unchecked: chatPowersNotice("unchecked", "chat"),
-  updating: chatPowersNotice("updating", "chat"),
-  "set-aside": chatPowersNotice("set-aside", "chat"),
-};
-
 /** What a panel row says of a chat that is not `full`, in its state line. */
 export const CHAT_POWERS_ROW_LINE: Readonly<
   Record<Exclude<ChatPowers, "full">, string>
@@ -112,21 +104,29 @@ export const CHAT_POWERS_ROW_LINE: Readonly<
   "set-aside": "Couldn't be updated",
 };
 
-/** Report for a chat set aside, wherever it is shown. */
-export const SET_ASIDE_REPORT_CONTEXT = createReportIssueContext({
-  title: "This agent couldn't be updated",
-  message: CHAT_POWERS_NOTICE["set-aside"],
-  code: "chat-migration:set-aside",
-  source: "chat-migration",
-});
+/** Report for a chat set aside, wherever it is shown, naming it by its kind. */
+export function setAsideReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `This ${chatNoun(chatKind)} couldn't be updated`,
+    message: chatPowersNotice("set-aside", chatKind),
+    code: "chat-migration:set-aside",
+    source: "chat-migration",
+  });
+}
 
-/** Report for a chat that could not be checked. */
-export const UNCHECKED_REPORT_CONTEXT = createReportIssueContext({
-  title: "Couldn't finish checking this agent",
-  message: CHAT_POWERS_NOTICE.unchecked,
-  code: "chat-migration:unchecked",
-  source: "chat-migration",
-});
+/** Report for a chat that could not be checked, naming it by its kind. */
+export function uncheckedReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `Couldn't finish checking this ${chatNoun(chatKind)}`,
+    message: chatPowersNotice("unchecked", chatKind),
+    code: "chat-migration:unchecked",
+    source: "chat-migration",
+  });
+}
 
 /** Readable, taking no person's message: `unchecked` or `updating`. */
 export function isReadOnlyChatPowers(
