@@ -31,6 +31,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -45,6 +46,7 @@ const EPIC_ID = "bot-tab-state-marks-epic";
 const VIEW_TAB_ID = "bot-tab-state-marks-view-tab";
 const GROUP_ID = "bot-tab-state-marks-group";
 const FIXTURE_HOST_ID = "fixture-host";
+const FIXTURE_OWNER_ID = "fixture-owner";
 const NOW = Date.now();
 const THEME = new URLSearchParams(window.location.search).get("theme");
 if (THEME === "dark" || THEME === "light") {
@@ -88,7 +90,7 @@ function chat(
     parentId: null,
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
-    userId: "fixture-owner",
+    userId: FIXTURE_OWNER_ID,
     ownedByViewer: true,
     hostId: FIXTURE_HOST_ID,
     pendingMove: false,
@@ -164,6 +166,14 @@ epicHandle.store.setState({
     byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
   },
 });
+// An unmounted, untagged tab shows the state of a row its viewer owns.
+useAuthStore.setState({
+  profile: {
+    userId: FIXTURE_OWNER_ID,
+    userName: "Fixture owner",
+    email: "fixture-owner@example.test",
+  },
+});
 // The chat icon reads the task's activity through the registry.
 __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epicHandle);
 __setAgentActivityStateForTests(
@@ -179,24 +189,28 @@ botTabStates.setState(
       {
         mark: "working",
         hostId: FIXTURE_HOST_ID,
-        ownerUserId: "fixture-owner",
+        ownerUserId: FIXTURE_OWNER_ID,
       },
     ],
     [
       "bot-reply",
-      { mark: "reply", hostId: FIXTURE_HOST_ID, ownerUserId: "fixture-owner" },
+      { mark: "reply", hostId: FIXTURE_HOST_ID, ownerUserId: FIXTURE_OWNER_ID },
     ],
     [
       "bot-approval",
       {
         mark: "approval",
         hostId: FIXTURE_HOST_ID,
-        ownerUserId: "fixture-owner",
+        ownerUserId: FIXTURE_OWNER_ID,
       },
     ],
     [
       "bot-failed",
-      { mark: "failed", hostId: FIXTURE_HOST_ID, ownerUserId: "fixture-owner" },
+      {
+        mark: "failed",
+        hostId: FIXTURE_HOST_ID,
+        ownerUserId: FIXTURE_OWNER_ID,
+      },
     ],
   ]),
   true,
@@ -219,7 +233,7 @@ window.__setBotTabMark = (chatId, mark) => {
       next.set(chatId, {
         mark,
         hostId: FIXTURE_HOST_ID,
-        ownerUserId: "fixture-owner",
+        ownerUserId: FIXTURE_OWNER_ID,
       });
     return next;
   }, true);
