@@ -58,7 +58,7 @@ describe("environment secrets human routes", () => {
     });
   });
 
-  it("reads capabilities as { environmentSecretsWrite, networkPolicy | null }", () => {
+  it("reads capabilities as { environmentSecretsWrite, environmentSecretsEnabled when sent, networkPolicy | null }", () => {
     expect(
       sandboxSecretsCapabilitiesResponseSchema.parse({
         environmentSecretsWrite: true,
@@ -79,6 +79,35 @@ describe("environment secrets human routes", () => {
       }).success,
     ).toBe(false);
   });
+
+  it.each([true, false])(
+    "carries environmentSecretsEnabled %s when the server sends it, and leaves it out when it does not",
+    (enabled) => {
+      const base = { environmentSecretsWrite: false, networkPolicy: null };
+      expect(
+        sandboxSecretsCapabilitiesResponseSchema.parse({
+          ...base,
+          environmentSecretsEnabled: enabled,
+        }),
+      ).toEqual({ ...base, environmentSecretsEnabled: enabled });
+      expect(
+        sandboxSecretsCapabilitiesResponseSchema.parse(base),
+      ).toStrictEqual(base);
+      expect(
+        sandboxSecretsCapabilitiesResponseSchema.safeParse({
+          ...base,
+          environmentSecretsEnabled: "yes",
+        }).success,
+      ).toBe(false);
+      expect(
+        sandboxSecretsCapabilitiesResponseSchema.safeParse({
+          ...base,
+          environmentSecretsEnabled: enabled,
+          extra: 1,
+        }).success,
+      ).toBe(false);
+    },
+  );
 
   describe("PUT access request", () => {
     const put = { accessRevision: 2, destinationPatterns: [] };
