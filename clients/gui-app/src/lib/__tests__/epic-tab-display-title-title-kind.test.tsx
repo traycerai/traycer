@@ -195,7 +195,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
       titleOf(
         [
           projectedChat({ id: "parent-chat", title: "Parent" }),
-          projectedChat({ parentId: "parent-chat" }),
+          projectedChat({ parentId: "parent-chat", parentKind: "chat" }),
         ],
         tabOf("Untitled agent", "chat"),
       ),
@@ -236,7 +236,6 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     tab: TabNode,
     setup: {
       readonly chats?: readonly ChatProjection[];
-      readonly artifactIds?: readonly string[];
       readonly cloudChats?: readonly CloudChatSummary[];
       readonly recordedOwners?: readonly string[];
     },
@@ -245,7 +244,6 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     fixtures.push(fixture);
     fixture.handle.store.setState({
       chats: chatsOf(setup.chats ?? []),
-      artifacts: { allIds: [...(setup.artifactIds ?? [])], byId: {} },
     });
     if (setup.recordedOwners !== undefined) {
       const byKey = Object.fromEntries(
@@ -365,8 +363,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     // A chat parented at an artifact of the task reads as an artifact's chat.
     expect(
       titlesOf(tabOf("Untitled agent", "chat"), {
-        chats: [projectedChat({ parentId: "art-1" })],
-        artifactIds: ["art-1"],
+        chats: [projectedChat({ parentId: "art-1", parentKind: "artifact" })],
       }),
     ).toEqual({ display: "Untitled agent", saveable: "Untitled agent" });
   });

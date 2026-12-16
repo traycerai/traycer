@@ -29,6 +29,10 @@ export function chatProjection(
     id,
     title: "Chat",
     parentId: null,
+    parentKind:
+      overrides.parentId === undefined || overrides.parentId === null
+        ? "none"
+        : "chat",
     createdAt: 0,
     updatedAt: 0,
     userId: null,

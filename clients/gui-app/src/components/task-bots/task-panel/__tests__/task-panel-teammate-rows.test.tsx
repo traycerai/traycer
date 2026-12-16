@@ -330,7 +330,7 @@ function renderTabIn(
             <TeammateTaskBotsContext
               value={teammateTaskBots(teammates, {
                 statesKinds: true,
-                artifactIds: [],
+                heldParentKind: () => null,
               })}
             >
               <TaskPanelDrawerContext value={inDrawer}>
@@ -371,7 +371,10 @@ function renderThreadSurfaces(
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
           <TeammateTaskBotsContext
-            value={teammateTaskBots([], { statesKinds: true, artifactIds: [] })}
+            value={teammateTaskBots([], {
+              statesKinds: true,
+              heldParentKind: () => null,
+            })}
           >
             <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
           </TeammateTaskBotsContext>

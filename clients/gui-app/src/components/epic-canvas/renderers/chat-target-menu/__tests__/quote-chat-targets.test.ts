@@ -22,6 +22,7 @@ function chat(fields: {
     id: fields.id,
     title: fields.title,
     parentId: fields.parentId ?? null,
+    parentKind: (fields.parentId ?? null) === null ? "none" : "chat",
     ...(fields.chatKind === undefined ? {} : { chatKind: fields.chatKind }),
     createdAt: 0,
     updatedAt: 0,

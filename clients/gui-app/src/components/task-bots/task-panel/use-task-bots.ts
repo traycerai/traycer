@@ -25,7 +25,6 @@ import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -296,8 +295,6 @@ function useOpenTaskBotSummaries(
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const chats = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
@@ -307,16 +304,7 @@ function useOpenTaskBotSummaries(
       sharedTaskDerivation(
         summariesByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          chats,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-        ],
+        [activity, chats, uncheckedChatIds, epicId, failures, needsYou],
         () => {
           const anchoredIds = new Set(
             chats.allIds.filter(
@@ -327,7 +315,6 @@ function useOpenTaskBotSummaries(
           );
           const summaries = summarizeTaskBots({
             chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
@@ -336,17 +323,7 @@ function useOpenTaskBotSummaries(
           return writtenThreadsOnly(summaries, anchoredIds);
         },
       ),
-    [
-      activity,
-      artifacts,
-      chats,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      rows,
-    ],
+    [activity, chats, uncheckedChatIds, epicId, failures, needsYou, rows],
   );
 }
 
@@ -360,8 +337,6 @@ export function useOpenTaskBotAgents(
   bots: ReadonlyArray<TaskBotSummary>,
 ): ReadonlyArray<TaskBotAgents> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
@@ -371,38 +346,18 @@ export function useOpenTaskBotAgents(
       sharedTaskDerivation(
         agentsByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          bots,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-        ],
+        [activity, bots, uncheckedChatIds, epicId, failures, needsYou],
         () =>
           taskBotAgents({
             bots,
             chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
           }),
       ),
-    [
-      activity,
-      artifacts,
-      bots,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      rows,
-    ],
+    [activity, bots, uncheckedChatIds, epicId, failures, needsYou, rows],
   );
 }
 
@@ -415,8 +370,6 @@ export function useOpenTaskAgentsOutsideBots(
   placed: ReadonlyArray<TaskBotAgents>,
 ): ReadonlyArray<TaskAgentRow> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
@@ -426,38 +379,18 @@ export function useOpenTaskAgentsOutsideBots(
       sharedTaskDerivation(
         outsideByRows,
         rows,
-        [
-          activity,
-          artifacts,
-          deletedArtifacts,
-          uncheckedChatIds,
-          epicId,
-          failures,
-          needsYou,
-          placed,
-        ],
+        [activity, uncheckedChatIds, epicId, failures, needsYou, placed],
         () =>
           taskAgentsOutsideBots({
             placed,
             chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
           }),
       ),
-    [
-      activity,
-      artifacts,
-      deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      failures,
-      needsYou,
-      placed,
-      rows,
-    ],
+    [activity, uncheckedChatIds, epicId, failures, needsYou, placed, rows],
   );
 }
 
@@ -466,44 +399,34 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
       enabled
-        ? sharedTaskDerivation(
-            archivedByRows,
-            rows,
-            [artifacts, deletedArtifacts, uncheckedChatIds],
-            () =>
-              archivedTaskBots({
-                chats: rows,
-                artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-                uncheckedChatIds,
-              }),
+        ? sharedTaskDerivation(archivedByRows, rows, [uncheckedChatIds], () =>
+            archivedTaskBots({
+              chats: rows,
+              uncheckedChatIds,
+            }),
           )
         : NO_ARCHIVED_BOTS,
-    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
+    [enabled, rows, uncheckedChatIds],
   );
 }
 
 /** The threads and agents of one of the open task's bots that are not archived. */
 export function useActiveBotGroup(botId: string): BotGroup {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
       botGroup({
         botId,
         chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
         archived: false,
       }),
-    [artifacts, botId, deletedArtifacts, rows, uncheckedChatIds],
+    [botId, rows, uncheckedChatIds],
   );
 }
 

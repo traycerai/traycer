@@ -2135,10 +2135,14 @@ describe("sandbox usage process owners that are chats", () => {
     openTaskStore([
       chatRow("bot-1", { title: "Release bot" }),
       chatRow("thread-1", { title: "Fix flake", chatKind: "thread" }),
-      chatRow("agent-1", { title: "Runner", parentId: "bot-1" }),
+      chatRow("agent-1", {
+        title: "Runner",
+        parentId: "bot-1",
+        parentKind: "chat",
+      }),
       chatRow("bot-2", {}),
       chatRow("thread-2", { chatKind: "thread" }),
-      chatRow("agent-2", { parentId: "bot-1" }),
+      chatRow("agent-2", { parentId: "bot-1", parentKind: "chat" }),
     ]);
 
   it.each([

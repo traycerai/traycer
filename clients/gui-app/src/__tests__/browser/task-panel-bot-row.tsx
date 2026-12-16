@@ -133,6 +133,7 @@ function threadRow(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
     appearance: undefined,

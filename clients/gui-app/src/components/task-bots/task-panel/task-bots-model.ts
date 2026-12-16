@@ -1,5 +1,8 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatParentKind,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
@@ -24,6 +27,8 @@ export interface TaskChatRow {
   readonly parentId: string | null;
   readonly threadOf: string | null;
   readonly chatKind: ChatKind | null;
+  /** What `parentId` names, `unconfirmed` where no row stated it. */
+  readonly parentKind: ChatParentKind;
   readonly appearance: ChatAppearance | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -176,6 +181,7 @@ export function taskChatRowOf(
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
     chatKind: chat.chatKind ?? null,
+    parentKind: chat.parentKind ?? "unconfirmed",
     appearance: chat.appearance,
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
@@ -224,8 +230,6 @@ export function needsYouByChat(
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
@@ -237,7 +241,6 @@ export function summarizeTaskBots(input: {
 }): ReadonlyArray<TaskBotSummary> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -386,8 +389,6 @@ export interface TaskBotAgents {
 export function taskBotAgents(input: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
@@ -396,7 +397,6 @@ export function taskBotAgents(input: {
 }): ReadonlyArray<TaskBotAgents> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -438,13 +438,10 @@ export function taskBotAgents(input: {
 export function chatWorkerRows(input: {
   readonly chatId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
 }): ReadonlyArray<TaskChatRow> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -530,8 +527,6 @@ function agentStateOf(
 export function taskAgentsOutsideBots(input: {
   readonly placed: ReadonlyArray<TaskBotAgents>;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
@@ -539,7 +534,6 @@ export function taskAgentsOutsideBots(input: {
 }): ReadonlyArray<TaskAgentRow> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const placed = new Set(
@@ -581,13 +575,10 @@ function restorable(chat: TaskChatRow): boolean {
  */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
 }): ReadonlyArray<ArchivedTaskBot> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const threadsByBot = archivedThreadsByBot(input.chats, census);
@@ -666,14 +657,11 @@ function archivedAgentsByBot(
 export function botGroup(input: {
   readonly botId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly archived: boolean;
 }): BotGroup {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const bot = input.chats.find((chat) => chat.id === input.botId);

@@ -41,10 +41,7 @@ export function threadParentId(chat: ChatProjection | null): string | null {
  * holds no such chat.
  */
 export function taskChatRole(
-  s: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  s: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): TaskChatRole | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
@@ -55,12 +52,6 @@ export function taskChatRole(
   const census = censusOf({
     chatIds:
       parentId !== null && Object.hasOwn(s.chats.byId, parentId)
-        ? [parentId]
-        : [],
-    artifactIds:
-      parentId !== null &&
-      (Object.hasOwn(s.artifacts.byId, parentId) ||
-        Object.hasOwn(s.deletedArtifacts.byId, parentId))
         ? [parentId]
         : [],
     uncheckedChatIds: uncheckedTaskChatIds(s).includes(chatId) ? [chatId] : [],
@@ -76,10 +67,7 @@ export function taskChatRole(
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): TaskPanelChatList {
   const chat = chatRow(state.chats.byId, chatId);
@@ -121,10 +109,7 @@ export function taskPanelChatList(
  * only in the chips above a composer.
  */
 export function isTaskBotOrThread(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): boolean {
   const list = taskPanelChatList(state, chatId);
@@ -155,10 +140,7 @@ export interface PanelRowRef extends ChatIdentity {
  * the person's own, has no row here.
  */
 export function revealableTaskChat(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   row: ChatIdentity,
   sessionHostId: string | null,
   threadSetAside: (chat: {

@@ -710,8 +710,6 @@ interface TaskAncestry {
 }
 
 interface CachedTaskAncestry {
-  readonly artifactIds: ReadonlyArray<string>;
-  readonly deletedArtifactIds: ReadonlyArray<string>;
   readonly migrationResult: ChatMigrationResult | null;
   readonly ancestry: TaskAncestry;
 }
@@ -730,8 +728,6 @@ function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
     cached !== undefined &&
     cached.ancestry.chats === state.chats &&
     cached.ancestry.chatsListed === state.chatRecordListAuthoritative &&
-    cached.artifactIds === state.artifacts.allIds &&
-    cached.deletedArtifactIds === state.deletedArtifacts.allIds &&
     cached.migrationResult === state.chatMigration.result
   ) {
     return cached.ancestry;
@@ -742,8 +738,6 @@ function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
     census: taskChatCensus(state),
   };
   ancestryByHandle.set(handle, {
-    artifactIds: state.artifacts.allIds,
-    deletedArtifactIds: state.deletedArtifacts.allIds,
     migrationResult: state.chatMigration.result,
     ancestry,
   });
@@ -898,8 +892,7 @@ function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
 /**
  * The bot or thread a chat belongs to, by the panel's own classification:
  * an agent's chat answers to its parent, up to the first chat that is not an
- * agent. Where an agent's parent is a chat, the census decides it, so its
- * artifacts are not needed.
+ * agent.
  */
 function conversationOf(
   chatId: string,

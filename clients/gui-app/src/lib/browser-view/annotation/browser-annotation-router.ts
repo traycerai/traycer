@@ -29,11 +29,8 @@ interface ResolveAnnotationRouteInput {
 export function resolveAnnotationRoute(
   input: ResolveAnnotationRouteInput,
 ): AnnotationRoute {
-  // The task's artifacts are not known here; the panel's own reading of a
-  // chat under an unknown parent (an artifact's) applies.
   const census = censusOf({
     chatIds: input.chats.allIds,
-    artifactIds: null,
     uncheckedChatIds: [],
   });
   const targets: BrowserAnnotationTargetOption[] = input.orderedChatIds.flatMap(

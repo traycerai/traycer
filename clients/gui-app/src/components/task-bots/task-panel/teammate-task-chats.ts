@@ -1,4 +1,5 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
@@ -78,8 +79,10 @@ export function teammateTaskBots(
   task: {
     /** Whether the list states kinds (`cloudChatRowsStateKinds`). */
     readonly statesKinds: boolean;
-    /** The task's artifacts, deleted ones included; `null` until known. */
-    readonly artifactIds: ReadonlyArray<string> | null;
+    /** See `cloudChatRoles`. */
+    readonly heldParentKind: (
+      chat: CloudChatSummaryV13,
+    ) => ChatParentKind | null;
   },
 ): ReadonlyArray<TeammateTaskBot> {
   const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });

@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { UseQueryResult } from "@tanstack/react-query";
+import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostRpcError,
@@ -37,6 +38,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useTeammateTaskBots } from "../use-teammate-task-bots";
 
 type CloudChatListResult = UseQueryResult<
@@ -101,17 +103,14 @@ const NOT_STATING_KINDS = manifestOf(BASE_COMPUTER_METHODS, {
 /** The open task's session, on a computer that negotiated `manifest`. */
 function openTask(
   manifest: ConnectionManifest,
-  artifactIds: ReadonlyArray<string>,
+  held: ReadonlyArray<ChatProjection>,
 ): void {
-  warmEpic(EPIC_ID, [chatProjection("local-chat", {})]);
+  warmEpic(EPIC_ID, [chatProjection("local-chat", {}), ...held]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
   act(() => {
-    handle.store.setState((state) => ({
-      artifacts: { ...state.artifacts, allIds: artifactIds },
-      snapshotLoaded: true,
-    }));
+    handle.store.setState({ snapshotLoaded: true });
     recordNegotiatedHostManifest(HOST, manifest);
   });
 }
@@ -151,6 +150,15 @@ function chat(
     isOwnedByViewer: false,
     ...extra,
   };
+}
+
+/** A copy of the teammate's chat in the open task's record list. */
+function heldChat(chatId: string, parentKind: ChatParentKind): ChatProjection {
+  return chatProjection(chatId, {
+    userId: "teammate",
+    parentId: "somewhere",
+    parentKind,
+  });
 }
 
 beforeEach(() => {
@@ -213,16 +221,14 @@ describe("useTeammateTaskBots", () => {
     expect(result.current[0]?.unlabelled).toBe(true);
   });
 
-  it("lists no row by position until the task's snapshot has loaded, then places it", () => {
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    act(() => {
-      handle.store.setState({ snapshotLoaded: false });
-    });
+  it("lists no row under a parent its task's record list has not stated, until it states one", () => {
+    coolAllEpics();
+    openTask(STATES_KINDS, [heldChat("under", "unconfirmed")]);
     listAnswers({
       data: {
         chats: [
           chat("top", {}),
+          chat("under", { parentChatId: "somewhere" }),
           chat("stated", { chatKind: "bot", createdAt: 300 }),
         ],
       },
@@ -232,22 +238,31 @@ describe("useTeammateTaskBots", () => {
     const { result } = renderBots("task-1");
 
     expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "top",
       "stated",
     ]);
 
+    const opened = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (opened === null) throw new Error(`${EPIC_ID} is not warm`);
     act(() => {
-      handle.store.setState({ snapshotLoaded: true });
+      opened.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: { ...state.chats.byId, under: heldChat("under", "none") },
+        },
+      }));
     });
 
     expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
       "top",
+      "under",
       "stated",
     ]);
   });
 
-  it("lists a row under an artifact that is in neither the live nor the deleted artifacts as a bot", () => {
+  it("lists a row whose parent its task's record list states none as a bot", () => {
     coolAllEpics();
-    openTask(STATES_KINDS, ["artifact-other"]);
+    openTask(STATES_KINDS, [heldChat("under-purged", "none")]);
     listAnswers({
       data: {
         chats: [chat("under-purged", { parentChatId: "artifact-gone" })],
@@ -274,7 +289,7 @@ describe("useTeammateTaskBots", () => {
 
   it("keeps an unlabelled row whose parent is one of the task's artifacts out of the list", () => {
     coolAllEpics();
-    openTask(STATES_KINDS, ["artifact-1"]);
+    openTask(STATES_KINDS, [heldChat("under-artifact", "artifact")]);
     listAnswers({
       data: {
         chats: [

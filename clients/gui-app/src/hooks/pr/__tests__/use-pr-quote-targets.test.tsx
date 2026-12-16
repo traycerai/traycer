@@ -80,7 +80,7 @@ describe("usePrQuoteTargets", () => {
     const titles = targetTitles([
       chat("u-bot", { updatedAt: 4 }),
       chat("u-thread", { chatKind: "thread", updatedAt: 3 }),
-      chat("u-agent", { parentId: "u-bot", updatedAt: 2 }),
+      chat("u-agent", { parentId: "u-bot", parentKind: "chat", updatedAt: 2 }),
       chat("titled", { title: "Kickoff", updatedAt: 1 }),
     ]);
     expect(titles).toEqual([

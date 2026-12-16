@@ -6,7 +6,6 @@ export {
   isSettledBot,
   settledBotsForPane,
   settledTaskChatRole,
-  taskArtifactIds,
   type ClassifiableTaskChat,
   type TaskChatCensus,
   type TaskChatCensusIds,

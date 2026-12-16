@@ -180,7 +180,11 @@ describe("useRegisteredEpicLiveAgents", () => {
         allIds: ["bot-1", "worker-1"],
         byId: {
           "bot-1": chat("bot-1", null),
-          "worker-1": { ...chat("worker-1", null), parentId: "bot-1" },
+          "worker-1": {
+            ...chat("worker-1", null),
+            parentId: "bot-1",
+            parentKind: "chat",
+          },
         },
       },
     });

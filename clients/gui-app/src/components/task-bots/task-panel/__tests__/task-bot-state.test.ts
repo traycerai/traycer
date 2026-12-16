@@ -26,6 +26,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -68,7 +69,6 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
   };
   return {
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
     activity,
     needsYou: new Map(reads.needsYou ?? []),
@@ -511,7 +511,6 @@ describe("a bot's archived threads", () => {
   it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
     const [archived] = archivedTaskBots({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -533,7 +532,6 @@ describe("a bot's archived threads", () => {
         }),
         chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 

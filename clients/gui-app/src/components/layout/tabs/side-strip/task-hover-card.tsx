@@ -56,7 +56,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
-import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
+import { startFreshThread } from "@/lib/bots-in-tasks";
 import {
   CHAT_POWERS_ROW_LINE,
   chatPowers,
@@ -144,15 +144,6 @@ function OpenTaskCard(props: {
     props.handle.store,
     (state) => state.chatMigration.result,
   );
-  const artifacts = useStore(props.handle.store, (state) => state.artifacts);
-  const deletedArtifacts = useStore(
-    props.handle.store,
-    (state) => state.deletedArtifacts,
-  );
-  const artifactIds = useMemo(
-    () => taskArtifactIds({ artifacts, deletedArtifacts }),
-    [artifacts, deletedArtifacts],
-  );
   const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
   const starters = useStore(
     props.handle.store,
@@ -170,7 +161,6 @@ function OpenTaskCard(props: {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={artifactIds}
       uncheckedChatIds={uncheckedChatIds}
       loading={false}
       unavailable={false}
@@ -221,6 +211,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
             ? null
             : chat.threadOf,
         chatKind: chat.chatKind ?? null,
+        parentKind: chat.parentKind,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
@@ -249,7 +240,6 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={null}
       uncheckedChatIds={NO_UNCHECKED_CHATS}
       loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
@@ -300,8 +290,6 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
 interface TaskCardViewProps {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task that is not open, whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   /** The chats its computer could not check; none for a task that is not open. */
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly loading: boolean;
@@ -389,7 +377,6 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
     () =>
       summarizeTaskBots({
         chats: props.chats,
-        artifactIds: props.artifactIds,
         uncheckedChatIds: props.uncheckedChatIds,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
@@ -398,7 +385,6 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
     [
       activity,
       needsYouPrompts,
-      props.artifactIds,
       props.chats,
       props.uncheckedChatIds,
       failures,

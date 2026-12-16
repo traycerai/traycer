@@ -321,6 +321,9 @@ function preserveEqualRevisionCreatorOwnership(
     ...held,
     origin: "own",
     docResident: held.docResident ?? candidate.docResident,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       (external !== null &&
@@ -431,6 +434,28 @@ function fillsMissingKind(
   );
 }
 
+/**
+ * Whether `candidate` restates its parent's kind at the same revision. The
+ * kind is a fact about the parent, which the serving computer states again
+ * with no write to the chat (`chatParentKindSchema`), so a row from the same
+ * computer at an equal revision carries the newer kind; `unconfirmed` claims
+ * nothing and never replaces a stated one. Ordering is the record table's
+ * request-time fence: an answer issued before a newer row landed is held back
+ * before this test, for a list read and a stream frame alike.
+ */
+function restatesParentKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.parentKind !== undefined &&
+    candidate.parentKind !== "unconfirmed" &&
+    candidate.parentKind !== held.parentKind
+  );
+}
+
 /** A missing or null external fact can be filled at the same revision. */
 function fillsMissingExternal(
   candidate: HeldChatRecordRow,
@@ -451,6 +476,9 @@ function fillLandedChatFacts(
   const fillExternal = fillsMissingExternal(candidate, held);
   return {
     ...held,
+    parentKind: restatesParentKind(candidate, held)
+      ? candidate.parentKind
+      : held.parentKind,
     chatKind:
       held.chatKind ??
       (held.external !== null &&
@@ -507,7 +535,10 @@ function landedChatRow(
   };
 }
 
-/** {@link snapshotReplacesHeld}, or an equal-revision fill of a missing fact. */
+/**
+ * {@link snapshotReplacesHeld}, or an equal-revision fill of a missing fact
+ * or restatement of the parent's kind.
+ */
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -515,7 +546,8 @@ function chatRowSupersedesOnSnapshot(
   return (
     snapshotReplacesHeld(candidate, held) ||
     fillsMissingKind(candidate, held) ||
-    fillsMissingExternal(candidate, held)
+    fillsMissingExternal(candidate, held) ||
+    restatesParentKind(candidate, held)
   );
 }
 
@@ -763,13 +795,15 @@ export function createChatRecordTable(
        * waiver above survives here: both rest on "a later ANSWER is a fresher
        * read of the same map", and a delta is not a read of that map at all.
        * See {@link snapshotReplacesHeld}'s closing section. A same-revision
-       * row that fills a missing kind or external fact lands on both paths:
-       * it arrives merged into the held row and moves nothing else.
+       * row that fills a missing kind or external fact, or restates the
+       * parent's kind, lands on both paths: it arrives merged into the held
+       * row and moves nothing else.
        */
       supersedesOnUpsert: (candidate, held) =>
         upsertReplacesHeld(candidate, held) ||
         fillsMissingKind(candidate, held) ||
-        fillsMissingExternal(candidate, held),
+        fillsMissingExternal(candidate, held) ||
+        restatesParentKind(candidate, held),
       landedRow: (candidate, held, rule) => {
         const landed = landedChatRow(
           candidate,

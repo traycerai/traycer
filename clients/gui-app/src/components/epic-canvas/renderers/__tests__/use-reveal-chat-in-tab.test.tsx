@@ -99,7 +99,7 @@ describe("useRevealChatInTab", () => {
     const reveal = revealerFor([
       chat("bot-chat", {}),
       chat("thread-chat", { chatKind: "thread" }),
-      chat("agent-chat", { parentId: "bot-chat" }),
+      chat("agent-chat", { parentId: "bot-chat", parentKind: "chat" }),
     ]);
     reveal(chatId);
     expect(openedNode()).toMatchObject({

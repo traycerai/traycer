@@ -112,6 +112,7 @@ function taskChat(
     id,
     title,
     parentId: null,
+    parentKind: "none",
     threadOf,
     chatKind: threadOf === null ? "bot" : "thread",
     appearance: undefined,

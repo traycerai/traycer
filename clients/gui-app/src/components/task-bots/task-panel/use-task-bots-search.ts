@@ -18,7 +18,6 @@ import type {
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { HostRpcRegistry } from "@/lib/host";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -117,8 +116,6 @@ export function useTaskBotsSearch(input: {
   });
   const chats = useOpenTaskChatRows();
   const chatsSlice = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
   const ownMatches = readyMatches(ownWords.status);
@@ -127,21 +124,12 @@ export function useTaskBotsSearch(input: {
     () =>
       taskSearchIndex({
         chats,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
         bots,
         teammates,
         showArchived,
       }),
-    [
-      artifacts,
-      bots,
-      chats,
-      deletedArtifacts,
-      showArchived,
-      teammates,
-      uncheckedChatIds,
-    ],
+    [bots, chats, showArchived, teammates, uncheckedChatIds],
   );
   const anchored = useMemo(
     () => anchoredThreads(chats, chatsSlice),

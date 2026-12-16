@@ -70,7 +70,7 @@ describe("chatTitleKindForTask", () => {
         allIds: ["root", "child", "thr"],
         byId: {
           root: chat("root", {}),
-          child: chat("child", { parentId: "root" }),
+          child: chat("child", { parentId: "root", parentKind: "chat" }),
           thr: chat("thr", { chatKind: "thread" }),
         },
       },

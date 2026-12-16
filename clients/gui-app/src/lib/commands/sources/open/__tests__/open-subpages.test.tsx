@@ -320,6 +320,7 @@ function chat(
     id,
     title,
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 0,
     updatedAt: 0,
     userId: null,
@@ -483,13 +484,16 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
 }));
 // Whether the cloud list states each row's kind; off, an unlabelled row has
 // no role and stays an unclassified chat.
+const statesKindsMock = vi.hoisted<{ current: boolean }>(() => ({
+  current: false,
+}));
 vi.mock(
   "@/lib/bots-in-tasks/unlabelled-cloud-chat",
   async (importOriginal) => ({
     ...(await importOriginal<
       typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
     >()),
-    useCloudChatRowsStateKinds: () => false,
+    useCloudChatRowsStateKinds: () => statesKindsMock.current,
   }),
 );
 const activityMock = vi.hoisted<{
@@ -577,6 +581,7 @@ function cloudChat(args: {
   readonly creatorUserId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
+  readonly parentChatId?: string;
   readonly createdAt?: number;
 }): CloudChatSummaryV13 {
   return {
@@ -590,7 +595,7 @@ function cloudChat(args: {
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: args.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
@@ -1112,6 +1117,7 @@ afterEach(() => {
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
   cloudChatsMock.current = [];
+  statesKindsMock.current = false;
   cloudListMock.current = {
     isEnabled: true,
     isPending: false,
@@ -2047,9 +2053,41 @@ describe("Workers opener sub-page", () => {
     expect(itemOf(items, "open:chats:w-named").label).toBe("Named");
   });
 
+  it("lists a teammate's unlabelled chat whose parent kind nothing states as a plain chat in Workers, and in no Bots or Threads list", () => {
+    statesKindsMock.current = true;
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("host-bot", { title: "Host bot" })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "legacy-under-unknown",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Their older chat",
+        publishedAt: 1,
+        parentChatId: "parent-not-held",
+      }),
+    ];
+    const rowId = "open:chats:cloud:collaborator-1:legacy-under-unknown";
+
+    const workers = renderItems(useAgentsOpenerItems);
+
+    expect(chatMeta(workers, rowId)).toMatchObject({ kind: "legacy-chat" });
+    expect(itemOf(workers, rowId).label).toBe("Their older chat");
+    expect(idsOf(renderItems(useBotsOpenerItems))).not.toContain(rowId);
+    expect(idsOf(renderItems(useThreadsOpenerItems))).not.toContain(rowId);
+  });
+
   it("keeps an artifact's chat in Workers as an untitled legacy chat, without renaming its tile", () => {
     activeEpicProjectionMock.current = projectionOf(
-      [localChat("artifact-chat", { title: "", parentId: "s1" })],
+      [
+        localChat("artifact-chat", {
+          title: "",
+          parentId: "s1",
+          parentKind: "artifact",
+        }),
+      ],
       FAKE_PROJECTION.artifacts,
     );
     const items = renderItems(useAgentsOpenerItems);

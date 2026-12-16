@@ -12,7 +12,6 @@ import {
   mergeTaskAndArtifactMentionEntries,
 } from "../use-mention-items";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -38,6 +37,7 @@ function chat(
     id,
     title,
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 0,
     updatedAt,
     userId: null,
@@ -67,8 +67,6 @@ function chatsState(chats: ReadonlyArray<ChatProjection>) {
 function taskStateOf(chats: ChatsSlice) {
   return {
     chats,
-    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }

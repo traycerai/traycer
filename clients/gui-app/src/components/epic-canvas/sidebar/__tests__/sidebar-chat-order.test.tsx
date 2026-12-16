@@ -153,7 +153,11 @@ function ChatOrderProbe() {
         expandedIds: new Set(Object.keys(tree.nodeById)),
         tree,
         treeFilter: CHATS_TREE_FILTER,
-        visibleIds: combineSidebarVisibleIds(null, archiveHiddenIds, tree),
+        visibleIds: combineSidebarVisibleIds(
+          null,
+          archiveHiddenIds,
+          Object.keys(tree.nodeById),
+        ),
         comparator: null,
         clock: null,
       }),
