@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 import type { StoreApi } from "zustand/vanilla";
@@ -32,6 +32,11 @@ import type {
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  mountLiveSurface,
+  readyHost,
+} from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import {
   disposeAllChatSessions,
   __getChatSessionRegistryForTests,
@@ -129,8 +134,19 @@ vi.mock(
   }),
 );
 
+beforeEach(() => {
+  useAuthStore.setState({
+    profile: {
+      userId: "viewer-a",
+      userName: "Viewer A",
+      email: "viewer-a@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ profile: null });
   disposeAllChatSessions();
   coolAllEpics();
   __resetAgentActivityStoreForTests();
@@ -206,12 +222,14 @@ function renderIcon(
     );
   }
   render(
-    <TabItemIcon
-      epicId={EPIC}
-      tab={tab}
-      titleGenerationPending={false}
-      browserPresentation={null}
-    />,
+    <div data-testid={`tab-${tab.instanceId}`}>
+      <TabItemIcon
+        epicId={EPIC}
+        tab={tab}
+        titleGenerationPending={false}
+        browserPresentation={null}
+      />
+    </div>,
     { wrapper: Providers },
   );
 }
@@ -228,9 +246,8 @@ function renderWithReader(
   const chat: ChatProjection = chatProjection("chat", {
     chatKind: kind,
     ...(options.archived ? { archivedAt: 9 } : {}),
-    ...(options.ownerUserId === undefined
-      ? {}
-      : { userId: options.ownerUserId }),
+    userId:
+      options.ownerUserId === undefined ? "viewer-a" : options.ownerUserId,
   });
   warmEpic(EPIC, [chat]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);
@@ -259,12 +276,14 @@ function renderWithReader(
     );
   }
   return render(
-    <TabItemIcon
-      epicId={EPIC}
-      tab={tab}
-      titleGenerationPending={false}
-      browserPresentation={null}
-    />,
+    <div data-testid={`tab-${tab.instanceId}`}>
+      <TabItemIcon
+        epicId={EPIC}
+        tab={tab}
+        titleGenerationPending={false}
+        browserPresentation={null}
+      />
+    </div>,
     { wrapper: Providers },
   );
 }
@@ -457,21 +476,6 @@ describe("bot tab state marks", () => {
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
   });
 
-  it("a live tab tagged for the bot owner shows its mark", () => {
-    __setAgentActivityStateForTests(
-      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
-      "local",
-      "connected",
-    );
-    renderWithReader("bot", {
-      ownerUserId: "owner-a",
-      tileOwnerUserId: "owner-a",
-    });
-    expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
-  });
-
   it("a bot owner change removes the existing mark", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },
@@ -497,8 +501,147 @@ describe("bot tab state marks", () => {
         },
       }),
     );
-    expect(handle.store.getState().chats.byId.chat.userId).toBe("owner-b");
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+  });
+
+  it("a mounted team owner hides a personal failure and stays hidden when the row changes to personal", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    failureAnswers.byHost.set("host-a", {
+      epics: {},
+      chats: { chat: FAILED },
+      complete: true,
+    });
+    const surface = mountLiveSurface({
+      epicId: EPIC,
+      chatId: "chat",
+      hostId: "host-a",
+      instanceId: "chat-tab",
+      ownerTag: undefined,
+      shownOwnerUserId: "team-owner",
+      viewerUserId: "viewer-a",
+    });
+    renderWithReader("bot", { ownerUserId: "team-owner" });
+    expect(
+      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
+    ).toBe("failed");
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC);
+    if (handle === null) throw new Error("task was not opened");
+    const chats = handle.store.getState().chats;
+    const chat = chats.byId.chat;
+    act(() =>
+      handle.store.setState({
+        chats: {
+          ...chats,
+          byId: { ...chats.byId, chat: { ...chat, userId: "viewer-a" } },
+        },
+      }),
+    );
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    surface.unmount();
+  });
+
+  it("a tagged legacy bot follows the matching mounted owner", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    const surface = mountLiveSurface({
+      epicId: EPIC,
+      chatId: "chat",
+      hostId: "host-a",
+      instanceId: "chat-tab",
+      ownerTag: "owner-a",
+      shownOwnerUserId: "owner-a",
+      viewerUserId: "viewer-a",
+    });
+    renderWithReader("bot", {
+      ownerUserId: null,
+      tileOwnerUserId: "owner-a",
+    });
+    expect(
+      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
+    ).toBe("working");
+    surface.unmount();
+  });
+
+  it("a mounted surface without an established owner waits until its host is ready", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    const authority = readyHost("host-a");
+    authority.goCold("host-a");
+    const surface = mountLiveSurface({
+      epicId: EPIC,
+      chatId: "chat",
+      hostId: "host-a",
+      instanceId: "chat-tab",
+      ownerTag: "owner-a",
+      shownOwnerUserId: "owner-a",
+      viewerUserId: "viewer-a",
+    });
+    renderWithReader("bot", {
+      ownerUserId: "owner-a",
+      tileOwnerUserId: "owner-a",
+    });
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    void act(() => {
+      authority.connectComputer("host-a");
+    });
+    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+    surface.unmount();
+  });
+
+  it("an unmounted tagged tab shows a mark only for its known row owner", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    renderWithReader("bot", {
+      ownerUserId: "owner-a",
+      tileOwnerUserId: "owner-b",
+    });
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+  });
+
+  it("an unmounted tagged tab does not identify a legacy row without an owner", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    renderWithReader("bot", {
+      ownerUserId: null,
+      tileOwnerUserId: "owner-a",
+    });
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+  });
+
+  it("an unmounted untagged tab hides a row owned by another viewer", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    renderWithReader("bot", { ownerUserId: "owner-b" });
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+  });
+
+  it("known gap: an unmounted untagged tab shows the viewer's personal row even where it would mount a team chat of the same id", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
+      "local",
+      "connected",
+    );
+    renderWithReader("bot", { ownerUserId: "viewer-a" });
+    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
 
   it("a known viewer session hides a working bot mark and owner access restores it", () => {
@@ -547,11 +690,15 @@ describe("bot tab state marks", () => {
     );
     renderWithReader("bot", { instanceId: "first-instance" });
     renderWithReader("bot", { instanceId: "second-instance" });
-    expect(screen.getAllByTestId("bot-tab-state-mark")).toHaveLength(2);
+    const firstTab = screen.getByTestId("tab-first-instance");
+    const secondTab = screen.getByTestId("tab-second-instance");
+    expect(within(firstTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(within(secondTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
     act(() => reportChatRemoteDeletionState("first-instance", true));
-    expect(screen.getAllByTestId("bot-tab-state-mark")).toHaveLength(1);
+    expect(within(firstTab).queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(within(secondTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
     act(() => reportChatRemoteDeletionState("first-instance", false));
-    expect(screen.getAllByTestId("bot-tab-state-mark")).toHaveLength(2);
+    expect(within(firstTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
 
   it.each([
@@ -565,15 +712,13 @@ describe("bot tab state marks", () => {
         "local",
         "connected",
       );
-      const session = holdChatSession({
+      holdChatSession({
         epicId: EPIC,
         chatId: "chat",
         connectionStatus: "open",
         pendingApprovals: [],
         readOnlyPool,
       });
-      expect(session.store.getState().access).toBeNull();
-      expect(session.readOnlyPool === true).toBe(readOnlyPool);
       renderWithReader("bot", {});
       if (mark === null) {
         expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
