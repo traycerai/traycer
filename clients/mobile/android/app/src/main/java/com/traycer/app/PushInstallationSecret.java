@@ -107,6 +107,7 @@ final class PushInstallationSecret {
         int failures;
         int repairStreak;
         String staged;
+        String replacement;
         int stagedStreak;
 
         ReadBudget(PushBindingStore.Disk disk) throws PushBindingStore.BindingException {
@@ -120,9 +121,11 @@ final class PushInstallationSecret {
                 // Keep the stored field name so a pending repair survives an upgrade.
                 repairStreak = status.getInt("ambiguous");
                 staged = status.optString("staged", null);
+                replacement = status.optString("replacement", null);
                 stagedStreak = status.has("stagedStreak") ? status.getInt("stagedStreak") : 0;
                 if (failures < 0 || failures > READ_LIMIT || repairStreak < 0 || repairStreak > failures ||
                     stagedStreak < 0 || stagedStreak > READ_LIMIT || (staged == null && stagedStreak != 0) ||
+                    (replacement != null && (staged != null || !replacement.matches("[0-9a-f]{32}"))) ||
                     (item != null && !item.matches("[0-9a-f]{32}")) ||
                     (staged != null && (item == null || repairStreak != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
                     throw new ReadPausedException(false);
@@ -139,6 +142,7 @@ final class PushInstallationSecret {
                 status.put("failures", failures);
                 status.put("ambiguous", repairStreak);
                 status.put("staged", staged);
+                status.put("replacement", replacement);
                 status.put("stagedStreak", stagedStreak);
                 disk.write(status.toString().getBytes(StandardCharsets.UTF_8));
             } catch (IOException | JSONException error) {
@@ -166,7 +170,7 @@ final class PushInstallationSecret {
         ReadBudget reads = new ReadBudget(disks.forScope("reads-" + scope));
         // The durable pointer is the commit point. A crash can leave the previous
         // item's exhausted budget behind after the confirmed successor went live.
-        if (reads.failures >= READ_LIMIT && reads.item != null) {
+        if (reads.failures >= READ_LIMIT && (reads.item != null || reads.replacement != null)) {
             String id;
             try {
                 id = pointer(scope);
@@ -174,12 +178,12 @@ final class PushInstallationSecret {
                 if (reads.staged == null) return reads;
                 throw new ReadPausedException(false);
             }
-            if (reads.item.equals(id)) return reads;
+            if (reads.replacement != null && !reads.replacement.equals(id)) return reads;
+            if (id == null && reads.staged == null) return reads;
+            if (id != null && id.equals(reads.item)) return reads;
             if (reads.staged != null && !reads.staged.equals(id)) throw new ReadPausedException(false);
-            if (id != null) {
-                reads.clear();
-                return new ReadBudget(reads.disk);
-            }
+            reads.clear();
+            return new ReadBudget(reads.disk);
         }
         return reads;
     }
@@ -231,6 +235,7 @@ final class PushInstallationSecret {
                 reads.failures = 0;
                 reads.repairStreak = 0;
             }
+            reads.replacement = null;
             reads.item = id;
             reads.failures = Math.min(READ_LIMIT, reads.failures + 1);
             reads.repairStreak = nextStreak(reads.repairStreak, error);
@@ -337,6 +342,12 @@ final class PushInstallationSecret {
     }
 
     private void promote(String scope, String id, ReadBudget reads) throws PushBindingStore.BindingException {
+        // A corrupt pointer had no old ID to compare against on restart.
+        // Record the intended replacement before publishing it.
+        if (reads.item == null && reads.failures >= READ_LIMIT) {
+            reads.replacement = id;
+            reads.save();
+        }
         try {
             disks.forScope(scope + "-pointer").write(id.getBytes(StandardCharsets.UTF_8));
         } catch (IOException error) {

@@ -1307,13 +1307,19 @@ final class PushBindingStore {
                 remove.remove("bearer");
                 save(s);
             } catch (BindingException error) {
-                if (target.equals(origin) && readsPaused(s)) return null;
                 bearerHeld = true;
             }
         }
-        boolean missingItemProbe = bearer == null && (issuer == null || !target.equals(origin) ||
-            (!legacyDev && trustedOrigin != null && trustedOrigin.equals(origin) &&
-                installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run) == null));
+        boolean missingItemProbe;
+        try {
+            missingItemProbe = bearer == null && (issuer == null || !target.equals(origin) ||
+                (!legacyDev && trustedOrigin != null && trustedOrigin.equals(origin) &&
+                    installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run) == null));
+        } catch (PushInstallationSecret.ReadPausedException error) {
+            if (!bearerHeld) throw error;
+            requestRegistrationForLostItem(key, error);
+            return null;
+        }
         retryBearerless.remove(key);
         put(body, "token", remove.isNull("cleanupToken") ? "" : remove.optString("cleanupToken"));
         put(body, "binding", signedNow(remove.optString("stamp"), s));
@@ -1326,6 +1332,10 @@ final class PushBindingStore {
                 // confirmed one.
                 item = bearer == null && bearerHeld ? itemFor(address, run) : itemAtTarget(address, run);
             } catch (BindingException error) {
+                if (bearerHeld && error instanceof PushInstallationSecret.ReadPausedException) {
+                    requestRegistrationForLostItem(key, error);
+                    return null;
+                }
                 if (bearer == null) throw error;
             }
         }

@@ -5396,8 +5396,7 @@ public class PushBindingStoreTest {
     @Test
     public void aFailedReadBudgetWriteEndsTheJobInsteadOfAskingForAnotherRun() throws Exception {
         twoRetainedRemovesAndAnOpenLogin();
-        secretDisks.byScope.computeIfAbsent("reads-" + secretDisks.scope(ORIGIN, installationId()), ignored -> new MemoryDisk())
-            .failWrites = 1;
+        readStatusDiskOrNew().failWrites = 1;
         keys.installationOpenFailure = ordinary();
         int opens = keys.installationOpens;
 
@@ -5406,6 +5405,57 @@ public class PushBindingStoreTest {
         assertEquals(opens + 1, keys.installationOpens);
         assertTrue(transport.sent.isEmpty());
         assertEquals(2, rowCount());
+    }
+
+    private MemoryDisk readStatusDiskOrNew() throws Exception {
+        return secretDisks.byScope.computeIfAbsent("reads-" + secretDisks.scope(ORIGIN, installationId()), ignored -> new MemoryDisk());
+    }
+
+    @Test
+    public void aLoneScopedBearerWhoseOpenAndFallbackItemReadBothFailStopsRetryingWithinEightRuns() throws Exception {
+        String bootId = signIn();
+        registerCurrentSecret();
+        store.stageCleanup("user-a", "family-a", "synthetic-bearer-a");
+        store.transition(bootId, 2, false, null, null);
+        transport.sent.clear();
+        keys.openFailure = new PushBindingStore.BindingException("synthetic transient bearer failure");
+        keys.installationOpenFailure = ordinary();
+        readStatusDiskOrNew().failWrites = Integer.MAX_VALUE;
+
+        boolean again = true;
+        for (int run = 0; again && run < READ_BUDGET; run++) again = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertFalse(again);
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(1, rowCount());
+    }
+
+    @Test
+    public void aCrashAfterAMalformedPointerIsReplacedDoesNotParkTheNewPointerOnBoot() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-malformed-pointer");
+        MemoryDisk pointer = currentSecretPointer();
+        pointer.bytes = "not-an-item-id".getBytes(StandardCharsets.UTF_8);
+        for (int run = 0; run < READ_BUDGET - 1; run++) assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        // The process dies at the first budget write made once the pointer names a new, valid item.
+        MemoryDisk status = readStatusDiskOrNew();
+        Runnable[] crash = new Runnable[1];
+        crash[0] = () -> {
+            if (!new String(pointer.bytes, StandardCharsets.UTF_8).matches("[0-9a-f]{32}")) {
+                status.duringNextWrite = crash[0];
+                return;
+            }
+            throw new Error("synthetic crash while clearing the read budget");
+        };
+        status.duringNextWrite = crash[0];
+
+        assertThrows(Error.class, () -> store.stampRegister(incarnation, generation, false));
+        assertTrue(new String(pointer.bytes, StandardCharsets.UTF_8).matches("[0-9a-f]{32}"));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        restart(restartedJobs).boot(ORIGIN, "android", "production");
+
+        assertFalse(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
+        assertNotNull(restartedJobs.last(PushBindingStore.REMOVE_JOB_ID));
     }
 
     @Test

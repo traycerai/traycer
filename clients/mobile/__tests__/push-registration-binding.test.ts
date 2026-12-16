@@ -411,12 +411,12 @@ class FakeBinding implements PushBindingPluginSlice {
     this.nativeRegisters.push(options);
     const rejection = this.rejectNextRegisterWith;
     this.rejectNextRegisterWith = null;
-    if (rejection !== null) throw rejection;
     if (this.wakeDuringRegister) this.emitRegistrationRequired();
     if (this.registerGate !== null) {
       this.registerStarted();
       await this.registerGate;
     }
+    if (rejection !== null) throw rejection;
     const queued = this.nativeRegisterQueue.shift();
     if (queued !== undefined) {
       const result = await queued;
@@ -1575,6 +1575,89 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(
       binding.nativeRegisters.every(({ probe }) => probe === undefined),
     ).toBe(true);
+  });
+
+  it.each([
+    ["alone", false],
+    ["merged with a same-account preference edit before its timer fires", true],
+  ])(
+    "sends exactly one credential probe after an ordinary dispatch for the same bearer is paused, %s",
+    async (_label, withEdit) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startRegistered(input, "provider-token");
+      const permission = holdPermission(input);
+      await input.source.signIn(
+        credentials(
+          bearer("family-a").replace("signature", "signature-changed"),
+          "user-a",
+        ),
+      );
+      await permission.started;
+      binding.rejectNextRegisterWith = Object.assign(new Error("paused"), {
+        code: "PUSH_ITEM_READ_PAUSED",
+      });
+      const onWire = holdRegister(binding);
+      input.plugin.emitRegistration("provider-token");
+      await onWire.started;
+
+      const paused = deferred<void>();
+      const subscription = input.push.onRegistrationChange(() => {
+        if (input.push.registrationState() === "failed")
+          paused.resolve(undefined);
+      });
+      permission.release();
+      onWire.release();
+      await paused.promise;
+      subscription.dispose();
+      if (withEdit) await input.push.setMutedSeverities("user-a", ["done"]);
+      await vi.waitFor(() =>
+        expect(binding.nativeRegisterCompletions).toHaveLength(2),
+      );
+
+      expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+        undefined,
+        undefined,
+        true,
+      ]);
+    },
+  );
+
+  it("keeps a Settings retry held for account A from asking the provider or probing again once account B has probed", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    const providerRequests = input.plugin.registerCalls;
+    const permission = holdPermission(input);
+    const retry = input.push.retryRegistration();
+    await permission.started;
+    await input.source.signOut();
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(2),
+    );
+
+    permission.release();
+    await retry;
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** 9);
+
+    expect(input.plugin.registerCalls).toBe(providerRequests);
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+      true,
+    ]);
   });
 
   it("ends the retry episode, failed, when native reports the item reads are paused", async () => {
