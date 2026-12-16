@@ -5,7 +5,6 @@ import { STORAGE } from "@/components/settings/environment/storage-page.definiti
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import { MCP_SERVERS } from "@/components/settings/panels/mcp-servers.definitions";
-import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { UnreachableNotice } from "@/components/settings/host-scope/host-scope-gate";
 import {
@@ -50,15 +49,6 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
       },
     ],
     [
-      "skills",
-      {
-        title: SKILLS.page.label,
-        description: SKILLS.page.description,
-        gain: "Add a skill once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
-        afterMove: moveToUseHere,
-      },
-    ],
-    [
       "sandboxes",
       {
         title: SANDBOXES.page.label,
@@ -82,7 +72,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
 
 /**
  * `section`'s page under the Environment pick: on a Local pick, MCP servers,
- * Skills, Sandboxes and Storage are this offer in place of their panel;
+ * Sandboxes and Storage are this offer in place of their panel;
  * every other page, and every page on any other pick, is `children`.
  */
 export function LocalMovePageOr(props: {

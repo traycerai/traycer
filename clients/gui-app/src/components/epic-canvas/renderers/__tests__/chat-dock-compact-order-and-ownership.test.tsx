@@ -265,10 +265,6 @@ function surfacesProps(patch: {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [...patch.queueItems] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -277,6 +273,7 @@ function surfacesProps(patch: {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

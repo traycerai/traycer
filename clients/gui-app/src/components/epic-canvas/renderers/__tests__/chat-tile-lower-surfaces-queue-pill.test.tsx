@@ -248,10 +248,6 @@ function surfacesProps(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -260,6 +256,7 @@ function surfacesProps(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -354,7 +351,7 @@ afterEach(() => {
 
 const ROUTING_SENTENCE = "Held by routing after the last turn failed.";
 const TURN_ERROR_SENTENCE =
-  "Held because the last turn failed. Resume to send it.";
+  "Waiting for the chat to recover after the last turn failed.";
 const HOLD_REASON = "Queue paused while routing recovers the failed turn.";
 const RESTAMP_REASON =
   "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.";

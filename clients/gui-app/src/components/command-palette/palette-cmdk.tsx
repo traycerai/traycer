@@ -27,7 +27,6 @@ import {
   GitBranch,
   Globe2,
   MessageSquare,
-  MessagesSquare,
   Plus,
   Search,
   Smartphone,
@@ -35,6 +34,7 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -91,7 +91,7 @@ import type {
 
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
-  "open:category:threads": MessagesSquare,
+  "open:category:threads": ThreadGlyph,
   "open:category:agents": BotMessageSquare,
   "open:comm-graph": Building2,
   "open:category:files": FolderTree,

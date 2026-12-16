@@ -1,8 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byBot,
   deletedSkill,
@@ -24,7 +27,13 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-afterEach(unmountSkillsPage);
+afterEach(() => {
+  unmountSkillsPage();
+  vi.useRealTimers();
+});
+
+/** The reader of the changes waiting reads every environment again once its last round is this old. */
+const THREE_MINUTES_MS = 3 * 60 * 1000;
 
 function skillWaiting(
   skillId: string,
@@ -55,26 +64,46 @@ describe("the sidebar's number beside Skills", () => {
     expect(screen.getByText("waiting")).toBeTruthy();
   });
 
+  it("adds up the changes waiting in every environment, and says so in its tooltip", async () => {
+    const shell = new SkillStoreShell();
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      skillWaiting("own-notes", 2, true),
+    ]);
+    shell.skillsIn.set(ENVIRONMENT_ID, [skillWaiting("team-notes", 1, true)]);
+
+    mountSidebarCount(shell);
+
+    const count = await screen.findByTestId("settings-skills-waiting-count");
+    expect(count.textContent).toBe("3 waiting");
+    expect(tooltipTextNear(count)).toBe(
+      "Changes waiting for you to decide, in every environment.",
+    );
+  });
+
   it("shows no number to a person who reviews none of what waits", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillWaiting("not-mine", 4, false)];
 
-    mountSidebarCount(shell);
+    const harness = mountSidebarCount(shell);
 
     await waitFor(() => {
-      expect(shell.callsTo("list")).toHaveLength(1);
+      expect(shell.callsTo("list")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
     });
     expect(screen.queryByText("waiting")).toBeNull();
   });
 
-  it("shows no number when nothing waits, and takes it away when the last change is settled elsewhere", async () => {
+  it("takes the number away when the last change is settled elsewhere", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const shell = new SkillStoreShell();
     shell.skills = [skillWaiting("mine", 1, true)];
     mountSidebarCount(shell);
     expect(await screen.findByText("1")).toBeTruthy();
 
     shell.skills = [skillWaiting("mine", 0, true)];
-    fireEvent(window, new Event("focus"));
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES_MS + 1_000);
 
     await waitFor(() => {
       expect(screen.queryByText("waiting")).toBeNull();
