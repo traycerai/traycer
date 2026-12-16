@@ -1,11 +1,9 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, MessageSquareShare } from "lucide-react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { Button } from "@/components/ui/button";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
-import { useChatTargetMenuClosed } from "@/components/epic-canvas/renderers/chat-target-menu/use-chat-target-menu-closed";
+import { SendToButton } from "@/components/task-bots/send-to-button";
+import { useSendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
+import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { commentDraftText } from "@/lib/comments/comment-draft-text";
 import type { CanvasAnnotationScope } from "@/components/canvas-artifact/canvas-annotation-action";
@@ -15,7 +13,6 @@ import {
 } from "@/components/canvas-artifact/canvas-annotation-send";
 import { canvasSelectionCaptureRect } from "@/components/canvas-artifact/canvas-selection-geometry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
-import { useCanvasAnnotationChatTargets } from "@/components/canvas-artifact/use-canvas-annotation-chat-targets";
 import { useCanvasAnnotationNewChat } from "@/components/canvas-artifact/use-canvas-annotation-new-chat";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
@@ -60,7 +57,12 @@ export function AnchoredDraftSendToChatSlot(
 
 function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
   const { scope, frameFor } = props.surface;
-  const targets = useCanvasAnnotationChatTargets(scope);
+  // An artifact is on every computer serving the task, so any bot can read it.
+  const recipients = useSendToRecipients({
+    epicId: scope.epicId,
+    viewTabId: scope.viewTabId,
+    sourceHostId: null,
+  });
   const newChat = useCanvasAnnotationNewChat(scope);
   const revealChat = useRevealChatInTab(scope);
   const source = useArtifactObjectTextQuery(scope.hostId, {
@@ -68,7 +70,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     sha256: props.selection.servedSha256,
   });
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuClosed = useChatTargetMenuClosed(setMenuOpen);
+  const menuClosed = useSendToMenuClosed(setMenuOpen);
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
     mutationFn: async (chatId: string | null) => {
@@ -111,38 +113,20 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     },
   });
   return (
-    <ChatTargetMenu
-      targets={targets}
-      onSelectChat={(chatId) => send.mutate(chatId)}
-      onSelectNewChat={newChat.supported ? () => send.mutate(null) : null}
-      open={menuOpen}
-      onOpenChange={menuClosed.onOpenChange}
-      onClosed={menuClosed.onClosed}
-      trigger={
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={
-            props.disabled ||
-            send.isPending ||
-            (targets.length === 0 && !newChat.supported)
-          }
-          aria-label="Send to agent"
-        >
-          {send.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : (
-            <MessageSquareShare aria-hidden="true" />
-          )}
-          Send to agent
-          <ChevronDown className="text-muted-foreground" aria-hidden="true" />
-        </Button>
-      }
+    <SendToButton
+      epicId={scope.epicId}
+      recipients={recipients.recipients}
+      sendTo={recipients.sendTo}
+      verb="Send to"
+      onSend={(chatId) => send.mutate(chatId)}
+      onNewBot={newChat.supported ? () => send.mutate(null) : null}
+      variant="ghost"
+      disabled={props.disabled}
+      pending={send.isPending}
+      menuOpen={menuOpen}
+      onMenuOpenChange={menuClosed.onOpenChange}
+      onMenuClosed={menuClosed.onClosed}
+      menuContainer={null}
     />
   );
 }

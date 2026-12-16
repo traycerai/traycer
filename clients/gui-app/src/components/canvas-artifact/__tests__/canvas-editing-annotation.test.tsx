@@ -16,10 +16,8 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { ReactNode } from "react";
 import { createStore } from "zustand/vanilla";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import type { QuoteChatTarget } from "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import {
   recordNegotiatedHostManifest,
@@ -113,104 +111,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/epics/canvas/store")>()),
   useOpenTileContentIds: () => new Set<string>(),
 }));
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets")
-    >()),
-    resolveQuoteChatTargets: (): QuoteChatTarget[] => [
-      {
-        chatId: "chat-1",
-        title: "Chat one",
-        isOpen: true,
-        isLastFocused: true,
-        isOnOtherHost: false,
-      },
-    ],
-  }),
-);
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu",
-  async () => {
-    const { useEffect, useRef, useState } = await import("react");
-    // The roster is Radix's; what matters here is that it lists the chats only
-    // once the trigger has opened it, and that it reports the menu gone the
-    // way Radix does: from the unmount that follows a close, not from the
-    // close itself. With `outside.menuExit.hold` the closed menu stays on
-    // screen until the test releases it, standing in for the exit animation.
-    function ChatTargetMenu(props: {
-      readonly trigger: ReactNode;
-      readonly targets: readonly QuoteChatTarget[];
-      readonly open: boolean;
-      readonly onOpenChange: (open: boolean) => void;
-      readonly onClosed: (() => void) | null;
-      readonly onSelectChat: (chatId: string) => void;
-      readonly onSelectNewChat: (() => void) | null;
-    }) {
-      const wasOpen = useRef(false);
-      const [exiting, setExiting] = useState(false);
-      const { open, onClosed } = props;
-      useEffect(() => {
-        if (wasOpen.current && !open) {
-          if (outside.menuExit.hold) {
-            setExiting(true);
-            outside.menuExit.release = () => {
-              setExiting(false);
-              if (onClosed !== null) onClosed();
-            };
-          } else if (onClosed !== null) onClosed();
-        }
-        wasOpen.current = open;
-      }, [open, onClosed]);
-      return (
-        <div>
-          <div
-            role="presentation"
-            onClick={() => props.onOpenChange(!props.open)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") props.onOpenChange(!props.open);
-            }}
-          >
-            {props.trigger}
-          </div>
-          {props.open || exiting ? (
-            <div role="menu">
-              {props.targets.map((target) => (
-                <button
-                  key={target.chatId}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    // Radix closes the menu on a pick before the item's own
-                    // handler runs; the real roster does the same.
-                    props.onOpenChange(false);
-                    props.onSelectChat(target.chatId);
-                  }}
-                >
-                  {target.title}
-                </button>
-              ))}
-              {props.onSelectNewChat === null ? null : (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    props.onOpenChange(false);
-                    props.onSelectNewChat?.();
-                  }}
-                >
-                  New agent
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
-      );
-    }
-    return { ChatTargetMenu };
-  },
-);
 vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
   useArtifactObjectTextQuery: () => ({ data: outside.source.current }),
 }));

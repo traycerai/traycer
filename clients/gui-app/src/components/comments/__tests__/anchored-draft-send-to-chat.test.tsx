@@ -17,7 +17,6 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { ReactNode } from "react";
 import { createStore } from "zustand/vanilla";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -40,7 +39,6 @@ import {
   epicCreateCommentThreadV12,
 } from "@traycer/protocol/host/epic/contracts";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import type { QuoteChatTarget } from "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -111,85 +109,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/epics/canvas/store")>()),
   useOpenTileContentIds: () => new Set<string>(),
 }));
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/epic-canvas/renderers/chat-target-menu/quote-chat-targets")
-    >()),
-    resolveQuoteChatTargets: (): QuoteChatTarget[] => [
-      {
-        chatId: "chat-1",
-        title: "Chat one",
-        isOpen: true,
-        isLastFocused: true,
-        isOnOtherHost: false,
-      },
-    ],
-  }),
-);
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu")
-      >();
-    return {
-      // Only the regression case needs Radix's portalled menu; the rest use
-      // a stub that keeps the roster inside the box.
-      ChatTargetMenu: (props: Parameters<typeof actual.ChatTargetMenu>[0]) =>
-        outside.realMenu.current ? (
-          <actual.ChatTargetMenu {...props} />
-        ) : (
-          <StubChatTargetMenu {...props} />
-        ),
-    };
-  },
-);
-function StubChatTargetMenu(props: {
-  readonly trigger: ReactNode;
-  readonly targets: readonly QuoteChatTarget[];
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onSelectChat: (chatId: string) => void;
-  readonly onSelectNewChat: (() => void) | null;
-}) {
-  return (
-    <div>
-      <div
-        role="presentation"
-        onClick={() => props.onOpenChange(!props.open)}
-        onKeyDown={() => undefined}
-      >
-        {props.trigger}
-      </div>
-      {props.open ? (
-        <div role="menu">
-          {props.targets.map((target) => (
-            <button
-              key={target.chatId}
-              type="button"
-              role="menuitem"
-              onClick={() => props.onSelectChat(target.chatId)}
-            >
-              {target.title}
-            </button>
-          ))}
-          {props.onSelectNewChat === null ? null : (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={props.onSelectNewChat}
-            >
-              New agent
-            </button>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
 vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
   useArtifactObjectTextQuery: () => ({
     data: { kind: "text", text: `<p data-tid="t">Hello big world</p>` },

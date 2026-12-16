@@ -23,7 +23,6 @@ import {
   ListTodo,
   Link,
   MessageSquarePlus,
-  MessageSquareShare,
   Quote,
   Strikethrough,
 } from "lucide-react";
@@ -80,10 +79,13 @@ export interface ArtifactCommentAction {
   readonly onStart: () => void;
 }
 
-export interface ArtifactQuoteAction {
-  /** Freeze the current selection and open the send-to-chat picker over it.
-   *  The host wires this to its tile-scoped quote snapshot. */
-  readonly onStart: () => void;
+export interface ArtifactSendToAction {
+  /**
+   * The host's Send to button for the selection. Its list opens inside
+   * `menuContainer`, the bar itself, so focus can move into it while the bar
+   * stays open.
+   */
+  readonly render: (menuContainer: HTMLElement | null) => ReactNode;
 }
 
 export interface ArtifactToolbarProps {
@@ -103,14 +105,14 @@ export interface ArtifactToolbarProps {
    */
   readonly commentAction: ArtifactCommentAction | null;
   /**
-   * Pass `null` for tiles whose content cannot be quoted into a chat. When
-   * non-null, the bar shows the Send to agent action beside Comment, under the
-   * same rules.
+   * Pass `null` for tiles whose content cannot be sent to a chat. When
+   * non-null, the bar shows the Send to button beside Comment, under the same
+   * rules.
    */
-  readonly quoteAction: ArtifactQuoteAction | null;
+  readonly sendToAction: ArtifactSendToAction | null;
   /**
    * Hide the selection bubble while a higher-priority selection surface owns
-   * the range, e.g. the comment draft composer or the send-to-chat picker.
+   * the range, e.g. the comment draft composer or the link popover.
    * This keeps the interaction model single-modal: selection menu -> one
    * follow-up surface, never both.
    */
@@ -131,6 +133,7 @@ interface ToolbarState {
   readonly isCodeBlock: boolean;
   readonly isCodeInline: boolean;
   readonly isLink: boolean;
+  readonly hasSelection: boolean;
   readonly canUseLinkControl: boolean;
 }
 
@@ -149,6 +152,7 @@ function selectToolbarState({ editor }: { editor: Editor }): ToolbarState {
     isCodeBlock: editor.isActive("codeBlock"),
     isCodeInline: editor.isActive("code"),
     isLink: editor.isActive("link"),
+    hasSelection: !editor.state.selection.empty,
     canUseLinkControl: canUseArtifactLinkControl(editor),
   };
 }
@@ -174,12 +178,11 @@ const TOOLBAR_EDGE_INSET_PX = 16;
  *   They are not rendered at all for a viewer, nor inside a code block where
  *   the schema would reject them - dead, disabled buttons are exactly the
  *   width a narrow tile cannot spare.
- * - ACTIONS (labeled `ToolbarActionButton`s: Comment, Send to agent) apply to
- *   any selection anyone can make, code included. They carry their words on
- *   screen because two speech-bubble icons are not tellable apart otherwise,
- *   and the words are the last thing this bar gives up: when the tile is too
- *   narrow for everything, the formatting groups fold into one "Aa" overflow
- *   menu first.
+ * - ACTIONS (Comment, and the host's Send to button) apply to any selection
+ *   anyone can make, code included. They carry their words on screen because
+ *   two speech-bubble icons are not tellable apart otherwise, and the words
+ *   are the last thing this bar gives up: when the tile is too narrow for
+ *   everything, the formatting groups fold into one "Aa" overflow menu first.
  *
  * Active state is driven by the attachment-scoped selector so the subscription stays
  * selector-scoped; the host editor sets `shouldRerenderOnTransaction: false`
@@ -195,7 +198,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     className,
     scrollTarget,
     commentAction,
-    quoteAction,
+    sendToAction,
     suppressBubbleMenu,
   } = props;
 
@@ -215,7 +218,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     () => editor.isEditable,
     () => false,
   );
-  const hasActions = commentAction !== null || quoteAction !== null;
+  const hasActions = commentAction !== null || sendToAction !== null;
   const showFormatting = editable && state !== null && !state.isCodeBlock;
   const bubbleMenuOptions = useMemo(
     () => createArtifactToolbarOptions(scrollTarget),
@@ -344,24 +347,12 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
                     className="tc-editor-toolbar-action"
                   />
                 ) : null}
-                {quoteAction !== null ? (
-                  <ToolbarActionButton
-                    icon={
-                      <MessageSquareShare
-                        className="size-4"
-                        aria-hidden="true"
-                      />
-                    }
-                    label="Send to agent"
-                    tooltip={null}
-                    aria-haspopup="menu"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                      readEditorOverlayAnchor(editor, quoteAction.onStart);
-                    }}
-                    className="tc-editor-toolbar-action"
-                  />
-                ) : null}
+                {/* Only while there is a selection: the bar stays mounted
+                    for the editor's lifetime, and the button reads the task's
+                    chats, which change on every streamed reply. */}
+                {sendToAction !== null && state?.hasSelection === true
+                  ? sendToAction.render(toolbar)
+                  : null}
               </div>
             </>
           ) : null}

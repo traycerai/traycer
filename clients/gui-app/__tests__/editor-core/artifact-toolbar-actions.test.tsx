@@ -102,7 +102,7 @@ describe("ArtifactToolbar actions", () => {
           className={undefined}
           scrollTarget={null}
           commentAction={{ onStart: () => {} }}
-          quoteAction={{ onStart: () => {} }}
+          sendToAction={{ render: () => null }}
           suppressBubbleMenu={false}
         />
       </EditorContext.Provider>,
@@ -113,39 +113,6 @@ describe("ArtifactToolbar actions", () => {
 
     expect(names).toContain("Comment");
     expect(names).toContain("Send to agent");
-    editor.destroy();
-  });
-
-  it("clicking Send to agent starts the quote action without collapsing the selection", async () => {
-    const editor = mountToolbarEditor();
-    editor.commands.setContent("hello world");
-    editor.commands.selectAll();
-    const onStart = vi.fn();
-    render(
-      <EditorContext.Provider value={{ editor }}>
-        <EditorContent editor={editor} />
-        <ArtifactToolbar
-          editor={editor}
-          className={undefined}
-          scrollTarget={null}
-          commentAction={null}
-          quoteAction={{ onStart }}
-          suppressBubbleMenu={false}
-        />
-      </EditorContext.Provider>,
-    );
-    await revealBubbleMenu();
-    const toolbar = screen.getByRole("toolbar", { hidden: true });
-    const button = findButton(toolbar, "Send to agent");
-
-    expect(editor.state.selection.empty).toBe(false);
-    fireEvent.mouseDown(button);
-    fireEvent.click(button);
-
-    expect(onStart).toHaveBeenCalledTimes(1);
-    // The button's own `onMouseDown` prevents default so it never steals
-    // focus, which is what keeps the editor's own selection intact.
-    expect(editor.state.selection.empty).toBe(false);
     editor.destroy();
   });
 
@@ -162,7 +129,7 @@ describe("ArtifactToolbar actions", () => {
           className={undefined}
           scrollTarget={null}
           commentAction={{ onStart: () => {} }}
-          quoteAction={{ onStart: () => {} }}
+          sendToAction={{ render: () => null }}
           suppressBubbleMenu={false}
         />
       </EditorContext.Provider>,
@@ -201,7 +168,7 @@ describe("ArtifactToolbar actions", () => {
           className={undefined}
           scrollTarget={null}
           commentAction={{ onStart: () => {} }}
-          quoteAction={{ onStart: () => {} }}
+          sendToAction={{ render: () => null }}
           suppressBubbleMenu={false}
         />
       </EditorContext.Provider>,
@@ -265,7 +232,7 @@ describe("ArtifactToolbar actions", () => {
           className={undefined}
           scrollTarget={scrollTarget}
           commentAction={null}
-          quoteAction={null}
+          sendToAction={null}
           suppressBubbleMenu={false}
         />
       </EditorContext.Provider>,

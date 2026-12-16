@@ -112,10 +112,10 @@
 }
 
 /*
- * A labeled command (Comment, Send to chat, the folded "Aa" formatting
- * trigger): same height, tokens and hover as a formatting button, plus room
- * for the words. The words are what tell two speech-bubble icons apart, so
- * they never wrap and never truncate.
+ * A labeled command (Comment, the folded "Aa" formatting trigger): same
+ * height, tokens and hover as a formatting button, plus room for the words.
+ * The words are what tell two speech-bubble icons apart, so they never wrap
+ * and never truncate.
  */
 .tc-editor-toolbar-action {
   display: inline-flex;
