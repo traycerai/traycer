@@ -135,6 +135,7 @@ const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   interviewAnswered: (cb, frame) => cb.onInterviewAnswered(frame),
   interviewErrored: (cb, frame) => cb.onInterviewErrored(frame),
   eventAppended: (cb, frame) => cb.onEventAppended(frame),
+  nextStepsChanged: (cb, frame) => cb.onNextStepsChanged?.(frame),
   restoreStarted: (cb, frame) => cb.onRestoreStarted(frame),
   restoreProgress: (cb, frame) => cb.onRestoreProgress(frame),
   restoreCompleted: (cb, frame) => cb.onRestoreCompleted(frame),

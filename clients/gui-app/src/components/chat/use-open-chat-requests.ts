@@ -41,10 +41,12 @@ import {
 
 type BarSessionSlice = Pick<
   ChatSessionState,
-  "pendingRequests" | "worktreeBinding"
+  "pendingRequests" | "worktreeBinding" | "liveNextSteps" | "nextStepOutcomes"
 >;
 const noSessionSlice = create<BarSessionSlice>()(() => ({
   pendingRequests: [],
+  liveNextSteps: null,
+  nextStepOutcomes: {},
   worktreeBinding: null,
 }));
 

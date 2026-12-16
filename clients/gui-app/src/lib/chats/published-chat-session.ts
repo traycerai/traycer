@@ -369,6 +369,8 @@ export function publishedChatSessionState(
     pendingFileEditApprovals: [],
     pendingInterviews: [],
     pendingRequests: [],
+    liveNextSteps: null,
+    nextStepOutcomes: {},
     refusedInterruptRequestIds: [],
     accumulatedFileChanges: [],
     // A published copy is a FULL-materialized transcript, so it is on the
@@ -473,6 +475,7 @@ export function publishedChatSessionState(
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
     sendMessage: () => null,
+    dismissNextSteps: () => null,
     sendSeededUserMessage: () => null,
     deleteMessageSuffix: () => null,
     editUserMessage: () => null,

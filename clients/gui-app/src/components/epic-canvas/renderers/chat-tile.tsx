@@ -1,3 +1,5 @@
+import type { ChatNextStepSelection } from "@traycer/protocol/host/agent/gui/chat-next-steps";
+import type { LiveNextStepActions } from "@/components/chat/chat-next-steps";
 import { cn } from "@/lib/utils";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
@@ -3327,6 +3329,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                       >
                                         <ChatTileLowerSurfaces
                                           courierChat={courierChat}
+                                          liveNextStepActions={
+                                            view.liveNextStepActions
+                                          }
                                           epicId={view.currentEpicId}
                                           viewTabId={view.viewTabId}
                                           chatId={view.node.id}
@@ -5360,7 +5365,11 @@ function useChatTileSessionViewModel(
   }, [node.id]);
 
   const dispatchUserSend = useCallback(
-    (input: ChatComposerSubmitInput): boolean => {
+    (
+      input: ChatComposerSubmitInput & {
+        readonly nextStep?: ChatNextStepSelection;
+      },
+    ): boolean => {
       if (!canAct) return false;
       if (profile === null) return false;
       const sender: UserMessageSender = {
@@ -5391,6 +5400,7 @@ function useChatTileSessionViewModel(
         attachments: input.attachments,
         deliveryPolicy: input.deliveryPolicy,
         restore: input.restore,
+        ...(input.nextStep === undefined ? {} : { nextStep: input.nextStep }),
       });
       if (sent === null) return false;
       if (shouldMarkTitlePending) {
@@ -6023,7 +6033,10 @@ function useChatTileSessionViewModel(
     return null;
   }, [handle.store]);
   const sendNextStep = useCallback(
-    (option: TraycerNextStepOption): boolean => {
+    (
+      option: TraycerNextStepOption,
+      nextStep: ChatNextStepSelection | undefined,
+    ): boolean => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
       const content = buildSubmittedChatJSONContent(
@@ -6042,8 +6055,19 @@ function useChatTileSessionViewModel(
           restore: { content, browserAnnotations: [] },
           restartConfirmed: false,
         },
-        dispatch: dispatchUserSend,
-        refusal: nextStepSendRefusal,
+        dispatch: (input) =>
+          dispatchUserSend(
+            nextStep === undefined ? input : { ...input, nextStep },
+          ),
+        refusal: () => {
+          if (
+            nextStep !== undefined &&
+            handle.store.getState().liveNextSteps?.id !== nextStep.id
+          ) {
+            return "This next step is no longer available.";
+          }
+          return nextStepSendRefusal();
+        },
         folders: STAGED_SEND_FOLDERS,
       });
       return outcome.kind === "dispatched" && outcome.accepted;
@@ -6051,6 +6075,7 @@ function useChatTileSessionViewModel(
     [
       canSendNextStep,
       dispatchUserSend,
+      handle.store,
       nextStepSendRefusal,
       nextStepSettings,
       profile,
@@ -6133,10 +6158,28 @@ function useChatTileSessionViewModel(
   const nextStepActions = useMemo(
     () => ({
       canSend: canSendNextStep,
-      onSend: sendNextStep,
+      onSend: (option: TraycerNextStepOption) =>
+        sendNextStep(option, undefined),
     }),
     [canSendNextStep, sendNextStep],
   );
+  const liveNextStepActions = useMemo<LiveNextStepActions>(
+    () => ({
+      canSend: canSendNextStep,
+      onSend: (id, stepIndex, step) => {
+        if (handle.store.getState().liveNextSteps?.id !== id) return;
+        sendNextStep(
+          { id: String(stepIndex), prompt: step },
+          { id, stepIndex },
+        );
+      },
+      onDismiss: (id) => {
+        if (canSendNextStep) handle.store.getState().dismissNextSteps(id);
+      },
+    }),
+    [canSendNextStep, handle.store, sendNextStep],
+  );
+
   // Implement-plan is a submit like any next-step, so it takes the SAME
   // eligibility rule at every point: the button (`canSend` below), this click
   // gate, and the consent dialog's deferred confirm (`nextStepSendRefusal`).
@@ -6804,6 +6847,7 @@ function useChatTileSessionViewModel(
     attending,
     getMessageActions: messageActionsFor,
     nextStepActions,
+    liveNextStepActions,
     planActions,
     lower: {
       runtime: lowerRuntime,

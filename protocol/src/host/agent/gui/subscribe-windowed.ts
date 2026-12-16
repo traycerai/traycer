@@ -1,3 +1,4 @@
+import { chatNextStepOutcomeSchema } from "./chat-next-steps";
 import { z } from "zod";
 
 import { defineRpcContract } from "@traycer/protocol/framework/index";
@@ -8,6 +9,7 @@ import {
 } from "@traycer/protocol/persistence/epic/chat-events";
 import {
   openChatEventSchema,
+  openChatEventSchemaPreNextSteps,
   openChatEventSchemaPreProviderSelection,
   openChatEventSchemaPreRequest,
   openMessageSchema,
@@ -946,34 +948,39 @@ export const openChatTranscriptWindowSchemaPreRequest = lazySchema(() =>
   }),
 );
 /** The live tail: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+export const openChatTranscriptWindowSchemaPreLiveNextSteps = lazySchema(() =>
   openChatTranscriptWindowSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreNextSteps),
   }),
 );
 /** The 1.54 tail has the same block fields but no external sender payload. */
 export const openChatTranscriptWindowSchemaPreExternal = lazySchema(() =>
-  openChatTranscriptWindowSchema.extend({
+  openChatTranscriptWindowSchemaPreLiveNextSteps.extend({
     messages: z.array(openMessageSchemaPreExternal),
   }),
 );
 export const openChatTranscriptWindowSchemaPreConnectorProposal = lazySchema(
   () =>
-    openChatTranscriptWindowSchema.extend({
+    openChatTranscriptWindowSchemaPreLiveNextSteps.extend({
       messages: z.array(openMessageSchemaPreConnectorProposal),
     }),
 );
 /** The tail `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
 export const openChatTranscriptWindowSchemaPreNextSteps = lazySchema(() =>
-  openChatTranscriptWindowSchema.extend({
+  openChatTranscriptWindowSchemaPreLiveNextSteps.extend({
     messages: z.array(openMessageSchemaPreNextSteps),
   }),
 );
 /** The tail `chat.subscribe@1.59` and `@1.60` ship: the next steps, and no skill change. */
 export const openChatTranscriptWindowSchemaPreSkillChange = lazySchema(() =>
-  openChatTranscriptWindowSchema.extend({
+  openChatTranscriptWindowSchemaPreLiveNextSteps.extend({
     messages: z.array(openMessageSchemaPreSkillChange),
+  }),
+);
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreLiveNextSteps.extend({
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatTranscriptWindow = z.infer<
@@ -1467,6 +1474,7 @@ export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
+    nextStepOutcomes: z.array(chatNextStepOutcomeSchema).optional(),
     recordTags: transcriptRecordTagsSchema.optional(),
     omitted: z
       .array(transcriptOmittedRecordSchema)
@@ -1608,7 +1616,7 @@ export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
 export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
     messages: z.array(openMessageSchemaPreSkillChange),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreNextSteps),
   }),
 );
 /**
@@ -1618,7 +1626,7 @@ export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
  * `1.61` a skill change. With `omitted` present, `messages` and `events` are
  * the complete arrays minus those records.
  */
-export const openChatRangeResponseSchema = lazySchema(() =>
+export const openChatRangeResponseSchemaPreLiveNextSteps = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchema),
     /** Absent for a record the host cannot vouch for; it is never left out. */
@@ -1648,8 +1656,14 @@ export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
 );
 /** The range response `chat.subscribe@1.60` ships: record tags and omissions, and no skill change. */
 export const openChatRangeResponseSchemaPreSkillChange = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaPreLiveNextSteps.extend({
     messages: z.array(openMessageSchemaPreSkillChange),
+  }),
+);
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreLiveNextSteps.extend({
+    events: z.array(openChatEventSchema),
+    nextStepOutcomes: z.array(chatNextStepOutcomeSchema).optional(),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

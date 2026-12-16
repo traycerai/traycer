@@ -916,3 +916,19 @@ since without its stamp it would draw as a second row of the agent's own call.
 No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key.
+
+### Live next steps (chat-sync 1.26)
+
+The host journals `nextSteps.changed` when the offer changes or ends. The
+event uses the existing metadata envelope. Older chat-sync readers preserve
+the unknown event and re-emit it without raising the reader floor.
+
+`chat.subscribe@1.62` carries the live offer in snapshots and the
+`nextStepsChanged` frame. Snapshots and ranges carry outcomes for the rows
+they serve. The new line adds `dismissNextSteps` and a selection on the
+ordinary `send` frame. Earlier lines receive their existing conversation
+frames. The journal event itself is not part of any subscribe line.
+
+The optional `nextSteps` stamp from 1.24 stays readable on its original wire
+and storage lines. New replies omit it. The set tool records its own tool call
+with the offered text in the existing tool input detail.

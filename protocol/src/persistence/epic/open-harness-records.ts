@@ -30,6 +30,7 @@
  */
 import {
   chatEventSchema,
+  chatEventSchemaPreNextSteps,
   chatEventSchemaPreProviderSelection,
   chatEventSchemaPreRequest,
 } from "@traycer/protocol/persistence/epic/chat-events";
@@ -847,6 +848,11 @@ export const openChatEventSchemaPreRequest = lazySchema(() =>
 /** The pre-1.44 wire event, with the actor vocabulary used since 1.22. */
 export const openChatEventSchemaPreProviderSelection = lazySchema(() =>
   chatEventSchemaPreProviderSelection.extend({
+    actor: openUserMessageSenderSchema.nullable(),
+  }),
+);
+export const openChatEventSchemaPreNextSteps = lazySchema(() =>
+  chatEventSchemaPreNextSteps.extend({
     actor: openUserMessageSenderSchema.nullable(),
   }),
 );

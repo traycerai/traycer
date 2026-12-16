@@ -142,6 +142,7 @@ export {
   openAgentSenderSchema,
   openAssistantMessageSchema,
   openChatEventSchema,
+  openChatEventSchemaPreNextSteps,
   openChatEventSchemaPreProviderSelection,
   openChatEventSchemaPreRequest,
   openChatSchema,

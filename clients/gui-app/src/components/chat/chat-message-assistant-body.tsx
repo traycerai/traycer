@@ -1,3 +1,4 @@
+import { isChatNextStepsBlock } from "@traycer/protocol/host/agent/gui/chat-next-steps";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -13,7 +14,7 @@ import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
-import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { NextStepRecord } from "./chat-next-steps";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -692,59 +693,6 @@ function courierTurnDetails(input: {
 }
 
 /**
- * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
- * highlight hugs the bubble; over next steps, the width it shares with them,
- * where that cap then stands.
- */
-function courierBubbleAnchorClass(
-  besideActions: boolean,
-  hasNextSteps: boolean,
-): string {
-  if (hasNextSteps) return "w-full max-w-full rounded-4xl";
-  return cn(
-    "w-fit rounded-4xl",
-    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-  );
-}
-
-/**
- * A bot's bubble and its actions as they stand in the column, with the next
- * steps its message offers under it: one width, the bubble's own cap, never
- * narrower than a step can be read at, the bubble filling it. Without steps
- * the bubble and its actions stand in the column as they are.
- */
-function CourierBubbleWithNextSteps(props: {
-  readonly blockId: string;
-  readonly nextSteps: readonly string[];
-  readonly nextStepActions: NextStepActionHandler | null;
-  readonly besideActions: boolean;
-  readonly children: ReactNode;
-}) {
-  if (props.nextSteps.length === 0) return props.children;
-  return (
-    <div
-      className={cn(
-        "flex w-fit min-w-[min(100%,16rem)] flex-col",
-        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-      )}
-    >
-      {/* Holds just the bubble, so the actions that float on its bottom
-          edge stand on the bubble and not under its steps. */}
-      <div className="relative">{props.children}</div>
-      {/* Zero intrinsic width: a long step wraps at the bubble's width
-          instead of widening the bubble's column. */}
-      <div className="w-0 min-w-full">
-        <ReplyNextSteps
-          blockId={props.blockId}
-          steps={props.nextSteps}
-          actionHandler={props.nextStepActions}
-        />
-      </div>
-    </div>
-  );
-}
-
-/**
  * A text block in a bot's conversation: the bot's bubble with its time in
  * its corner and its actions, the thread opened from it, and the pull
  * requests opened just before it.
@@ -772,8 +720,6 @@ function CourierTextItem({
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
   const quote = courierSegmentQuote(segment);
-  const nextSteps = segment.nextSteps ?? [];
-  const hasNextSteps = nextSteps.length > 0;
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
@@ -829,46 +775,41 @@ function CourierTextItem({
             { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
           }
         >
-          <CourierBubbleWithNextSteps
-            blockId={segment.id}
-            nextSteps={nextSteps}
-            nextStepActions={nextStepActions}
-            besideActions={besideActions}
+          <ChatBlockNavigationAnchor
+            blockId={id}
+            className={cn(
+              "w-fit rounded-4xl",
+              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            )}
           >
-            <ChatBlockNavigationAnchor
-              blockId={id}
-              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
+            <CourierBotBubble
+              focusable={actions !== null}
+              besideActions={false}
+              ref={setBubble}
             >
-              <CourierBotBubble
-                focusable={actions !== null}
-                besideActions={false}
-                fills={hasNextSteps}
-                ref={setBubble}
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
               >
-                <CourierStampedBubble
-                  side="bot"
-                  time={time}
-                  faded={false}
-                  waiting={null}
-                >
-                  {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-                  <TextSegment
-                    findUnitId={chatFindSegmentUnitId(id)}
-                    markdown={segment.markdown}
-                    isStreaming={segment.isStreaming}
-                    nextStepActions={nextStepActions}
-                    imageContext={segment.assistantImageContext}
-                  />
-                </CourierStampedBubble>
-              </CourierBotBubble>
-            </ChatBlockNavigationAnchor>
-            <CourierBubbleLine
-              align="start"
-              actions={actions}
-              bubble={bubble}
-              column={column}
-            />
-          </CourierBubbleWithNextSteps>
+                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                <TextSegment
+                  findUnitId={chatFindSegmentUnitId(id)}
+                  markdown={segment.markdown}
+                  isStreaming={segment.isStreaming}
+                  nextStepActions={nextStepActions}
+                  imageContext={segment.assistantImageContext}
+                />
+              </CourierStampedBubble>
+            </CourierBotBubble>
+          </ChatBlockNavigationAnchor>
+          <CourierBubbleLine
+            align="start"
+            actions={actions}
+            bubble={bubble}
+            column={column}
+          />
         </div>
         {segment.externalReply === undefined ? null : (
           <div className="self-start">
@@ -2002,6 +1943,15 @@ export function AssistantSegment({
         />
       );
     case "tool": {
+      if (isChatNextStepsBlock(segment.toolName, segment.id)) {
+        return (
+          <NextStepRecord
+            id={segment.id}
+            input={segment.inputDetail}
+            offeredAt={segment.startedAt}
+          />
+        );
+      }
       if (segment.sandboxSetupProposal !== undefined)
         return (
           <StampedSandboxSetupProposal
@@ -2061,15 +2011,6 @@ export function AssistantSegment({
           connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
-          personNextSteps={
-            segment.nextSteps === undefined ? null : (
-              <ReplyNextSteps
-                blockId={segment.id}
-                steps={segment.nextSteps}
-                actionHandler={nextStepActions}
-              />
-            )
-          }
           variant="card"
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null

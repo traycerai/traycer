@@ -37,6 +37,8 @@ export interface ChatWholeSetSlices {
   readonly pendingFileEditApprovals: unknown;
   readonly pendingInterviews: unknown;
   readonly pendingRequests: unknown;
+  readonly liveNextSteps?: unknown;
+  readonly nextStepOutcomes?: unknown;
   readonly backgroundItems: unknown;
   readonly managedCommands: unknown;
 }
@@ -134,6 +136,8 @@ export function chatWholeSetSliceBytes(slices: ChatWholeSetSlices): number {
     sliceBytes(slices.pendingFileEditApprovals) +
     sliceBytes(slices.pendingInterviews) +
     sliceBytes(slices.pendingRequests) +
+    sliceBytes(slices.liveNextSteps) +
+    sliceBytes(slices.nextStepOutcomes) +
     sliceBytes(slices.backgroundItems) +
     sliceBytes(slices.managedCommands)
   );

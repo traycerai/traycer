@@ -1,3 +1,4 @@
+import { isChatNextStepsBlock } from "@traycer/protocol/host/agent/gui/chat-next-steps";
 import {
   isMonitorActivitySegment,
   type MonitorDeliverySegment,
@@ -485,7 +486,8 @@ function isHostMadeCard(segment: ToolSegment): boolean {
     segment.connectorProposal !== undefined ||
     segment.sandboxSetupProposal !== undefined ||
     segment.sandbox !== undefined ||
-    segment.skillChange !== undefined
+    segment.skillChange !== undefined ||
+    isChatNextStepsBlock(segment.toolName, segment.id)
   );
 }
 

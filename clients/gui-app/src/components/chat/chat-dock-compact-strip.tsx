@@ -450,6 +450,7 @@ function lineSectionChip(
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
+  "next-steps",
   "failed",
   "working",
   "activeAgents",
@@ -1281,10 +1282,10 @@ export function ChatDockCompactStrip(props: {
   // other segments scroll in, so a request that arrives is never scrolled out
   // of sight.
   const pinned = props.workerSections.filter(
-    (section) => section.key === "requests",
+    (section) => section.key === "requests" || section.key === "next-steps",
   );
   const running = props.workerSections.filter(
-    (section) => section.key !== "requests",
+    (section) => section.key !== "requests" && section.key !== "next-steps",
   );
   const runEmpty = running.length === 0 && !hasChips;
   // On a phone only the one chip's section, the most urgent, can print its

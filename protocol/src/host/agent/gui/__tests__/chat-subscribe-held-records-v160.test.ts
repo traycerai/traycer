@@ -128,10 +128,10 @@ describe("chat.subscribe@1.60 held records", () => {
     expect(chatSubscribeV160.schemaVersion).toEqual({ major: 1, minor: 60 });
   });
 
-  // Projection passes a skill change block to every peer at or above its
-  // minor, so whatever opens the next line must be the skill change card.
-  it("keeps the next minor for the skill change stamp, which no line carries yet", () => {
-    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(line.latestMinor + 1);
+  it("places the skill change card immediately after held records", () => {
+    expect(CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR).toBe(
+      CHAT_SUBSCRIBE_HELD_RECORDS_MINOR + 1,
+    );
   });
 
   it("lets a client declare held records only on 1.60 or later", () => {

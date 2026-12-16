@@ -1,3 +1,8 @@
+import {
+  type ChatNextStepOffer,
+  type ChatNextStepOutcome,
+  type ChatNextStepSelection,
+} from "@traycer/protocol/host/agent/gui/chat-next-steps";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -1849,6 +1854,10 @@ export interface ChatSessionState {
    * reached the agent yet (`chat.subscribe@1.54`). Empty on an older line.
    */
   readonly pendingRequests: ReadonlyArray<ChatRequest>;
+  readonly liveNextSteps: ChatNextStepOffer | null;
+  readonly nextStepOutcomes: Readonly<
+    Record<string, ChatNextStepOutcome | undefined>
+  >;
   /**
    * Requests whose "Interrupt now" the host refused: there was no turn left to
    * end. Only a refusal drops the button, so a reconnect that lost the
@@ -2502,6 +2511,7 @@ export interface ChatSessionState {
    * re-sent while the one in flight is unanswered.
    */
   reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  dismissNextSteps: (setId: string) => string | null;
   sendMessage: (
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
@@ -4263,8 +4273,36 @@ export interface ChatSessionNotificationDependencies {
   >;
 }
 
+function mergeNextStepOutcomes(
+  current: Readonly<Record<string, ChatNextStepOutcome | undefined>>,
+  outcomes: readonly ChatNextStepOutcome[],
+): Readonly<Record<string, ChatNextStepOutcome | undefined>> {
+  if (
+    outcomes.length === 0 ||
+    outcomes.every((outcome) => current[outcome.id]?.at === outcome.at)
+  )
+    return current;
+  return {
+    ...current,
+    ...Object.fromEntries(outcomes.map((outcome) => [outcome.id, outcome])),
+  };
+}
+
+function nextStepsOfSnapshot(
+  current: ChatSessionState["nextStepOutcomes"],
+  snapshot: ChatWindowedSnapshotFrame["snapshot"],
+): Pick<ChatSessionState, "liveNextSteps" | "nextStepOutcomes"> {
+  return {
+    liveNextSteps: snapshot.liveNextSteps ?? null,
+    nextStepOutcomes: mergeNextStepOutcomes(
+      current,
+      snapshot.nextStepOutcomes ?? [],
+    ),
+  };
+}
+
 /**
- * The six slices charged to the chat-windows plane alongside the transcript.
+ * The slices charged to the chat-windows plane alongside the transcript.
  *
  * THE OBLIGATION: every write to one of these must be followed by a budget
  * re-settle. The transcript paths get theirs from `commitChatWindowBudget` /
@@ -4281,6 +4319,8 @@ function chatSlicesOf(state: ChatSessionState): ChatWholeSetSlices {
     pendingFileEditApprovals: state.pendingFileEditApprovals,
     pendingInterviews: state.pendingInterviews,
     pendingRequests: state.pendingRequests,
+    liveNextSteps: state.liveNextSteps,
+    nextStepOutcomes: state.nextStepOutcomes,
     backgroundItems: state.backgroundItems,
     managedCommands: state.managedCommands,
   };
@@ -10446,6 +10486,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           accumulatedFileChangeCount: 0,
           // A line below requests cannot answer one the newer line opened.
           pendingRequests: [],
+          liveNextSteps: null,
+          nextStepOutcomes: {},
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
           jumpTargetOrdinal: null,
           findReadOrdinal: null,
@@ -12083,6 +12125,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
+          ...nextStepsOfSnapshot(get().nextStepOutcomes, frame.snapshot),
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
           // A rebase replaces the coordinate space, so a pending "this row was
           // rewritten while cold" note is about rows that no longer exist under
@@ -12402,6 +12445,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // observe the rows without the fact that a range delivered them.
           const hydrated = {
             transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
+            nextStepOutcomes: mergeNextStepOutcomes(
+              get().nextStepOutcomes,
+              frame.range.nextStepOutcomes ?? [],
+            ),
           };
           const deferred = deferredWindowedSnapshot;
           if (deferred === null) {
@@ -13516,6 +13563,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           ),
         }));
       },
+      onNextStepsChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
+          return;
+        const update = {
+          liveNextSteps: frame.liveNextSteps,
+          nextStepOutcomes: mergeNextStepOutcomes(
+            get().nextStepOutcomes,
+            frame.ended === null ? [] : [frame.ended],
+          ),
+        };
+        set(update);
+        commitWholeSetSliceBudget();
+      },
       onRequestFrame: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
@@ -14246,6 +14306,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         onRequestFrame: guarded(callbacks.onRequestFrame),
+        onNextStepsChanged: guarded((frame) =>
+          callbacks.onNextStepsChanged?.(frame),
+        ),
         // Guarded like every frame above rather than passed through: whatever
         // binds these must not apply a hydration response from a stream
         // generation this store has already replaced.
@@ -14564,6 +14627,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingFileEditApprovals: [],
       pendingInterviews: [],
       pendingRequests: [],
+      liveNextSteps: null,
+      nextStepOutcomes: {},
       refusedInterruptRequestIds: [],
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
@@ -14757,6 +14822,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         set({ missingWorktreePaths: next });
       },
+      dismissNextSteps: (setId) => {
+        if (get().liveNextSteps?.id !== setId) return null;
+        const clientActionId = uuidv4();
+        return sendAction({
+          set,
+          get,
+          frame: {
+            kind: "dismissNextSteps",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            setId,
+          },
+          pending: basicPending(clientActionId, "dismissNextSteps"),
+          pendingUserMessage: null,
+        });
+      },
       sendMessage: (input) => {
         const clientActionId = uuidv4();
         const messageId = uuidv4();
@@ -14793,6 +14876,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           deliveryPolicy: input.deliveryPolicy,
           worktreeIntent,
           browserAnnotations,
+          ...(input.nextStep === undefined ? {} : { nextStep: input.nextStep }),
         };
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
@@ -18493,6 +18577,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
+  readonly nextStep?: ChatNextStepSelection;
   readonly content: JsonContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;

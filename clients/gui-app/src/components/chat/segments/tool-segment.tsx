@@ -142,9 +142,6 @@ interface ToolSegmentProps {
   // The skill change of a block the host wrote for one (null otherwise).
   // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
-  // The next steps a message to the person offers, drawn under its text in
-  // the Detailed view. Absent for every other call.
-  personNextSteps?: ReactNode;
   variant: "card" | "row";
   headerFindUnitId: string | null;
 }
@@ -1124,7 +1121,6 @@ function PersonMessageSegment(
         refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
       }
       fault={showsFault ? error : null}
-      nextSteps={props.personNextSteps ?? null}
       reactions={
         <CourierPersonReactionLines
           own={reactions.own}
@@ -1185,8 +1181,6 @@ function PersonMessageText(props: {
   readonly deliveryNote: ReactNode;
   readonly refusalLine: ReactNode;
   readonly fault: string | null;
-  /** The next steps the message offers the person, right under its text. */
-  readonly nextSteps: ReactNode;
   /** The people's reactions to the message, one plain line each. */
   readonly reactions: ReactNode;
 }): ReactNode {
@@ -1213,7 +1207,6 @@ function PersonMessageText(props: {
           components={null}
         />
       </div>
-      {props.nextSteps}
       {statusLine}
       {props.deliveryNote}
       {props.refusalLine}

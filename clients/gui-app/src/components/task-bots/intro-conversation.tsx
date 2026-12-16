@@ -109,7 +109,6 @@ function ChatGreetingBubble(props: {
       focusable={false}
       ref={null}
       besideActions={besideActions}
-      fills={false}
     >
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>

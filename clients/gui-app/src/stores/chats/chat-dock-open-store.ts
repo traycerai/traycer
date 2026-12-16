@@ -35,7 +35,8 @@ export interface RequestsListEntry {
 export type ChatDockOpenEntry =
   | ChatDockPanel
   | WorkerListEntry
-  | RequestsListEntry;
+  | RequestsListEntry
+  | { readonly nextSteps: string };
 
 const REQUESTS_LIST: RequestsListEntry = { requests: true };
 
@@ -112,6 +113,7 @@ interface ChatDockOpenState {
     chatId: string,
     entry: WorkerListEntry | null,
   ) => void;
+  readonly setNextStepsList: (chatKey: string, setId: string | null) => void;
   /**
    * Opens the open-requests list for `chatKey` (closing any other list), or
    * closes it without disturbing another list.
@@ -188,6 +190,22 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
       return {
         openByChat: withBoundedEntry(state.openByChat, key, entry),
       };
+    });
+  },
+  setNextStepsList: (chatKey, setId) => {
+    set((state) => {
+      if (setId !== null) {
+        return {
+          openByChat: withBoundedEntry(state.openByChat, chatKey, {
+            nextSteps: setId,
+          }),
+        };
+      }
+      const entry = state.openByChat.get(chatKey);
+      if (typeof entry !== "object" || !("nextSteps" in entry)) return state;
+      const next = new Map(state.openByChat);
+      next.delete(chatKey);
+      return { openByChat: next };
     });
   },
   setRequestsList: (chatKey, open) => {
