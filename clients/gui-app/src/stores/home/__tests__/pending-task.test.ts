@@ -20,7 +20,10 @@ import {
 import {
   PendingTask,
   clearTaskReservations,
+  holdPendingTaskText,
+  pendingTaskText,
   pendingTasks,
+  subscribeTaskReservations,
   taskReservationsSnapshot,
   type TaskLaunchIds,
 } from "@/stores/home/pending-task";
@@ -177,4 +180,95 @@ describe("PendingTask's reserved task", () => {
 
     expect(nameOf()).toBe(UNTITLED_EPIC_TITLE);
   });
+
+  it("keeps what the task's box holds only while its create is pending", () => {
+    expect(pending.begin(beginInput(text("hello")))).toBe(true);
+    const { epicId } = reservedIds();
+
+    holdPendingTaskText(epicId, text("typed"));
+    expect(pendingTaskText(epicId)).toEqual(text("typed"));
+
+    pending.edit();
+    expect(pendingTaskText(epicId)).toBeNull();
+    holdPendingTaskText(epicId, text("late"));
+    expect(pendingTaskText(epicId)).toBeNull();
+  });
+
+  it("returns the held text to the draft when the Send ends without the task", () => {
+    expect(pending.begin(beginInput(text("hello")))).toBe(true);
+    holdPendingTaskText(reservedIds().epicId, text("typed in the box"));
+
+    pending.edit();
+
+    expect(restored).toEqual([
+      [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "typed in the box" }],
+        },
+      ],
+    ]);
+  });
+
+  it("makes the held text the chat's draft before the reservation turns adopted, for a listener that reads it then", () => {
+    const content = text("hello");
+    expect(pending.begin(beginInput(content))).toBe(true);
+    const ids = reservedIds();
+    holdPendingTaskText(ids.epicId, text("typed in the box"));
+    const draftAttempt = sendingAttempt(draftId, content);
+    pending.attach(draftAttempt, HOST_ID);
+    const readAtAdoption: JsonContent[] = [];
+    const stop = subscribeTaskReservations(() => {
+      if (taskReservationsSnapshot().get(draftId)?.state === "adopted")
+        readAtAdoption.push(
+          readComposerDraftSnapshot({
+            epicId: ids.epicId,
+            chatId: ids.chatId,
+          }).content,
+        );
+    });
+    onTestFinished(stop);
+    const landed = pending.landed(draftAttempt);
+    if (landed === null) throw new Error("expected the reserved tab");
+    useEpicCanvasStore.getState().adoptReservedEpicTab(landed.tab);
+
+    pending.settleLanded();
+
+    expect(readAtAdoption).toEqual([text("typed in the box")]);
+    expect(pendingTaskText(ids.epicId)).toBeNull();
+  });
+
+  it("empties the held text when the reservations are cleared", () => {
+    expect(pending.begin(beginInput(text("hello")))).toBe(true);
+    const { epicId } = reservedIds();
+    holdPendingTaskText(epicId, text("typed"));
+
+    clearTaskReservations();
+
+    expect(pendingTaskText(epicId)).toBeNull();
+  });
+
+  it.each([
+    { lookup: "found no task", madeNothing: true, kept: false },
+    { lookup: "was not answered", madeNothing: false, kept: true },
+  ])(
+    "after a create went out and its lookup $lookup, a failed Send keeps the record: $kept",
+    ({ madeNothing, kept }) => {
+      const content = text("hello");
+      expect(pending.begin(beginInput(content))).toBe(true);
+      const { epicId } = reservedIds();
+      const sent = sendingAttempt(draftId, content);
+      sent.createStarted = true;
+      pending.attach(sent, HOST_ID);
+      if (madeNothing) pending.madeNothing(sent);
+
+      pending.finish(sent);
+
+      const record = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        { hostId: HOST_ID, userId: SENDING_USER_ID, epicId },
+      );
+      expect(record !== null).toBe(kept);
+    },
+  );
 });

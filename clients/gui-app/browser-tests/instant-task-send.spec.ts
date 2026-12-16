@@ -56,7 +56,6 @@ declare global {
     __newTaskRealScreen?: {
       readonly created: () => { epicId: string; chatId: string } | null;
       readonly acknowledge: () => void;
-      readonly openSession: () => void;
       readonly deliverSnapshot: () => void;
     };
     __sendFrames?: FrameRecord;
@@ -262,7 +261,6 @@ test("Send shows the real task screen from the frame after Enter, and every part
     )
     .not.toBeNull();
   await nextFrames(page, 2);
-  await page.evaluate(() => window.__newTaskRealScreen?.openSession());
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
     "true",

@@ -640,11 +640,13 @@ export class PendingTask {
   /**
    * The draft's tab closed while its create is out: the tab no longer shows
    * the task, and reopening the draft shows the draft. The create's answer
-   * still places the task, and its failure still returns what was typed.
+   * still places the task, and its failure still returns what was typed. Once
+   * the create is answered, the draft closes because its task takes its
+   * place, and the tab goes on showing the task.
    */
-  detach(): void {
+  detach(attempt: DraftSubmissionAttempt): void {
     const reservation = this.reservation;
-    if (reservation === null || !this.shown) return;
+    if (this.attempt !== attempt || reservation === null || !this.shown) return;
     this.shown = false;
     reservation.stores.retireOpening(reservation.ids.epicId);
     this.unshow(reservation);

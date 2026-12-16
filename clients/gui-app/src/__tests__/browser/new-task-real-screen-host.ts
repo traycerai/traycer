@@ -21,20 +21,20 @@ import { fixtureTreeSlice } from "./chat-tree-fixture-session";
  * The host side of a new task's first moments on the Start Page fixture
  * (`?ack=held`), released by the spec one step at a time:
  *
- * - `acknowledge()` answers the held `epic.create`;
- * - `openSession()` registers the task's session with no snapshot yet and
- *   starts the app's session controller, which adopts it;
+ * - `acknowledge()` answers the held `epic.create`. The host registers the
+ *   task's session with no snapshot yet just before it answers, as a host that
+ *   opened the task would, and the app's session controller adopts that warm
+ *   handle when the answer places the tab;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
  *   no artifacts.
  *
- * Nothing else about the task is answered, so before `openSession()` the tab
- * has no session handle.
+ * Nothing else about the task is answered, so until the ack the tab has no
+ * session handle.
  */
 export interface NewTaskRealScreenApi {
   /** The ids the held `epic.create` named, once it reached the host. */
   readonly created: () => { epicId: string; chatId: string } | null;
   readonly acknowledge: () => void;
-  readonly openSession: () => void;
   readonly deliverSnapshot: () => void;
 }
 
@@ -66,8 +66,6 @@ export function stackTerminalsUnderBots(): void {
 export function installNewTaskRealScreen(input: {
   readonly hostId: string;
   readonly userId: string;
-  /** Starts the app's session controller, which adopts the registered handle. */
-  readonly startController: () => void;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
@@ -78,6 +76,34 @@ export function installNewTaskRealScreen(input: {
     readonly callbacks: EpicStreamCallbacks;
   } | null = null;
 
+  const openSession = (epicId: string): void => {
+    const captured: { value: EpicStreamCallbacks | null } = { value: null };
+    const factory: EpicStreamClientFactory = (_id, callbacks) => {
+      captured.value = callbacks;
+      return {
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      };
+    };
+    const handle = openStoreForTestAtHost(
+      {
+        epicId,
+        userId: input.userId,
+        factories: { streamClientFactory: factory, laneSelection: null },
+        writeCommand: null,
+      },
+      input.hostId,
+    );
+    if (captured.value === null) throw new Error("stream factory not invoked");
+    handleHostIds.set(handle, input.hostId);
+    getOpenEpicRegistry().acquire(epicId, () => handle);
+    session = { handle, callbacks: captured.value };
+  };
+
   const requireCreated = (): { epicId: string; chatId: string } => {
     if (created === null) throw new Error("no epic.create reached the host");
     return created;
@@ -87,36 +113,6 @@ export function installNewTaskRealScreen(input: {
     created: () => created,
     acknowledge: () => {
       acknowledged.resolve();
-    },
-    openSession: () => {
-      const { epicId } = requireCreated();
-      const captured: { value: EpicStreamCallbacks | null } = { value: null };
-      const factory: EpicStreamClientFactory = (_id, callbacks) => {
-        captured.value = callbacks;
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      };
-      const handle = openStoreForTestAtHost(
-        {
-          epicId,
-          userId: input.userId,
-          factories: { streamClientFactory: factory, laneSelection: null },
-          writeCommand: null,
-        },
-        input.hostId,
-      );
-      if (captured.value === null)
-        throw new Error("stream factory not invoked");
-      handleHostIds.set(handle, input.hostId);
-      getOpenEpicRegistry().acquire(epicId, () => handle);
-      session = { handle, callbacks: captured.value };
-      input.startController();
     },
     deliverSnapshot: () => {
       const { epicId, chatId } = requireCreated();
@@ -169,6 +165,7 @@ export function installNewTaskRealScreen(input: {
       }
       created = { epicId: request.epic.id, chatId: request.chat.chatId };
       await acknowledged.promise;
+      openSession(request.epic.id);
       return { roomInfo: null, task: null, initialTurnStarted: false };
     },
   };
