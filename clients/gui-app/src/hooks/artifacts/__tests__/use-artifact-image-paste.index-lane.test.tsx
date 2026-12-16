@@ -27,6 +27,8 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 
@@ -397,6 +399,119 @@ describe("useArtifactImagePaste through the index lane", () => {
     grant({ fragment: new Y.XmlFragment(), release: vi.fn() });
 
     await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    editor.destroy();
+  });
+
+  it("does not wait for the body in a refusal's cleanup when the index confirmed the deletion before the probe, though its subscription ends during the probe", async () => {
+    const real = realHold.current;
+    if (real === null) throw new Error("the real body hold is not available");
+    holdBody.mockImplementation(real);
+    const acquire = vi.fn<OpenEpicState["acquireResidentArtifactBodyLease"]>(
+      () => ({
+        release: vi.fn(),
+        resident: new Promise<void>(() => undefined),
+      }),
+    );
+    let answerProbe: (answer: unknown) => void = () => undefined;
+    session.client.request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerProbe = resolve;
+      }),
+    );
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    const releaseTile = await pinAnswered();
+    getOpenEpicRegistry()
+      .peek(TASK_EPIC_ID)
+      ?.store.setState({ acquireResidentArtifactBodyLease: acquire });
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    await waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+    releaseTile();
+    const index =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("no index session");
+
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+    // The cleanup is asking whether the picture's bytes are on the computer.
+    await waitFor(() => expect(session.client.request).toHaveBeenCalled());
+    act(() => lane.session.drop());
+    await waitFor(() =>
+      expect(
+        indexPinOf(index.store.getState(), ARTIFACT_ID)?.answer,
+      ).toBeFalsy(),
+    );
+    answerProbe({ ok: false, reason: "missing" });
+
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    for (const call of reportableErrorToast.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ description: "The artifact was deleted." }),
+      );
+    }
+    expect(acquire, "no body asked for to clean up").toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).toBeNull(),
+    );
+    editor.destroy();
+  });
+
+  it("gives up a refusal cleanup's wait for the body when the artifact's pin answers deleted during it", async () => {
+    const real = realHold.current;
+    if (real === null) throw new Error("the real body hold is not available");
+    const attemptRelease = vi.fn();
+    holdBody.mockImplementationOnce(() =>
+      Promise.resolve({
+        fragment: new Y.XmlFragment(),
+        release: attemptRelease,
+      }),
+    );
+    holdBody.mockImplementation(real);
+    const cleanupRelease = vi.fn();
+    const acquire = vi.fn<OpenEpicState["acquireResidentArtifactBodyLease"]>(
+      () => ({
+        release: cleanupRelease,
+        resident: new Promise<void>(() => undefined),
+      }),
+    );
+    const refusal = HostRpcError.fromWireEnvelope(
+      {
+        code: "FORBIDDEN",
+        message: "This account may not edit this artifact.",
+      },
+      "finish-image-refused",
+      "epic.finishArtifactImage",
+    );
+    markTargetAnswer(refusal);
+    commit.mockRejectedValue(refusal);
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    const releaseTile = await pinAnswered();
+    getOpenEpicRegistry()
+      .peek(TASK_EPIC_ID)
+      ?.store.setState({ acquireResidentArtifactBodyLease: acquire });
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    // The Finish was refused as the picture's, and the cleanup waits for the body.
+    await waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
+    releaseTile();
+    const index =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("no index session");
+    expect(cleanupRelease).not.toHaveBeenCalled();
+
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+
+    await waitFor(() => expect(cleanupRelease).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).toBeNull(),
+    );
+    expect(cleanupRelease).toHaveBeenCalledTimes(1);
     editor.destroy();
   });
 });

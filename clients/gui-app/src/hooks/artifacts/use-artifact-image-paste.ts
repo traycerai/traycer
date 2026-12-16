@@ -690,16 +690,18 @@ export function useArtifactImagePaste(
           controller.readArtifactIndexSession(epicId) !== null &&
           accessRefusal() !== null;
         /**
-         * The body, held for the attempt, unless a refusal arrives first: the
-         * attempt is interrupted then, and the wait's lease released with it.
+         * The body, held unless `stops` holds first, checked now and at each
+         * answer of the artifact's pin: the wait ends then, and its lease is
+         * released with it.
          */
-        const holdBodyUnlessRefused = async (
+        const holdBodyUntil = async (
           handle: OpenEpicStoreHandle,
+          stops: () => boolean,
         ): Promise<ArtifactBodyHold> => {
-          const refused = new AbortController();
+          const stopped = new AbortController();
           const check = (): void => {
-            if (refusalInFlight())
-              refused.abort(
+            if (stops())
+              stopped.abort(
                 new DOMException("Paste interrupted", "AbortError"),
               );
           };
@@ -710,7 +712,7 @@ export function useArtifactImagePaste(
               handle,
               artifactId,
               "linger",
-              refused.signal,
+              stopped.signal,
             );
           } finally {
             refusalChecks.delete(check);
@@ -731,6 +733,10 @@ export function useArtifactImagePaste(
           refused: readonly PreparedArtifactImage[],
         ) => {
           const handle = registry.peek(epicId);
+          // A deletion the index confirmed is final, whatever the pin answers
+          // after: a subscription that ends during the probe below leaves it
+          // waiting with no answer, not undeleted.
+          const deletionConfirmed = pinnedDeletion() === true;
           const stillHere = () =>
             client === currentClient() &&
             handle === registry.peek(epicId) &&
@@ -744,16 +750,14 @@ export function useArtifactImagePaste(
                 !stillHere()
               )
                 return;
-              // A body the index confirms deleted is not waited for: there
-              // is nothing left to take the picture out of.
+              // A body the index confirms deleted is not waited for, before
+              // or during the wait: nothing is left to take the picture out of.
               const body =
-                handle === null || pinnedDeletion() === true
+                handle === null || deletionConfirmed
                   ? null
-                  : await holdArtifactBody(
+                  : await holdBodyUntil(
                       handle,
-                      artifactId,
-                      "linger",
-                      null,
+                      () => pinnedDeletion() === true,
                     ).catch(() => null);
               await runEpicWrite(() => {
                 if (stillHere())
@@ -791,7 +795,8 @@ export function useArtifactImagePaste(
               image.abortPending = true;
             }
             const handle = registry.peek(epicId);
-            const body = handle && (await holdBodyUnlessRefused(handle));
+            const body =
+              handle && (await holdBodyUntil(handle, refusalInFlight));
             try {
               await runEpicWrite(() =>
                 commitArtifactImageWithRetry((attempt) => {
