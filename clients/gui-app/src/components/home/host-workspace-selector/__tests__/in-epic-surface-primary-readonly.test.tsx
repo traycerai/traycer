@@ -1930,7 +1930,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(readHostRowFacts(computer).textContent).toContain("This computer");
   });
 
-  it("says whose a sandbox the person started is and what it cost today", () => {
+  it("says whose a sandbox is and what it cost today", () => {
     chipMocks.costs = {
       sandboxes: [
         {

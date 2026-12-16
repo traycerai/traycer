@@ -76,7 +76,7 @@ export function usePendingSandboxPlacement(input: {
       source !== null
     )
       return;
-    const created = listedCreatedSandbox(pending, hosts, userId);
+    const created = listedCreatedSandbox(pending, hosts);
     if (!created || fleetConfirmsHostAbsent(membership, created.hostId)) return;
     setSelection(created.hostId);
   }, [
@@ -88,7 +88,6 @@ export function usePendingSandboxPlacement(input: {
     selection,
     setSelection,
     source,
-    userId,
   ]);
   return pending !== null;
 }
