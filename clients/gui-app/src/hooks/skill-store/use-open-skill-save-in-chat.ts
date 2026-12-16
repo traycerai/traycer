@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import type { NotificationNavigate } from "@/lib/notifications";
 import type { SavedByAgent } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -52,6 +53,9 @@ function openSkillSaveInChat(
     agent.taskId,
     agent.chatId,
     (handle, chat) => {
+      // The list holds it as a chat, so a terminal tile left with its id
+      // from before it became one would take the open and never the jump.
+      retireStaleTerminalTiles(agent.taskId, agent.chatId, chat.hostId);
       if (!openTaskChat(agent.taskId, agent.chatId, null)) return;
       const tile = taskChatTileRef({
         taskId: agent.taskId,
