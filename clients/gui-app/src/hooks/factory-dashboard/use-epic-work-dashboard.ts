@@ -23,7 +23,6 @@ export interface EpicWorkDashboard {
   readonly widgets: readonly FactoryWidget[];
   /** The usage widget the task's usage panel stands for. */
   readonly usageWidget: FactoryUsageWidget | null;
-  readonly resetSupported: boolean;
   readonly itemsSupported: boolean;
   readonly attentionSupported: boolean;
   readonly readSupported: boolean;
@@ -54,10 +53,6 @@ export function useEpicWorkDashboard(input: {
     hostId,
     "host.factory.dashboard.get",
   );
-  const resetSupported = useHostSupportsMethod(
-    hostId,
-    "host.factory.dashboard.reset",
-  );
   const itemsSupported = useHostSupportsMethod(hostId, "host.work.items.list");
   const attentionSupported = useHostSupportsMethod(
     hostId,
@@ -81,7 +76,6 @@ export function useEpicWorkDashboard(input: {
     config,
     widgets,
     usageWidget: primaryUsageWidget(widgets),
-    resetSupported,
     itemsSupported,
     attentionSupported,
     readSupported,
