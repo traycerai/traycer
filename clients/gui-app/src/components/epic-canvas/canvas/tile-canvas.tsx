@@ -63,12 +63,10 @@ export function TileCanvas(props: TileCanvasProps) {
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
-  // Render the live canvas as soon as the epic snapshot is loaded OR a
-  // freshly-created epic still has a live initial-chat handoff. The latter
-  // paints the eager-opened chat tab (from the canvas store, NOT the epic
-  // chats slice) during the epic-snapshot load - its `pendingCreateArtifactIds`
-  // mark suppresses the remote-deleted branch while the real chat lands, so the
-  // tab survives the empty initial snapshot.
+  // Only the window that just sent a new task can show its first chat before
+  // the snapshot. A saved delivery in a reopened tab or a second window
+  // leaves the canvas on its ordinary loading path. Adding a chat to an
+  // existing task still uses its active handoff.
   const renderLive = snapshotLoaded || hasActiveHandoff;
   return (
     <div

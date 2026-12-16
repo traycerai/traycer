@@ -94,15 +94,15 @@ import {
   ArtifactTreePanelBody,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
-import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import {
+  useNewTaskHandoff,
+  useTaskAwaitingFirstSession,
+} from "@/stores/epics/use-new-task-handoff";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
 
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
-import {
-  useMaybeOpenEpicHandle,
-  useOpenEpicHandle,
-} from "@/providers/use-open-epic-handle";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   botDeleteBlock,
   describeBotDeleteBlock,
@@ -542,7 +542,8 @@ type LeftPanelSlots = Pick<
 interface LeftPanelModeSlots {
   readonly live: LeftPanelSlots;
   readonly loading: LeftPanelSlots;
-  readonly opening?: LeftPanelSlots;
+  /** Override live slots for a known new task. Omit to keep the loading panel. */
+  readonly opening?: Partial<LeftPanelSlots>;
 }
 
 const emptyLoadingSlots = (
@@ -565,7 +566,7 @@ const botsRailSlots = (
   slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
   live: { ...slots, Subtitle: null },
-  opening: { ...slots, Subtitle: null },
+  opening: {},
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
@@ -589,7 +590,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: emptyLoadingSlots(TerminalsPanelBody),
+    opening: {},
     loading: emptyLoadingSlots(TerminalsLoadingPanelBody),
   },
   browsers: {
@@ -600,7 +601,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: BrowsersPanelActions,
       Subtitle: null,
     },
-    opening: emptyLoadingSlots(BrowsersPanelBody),
+    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   simulators: {
@@ -611,7 +612,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: emptyLoadingSlots(SimulatorsPanelBody),
+    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   artifacts: {
@@ -646,7 +647,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: null,
       Subtitle: null,
     },
-    opening: emptyLoadingSlots(PrPanelBody),
+    opening: {},
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
   },
   "file-tree": {
@@ -677,7 +678,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,
     },
-    opening: emptyLoadingSlots(EmptyTaskComments),
+    opening: { Body: EmptyTaskComments },
     loading: emptyLoadingSlots(CommentsLoadingPanelBody),
   },
 };
@@ -690,10 +691,12 @@ function buildLeftPanelDefinitionsById(
   return new Map(
     LEFT_PANEL_DEFINITIONS.map((definition) => {
       const slots = PANEL_SLOTS_BY_ID[definition.id];
-      return [
-        definition.id,
-        { ...definition, ...(slots[mode] ?? slots.loading) },
-      ];
+      const opening =
+        slots.opening === undefined
+          ? slots.loading
+          : { ...slots.live, ...slots.opening };
+      const panel = mode === "opening" ? opening : slots[mode];
+      return [definition.id, { ...definition, ...panel }];
     }),
   );
 }
@@ -711,9 +714,7 @@ const EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID: ReadonlyMap<
 const OPENING_PANEL_DEFINITIONS = buildLeftPanelDefinitionsById("opening");
 
 function usePanelDefinitions(epicId: string) {
-  const sessionReady = useMaybeOpenEpicHandle() !== null;
-  const handoff = useNewTaskHandoff(epicId);
-  return !sessionReady && handoff !== null
+  return useTaskAwaitingFirstSession(epicId)
     ? OPENING_PANEL_DEFINITIONS
     : EPIC_LEFT_PANEL_DEFINITIONS_BY_ID;
 }
@@ -1616,10 +1617,17 @@ function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
   const activeArtifactId = useActiveEpicArtifactId(props.tabId);
   const artifactRecord = useEpicArtifact(activeArtifactId);
   const chatKind = useChatTitleKind(artifactRecord?.id ?? null);
-  if (artifactRecord === null) return null;
+  const opening = useNewTaskHandoff(props.epicId);
+  if (
+    artifactRecord === null &&
+    (activeArtifactId === null || activeArtifactId !== opening?.chatId)
+  )
+    return null;
   return (
     <p className="truncate text-overline text-muted-foreground">
-      {epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
+      {artifactRecord === null
+        ? displayTitle("", "bot")
+        : epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
     </p>
   );
 }
@@ -2729,12 +2737,14 @@ function SidebarBulkDeleteButton(props: {
 }
 
 function CommentsPanelActions(props: LeftPanelHeaderSlotProps) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const setActivePanelId = useEpicLeftPanelStore((s) => s.setActivePanelId);
   return (
     <Button
       type="button"
       variant="muted"
       size="icon-sm"
+      disabled={opening}
       aria-label="Close comments"
       data-testid="epic-sidebar-comments-close"
       onClick={() => setActivePanelId(props.tabId, DEFAULT_LEFT_PANEL_ID)}

@@ -749,6 +749,12 @@ export function selectShowsInitialChatHandoff(
   );
 }
 
+/** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
+export function clearNewTaskOpenings(): void {
+  if (useInitialChatHandoffStore.getState().newTaskOpenings.size > 0)
+    setHandoffMemory({ newTaskOpenings: new Map() });
+}
+
 export function retireNewTaskOpening(epicId: string): void {
   const state = useInitialChatHandoffStore.getState();
   if (!state.newTaskOpenings.has(epicId)) return;

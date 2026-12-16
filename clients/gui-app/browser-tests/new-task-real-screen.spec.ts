@@ -30,6 +30,8 @@ interface Frame {
   readonly artifactsEmpty: boolean;
   readonly terminalsText: string | null;
   readonly terminalsHeading: Rect | null;
+  readonly addTerminal: Rect | null;
+  readonly addTerminalDisabled: boolean | null;
   readonly tabLabels: readonly string[];
 }
 
@@ -93,6 +95,9 @@ function startRecording(page: Page): Promise<void> {
       );
       const bots = heading("bots");
       const artifacts = heading("artifacts");
+      const addTerminal = document.querySelector(
+        '[data-testid="epic-terminals-panel-add"]',
+      );
       const row = document.querySelector('[data-testid="task-panel-bot-row"]');
       recorder.frames.push({
         stage: recorder.stage,
@@ -129,6 +134,11 @@ function startRecording(page: Page): Promise<void> {
           true,
         terminalsText: section("terminals")?.textContent ?? null,
         terminalsHeading: rectOrNull(heading("terminals")),
+        addTerminal: rectOrNull(addTerminal),
+        addTerminalDisabled:
+          addTerminal instanceof HTMLButtonElement
+            ? addTerminal.disabled
+            : null,
         tabLabels: [...document.querySelectorAll('[role="tab"]')].map(
           (tab) => tab.textContent,
         ),
@@ -251,6 +261,16 @@ test("a new task's sidebar and tab strip never show a loading state or move from
       reference.botsHeading,
       `Bots heading ${where}`,
     );
+    expectSameRect(
+      frame.addTerminal,
+      reference.addTerminal,
+      `Terminals add button ${where}`,
+    );
+    // Off while the task has no session handle; on once it has one.
+    expect(
+      frame.addTerminalDisabled,
+      `Terminals add button disabled ${where}`,
+    ).toBe(frame.sessionReady !== "true");
     expectSameRect(
       frame.terminalsHeading,
       reference.terminalsHeading,

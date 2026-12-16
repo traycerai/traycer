@@ -1,3 +1,4 @@
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -11,6 +12,13 @@ export function useNewTaskHandoff(epicId: string | null) {
   return useInitialChatHandoffStore((state) =>
     selectNewTaskHandoff(state, epicId, userId),
   );
+}
+
+/** The reserved task has its real controls before there is a session to act on. */
+export function useTaskAwaitingFirstSession(epicId: string): boolean {
+  const handle = useMaybeOpenEpicHandle();
+  const opening = useNewTaskHandoff(epicId);
+  return handle === null && opening !== null;
 }
 
 /** The task snapshot and a panel's first inventory can arrive in either order. */
