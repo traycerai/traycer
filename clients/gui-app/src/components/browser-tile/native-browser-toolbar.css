@@ -24,9 +24,23 @@
   position-anchor: --browser-tools;
   inset: auto;
   margin: 0;
-  width: min(22rem, 100vw - 1rem);
-  left: clamp(0.5rem, anchor(left), 100vw - 22.5rem);
-  top: clamp(0.5rem, anchor(bottom), 100vh - 3.5rem);
+  --editor-width: min(
+    22rem,
+    var(--safe-area-width),
+    100% - var(--safe-area-gutter-left) - var(--safe-area-gutter-right)
+  );
+  width: var(--editor-width);
+  left: clamp(
+    var(--safe-area-gutter-left),
+    anchor(left),
+    100% - var(--safe-area-gutter-right) - var(--editor-width)
+  );
+  /* The address group is 1.75rem high with 0.5rem padding on each side. */
+  top: clamp(
+    var(--safe-area-gutter-top),
+    anchor(bottom),
+    100% - var(--safe-area-gutter-bottom) - var(--keyboard-inset) - 2.75rem
+  );
   padding: 0.5rem;
   border-radius: var(--radius);
   color: var(--popover-foreground);

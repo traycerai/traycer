@@ -364,6 +364,75 @@ test.describe("an address too narrow for the row", () => {
     }
   });
 
+  test("keeps the folded address inside all four safe gutters while editing", async ({
+    page,
+  }) => {
+    const tile = await loadHeldTile(page, 55.3);
+    const left = { top: 47, right: 21, bottom: 34, left: 44 };
+    const right = { top: 0, right: 47, bottom: 28, left: 4 };
+    const zero = { top: 0, right: 0, bottom: 0, left: 0 };
+    const steps = [
+      { width: 960, height: 600, insets: left, x: 44, y: 47 },
+      { width: 320, height: 480, insets: left, x: 0, y: 0 },
+      { width: 320, height: 480, insets: right, x: 300, y: 450 },
+      { width: 320, height: 480, insets: zero, x: 0, y: 440 },
+      { width: 960, height: 600, insets: zero, x: 900, y: 0 },
+      { width: 960, height: 600, insets: zero, x: 400, y: 260 },
+    ] as const;
+    for (const step of steps) {
+      const { width, height, insets, x, y } = step;
+      await page.setViewportSize({ width, height });
+      await tile.evaluate((el, placement) => {
+        const root = document.documentElement;
+        root.style.overflow = "hidden";
+        for (const [side, value] of Object.entries(placement.insets))
+          root.style.setProperty(
+            `--safe-area-inset-${side}`,
+            `${String(value)}px`,
+          );
+        el.style.position = "absolute";
+        el.style.left = `${String(placement.x)}px`;
+        el.style.top = `${String(placement.y)}px`;
+        window.dispatchEvent(new Event("resize"));
+      }, step);
+      await nextFrames(page, 2);
+      if (step === steps[0]) {
+        const editor = await openAddressFromMore(page, tile);
+        await editor.fill(typed);
+      }
+      const address = tile.getByRole("textbox", { name: "Browser address" });
+      await expectEditor(address);
+      await expect(address).toHaveValue(typed);
+      const form = tile.locator("form:popover-open");
+      // Verify the properties on the rendered form, including after a resize.
+      const missing = await form.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const tokens = ["top", "right", "bottom", "left"].map(
+          (edge) => `--safe-area-gutter-${edge}`,
+        );
+        return [...tokens, "--safe-area-width"].filter(
+          (token) => !style.getPropertyValue(token).trim(),
+        );
+      });
+      const context = JSON.stringify(step);
+      expect.soft(missing, context).toEqual([]);
+      const box = await boxOf(form);
+      const gutter = (inset: number) => Math.max(ROOT_FONT_PX, inset);
+      expect(box.x, context).toBeGreaterThanOrEqual(gutter(insets.left) - 0.5);
+      expect(box.y, context).toBeGreaterThanOrEqual(gutter(insets.top) - 0.5);
+      expect(box.x + box.width, context).toBeLessThanOrEqual(
+        width - gutter(insets.right) + 0.5,
+      );
+      expect(box.y + box.height, context).toBeLessThanOrEqual(
+        height - gutter(insets.bottom) + 0.5,
+      );
+      if (step === steps.at(-1)) {
+        expect(box.x).toBeCloseTo(x, 0);
+        expect(box.y).toBeCloseTo(y + (await boxOf(tile)).height - 1, 0);
+      }
+    }
+  });
+
   for (const [width, chord] of [
     [55.3, "Control+L"],
     [55.3, "Meta+L"],
