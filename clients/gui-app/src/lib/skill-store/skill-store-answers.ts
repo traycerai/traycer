@@ -7,12 +7,31 @@ import { z } from "zod";
  * milliseconds.
  */
 
+/**
+ * The agent whose tool call made something: the task and chat it works in,
+ * the block in that chat where the call sits, and its name, null when this
+ * person cannot open that chat.
+ */
+const savedByAgentSchema = z.object({
+  taskId: z.string(),
+  chatId: z.string(),
+  blockId: z.string(),
+  name: z.string().nullable().default(null),
+});
+export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
+
 /** Who asked for or made something. `bot.name` is null for a bot this person cannot open. */
 const authorSchema = z.object({
   person: z.string().nullable(),
   bot: z.object({ name: z.string().nullable() }).nullable(),
   /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
   traycer: z.boolean().default(false),
+  /**
+   * Set when an agent's tool call made it; null for a person's own change,
+   * Traycer's text, and anything saved before agents were recorded. A server
+   * that predates it leaves it out.
+   */
+  agent: savedByAgentSchema.nullable().default(null),
 });
 export type Author = z.infer<typeof authorSchema>;
 

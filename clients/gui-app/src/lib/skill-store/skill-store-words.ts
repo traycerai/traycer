@@ -26,14 +26,22 @@ export const FROZEN_LOCK_TOOLTIP =
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
- * Who asked for or made something: Traycer for its own text, else the bot's
- * name, or the person's. Neither arrives for an agent no person asked through,
- * and for a person with no display name or an erased account.
+ * Who asked for or made something: Traycer for its own text, else the agent
+ * whose call made it (its bot's, for something saved before agents were
+ * recorded), or the person. An agent's name does not arrive when the person
+ * cannot open its chat, nor a person's when they have no display name or an
+ * erased account.
  */
 export function authorName(author: Author): string {
   if (author.traycer) return "Traycer";
+  if (author.agent !== null) return author.agent.name ?? "A bot";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
+}
+
+/** An agent made it, so its name carries the bot mark. */
+export function authorIsAgent(author: Author): boolean {
+  return author.agent !== null || author.bot !== null;
 }
 
 /** The bell's line under a waiting change's skill: who asked, and for what. */
