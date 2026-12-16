@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 24
+              "const": 25
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 24
+              "const": 25
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 24
+              "const": 25
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 24
+              "const": 25
             }
           },
           "required": [
@@ -2493,6 +2493,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "occurredAt": {
                                     "type": "number"
+                                  },
+                                  "fromCreator": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -5001,6 +5005,47 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "items": {
                                                 "type": "string"
                                               }
+                                            },
+                                            "skillChange": {
+                                              "type": "object",
+                                              "properties": {
+                                                "operation": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "create",
+                                                    "update",
+                                                    "delete"
+                                                  ]
+                                                },
+                                                "environmentId": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "skillId": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "name": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "waiting": {
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "required": [
+                                                "operation",
+                                                "environmentId",
+                                                "skillId",
+                                                "version",
+                                                "name",
+                                                "waiting"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [

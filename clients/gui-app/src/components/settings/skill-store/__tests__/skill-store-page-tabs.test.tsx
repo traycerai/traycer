@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 describe("the Skills page as Settings mounts it", () => {
-  it("has the Skills and Deleted tabs only, and asks no host for the retired skills methods", async () => {
+  it("shows the three Skills tabs and asks no host for the retired skills methods", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "notes" })];
     const source = poolSource("admin");
@@ -77,6 +77,7 @@ describe("the Skills page as Settings mounts it", () => {
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Skills1",
+      "Built-in",
       "Deleted",
     ]);
     expect(

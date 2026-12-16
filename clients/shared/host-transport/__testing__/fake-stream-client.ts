@@ -242,10 +242,9 @@ export class FakeStreamClient implements IHostStreamClient<HostStreamRpcRegistry
    * Answered rather than omitted, even though this double pins nothing.
    *
    * The method is optional on `IStreamClient`, and a consumer that pins has to
-   * degrade when it is absent (see `subscribeAtScopeAddressedBrowserVersion`).
-   * A double that omits it therefore silently routes every such consumer down
-   * its FALLBACK path, so the suite stops testing what production runs - which
-   * is how `browser.sessions`' `independent` pin came to be exercised nowhere.
+   * degrade when it is absent. A double that omits it therefore silently routes
+   * every such consumer down its FALLBACK path, so the suite stops testing what
+   * production runs.
    * The version is recorded on `subscribesAtVersion` for a test that cares
    * which one was asked for.
    */

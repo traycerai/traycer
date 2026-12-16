@@ -17,6 +17,7 @@ import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 interface NewTaskBot {
   readonly epicId: string;
   readonly chatId: string;
+  readonly createdAt: number;
 }
 
 /** The most notes kept; the oldest goes first. */
@@ -30,12 +31,14 @@ const pending = new Map<string, NewTaskBot>();
  */
 const keysByEpic = new Map<string, Map<string, string>>();
 const listeners = new Set<() => void>();
+let version = 0;
 
 function keyOf(hostId: string, epicId: string, chatId: string): string {
   return sessionKeyOf([hostId, epicId, chatId]);
 }
 
 function notify(): void {
+  version += 1;
   for (const listener of listeners) listener();
 }
 
@@ -56,7 +59,7 @@ export function noteNewTaskBot(
 ): void {
   const key = keyOf(hostId, epicId, chatId);
   if (pending.has(key)) return;
-  pending.set(key, { epicId, chatId });
+  pending.set(key, { epicId, chatId, createdAt: Date.now() });
   const keys = keysByEpic.get(epicId) ?? new Map<string, string>();
   keys.set(key, hostId);
   keysByEpic.set(epicId, keys);
@@ -122,17 +125,22 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/**
- * Recheck the surrounding task's selectors only when this chat's note changes.
- * The selectors themselves still read the live note alongside the current row.
- */
-export function useNewTaskBotSubscription(
+/** A successful create can outlive its message handoff before the bot is listed. */
+export function useUnlistedTaskBot(
   hostId: string | null,
-  epicId: string | null,
-  chatId: string,
-): void {
-  useSyncExternalStore(
-    subscribe,
-    () => epicId !== null && isNewTaskBotPending(hostId, epicId, chatId),
-  );
+  epicId: string,
+): NewTaskBot | null {
+  return useSyncExternalStore(subscribe, () => {
+    const keys = keysByEpic.get(epicId);
+    if (keys === undefined || hostId === null) return null;
+    for (const [key, host] of keys) {
+      if (host === hostId) return pending.get(key) ?? null;
+    }
+    return null;
+  });
+}
+
+/** Changes whenever a first chat is noted or retired, for readers to re-read. */
+export function useNewTaskBotsVersion(): number {
+  return useSyncExternalStore(subscribe, () => version);
 }

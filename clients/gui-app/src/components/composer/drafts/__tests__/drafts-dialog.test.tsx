@@ -326,7 +326,7 @@ describe("<DraftsDialog />", () => {
     const listText = document.body.textContent;
     expect(listText).toContain("New task");
     expect(listText).toContain("Payments · Sibling chat");
-    expect(listText).toContain("Billing · New agent");
+    expect(listText).toContain("Billing · New bot");
   });
 
   it("lists a synced Start-page mirror past the local persist cap through the real inventory", async () => {

@@ -146,6 +146,7 @@ import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun, displayTitle } from "@/lib/display-title";
 
 const activeChatForkWorkspaceOwnerByKey = new Map<string, symbol>();
 
@@ -228,10 +229,9 @@ export interface ChatForkDialogTarget {
    */
   readonly stagedSandbox: Extract<StagedSandboxTarget, { kind: "new" }> | null;
   /**
-   * The source composer's unsent draft moves to the clone's composer once the
-   * clone exists, never sent (a sandbox refusal's "Choose another host"). A
-   * fork that is cancelled or fails leaves it where it is, and so does a fork
-   * onto a New sandbox, whose clone does not exist when the dialog closes.
+   * "Choose another host" copies the unsent draft into the new composer
+   * after the clone exists. A cancelled or failed fork copies nothing.
+   * A New sandbox has no clone yet when the dialog closes.
    */
   readonly carriesComposerDraft: boolean;
 }
@@ -1381,7 +1381,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           <ChatForkHostCapabilityProbe key={entry.hostId} entry={entry} />
         ))}
         <DialogHeader>
-          <DialogTitle>Fork agent</DialogTitle>
+          <DialogTitle>Fork {chatNoun(sourceChatKind)}</DialogTitle>
           <ChatForkOpenDescription
             latest={target !== null && target.assistantMessageId === null}
             crossHost={isCrossHost}
@@ -1404,8 +1404,8 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 if (event.key === "Enter") submit();
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
-              aria-label="Fork agent title"
-              placeholder={sourceUntitled ? "Untitled agent" : ""}
+              aria-label={`Fork ${chatNoun(sourceChatKind)} title`}
+              placeholder={sourceUntitled ? displayTitle("", "bot") : ""}
             />
           </label>
           <section className="flex min-w-0 flex-col gap-2">

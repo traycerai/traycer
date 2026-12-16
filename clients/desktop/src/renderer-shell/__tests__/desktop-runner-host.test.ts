@@ -1003,18 +1003,6 @@ function buildFakeBridge(
         outcome: { kind: "ok", value: null },
       }),
       cliManifest: async () => null,
-      maintenanceUpdateCheck: async () => {
-        throw new Error("maintenanceUpdateCheck not used in test");
-      },
-      maintenanceDoctor: async () => {
-        throw new Error("maintenanceDoctor not used in test");
-      },
-      maintenanceInstallationInfo: async () => {
-        throw new Error("maintenanceInstallationInfo not used in test");
-      },
-      maintenanceInstallVersion: async () => {
-        throw new Error("maintenanceInstallVersion not used in test");
-      },
       restartHostIfIdle: async () => {
         throw new Error("restartHostIfIdle not used in test");
       },

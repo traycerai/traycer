@@ -101,6 +101,7 @@ describe("Clear local app state", () => {
       (chatTitle: string) =>
         useChatComposerDraft({
           address: ADDRESS,
+          followsStoredDraft: true,
           hostId: "host-1",
           editorRef: editor.editorRef,
           editorReadyTick: 0,

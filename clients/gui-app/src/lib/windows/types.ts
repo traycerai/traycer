@@ -185,9 +185,6 @@ export interface DesktopPerWindowSnapshot {
   readonly landingDrafts: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
   readonly landingPlacements?: readonly DesktopJsonValue[];
-  readonly organizationLayoutRevision?: number;
-  /** An account-authority notice reconciles just the organization fields. */
-  readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -201,7 +198,6 @@ export interface DesktopPerWindowStatePatch {
   readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<DesktopPerWindowLandingDraft>[];
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
-  readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }

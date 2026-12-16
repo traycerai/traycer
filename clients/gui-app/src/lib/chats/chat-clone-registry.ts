@@ -2,7 +2,7 @@
  * Continues a chat on another host from a surface that sits beside its tile
  * rather than inside it: the composer's sandbox refusal and a bound send's
  * pending row. The chat's own tile registers its opener while mounted - the
- * chat's fork dialog on the whole chat, which moves the composer's draft to
+ * chat's fork dialog on the whole chat, which copies the composer's draft to
  * the clone once the clone exists - and those surfaces call it by chat id.
  *
  * A stack per chat, like the active model picker's: a second pane on the same

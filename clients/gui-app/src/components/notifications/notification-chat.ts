@@ -30,6 +30,17 @@ interface NotificationChatTarget {
   readonly hostId: string | null;
 }
 
+/** The target a route names, or `null` when it names no task or no chat. */
+function chatTarget(
+  epicId: string | undefined,
+  chatId: string | undefined,
+  hostId: string | null,
+): NotificationChatTarget | null {
+  return epicId === undefined || chatId === undefined
+    ? null
+    : { epicId, chatId, hostId };
+}
+
 /**
  * The chat a route is about, or `null` for one about anything else: a task,
  * a terminal, a sandbox, a pull request, a host operation. A chat route names
@@ -40,33 +51,19 @@ function notificationChatTargetOf(
 ): NotificationChatTarget | null {
   switch (payload.kind) {
     case "chat":
-      return payload.chatId === undefined
-        ? null
-        : {
-            epicId: payload.epicId,
-            chatId: payload.chatId,
-            hostId: payload.hostId ?? null,
-          };
+      return chatTarget(payload.epicId, payload.chatId, payload.hostId ?? null);
     case "approval":
-      return payload.epicId === undefined || payload.chatId === undefined
-        ? null
-        : { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
     case "interview":
     case "feedbackDraft":
-      return { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
+      return chatTarget(payload.epicId, payload.chatId, null);
     case "browserSession":
-      return payload.requestingChatId === undefined
-        ? null
-        : {
-            epicId: payload.epicId,
-            chatId: payload.requestingChatId,
-            hostId: null,
-          };
+      return chatTarget(payload.epicId, payload.requestingChatId, null);
     case "artifact":
     case "epic":
     case "hostSurface":
     case "session":
     case "terminal":
+    case "a2aReviewQueue":
       return null;
   }
 }

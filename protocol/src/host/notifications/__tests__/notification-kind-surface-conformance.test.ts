@@ -466,6 +466,34 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       actorName: "Alice",
     },
   },
+  "a2a.review.decided": {
+    ...ENTRY_BASE,
+    kind: "a2a.review.decided",
+    severity: "info",
+    outcome: "completed",
+    payload: {
+      kind: "a2a_review_decided",
+      reviewId: "review-1",
+      decision: "approved",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-1",
+      surface: "chat",
+    },
+  },
+  "a2a.review.pending": {
+    ...ENTRY_BASE,
+    kind: "a2a.review.pending",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "a2a_review_pending",
+      environmentId: "environment-1",
+      pendingCount: 2,
+      revision: 1,
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

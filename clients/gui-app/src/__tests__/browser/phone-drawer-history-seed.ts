@@ -156,8 +156,6 @@ export async function seedPhoneDrawerHistory(input: {
     activeItemId: tabItemId({ kind: "epic", id: phoneHistoryTaskId(5) }),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
-    groups: {},
-    customizations: {},
   });
   __setAgentActivityStateForTests(
     {

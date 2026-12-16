@@ -981,6 +981,18 @@ function arrangeArtifactTree(rows: ReadonlyArray<PanelMountedRow>): ReactNode {
   );
 }
 
+export function EmptyArtifacts() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts yet."
+      description={null}
+      action={null}
+      testId="epic-artifact-sidebar-empty"
+    />
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
@@ -1313,13 +1325,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   if (showEmptyState) {
     panelContent = (
       <div className="flex h-full flex-col">
-        <SidebarPanelEmptyState
-          icon={FileText}
-          title="No artifacts yet."
-          description={null}
-          action={null}
-          testId="epic-artifact-sidebar-empty"
-        />
+        <EmptyArtifacts />
       </div>
     );
   } else if (filteredTreeEmpty) {

@@ -5,6 +5,7 @@ import type {
   BrowserAnnotationEndReason,
   BrowserAnnotationSessionEvent,
   BrowserAnnotationStartResult,
+  BrowserAnnotationTargetOption,
   BrowserAnnotationTheme,
 } from "../../../ipc-contracts/browser-annotation-types";
 import { describeLogError, log } from "../../app/logger";
@@ -250,7 +251,7 @@ export class BrowserAnnotationSession {
   }
 
   setTargetChatLabel(
-    targets: readonly { readonly chatId: string; readonly label: string }[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ): Promise<void> {
     return this.evaluateBestEffort(

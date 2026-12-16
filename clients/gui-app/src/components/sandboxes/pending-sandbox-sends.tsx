@@ -257,7 +257,7 @@ import {
 } from "@/lib/reportable-error-toast";
 import {
   chatPowersNotice,
-  UNCHECKED_REPORT_CONTEXT,
+  uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
@@ -2029,7 +2029,7 @@ function olderComputerSend(
 }
 
 const CAPTURE_HOST_UPDATE_LINE =
-  "Update the host to start an agent with this capture.";
+  "Update the host to start a bot with this capture.";
 
 const CAPTURE_PREPARATION_FAILURES = {
   unsupported: {
@@ -2982,7 +2982,7 @@ function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
         undefined,
-        UNCHECKED_REPORT_CONTEXT,
+        uncheckedReportContext(chatKind),
       );
       return;
     case "CHAT_BEING_UPDATED":
@@ -3679,20 +3679,22 @@ function pendingDispatchLineCopy(
   line: Exclude<PendingSendView["line"], "settings">,
 ): string {
   const message = kind === "message";
+  // Every other send that reaches a dispatch creates a chat, a new one or a
+  // fork, and the host makes each a bot.
   const copy: Readonly<
     Record<Exclude<PendingSendView["line"], "settings">, string>
   > = {
     hidden: "",
     waiting: "Waiting for the sandbox…",
-    creating: message ? "Sending message…" : "Creating agent…",
+    creating: message ? "Sending message…" : "Creating bot…",
     uncertain: message
       ? "Couldn't confirm the message was sent."
-      : "Couldn't confirm the agent was created.",
+      : "Couldn't confirm the bot was created.",
     credits: "Add credits to resume this sandbox.",
     "not-sent": "Couldn't resume this sandbox.",
     model: "Waiting for a model…",
     provider: "Waiting for the agent…",
-    delivered: message ? "Message sent." : "Agent ready.",
+    delivered: message ? "Message sent." : "Bot ready.",
   };
   return copy[line];
 }

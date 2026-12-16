@@ -1323,7 +1323,7 @@ describe("auth-recovery policy is part of the session identity", () => {
   it("never hands a terminal-recovery consumer a session built to revalidate", () => {
     // `openOneShotStreamTransport` passes `auth: null` on purpose: every
     // reconnect re-sends live subscriptions, and re-sending a
-    // `worktree.deleteByPath` subscribe re-runs the teardown script and git
+    // `worktree.deleteBatchByPath` subscribe re-runs the teardown script and git
     // removal. On a cache hit the factory never runs, so without this the
     // one-shot would silently adopt the durable session's revalidator and
     // regain exactly the replay it opted out of.
@@ -2081,7 +2081,7 @@ describe("wakeHeldRemoteSessions", () => {
     );
 
     // A forced drop of a healthy mux would retain and REPLAY the one-shot's
-    // destructive subscribe at the next openAck (`worktree.deleteByPath`
+    // destructive subscribe at the next openAck (`worktree.deleteBatchByPath`
     // re-running its teardown), and even a probe only manufactures the loss
     // that triggers the same replay. Both modes must skip it - while the
     // eligible entry beside it proves the sweep itself ran.

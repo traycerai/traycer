@@ -72,10 +72,13 @@ function setup() {
       editorReadyTick: 1,
       chatTitle: null,
       epicTitle: null,
+      followsStoredDraft: true,
     }),
     submit: useChatComposerSubmit({
       taskId: address.epicId,
       draftAddress: address,
+      draftStored: true,
+      textOnly: false,
       editorRef,
       pickerStore,
       toolbarStore,

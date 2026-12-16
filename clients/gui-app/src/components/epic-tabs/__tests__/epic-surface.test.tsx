@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { create } from "zustand";
 import type { EpicRouteSessionBodyProps } from "@/components/epic-canvas/epic-route-session-body";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
@@ -19,7 +18,9 @@ import {
  * Controllable open-epic handle: desktop EpicSessionProvider intentionally
  * supplies null during ownership/session acquisition (the cold path).
  */
-const useHandle = create<{ readonly epicId: string } | null>(() => null);
+const openEpicHandleState = vi.hoisted(() => ({
+  handle: null as { readonly epicId: string } | null,
+}));
 
 const chatRecordsState = vi.hoisted(() => ({
   chats: [{ id: "chat-z" }, { id: "chat-a" }] as ReadonlyArray<{
@@ -43,6 +44,7 @@ interface EpicMatch {
   readonly search: {
     readonly focusedAt: number;
     readonly focusArtifactId: string;
+    readonly focusTileInstanceId: string;
   };
 }
 let route: EpicMatch | null = null;
@@ -54,15 +56,14 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => useHandle(),
+  useMaybeOpenEpicHandle: () => openEpicHandleState.handle,
   useOpenEpicHandle: () => {
-    const handle = useHandle();
-    if (handle === null) {
+    if (openEpicHandleState.handle === null) {
       throw new Error(
         "useOpenEpicHandle requires a non-null open epic handle.",
       );
     }
-    return handle;
+    return openEpicHandleState.handle;
   },
 }));
 
@@ -105,7 +106,7 @@ vi.mock(
         readonly epicId: string;
         readonly children: ReactNode;
       }) => {
-        const ready = useHandle() !== null;
+        const ready = openEpicHandleState.handle !== null;
         const value: BrowserSessionsState = {
           hostId: "host-test",
           lifecycle: ready ? "live" : "connecting",
@@ -252,6 +253,8 @@ function renderEpicSurface(tabId: string, epicId: string) {
 
 describe("<EpicSurface />", () => {
   beforeEach(() => {
+    openEpicHandleState.handle = null;
+    readySessionsState.items = [];
     chatRecordsState.chats = [{ id: "chat-z" }, { id: "chat-a" }];
     pipMountState.mounts = 0;
     pipMountState.unmounts = 0;
@@ -262,7 +265,7 @@ describe("<EpicSurface />", () => {
     cleanup();
     route = null;
     renderBody.mockClear();
-    useHandle.setState(null, true);
+    openEpicHandleState.handle = null;
     readySessionsState.items = [];
     viewport.mobile = false;
     useMobileHeaderStore.setState({ rightActionEntries: new Map() });
@@ -296,22 +299,34 @@ describe("<EpicSurface />", () => {
     expect(screen.getByTestId("epic-canvas-body-tab-b")).not.toBeNull();
   });
 
-  it("skips other tasks and tabs but delivers focus requests to its own session", () => {
+  it("forwards repeated focus requests only to the matching task and tab", () => {
     const pane = (focused: boolean) => (
       <TabSurfaceActivityProvider activity={{ visible: true, focused }}>
         <EpicSurface epicId="epic-a" tabId="tab-a" />
       </TabSurfaceActivityProvider>
     );
-    const search = { focusedAt: 1, focusArtifactId: "artifact-a" };
+    const search = {
+      focusedAt: 1,
+      focusArtifactId: "artifact-a",
+      focusTileInstanceId: "tile-a",
+    };
+    const inactive = {
+      active: false,
+      focusedAt: undefined,
+      focusArtifactId: undefined,
+      focusTileInstanceId: undefined,
+    };
     route = { params: { epicId: "epic-b", tabId: "tab-a" }, search };
-    const { rerender } = render(pane(false));
+    const { rerender } = render(pane(true));
     expect(renderBody).toHaveBeenLastCalledWith(
-      expect.objectContaining({ active: false, focusArtifactId: undefined }),
+      expect.objectContaining(inactive),
     );
 
     route = { params: { epicId: "epic-a", tabId: "tab-b" }, search };
-    rerender(pane(false));
-    expect(renderBody).toHaveBeenCalledTimes(1);
+    rerender(pane(true));
+    expect(renderBody).toHaveBeenLastCalledWith(
+      expect.objectContaining(inactive),
+    );
 
     const params = { epicId: "epic-a", tabId: "tab-a" };
     route = { params, search };
@@ -323,7 +338,7 @@ describe("<EpicSurface />", () => {
     route = { params, search: { ...search, focusedAt: 2 } };
     rerender(pane(true));
     expect(renderBody).toHaveBeenLastCalledWith(
-      expect.objectContaining({ active: true, focusedAt: 2 }),
+      expect.objectContaining({ active: true, ...search, focusedAt: 2 }),
     );
     rerender(pane(false));
     expect(renderBody).toHaveBeenLastCalledWith(
@@ -332,7 +347,7 @@ describe("<EpicSurface />", () => {
   });
 
   it("cold-starts browser sessions with a null open-epic handle, then mounts the ready provider when the handle resolves", () => {
-    renderEpicSurface("tab-a", "epic-a");
+    const { rerender } = renderEpicSurface("tab-a", "epic-a");
 
     // (1) Initial null handle: the real provider remains mounted but has no
     // owner yet, so its one context reports connecting with empty inventory.
@@ -346,8 +361,14 @@ describe("<EpicSurface />", () => {
 
     // (2) Handle resolves: the same provider publishes its ready inventory.
     readySessionsState.items = [SAMPLE_SESSION];
+    openEpicHandleState.handle = { epicId: "epic-a" };
+
     act(() => {
-      useHandle.setState({ epicId: "epic-a" });
+      rerender(
+        <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
+          <EpicSurface epicId="epic-a" tabId="tab-a" />
+        </TabSurfaceActivityProvider>,
+      );
     });
 
     const provider = screen.getByTestId("browser-sessions-provider");
@@ -362,7 +383,7 @@ describe("<EpicSurface />", () => {
   });
 
   it("keeps the same AgentBrowserPip instance across the null open-epic handle to ready handle transition", () => {
-    renderEpicSurface("tab-a", "epic-a");
+    const { rerender } = renderEpicSurface("tab-a", "epic-a");
 
     const pip = screen.getByTestId("agent-browser-pip");
     const mountId = pip.dataset.mountId;
@@ -371,8 +392,14 @@ describe("<EpicSurface />", () => {
     expect(pipMountState.unmounts).toBe(0);
 
     readySessionsState.items = [SAMPLE_SESSION];
+    openEpicHandleState.handle = { epicId: "epic-a" };
+
     act(() => {
-      useHandle.setState({ epicId: "epic-a" });
+      rerender(
+        <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
+          <EpicSurface epicId="epic-a" tabId="tab-a" />
+        </TabSurfaceActivityProvider>,
+      );
     });
 
     const pipAfterReady = screen.getByTestId("agent-browser-pip");

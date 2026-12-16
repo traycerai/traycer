@@ -70,6 +70,10 @@ declare global {
   interface Window {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly openTabsAcrossSections: (
+        count: number,
+        teamTaskCount: number,
+      ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
       readonly setSwitcherSelection: (
@@ -271,6 +275,7 @@ window.__appColumnTopProbe = {
       tasks: seededTabs.map(
         (ref, index) => [ref.id, `Task ${String(index)}`] as const,
       ),
+      teamTaskIds: [],
       teamLabel,
     });
   },
@@ -309,6 +314,7 @@ window.__appColumnTopProbe = {
         accountId: "fixture-user",
         hostIds: [LOCAL_HOST.hostId],
         tasks: refs.map((ref, index) => [ref.id, `Task ${String(index)}`]),
+        teamTaskIds: [],
         teamLabel: TEAM_LABEL,
       });
     }
@@ -321,6 +327,20 @@ window.__appColumnTopProbe = {
       items,
       activeItemId: items[0]?.id ?? null,
       stripOrder: refs,
+    });
+  },
+  openTabsAcrossSections: (count, teamTaskCount) => {
+    window.__appColumnTopProbe?.openTabs(count);
+    if (search.get("listing") !== "1") return;
+    void seedPersonalTasks({
+      queryClient,
+      accountId: "fixture-user",
+      hostIds: [LOCAL_HOST.hostId],
+      tasks: seededTabs.map(
+        (ref, index) => [ref.id, `Task ${String(index)}`] as const,
+      ),
+      teamTaskIds: seededTabs.slice(0, teamTaskCount).map((ref) => ref.id),
+      teamLabel: TEAM_LABEL,
     });
   },
 };

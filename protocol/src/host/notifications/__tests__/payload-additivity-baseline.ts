@@ -1407,4 +1407,43 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "actorName",
     ],
   },
+  a2a_review_decided: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "a2a_review_decided" },
+      reviewId: { type: "string", minLength: 1 },
+      decision: { type: "string", enum: ["approved", "rejected", "withheld"] },
+      epicId: { type: "string", minLength: 1 },
+      chatId: { type: "string", minLength: 1 },
+      hostId: { type: "string", minLength: 1 },
+      surface: { type: "string", enum: ["chat", "terminal"] },
+    },
+    required: [
+      "kind",
+      "reviewId",
+      "decision",
+      "epicId",
+      "chatId",
+      "hostId",
+      "surface",
+    ],
+  },
+  a2a_review_pending: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "a2a_review_pending" },
+      environmentId: { type: "string", minLength: 1 },
+      pendingCount: {
+        type: "integer",
+        minimum: 0,
+        maximum: 9007199254740991,
+      },
+      revision: {
+        type: "integer",
+        minimum: 0,
+        maximum: 9007199254740991,
+      },
+    },
+    required: ["kind", "environmentId", "pendingCount", "revision"],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

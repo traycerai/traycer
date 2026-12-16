@@ -143,6 +143,7 @@ import {
   openRuntimeEventSchemaPreExternalReply,
   openRuntimeEventSchemaPreConnectorProposal,
   openRuntimeEventSchemaPreNextSteps,
+  openRuntimeEventSchemaPreSkillChange,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -202,6 +203,7 @@ import {
   openChatRangeResponseSchemaPreConnectorProposal,
   openChatRangeResponseSchemaPreHeldRecords,
   openChatRangeResponseSchemaPreNextSteps,
+  openChatRangeResponseSchemaPreSkillChange,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -225,6 +227,7 @@ import {
   openChatTranscriptWindowSchemaPreExternal,
   openChatTranscriptWindowSchemaPreConnectorProposal,
   openChatTranscriptWindowSchemaPreNextSteps,
+  openChatTranscriptWindowSchemaPreSkillChange,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9924,12 +9927,12 @@ const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreSkillChange,
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
       range: openChatRangeResponseSchemaPreHeldRecords,
-      runtimeEvent: openRuntimeEventSchema,
+      runtimeEvent: openRuntimeEventSchemaPreSkillChange,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
@@ -9940,18 +9943,18 @@ const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
   ]),
 );
 
-/** The open server frame `chat.subscribe@1.60` ships: 1.59's frames with record tags and omissions on `range`. */
+/** The open server frame `chat.subscribe@1.60` ships: 1.59's frames with record tags and omissions on `range`, and no skill change. */
 const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreSkillChange,
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
-      range: openChatRangeResponseSchema,
-      runtimeEvent: openRuntimeEventSchema,
+      range: openChatRangeResponseSchemaPreSkillChange,
+      runtimeEvent: openRuntimeEventSchemaPreSkillChange,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
@@ -10200,8 +10203,21 @@ const attentionClientFrameSchema = lazySchema(() =>
     attending: z.boolean(),
   }),
 );
+// Older readers strip this optional hint. An unmarked stop can also be
+// the first step of closing a background session.
+const [sendV147, deleteV147, editV147, stopV147, ...afterStopV147] =
+  chatSubscribeClientFrameSchemaOptionsV147;
 const chatSubscribeClientFrameSchemaOptionsV154 = [
-  ...chatSubscribeClientFrameSchemaOptionsV147,
+  sendV147,
+  deleteV147,
+  editV147,
+  lazySchema(() =>
+    z.object({
+      ...stopV147.shape,
+      fromStopButton: z.literal(true).optional(),
+    }),
+  ),
+  ...afterStopV147,
   requestAnswerClientFrameSchema,
   requestDecideClientFrameSchema,
   requestInterruptNowClientFrameSchema,

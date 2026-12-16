@@ -1,5 +1,6 @@
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useFocusedDraftTask } from "@/stores/tabs/use-focused-draft-task";
 
 /**
  * Whether this task's view tab is the surface on screen in this window. A task
@@ -7,8 +8,10 @@ import { useTabsStore } from "@/stores/tabs/store";
  * portal) reads this before drawing.
  */
 export function useTabPresented(tabId: string): boolean {
-  return useTabsStore((state) => {
+  const focusedTab = useTabsStore((state) => {
     const focused = selectHostFocusedRef(state);
     return focused !== null && focused.kind === "epic" && focused.id === tabId;
   });
+  // A focused draft whose Send is pending presents the task it opens.
+  return useFocusedDraftTask()?.tabId === tabId || focusedTab;
 }

@@ -208,7 +208,6 @@ function OverlayMember(props: {
       active={props.focused}
       session={null}
       colors={NO_TAB_COLORS}
-      inBlock={false}
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}
@@ -294,7 +293,6 @@ function OverlayTabRow(props: {
       active={props.active}
       session={null}
       colors={appearance?.colors ?? NO_TAB_COLORS}
-      inBlock={false}
       titleIcon={sideTabTitleIconOf(tab.icon)}
       tile={sideTabTileOf({
         title: resolvedTabName,

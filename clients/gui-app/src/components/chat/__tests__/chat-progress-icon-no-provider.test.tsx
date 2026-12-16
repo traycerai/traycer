@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 
 /**
  * Deliberately does NOT mock `@/lib/epic-selectors`: the whole point of the
@@ -11,11 +10,6 @@ import { useEpicPermissionRole } from "@/lib/epic-selectors";
  * `chat-progress-icon.test.tsx`, which mocks the module to control the
  * awareness/permission inputs directly.
  */
-function AmbientPermissionRoleProbe() {
-  useEpicPermissionRole();
-  return null;
-}
-
 afterEach(() => cleanup());
 
 describe("<ChatProgressIcon /> outside an EpicSessionProvider", () => {
@@ -47,17 +41,5 @@ describe("<ChatProgressIcon /> outside an EpicSessionProvider", () => {
     // The idle default icon (EPIC_NODE_ICONS.chat = lucide MessageSquare)
     // rendered without throwing.
     expect(container.querySelector(".lucide-message-square")).not.toBeNull();
-  });
-
-  it("discriminating control: the OLD ambient useEpicPermissionRole() still throws outside a provider, proving the icon's safety comes from the selector switch and not from the hooks becoming lenient", () => {
-    const consoleError = console.error;
-    console.error = () => undefined;
-    try {
-      expect(() => render(<AmbientPermissionRoleProbe />)).toThrow(
-        /must be called inside <EpicSessionProvider>/,
-      );
-    } finally {
-      console.error = consoleError;
-    }
   });
 });

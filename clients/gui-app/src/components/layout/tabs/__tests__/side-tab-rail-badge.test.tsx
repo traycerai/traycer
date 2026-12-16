@@ -1,12 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { SideTabRailBadge } from "../side-strip/side-tab-rail-badge";
-import {
-  railBadgeOf,
-  worstRailBadge,
-  type RailBadgeKind,
-} from "../side-strip/rail-badge-kind";
-import { SIDE_TAB_BADGE_CLASS } from "../side-strip/side-strip-tokens";
+import { railBadgeOf, type RailBadgeKind } from "../side-strip/rail-badge-kind";
 import {
   EMPTY_NOTIFICATION_INDICATOR_STATE,
   type NotificationIndicatorState,
@@ -90,24 +85,6 @@ describe("railBadgeOf", () => {
   });
 });
 
-describe("worstRailBadge", () => {
-  it("returns null for no children or only quiet children", () => {
-    expect(worstRailBadge([])).toBeNull();
-    expect(worstRailBadge([null, null])).toBeNull();
-  });
-
-  it("picks the strongest badge across mixed children", () => {
-    expect(worstRailBadge([null, "unread", "failed"])).toBe("failed");
-    expect(worstRailBadge(["unread", "failed", null, "approval"])).toBe(
-      "approval",
-    );
-    expect(worstRailBadge(["unread", "failed", "reply", "approval"])).toBe(
-      "reply",
-    );
-    expect(worstRailBadge(["unread", null])).toBe("unread");
-  });
-});
-
 describe("SideTabRailBadge", () => {
   // The names and glyphs are written out, not read from the tone table the
   // badge renders from, so a kind wired to the wrong tone fails here.
@@ -119,7 +96,7 @@ describe("SideTabRailBadge", () => {
   ] as const)(
     "renders the %s badge as %j with its glyph",
     (kind, label, glyph) => {
-      render(<SideTabRailBadge kind={kind} size="tile" testId="badge" />);
+      render(<SideTabRailBadge kind={kind} testId="badge" />);
       const badge = screen.getByTestId("badge");
       expect(badge.dataset.kind).toBe(kind);
       expect(badge.getAttribute("aria-label")).toBe(label);
@@ -128,18 +105,4 @@ describe("SideTabRailBadge", () => {
       ).not.toBeNull();
     },
   );
-
-  it("renders on a leading-slot badge with the smaller glyph size", () => {
-    render(<SideTabRailBadge kind="approval" size="leading" testId="badge" />);
-    const badge = screen.getByTestId("badge");
-    for (const token of SIDE_TAB_BADGE_CLASS.split(" ")) {
-      expect(badge.classList.contains(token)).toBe(true);
-    }
-    const glyph = badge.querySelector('[data-status-glyph="approval"]');
-    expect(glyph).not.toBeNull();
-    expect(glyph?.classList.contains("size-3.5")).toBe(true);
-    // The wrapper already carries the accessible name; the inner glyph must
-    // not double it up for assistive tech.
-    expect(glyph?.getAttribute("aria-hidden")).toBe("true");
-  });
 });

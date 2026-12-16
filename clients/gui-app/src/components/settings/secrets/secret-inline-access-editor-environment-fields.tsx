@@ -1,10 +1,9 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-environment-secret-access";
 import type {
   DomainPatternRow,
   DomainPatternRowsDraft,
@@ -13,94 +12,24 @@ import {
   MAX_SECRET_DOMAIN_PATTERNS,
   type SecretDomainPatternValidation,
 } from "@/lib/sandboxes/secret-domain-patterns";
-import { environmentNetworkPolicyReachLine } from "@/lib/sandboxes/secrets-page-copy";
-import { cn } from "@/lib/utils";
-
-function AllowedDomainsBody(props: {
-  readonly environmentLabel: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-}): ReactNode {
-  if (props.networkPolicy === null) {
-    return (
-      <p data-testid="secret-allowed-domains-unavailable">
-        The network policy is unavailable right now.
-      </p>
-    );
-  }
-  const { mode, allow } = props.networkPolicy;
-  return (
-    <>
-      <p className="font-semibold text-foreground">
-        {props.environmentLabel} · Network policy
-      </p>
-      <p className="pt-1" data-testid="secret-allowed-domains-reach">
-        {environmentNetworkPolicyReachLine(
-          props.environmentLabel,
-          mode,
-          allow.length > 0,
-        )}
-      </p>
-      {allow.length === 0 ? null : (
-        <ul className="mt-2 flex max-h-40 flex-col gap-0.5 overflow-y-auto font-mono text-foreground">
-          {allow.map((entry) => (
-            <li key={entry}>{entry}</li>
-          ))}
-        </ul>
-      )}
-    </>
-  );
-}
-
-/** "View allowed domains": what the environment's network policy lets sandboxes reach. */
-export function AllowedDomainsDisclosure(props: {
-  readonly environmentLabel: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-  readonly disabled: boolean;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  return (
-    <div data-testid="secret-view-allowed-domains">
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        aria-expanded={open}
-        disabled={props.disabled}
-        onClick={() => setOpen((prior) => !prior)}
-      >
-        View allowed domains
-      </Button>
-      {open ? (
-        <div
-          className="mt-2 rounded-md bg-foreground/6 px-2.5 py-2 text-ui-xs text-muted-foreground"
-          data-testid="secret-allowed-domains-body"
-        >
-          <AllowedDomainsBody
-            environmentLabel={props.environmentLabel}
-            networkPolicy={props.networkPolicy}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-}
 
 function DomainPatternRowItem(props: {
   readonly row: DomainPatternRow;
+  readonly index: number;
   readonly validation: SecretDomainPatternValidation;
   readonly baseId: string;
   readonly disabled: boolean;
   readonly shouldFocus: boolean;
+  readonly panelFocus: boolean;
   readonly onChangeValue: (id: number, value: string) => void;
   readonly onToggleSubdomains: (id: number, checked: boolean) => void;
   readonly onRemove: (id: number) => void;
 }): ReactNode {
   const { row, validation } = props;
-  const inputId = `${props.baseId}-pattern-${row.id}`;
   const checkboxId = `${props.baseId}-subdomains-${row.id}`;
-  const previewId = `${props.baseId}-coverage-${row.id}`;
+  const problemId = `${props.baseId}-problem-${row.id}`;
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const isInvalid = validation.kind === "invalid";
+  const problem = validation.kind === "invalid" ? validation.message : null;
 
   useEffect(() => {
     if (props.shouldFocus) inputRef.current?.focus({ preventScroll: true });
@@ -108,50 +37,34 @@ function DomainPatternRowItem(props: {
 
   return (
     <div
-      className="flex flex-col gap-1 border-b border-border/40 pb-2.5 last:border-b-0 last:pb-0"
+      className="grid max-w-160 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
       data-testid="secret-access-pattern-row"
     >
-      <Label htmlFor={inputId} size="xs">
-        Domain pattern
-      </Label>
-      <div className="flex items-center gap-1.5">
-        <Input
-          id={inputId}
-          ref={inputRef}
-          font="mono"
-          type="text"
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          placeholder="e.g. api.example.com"
-          value={row.value}
-          disabled={props.disabled}
-          aria-invalid={isInvalid ? true : undefined}
-          aria-describedby={previewId}
-          onChange={(event) =>
-            props.onChangeValue(row.id, event.currentTarget.value)
-          }
-          data-testid="secret-access-pattern-input"
-        />
-        <Button
-          type="button"
-          variant="muted-destructive"
-          size="icon-sm-touch"
-          disabled={props.disabled}
-          aria-label="Remove pattern"
-          onClick={() => props.onRemove(row.id)}
-          data-testid="secret-access-pattern-remove"
-        >
-          <Trash2 className="size-4" aria-hidden />
-        </Button>
-      </div>
-      <div className="flex items-center gap-2 pt-1">
+      <Input
+        ref={inputRef}
+        font="mono"
+        type="text"
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        placeholder="e.g. api.example.com"
+        value={row.value}
+        disabled={props.disabled}
+        aria-label={`Domain pattern ${props.index + 1}`}
+        aria-invalid={problem === null ? undefined : true}
+        aria-describedby={problem === null ? undefined : problemId}
+        onChange={(event) =>
+          props.onChangeValue(row.id, event.currentTarget.value)
+        }
+        data-row-panel-focus={props.panelFocus ? "" : undefined}
+        data-testid="secret-access-pattern-input"
+      />
+      <div className="col-span-full row-start-2 flex items-center gap-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
         <Checkbox
           id={checkboxId}
           checked={validation.includeSubdomains}
           disabled={props.disabled || !validation.canToggleSubdomains}
-          aria-describedby={previewId}
           onCheckedChange={(checked) =>
             props.onToggleSubdomains(row.id, checked === true)
           }
@@ -161,60 +74,79 @@ function DomainPatternRowItem(props: {
           Include subdomains
         </Label>
       </div>
-      <p
-        id={previewId}
-        aria-live="polite"
-        className={cn(
-          "min-h-4 text-ui-xs",
-          isInvalid ? "text-destructive" : "text-muted-foreground",
-        )}
-        data-testid="secret-access-pattern-preview"
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-sm-touch"
+        className="col-start-2 row-start-1 sm:col-start-3"
+        disabled={props.disabled}
+        aria-label={`Remove pattern ${props.index + 1}`}
+        onClick={() => props.onRemove(row.id)}
+        data-testid="secret-access-pattern-remove"
       >
-        {validation.previewText}
-      </p>
+        <X className="size-3.5" aria-hidden />
+      </Button>
+      {problem === null ? null : (
+        <p
+          id={problemId}
+          role="alert"
+          className="col-span-full text-ui-xs text-destructive"
+          data-testid="secret-access-pattern-problem"
+        >
+          {problem}
+        </p>
+      )}
     </div>
   );
 }
 
-/** The drafted pattern rows and Add pattern, with `trailing` beside it. */
 export function DomainPatternFields(props: {
   readonly draft: DomainPatternRowsDraft;
   readonly disabled: boolean;
-  readonly trailing: ReactNode;
+  /** The first row's field is its panel's first focus target. */
+  readonly markFirstForFocus: boolean;
 }): ReactNode {
   const baseId = useId();
   const { draft } = props;
+  if (draft.rows.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       {draft.rows.map((row, index) => (
         <DomainPatternRowItem
           key={row.id}
           row={row}
+          index={index}
           validation={draft.evaluated.rows[index]}
           baseId={baseId}
           disabled={props.disabled}
           shouldFocus={draft.focusRowId === row.id}
+          panelFocus={index === 0 ? props.markFirstForFocus : false}
           onChangeValue={draft.change}
           onToggleSubdomains={draft.toggleSubdomains}
           onRemove={draft.remove}
         />
       ))}
-      <div className="flex flex-wrap items-center gap-2">
-        {draft.rows.length < MAX_SECRET_DOMAIN_PATTERNS ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={props.disabled}
-            onClick={draft.add}
-            data-testid="secret-access-add-pattern"
-          >
-            <Plus className="size-3.5" aria-hidden />
-            Add pattern
-          </Button>
-        ) : null}
-        {props.trailing}
-      </div>
     </div>
+  );
+}
+
+export function DomainPatternAddButton(props: {
+  readonly draft: DomainPatternRowsDraft;
+  readonly disabled: boolean;
+}): ReactNode {
+  if (props.draft.rows.length >= MAX_SECRET_DOMAIN_PATTERNS) return null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="-ml-2.5"
+      disabled={props.disabled}
+      onClick={props.draft.add}
+      data-testid="secret-access-add-pattern"
+    >
+      <Plus className="size-3.5" aria-hidden />
+      Add pattern
+    </Button>
   );
 }

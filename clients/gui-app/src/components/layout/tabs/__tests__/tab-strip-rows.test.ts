@@ -5,12 +5,7 @@ import {
   taskPinReadOf,
   type StripItemPinProps,
 } from "@/components/layout/tabs/tab-strip-rows";
-import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
-import type {
-  TabCustomizations,
-  TabGroup,
-  TabGroups,
-} from "@/stores/tabs/tab-groups";
+import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 
@@ -43,31 +38,6 @@ const SPLIT_D_EMPTY: StripItem = {
   leftRatio: 0.5,
 };
 
-function grouped(
-  entries: ReadonlyArray<readonly [TabRef, string]>,
-): TabCustomizations {
-  return Object.fromEntries(
-    entries.map(([ref, groupId]) => [
-      tabRefKey(ref),
-      { color: null, icon: null, groupId },
-    ]),
-  );
-}
-
-/**
- * A group as the account's projection holds it. Only a group stamped with its
- * owner is drawn (`drawnTabGroup`), so an unstamped one here would test the
- * strip's behaviour for residual local data, not for a group.
- */
-function group(collapsed: boolean): TabGroup {
-  return {
-    name: "Work",
-    color: "#8ab4f8",
-    collapsed,
-    organizationOwnerId: "user-1",
-  };
-}
-
 function ids(items: ReadonlyArray<StripItem>): ReadonlyArray<string> {
   return items.map((item) => item.id);
 }
@@ -75,63 +45,10 @@ function ids(items: ReadonlyArray<StripItem>): ReadonlyArray<string> {
 describe("stripRowsOf", () => {
   it("counts tab members before each item, a split counting its tab halves", () => {
     const items = [tab(A), SPLIT_BC, SPLIT_D_EMPTY, tab(D)];
-    const rows = stripRowsOf(ids(items), items, undefined, undefined);
+    const rows = stripRowsOf(ids(items), items);
     expect(rows.map((row) => row.memberOffset)).toEqual([0, 1, 3, 4]);
     expect(rows.map((row) => row.stripIndex)).toEqual([0, 1, 2, 3]);
     expect(rows.map((row) => row.itemId)).toEqual(ids(items));
-  });
-
-  it("starts a group on its first member only, and again after a break", () => {
-    const items = [tab(A), tab(B), tab(C), tab(D)];
-    const groups: TabGroups = { g: group(false) };
-    const customizations = grouped([
-      [A, "g"],
-      [B, "g"],
-      [D, "g"],
-    ]);
-    const rows = stripRowsOf(ids(items), items, groups, customizations);
-    expect(rows.map((row) => row.groupStart?.groupId ?? null)).toEqual([
-      "g",
-      null,
-      null,
-      "g",
-    ]);
-    expect(rows.every((row) => !row.hidden)).toBe(true);
-  });
-
-  it("names the group on every member, not only the first", () => {
-    const items = [tab(A), tab(B), tab(C)];
-    const groups: TabGroups = { g: group(false) };
-    const customizations = grouped([
-      [A, "g"],
-      [B, "g"],
-    ]);
-    const rows = stripRowsOf(ids(items), items, groups, customizations);
-    expect(rows.map((row) => row.group?.groupId ?? null)).toEqual([
-      "g",
-      "g",
-      null,
-    ]);
-  });
-
-  it("hides the members of a collapsed group but keeps its start", () => {
-    const items = [tab(A), tab(B), tab(C)];
-    const groups: TabGroups = { g: group(true) };
-    const customizations = grouped([
-      [A, "g"],
-      [B, "g"],
-    ]);
-    const rows = stripRowsOf(ids(items), items, groups, customizations);
-    expect(rows.map((row) => row.hidden)).toEqual([true, true, false]);
-    expect(rows[0]?.groupStart).toEqual({ groupId: "g", group: group(true) });
-  });
-
-  it("draws no group start for a group id with no group record", () => {
-    const items = [tab(A)];
-    const rows = stripRowsOf(ids(items), items, {}, grouped([[A, "missing"]]));
-    expect(rows[0]?.groupStart).toBeNull();
-    expect(rows[0]?.group).toBeNull();
-    expect(rows[0]?.hidden).toBe(false);
   });
 });
 

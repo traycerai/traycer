@@ -9,7 +9,6 @@ import {
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { projectBrowserScreencastOpenRequestToV10 } from "./browser-contracts-v1-bridge";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -44,13 +43,9 @@ export type BrowserScreencastStreamClientOptions =
  * Typed wrapper over one `browser.screencast` subscription - a
  * scope-authorized, tab-addressed media stream for a single viewer.
  *
- * The frozen @1 and @2.0 lines share frames; @2.1 also reports the logical
- * viewport for padded video capture. The live schema lifts older epochs with
- * a null logicalViewport, retaining their original video geometry.
- *
- * Epic requests are projected per negotiated session. Independent requests
- * negotiate the newest scope-addressed minor; a @1 host refuses their strict
- * scope-shaped params rather than serving another inventory.
+ * @2.1 reports the logical viewport for padded video capture. The live schema
+ * lifts older minors with a null logicalViewport, retaining their original
+ * video geometry.
  */
 export class BrowserScreencastStreamClient {
   private readonly session: IStreamSession;
@@ -186,11 +181,6 @@ function openScreencastSubscription(
   return wsStreamClient.subscribeWithParamsProvider(
     "browser.screencast",
     (version) => {
-      if (version?.major === 1 && request.scope.kind === "epic")
-        return projectBrowserScreencastOpenRequestToV10(
-          request,
-          request.scope.epicId,
-        );
       if (
         version !== null &&
         (version.major > 2 ||

@@ -957,6 +957,24 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
+  { path: "metrics", options: [], args: [] },
+  {
+    path: "metrics publish",
+    options: [
+      { flags: "--denominator <number>", mandatory: false },
+      { flags: "--json", mandatory: false },
+      { flags: "--key <key>", mandatory: false },
+      { flags: "--label <key=value>", mandatory: false },
+      { flags: "--metric <name>", mandatory: false },
+      { flags: "--metric-version <number>", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--occurred-at <time>", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+      { flags: "--stdin", mandatory: false },
+      { flags: "--value <number>", mandatory: false },
+    ],
+    args: [],
+  },
   { path: "agent", options: [], args: [] },
   {
     path: "agent list",
@@ -1571,7 +1589,6 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host activation-handoff --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
-        "traycer host install --desktop-replace-park",
         "traycer host service install --desktop-register-over-park",
         // Host lifecycle modes: the desktop's automatic quit-time stop in
         // Linked and Stop-if-idle modes. A person stops a host with plain

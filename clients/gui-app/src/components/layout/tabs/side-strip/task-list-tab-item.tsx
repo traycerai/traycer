@@ -86,15 +86,12 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
 
 function sameTaskListTabRow(a: TaskListTabRow, b: TaskListTabRow): boolean {
   if (a === b) return true;
-  const { memberTabs: aMembers, group: aGroup, ...aRest } = a;
-  const { memberTabs: bMembers, group: bGroup, ...bRest } = b;
+  const { memberTabs: aMembers, ...aRest } = a;
+  const { memberTabs: bMembers, ...bRest } = b;
   return (
     shallow(aRest, bRest) &&
     aMembers.length === bMembers.length &&
-    aMembers.every((tab, index) => tab === bMembers[index]) &&
-    (aGroup === null || bGroup === null
-      ? aGroup === bGroup
-      : aGroup.groupId === bGroup.groupId && aGroup.group === bGroup.group)
+    aMembers.every((tab, index) => tab === bMembers[index])
   );
 }
 

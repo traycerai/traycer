@@ -84,7 +84,6 @@ function baseProps(): SideTabRowProps {
     active: false,
     session: null,
     colors: [],
-    inBlock: false,
     titleIcon: null,
     tile: { kind: "monogram", text: "FL" },
     badge: null,

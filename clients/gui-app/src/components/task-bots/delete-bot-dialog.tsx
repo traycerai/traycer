@@ -105,7 +105,7 @@ export function DeleteBotDialog(props: {
 /**
  * The bot's own check before each delete: the chats not deleted yet are
  * still exactly the bot's own, each still there and still the viewer's.
- * The task keeping a bot and nothing working are checked for every delete
+ * No bot under another and nothing working are checked for every delete
  * already (`agentSubtreeDeleteBlockedReason`).
  */
 function recheckBotDelete(

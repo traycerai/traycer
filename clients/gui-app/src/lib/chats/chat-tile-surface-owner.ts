@@ -240,6 +240,7 @@ function unwatchHandle(instanceId: string): void {
  */
 function publishChatTileSurface(surface: ChatTileSurface): () => void {
   const { instanceId } = surface.occurrence;
+  const mountedBefore = surfaces.has(instanceId);
   const held = surfaces.get(instanceId) ?? {
     live: null,
     copy: null,
@@ -262,6 +263,7 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
     held.hidden = surface;
   }
   refresh([instanceId]);
+  if (!mountedBefore) notify();
   return () => {
     if (surface.kind === "live") {
       if (held.live !== surface) return;
@@ -274,14 +276,19 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
       if (held.hidden !== surface) return;
       held.hidden = null;
     }
+    let unmounted = false;
     if (held.live === null && held.copy === null && held.hidden === null) {
-      if (surfaces.get(instanceId) === held) surfaces.delete(instanceId);
+      if (surfaces.get(instanceId) === held) {
+        surfaces.delete(instanceId);
+        unmounted = true;
+      }
       if (surfaces.size === 0) {
         sourcesUnsubscribe?.();
         sourcesUnsubscribe = null;
       }
     }
     refresh([instanceId]);
+    if (unmounted) notify();
   };
 }
 
@@ -344,7 +351,18 @@ export function readMountedChatTileBinding(
   return binding;
 }
 
-/** Called whenever any tile's {@link readChatTileSurfaceOwner} answer may have changed. */
+/**
+ * Whether a chat body is mounted for tile `instanceId` and has published what
+ * it shows, its owner established or not.
+ */
+export function readChatTileSurfaceMounted(instanceId: string): boolean {
+  return surfaces.has(instanceId);
+}
+
+/**
+ * Called whenever any tile's {@link readChatTileSurfaceOwner} or
+ * {@link readChatTileSurfaceMounted} answer may have changed.
+ */
 export function subscribeChatTileSurface(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

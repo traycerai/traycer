@@ -1,21 +1,8 @@
 import { shallow } from "zustand/shallow";
 import type { StripItem } from "@/stores/tabs/layout";
-import {
-  drawnTabGroup,
-  stripItemGroupId,
-  type TabCustomizations,
-  type TabGroup,
-  type TabGroups,
-} from "@/stores/tabs/tab-groups";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
-
-/** A tab group that begins at this strip item. */
-export interface StripRowGroupStart {
-  readonly groupId: string;
-  readonly group: TabGroup;
-}
 
 /** One strip item as every presentation walks it, independent of layout. */
 export interface StripRow {
@@ -24,47 +11,22 @@ export interface StripRow {
   readonly stripIndex: number;
   /** Tab members before this item; a split counts each tab half. */
   readonly memberOffset: number;
-  /** Set on the first item of a group, where the group header draws. */
-  readonly groupStart: StripRowGroupStart | null;
-  /** The group this item belongs to, on every member of it. */
-  readonly group: StripRowGroupStart | null;
-  /** A member of a collapsed group, drawn under its header only. */
-  readonly hidden: boolean;
 }
 
 /**
- * Walks the strip's items once, pairing each with its group boundary, its
- * collapsed state and the member offset the Alt-digit badges count from.
- * `headerItemIds` and `layoutItems` are index-aligned.
+ * Walks the strip's items once, pairing each with the member offset the
+ * Alt-digit badges count from. `headerItemIds` and `layoutItems` are
+ * index-aligned.
  */
 export function stripRowsOf(
   headerItemIds: ReadonlyArray<string>,
   layoutItems: ReadonlyArray<StripItem>,
-  groups: TabGroups | undefined,
-  customizations: TabCustomizations | undefined,
 ): ReadonlyArray<StripRow> {
   const rows: Array<StripRow> = [];
   let memberOffset = 0;
-  let previousGroupId: string | null = null;
   headerItemIds.forEach((itemId, stripIndex) => {
     const layoutItem = layoutItems.at(stripIndex);
-    const groupId =
-      layoutItem === undefined
-        ? null
-        : stripItemGroupId(layoutItem, customizations);
-    const group = drawnTabGroup(groups, groupId);
-    const firstInGroup = groupId !== null && previousGroupId !== groupId;
-    const membership =
-      groupId !== null && group !== undefined ? { groupId, group } : null;
-    rows.push({
-      itemId,
-      stripIndex,
-      memberOffset,
-      groupStart: firstInGroup ? membership : null,
-      group: membership,
-      hidden: group?.collapsed === true,
-    });
-    previousGroupId = groupId;
+    rows.push({ itemId, stripIndex, memberOffset });
     memberOffset += layoutItem === undefined ? 0 : tabMemberCount(layoutItem);
   });
   return rows;

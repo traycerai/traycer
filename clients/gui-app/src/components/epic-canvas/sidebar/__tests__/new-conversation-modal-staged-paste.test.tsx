@@ -584,7 +584,8 @@ describe("new-conversation modal mounted editor host updates", () => {
         ?.selection,
     ).toEqual({ from: 1, to: 1 });
     expect(editorDocument()).toEqual(hostContent);
-    await userEvent.type(editor, " typed");
+    act(() => handle.focusAtEnd("hold-view"));
+    await userEvent.type(editor, " typed", { skipClick: true });
     await waitFor(() => {
       const typedHostContent = typed("host body typed");
       expect(editorDocument()).toEqual(typedHostContent);

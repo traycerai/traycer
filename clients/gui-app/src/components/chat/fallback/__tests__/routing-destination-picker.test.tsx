@@ -1635,7 +1635,7 @@ describe("RoutingDestinationPicker", () => {
         chatKind: "chat",
       })?.text;
       expect(expected).toBe(
-        "This agent's worktree no longer exists on Session host. Start a new agent from this task.",
+        "This agent's worktree no longer exists on Session host. Start a new bot from this task.",
       );
       expect(statusLines()).toContain(expected);
       expect(kit.toast).not.toHaveBeenCalled();

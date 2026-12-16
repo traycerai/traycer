@@ -26,6 +26,7 @@ import {
   makeSelectIsActivePane,
   makeSelectIsActiveTile,
   makeSelectTabActivation,
+  prepareGuardedEpicTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import * as chatTabViewportHandoff from "@/stores/chats/chat-tab-viewport-handoff";
@@ -3173,5 +3174,93 @@ describe("ticket 20: pre-structural-mutation viewport handoff wiring", () => {
       anchorIndex: null,
       offset: 0,
     });
+  });
+});
+
+describe("a task's reserved tab record", () => {
+  function persistedTabIds(): readonly string[] {
+    const raw = window.localStorage.getItem(epicCanvasKey(null));
+    if (raw === null) throw new Error("expected persisted canvas state");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !isRecord(parsed.state))
+      throw new Error("expected persisted state record");
+    const { tabsById, canvasByTabId } = parsed.state;
+    if (!isRecord(tabsById) || !isRecord(canvasByTabId))
+      throw new Error("expected persisted tab records");
+    return [...Object.keys(tabsById), ...Object.keys(canvasByTabId)];
+  }
+
+  it("is readable by tab id but not open, and refuses an id that is taken or open", () => {
+    const store = useEpicCanvasStore.getState();
+    const claim = prepareGuardedEpicTab("reserved-tab", "epic-r", undefined);
+
+    expect(store.reserveEpicTab(claim)).toBe(true);
+    const state = useEpicCanvasStore.getState();
+    expect(state.tabsById["reserved-tab"]).toBe(claim.tab);
+    expect(state.canvasByTabId["reserved-tab"]).toBe(claim.canvas);
+    expect(state.openTabOrder).not.toContain("reserved-tab");
+
+    expect(
+      store.reserveEpicTab(
+        prepareGuardedEpicTab("reserved-tab", "epic-r", undefined),
+      ),
+    ).toBe(false);
+    const openId = store.openEpicTab("epic-open", "Open");
+    expect(
+      store.reserveEpicTab(
+        prepareGuardedEpicTab(openId, "epic-open", undefined),
+      ),
+    ).toBe(false);
+  });
+
+  it("is left out of the persisted state until adopted", () => {
+    const store = useEpicCanvasStore.getState();
+    const claim = prepareGuardedEpicTab("reserved-tab", "epic-r", undefined);
+    store.openEpicTab("epic-other", "Other");
+    store.reserveEpicTab(claim);
+
+    expect(persistedTabIds()).not.toContain("reserved-tab");
+
+    expect(store.adoptReservedEpicTab(claim.tab)).toBe(true);
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+      "reserved-tab",
+    );
+    expect(persistedTabIds()).toContain("reserved-tab");
+  });
+
+  it("is adopted only as the exact reserved record, and only once", () => {
+    const store = useEpicCanvasStore.getState();
+    const claim = prepareGuardedEpicTab("reserved-tab", "epic-r", undefined);
+    store.reserveEpicTab(claim);
+
+    expect(store.adoptReservedEpicTab({ ...claim.tab, name: "Impostor" })).toBe(
+      false,
+    );
+    expect(store.adoptReservedEpicTab(claim.tab)).toBe(true);
+    expect(store.adoptReservedEpicTab(claim.tab)).toBe(false);
+    expect(
+      useEpicCanvasStore
+        .getState()
+        .openTabOrder.filter((id) => id === "reserved-tab"),
+    ).toHaveLength(1);
+  });
+
+  it("is released with its canvas, and an opened record is not", () => {
+    const store = useEpicCanvasStore.getState();
+    const claim = prepareGuardedEpicTab("reserved-tab", "epic-r", undefined);
+    store.reserveEpicTab(claim);
+
+    expect(store.releaseReservedEpicTab(claim.tab)).toBe(true);
+    const released = useEpicCanvasStore.getState();
+    expect(released.tabsById["reserved-tab"]).toBeUndefined();
+    expect(released.canvasByTabId["reserved-tab"]).toBeUndefined();
+
+    const opened = prepareGuardedEpicTab("opened-tab", "epic-o", undefined);
+    store.reserveEpicTab(opened);
+    store.adoptReservedEpicTab(opened.tab);
+    expect(store.releaseReservedEpicTab(opened.tab)).toBe(false);
+    expect(useEpicCanvasStore.getState().tabsById["opened-tab"]).toBe(
+      opened.tab,
+    );
   });
 });

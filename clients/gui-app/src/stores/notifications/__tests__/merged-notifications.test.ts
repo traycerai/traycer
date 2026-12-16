@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -1238,7 +1239,7 @@ describe("merged notifications feed", () => {
 
   describe("collaboration cloud rows", () => {
     it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV110 = {
+      const feedRow: HostNotificationsCloudFeedRowV111 = {
         entryId: "collab-invite-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:access:epic-1",
@@ -1274,7 +1275,7 @@ describe("merged notifications feed", () => {
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {
-      const feedRow: HostNotificationsCloudFeedRowV110 = {
+      const feedRow: HostNotificationsCloudFeedRowV111 = {
         entryId: "collab-thread-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:comment:threadCreated:thread-1",
@@ -1314,6 +1315,139 @@ describe("merged notifications feed", () => {
       expect(
         notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
       ).toEqual({ unread: 1, attention: 0 });
+    });
+  });
+  describe("a team's review decision cloud rows", () => {
+    const reviewRow = (
+      payload: Record<string, unknown>,
+    ): HostNotificationsCloudFeedRowV111 => ({
+      entryId: "review-decided-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review:review-1",
+      entry: {
+        id: "review-decided-1",
+        updatedAt: 300,
+        readAt: null,
+        kind: "a2a.review.decided",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload,
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+
+    it("opens the sending agent's chat on the payload's host, with the decision's title", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "withheld",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-sender",
+          surface: "chat",
+        }),
+      );
+
+      expect(row.title).toBe("Approved, but not released: access changed");
+      expect(row.body).toBe("Your agent's message to a team's bot");
+      expect(row.category).toBe("task");
+      expect(row.payload).toEqual({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-sender",
+        surface: "chat",
+      });
+    });
+
+    it("marks a terminal sender's navigation, so it is resolved when opened and never opened as a chat it may not be", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({
+          kind: "a2a_review_decided",
+          reviewId: "review-1",
+          decision: "approved",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          hostId: "host-sender",
+          surface: "terminal",
+        }),
+      );
+
+      expect(row.payload).toEqual({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-sender",
+        surface: "terminal",
+      });
+    });
+
+    it("still renders the fallback title when the payload does not parse", () => {
+      const row = rowFromCloudFeedRow(
+        reviewRow({ kind: "a2a_review_decided", decision: "approved" }),
+      );
+
+      expect(row.title).toBe("Message reviewed");
+    });
+  });
+
+  describe("a team's waiting review count cloud rows", () => {
+    const pendingRow = (
+      payload: Record<string, unknown>,
+    ): HostNotificationsCloudFeedRowV112 => ({
+      entryId: "review-pending-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "a2a-review-queue:env-1",
+      entry: {
+        id: "review-pending-1",
+        updatedAt: 300,
+        readAt: null,
+        kind: "a2a.review.pending",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: null,
+        chatId: null,
+        payload,
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+
+    it("titles the count, names the queue and opens the review queue", () => {
+      const row = rowFromCloudFeedRow(
+        pendingRow({
+          kind: "a2a_review_pending",
+          environmentId: "env-1",
+          pendingCount: 3,
+          revision: 9,
+        }),
+      );
+
+      expect(row.title).toBe("3 messages waiting for your team's review");
+      expect(row.body).toBe("Open the review queue to approve or reject them");
+      expect(row.category).toBe("collaboration");
+      expect(row.severity).toBe("needs_action");
+      expect(row.reviewQueue).toEqual({
+        environmentId: "env-1",
+        pendingCount: 3,
+      });
+      expect(row.payload).toEqual({
+        kind: "a2aReviewQueue",
+        environmentId: "env-1",
+      });
+    });
+
+    it("says only that messages wait, and carries no queue, when the payload does not parse", () => {
+      const row = rowFromCloudFeedRow(
+        pendingRow({ kind: "a2a_review_pending", pendingCount: "many" }),
+      );
+
+      expect(row.title).toBe("Messages waiting for your team's review");
+      expect(row.reviewQueue).toBeNull();
     });
   });
 
@@ -1411,7 +1545,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV110 = {
+      const feedRow: HostNotificationsCloudFeedRowV112 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",

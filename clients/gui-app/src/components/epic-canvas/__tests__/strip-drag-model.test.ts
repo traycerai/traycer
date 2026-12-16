@@ -14,7 +14,6 @@ import {
   type ResolveStripDragInput,
   type StripDragGeometry,
   type StripDragState,
-  type StripGroupExtent,
   type StripSlot,
 } from "@/components/epic-canvas/dnd/strip-drag-model";
 
@@ -43,7 +42,7 @@ function resolveCentre(
 
 /** A reorder state at `targetIndex`, the carry-over a frame resolves from. */
 function reorderAt(targetIndex: number): StripDragState {
-  return { kind: "reorder", targetIndex, groupId: null, joinsGroup: false };
+  return { kind: "reorder", targetIndex };
 }
 
 /** What a frame shows: a split on a task, or the gap at an index. */
@@ -85,7 +84,6 @@ function slots(
       advance: isLast ? width : width + gap,
       isMergeTarget: mergeable === null ? true : (mergeable[index] ?? true),
       lane: null,
-      groupId: null,
     };
     contentStart += width + gap;
     return slot;
@@ -121,47 +119,12 @@ function gappedGeometryFor(
   return {
     slots: built,
     otherLaneSlots: [],
-    groups: [],
-    runGap: gap,
     sourceIndex,
     grabOffset: source.extent / 2,
     sourceInitialStart: ORIGIN + source.contentStart,
     sourceExtent: source.extent,
     bandStart: 0,
     bandEnd: 38,
-  };
-}
-
-/** A group drawn from `start` to `end`, with no gap between its tabs, unlocked. */
-function extentOf(
-  groupId: string,
-  start: number,
-  end: number,
-): StripGroupExtent {
-  return { groupId, start, end, lane: null, rowGap: 0, locked: false };
-}
-
-/**
- * A strip of equal 100-wide tabs, `groupIds` giving each tab's group, with the
- * groups drawn as `extents` (content-box ranges) and the source at `sourceIndex`.
- */
-function groupedGeometryFor(
-  groupIds: ReadonlyArray<string | null>,
-  extents: ReadonlyArray<StripGroupExtent>,
-  sourceIndex: number,
-): StripDragGeometry {
-  const plain = geometryFor(
-    groupIds.map(() => 100),
-    sourceIndex,
-    null,
-  );
-  return {
-    ...plain,
-    slots: plain.slots.map((slot, index) => ({
-      ...slot,
-      groupId: groupIds[index] ?? null,
-    })),
-    groups: extents,
   };
 }
 
@@ -374,14 +337,12 @@ describe("header strip drag model", () => {
         expect(at(fromLeft, centre)).toEqual({
           kind: "merge",
           targetIndex: 0,
-          groupId: null,
           targetItemId: "item-1",
           targetSide: "left",
         });
         expect(at(fromRight, centre)).toEqual({
           kind: "merge",
           targetIndex: 2,
-          groupId: null,
           targetItemId: "item-1",
           targetSide: "right",
         });
@@ -422,7 +383,6 @@ describe("header strip drag model", () => {
       expect(resolveCentre(fromLeft, ORIGIN + 75, passed)).toEqual({
         kind: "merge",
         targetIndex: 1,
-        groupId: null,
         targetItemId: "item-1",
         targetSide: "right",
       });
@@ -469,34 +429,7 @@ describe("header strip drag model", () => {
   describe("the zones on mixed rows, in both strips", () => {
     // The top bar's tabs of unequal widths; the sidebar's 52px two-line rows,
     // 32px rows and a 66px split pair (which cannot be split with) a 2px gap
-    // apart; and the sidebar with a group block around the 32px row and the
-    // pair, its header and padding 24px above them and 4px below.
-    const sidebarWithBlock = (sourceIndex: number): StripDragGeometry => {
-      const plain = gappedGeometryFor(
-        [52, 32, 66, 52, 32],
-        sourceIndex,
-        [true, true, false, true, true],
-        2,
-      );
-      const starts = [0, 78, 112, 184, 238];
-      const built = plain.slots.map((slot, index) => ({
-        ...slot,
-        contentStart: starts[index] ?? 0,
-        advance:
-          index + 1 < starts.length
-            ? (starts[index + 1] ?? 0) - (starts[index] ?? 0)
-            : slot.extent,
-        groupId: index === 1 || index === 2 ? "g" : null,
-      }));
-      const source = built[sourceIndex];
-      return {
-        ...plain,
-        slots: built,
-        otherLaneSlots: [],
-        groups: [{ ...extentOf("g", 54, 182), rowGap: 2 }],
-        sourceInitialStart: ORIGIN + source.contentStart,
-      };
-    };
+    // apart.
     const strips: ReadonlyArray<{
       readonly name: string;
       readonly geometryFor: (sourceIndex: number) => StripDragGeometry;
@@ -516,7 +449,6 @@ describe("header strip drag model", () => {
             2,
           ),
       },
-      { name: "the sidebar with a block", geometryFor: sidebarWithBlock },
     ];
 
     for (const strip of strips) {
@@ -578,159 +510,6 @@ describe("header strip drag model", () => {
     }
   });
 
-  describe("group membership", () => {
-    // Five 100-wide tabs: t1 and t2 are group "g", drawn as one block that
-    // reaches 4px past them (content 96..304).
-    const grouped = (sourceIndex: number): StripDragGeometry =>
-      groupedGeometryFor(
-        [null, "g", "g", null, null],
-        [extentOf("g", 96, 304)],
-        sourceIndex,
-      );
-    const dropAt = (geometry: StripDragGeometry, centre: number) =>
-      resolve({
-        geometry,
-        contentOrigin: ORIGIN,
-        pointer: pointerForCentre(geometry, ORIGIN + centre),
-        previous: null,
-      });
-    const groupOf = (state: StripDragState): string | null =>
-      state.kind === "reorder" ? state.groupId : null;
-
-    it("joins a drop between two tabs of one group, and shows it as a join", () => {
-      // t0 dragged past t1's centre (150) and short of t2's (250).
-      const state = dropAt(grouped(0), 210);
-      expect(state).toMatchObject({
-        kind: "reorder",
-        targetIndex: 1,
-        groupId: "g",
-        joinsGroup: true,
-      });
-    });
-
-    it("keeps a grouped tab in its group while it rests, and when it moves inside it", () => {
-      expect(dropAt(grouped(2), 250)).toMatchObject({
-        groupId: "g",
-        joinsGroup: false,
-      });
-      expect(dropAt(grouped(1), 280)).toMatchObject({
-        targetIndex: 2,
-        groupId: "g",
-        joinsGroup: false,
-      });
-    });
-
-    it("lets the side of the group's edge the centre is on decide, at its end", () => {
-      // t2, the group's last tab, at the same slot (index 2): the block ends
-      // at 304.
-      expect(groupOf(dropAt(grouped(2), 303))).toBe("g");
-      expect(groupOf(dropAt(grouped(2), 305))).toBeNull();
-      // An ungrouped t3 dragged up to the same boundary joins on the group's
-      // side of it and does not on the other.
-      expect(dropAt(grouped(3), 290)).toMatchObject({
-        groupId: "g",
-        joinsGroup: true,
-      });
-      expect(dropAt(grouped(3), 310)).toMatchObject({
-        groupId: null,
-        joinsGroup: false,
-      });
-    });
-
-    it("lets the side of the group's edge decide, at its start, and takes the header", () => {
-      // t0 stays before t1 (centre under t1's 150) the whole way: over the
-      // block's top 4px and its first tab it joins, above it it does not.
-      expect(dropAt(grouped(0), 100)).toMatchObject({
-        groupId: "g",
-        joinsGroup: true,
-      });
-      expect(groupOf(dropAt(grouped(0), 90))).toBeNull();
-    });
-
-    it("joins a collapsed group, which has no tab to be a neighbour of, by its header", () => {
-      // The group draws no tab, only its header band (100..130).
-      const geometry = groupedGeometryFor(
-        [null, null, null],
-        [extentOf("h", 100, 130)],
-        0,
-      );
-      expect(dropAt(geometry, 115)).toMatchObject({
-        groupId: "h",
-        joinsGroup: true,
-      });
-      // Past the next tab's far quarter (175): beside it, out of the header.
-      expect(dropAt(geometry, 180)).toMatchObject({
-        targetIndex: 1,
-        groupId: null,
-      });
-    });
-
-    it("measures the group in the strip's content box, so a scroll cannot move it", () => {
-      const geometry = grouped(3);
-      const input = {
-        geometry,
-        pointer: pointerForCentre(geometry, ORIGIN + 290),
-        previous: null,
-      };
-      expect(groupOf(resolve({ ...input, contentOrigin: ORIGIN }))).toBe("g");
-      // Scrolled 137px: the same content position is 137px further left, and
-      // so is the pointer that is on it.
-      expect(
-        groupOf(
-          resolve({
-            ...input,
-            contentOrigin: ORIGIN - 137,
-            pointer: input.pointer - 137,
-          }),
-        ),
-      ).toBe("g");
-    });
-  });
-
-  describe("a locked group", () => {
-    // The group "g" of t1 and t2 is an organization's: block 96..304, and the
-    // drag never changes who is in it.
-    const locked = (sourceIndex: number): StripDragGeometry =>
-      groupedGeometryFor(
-        [null, "g", "g", null, null],
-        [{ ...extentOf("g", 96, 304), locked: true }],
-        sourceIndex,
-      );
-    const dropAt = (geometry: StripDragGeometry, centre: number) =>
-      resolve({
-        geometry,
-        contentOrigin: ORIGIN,
-        pointer: pointerForCentre(geometry, ORIGIN + centre),
-        previous: null,
-      });
-
-    it("is never joined, though the drop is inside its block, and is crossed whole", () => {
-      // t0 beside the group, over its block: next to it, not in it.
-      expect(dropAt(locked(0), 100)).toMatchObject({
-        targetIndex: 0,
-        groupId: null,
-        joinsGroup: false,
-      });
-      // The group's centre (200) is crossed once, with both its tabs, so the
-      // dragged tab is never left between them.
-      expect(dropAt(locked(0), 190).targetIndex).toBe(0);
-      expect(dropAt(locked(0), 210).targetIndex).toBe(2);
-    });
-
-    it("keeps its tab in its group and in the group's run, however far it is dragged", () => {
-      expect(dropAt(locked(1), 450)).toMatchObject({
-        targetIndex: 2,
-        groupId: "g",
-        joinsGroup: false,
-      });
-      expect(dropAt(locked(2), -50)).toMatchObject({
-        targetIndex: 1,
-        groupId: "g",
-        joinsGroup: false,
-      });
-    });
-  });
-
   describe("degenerate strips", () => {
     it("cannot reorder a single-tab strip", () => {
       const geometry = geometryFor([191], 0, null);
@@ -754,7 +533,6 @@ describe("header strip drag model", () => {
       const grown = remapGeometryToSlots(
         geometry,
         slots([191, 191, 191, 191], null, 0),
-        [],
       );
       // `item-1` is still at index 1 here, but the lookup is by id, not index.
       expect(grown?.sourceIndex).toBe(1);
@@ -771,10 +549,9 @@ describe("header strip drag model", () => {
           advance: 191,
           isMergeTarget: true,
           lane: null,
-          groupId: null,
         },
       ];
-      expect(remapGeometryToSlots(geometry, removed, [])).toBeNull();
+      expect(remapGeometryToSlots(geometry, removed)).toBeNull();
     });
   });
 
@@ -794,8 +571,6 @@ describe("header strip drag model", () => {
       const geometry: StripDragGeometry = {
         slots: built,
         otherLaneSlots: [],
-        groups: [],
-        runGap: 20,
         sourceIndex: 0,
         grabOffset: 60,
         sourceInitialStart: ORIGIN,
@@ -1125,7 +900,6 @@ describe("header strip drag model", () => {
           index + 1 < starts.length ? starts[index + 1][2] - contentStart : ROW,
         isMergeTarget: true,
         lane,
-        groupId: null,
       }));
     }
 
@@ -1139,8 +913,6 @@ describe("header strip drag model", () => {
       return {
         slots: laneSlots,
         otherLaneSlots: [],
-        groups: [],
-        runGap: GAP,
         sourceIndex,
         grabOffset: ROW / 2,
         sourceInitialStart: ORIGIN + laneSlots[sourceIndex].contentStart,
@@ -1171,7 +943,7 @@ describe("header strip drag model", () => {
     it("keeps a fresh full measurement to the lane the drag began in", () => {
       const began = geometryOver(laneSlotsOf(sectioned(), "i1"), "i1");
 
-      const remapped = remapGeometryToSlots(began, sectioned(), []);
+      const remapped = remapGeometryToSlots(began, sectioned());
 
       expect(remapped?.slots.map((slot) => slot.itemId)).toEqual([
         "i0",
@@ -1182,25 +954,14 @@ describe("header strip drag model", () => {
     });
 
     it("reorders among the lane's slots however far the pointer goes, and displaces only them", () => {
-      // Working draws w0 and w1 as group "g"'s block, which a drag in Idle
-      // never joins, though the pointer strays over it.
-      const geometry: StripDragGeometry = {
-        ...geometryOver(laneSlotsOf(sectioned(), "i1"), "i1"),
-        groups: [
-          {
-            ...extentOf("g", 0, 2 * (ROW + GAP)),
-            lane: "working",
-            rowGap: GAP,
-          },
-        ],
-      };
+      const geometry = geometryOver(laneSlotsOf(sectioned(), "i1"), "i1");
       const overOtherLane = resolve({
         geometry,
         contentOrigin: ORIGIN,
         pointer: ORIGIN + ROW,
         previous: null,
       });
-      expect(overOtherLane).toMatchObject({ targetIndex: 0, groupId: null });
+      expect(overOtherLane.targetIndex).toBe(0);
       const above = resolve({
         geometry,
         contentOrigin: ORIGIN,
@@ -1223,14 +984,13 @@ describe("header strip drag model", () => {
       ]);
     });
 
-    it("splits with a task of another lane the dragged centre is on, and places it in none", () => {
+    it("splits with a task of another lane the dragged centre is on", () => {
       const began = geometryOver(laneSlotsOf(sectioned(), "i1"), "i1");
       const geometry = remapGeometryToSlots(
         began,
         sectioned().map((slot) =>
           slot.itemId === "w0" ? { ...slot, isMergeTarget: false } : slot,
         ),
-        [],
       );
       if (geometry === null)
         throw new Error("the dragged item is in the strip");
@@ -1242,7 +1002,6 @@ describe("header strip drag model", () => {
       ).toEqual({
         kind: "merge",
         targetIndex: 0,
-        groupId: null,
         targetItemId: "w1",
         targetSide: "right",
       });

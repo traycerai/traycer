@@ -102,6 +102,9 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
  */
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
+  // Tab, arrows, Home, End and plain Enter walk and pick rows in the open
+  // target list; named navigation and activation keys, not registered chords.
+  "desktop/src/electron-main/browser-view/annotation/browser-annotation-target-picker.ts": 8,
   // A key the debugger delivers is the person's own when it matches one the
   // tab is sending on their behalf: both `key`s are compared with the rest of
   // the chord. An identity check between two events, not a registered chord.
@@ -115,6 +118,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // came, and macOS's standard key bindings are looked up by that character,
   // as Cocoa does. A replay of the typed key, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
+  // Plain Up and Down move focus between waiting messages. Modified
+  // arrows are ignored and the handler never matches a registered chord.
+  "gui-app/src/components/a2a-review/a2a-review-desk-list.tsx": 3,
   // These reads drive viewport editing and resize-handle navigation. They do
   // not resolve registered shortcut identity, which remains code-derived.
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
@@ -207,7 +213,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // label and rail column) opens the group editor through this one anchor: F2,
   // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
   // (the Activity label). Named keys, none of them a registered chord.
-  "gui-app/src/components/layout/tabs/group-editor-anchor.tsx": 5,
   // The guided tour's card answers arrows, Enter and Escape by name; none is
   // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an
@@ -231,6 +236,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Enter repeats are ignored in the open form and Escape dismisses it;
+  // both are named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

@@ -2,15 +2,13 @@ import { tabRefKey } from "@/stores/tabs/layout";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { HiddenTabsMenu } from "./hidden-tabs-menu";
 import { useHiddenHeaderTabs } from "./use-hidden-header-tabs";
-import { TabGroupChip } from "./tab-group-chip";
-import { TabGroupChipFrame } from "./tab-group-chip-frame";
 import {
   stripItemPinPropsEqual,
   stripRowsOf,
   taskPinReadOf,
   type StripItemPinProps,
 } from "./tab-strip-rows";
-import { stripDropLine, tabDropSide } from "./strip-drop-line";
+import { rowDropSide, stripDropLine } from "./strip-drop-line";
 import {
   memo,
   Fragment,
@@ -74,11 +72,8 @@ function TabStripBody() {
   const {
     headerItemIds,
     layoutItems,
-    groups,
-    customizations,
     activeItemId,
     dropIndicatorIndex,
-    dropGroupId,
     dragSourceItemId,
   } = controller;
   const allTabs = controller.tabs;
@@ -103,23 +98,19 @@ function TabStripBody() {
     [navigate, revealTab],
   );
   const rows = useMemo(
-    () => stripRowsOf(headerItemIds, layoutItems, groups, customizations),
-    [headerItemIds, layoutItems, groups, customizations],
+    () => stripRowsOf(headerItemIds, layoutItems),
+    [headerItemIds, layoutItems],
   );
-  // The drop's line, among the tabs that are drawn (a collapsed group's are
-  // not), which is how the drag model counts them.
-  const drawnRows = useMemo(() => rows.filter((row) => !row.hidden), [rows]);
   const dropLine = useMemo(() => {
-    const sourceIndex = drawnRows.findIndex(
+    const sourceIndex = rows.findIndex(
       (row) => row.itemId === dragSourceItemId,
     );
     return stripDropLine(
-      drawnRows.map((row) => row.group?.groupId ?? null),
+      rows.length,
       dropIndicatorIndex,
-      dropGroupId,
       sourceIndex < 0 ? null : sourceIndex,
     );
-  }, [drawnRows, dropIndicatorIndex, dropGroupId, dragSourceItemId]);
+  }, [rows, dropIndicatorIndex, dragSourceItemId]);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const travellerRef = useRef<HTMLSpanElement | null>(null);
   const setScrollExtras = useCallback(
@@ -147,18 +138,8 @@ function TabStripBody() {
   // After `useStripScroller`, whose reveal has by then scrolled the
   // destination into view for the travel to measure.
   useSelectionTravel({ scrollerRef, travellerRef, activeItemId, layoutItems });
-  // The rows as drawn, so a group that collapses or expands counts as well as
-  // a close: a spacer whose row it hid is not drawn to finish closing.
   const drawnRowsKey = useMemo(
-    () =>
-      rows
-        .map((row) =>
-          [
-            row.groupStart === null ? "" : `chip:${row.groupStart.groupId}`,
-            `${row.hidden ? "hidden" : "item"}:${row.itemId}`,
-          ].join(" "),
-        )
-        .join("\n"),
+    () => rows.map((row) => `item:${row.itemId}`).join("\n"),
     [rows],
   );
   const { ghosts, settleGhost } = useStripExitGhosts(scrollerRef, drawnRowsKey);
@@ -259,52 +240,34 @@ function TabStripBody() {
               const { itemId, stripIndex: index } = row;
               return (
                 <Fragment key={itemId}>
-                  {row.groupStart !== null ? (
-                    <>
-                      {renderGhost(`chip:${row.groupStart.groupId}`)}
-                      <TabGroupChipFrame groupId={row.groupStart.groupId}>
-                        <TabGroupChip
-                          groupId={row.groupStart.groupId}
-                          group={row.groupStart.group}
-                          onClose={controller.onCloseGroup}
-                        />
-                      </TabGroupChipFrame>
-                    </>
-                  ) : null}
-                  {!row.hidden ? renderGhost(`item:${itemId}`) : null}
-                  {!row.hidden ? (
-                    <HeaderStripItemRenderer
-                      itemId={itemId}
-                      stripIndex={index}
-                      offsetX={controller.offsets.get(itemId) ?? 0}
-                      memberOffset={row.memberOffset}
-                      isActive={itemId === activeItemId}
-                      isNextActive={headerItemIds[index + 1] === activeItemId}
-                      nextIsSplit={layoutItems[index + 1]?.kind === "split"}
-                      isLastItem={index === headerItemIds.length - 1}
-                      showDropIndicatorBefore={
-                        tabDropSide(dropLine, drawnRows.indexOf(row)) ===
-                        "before"
-                      }
-                      showDropIndicatorAfter={
-                        tabDropSide(dropLine, drawnRows.indexOf(row)) ===
-                        "after"
-                      }
-                      onClose={controller.onClose}
-                      onCloseOtherTabs={controller.onCloseOtherTabs}
-                      onDuplicateTab={controller.onDuplicateTab}
-                      canCloseOtherTabs={controller.canCloseOtherTabs}
-                      onOpenInNewWindow={controller.onOpenInNewWindow}
-                      canOpenInNewWindow={controller.canOpenInNewWindow}
-                      onSplitCommand={controller.onSplitCommand}
-                      taskPinnedStates={controller.taskPinnedStates}
-                      pendingSetPinnedEpicIds={
-                        controller.pendingSetPinnedEpicIds
-                      }
-                      onSetTaskPinned={controller.onSetTaskPinned}
-                      onTaskPinMenuOpen={controller.onTaskPinMenuOpen}
-                    />
-                  ) : null}
+                  {renderGhost(`item:${itemId}`)}
+                  <HeaderStripItemRenderer
+                    itemId={itemId}
+                    stripIndex={index}
+                    offsetX={controller.offsets.get(itemId) ?? 0}
+                    memberOffset={row.memberOffset}
+                    isActive={itemId === activeItemId}
+                    isNextActive={headerItemIds[index + 1] === activeItemId}
+                    nextIsSplit={layoutItems[index + 1]?.kind === "split"}
+                    isLastItem={index === headerItemIds.length - 1}
+                    showDropIndicatorBefore={
+                      rowDropSide(dropLine, index) === "before"
+                    }
+                    showDropIndicatorAfter={
+                      rowDropSide(dropLine, index) === "after"
+                    }
+                    onClose={controller.onClose}
+                    onCloseOtherTabs={controller.onCloseOtherTabs}
+                    onDuplicateTab={controller.onDuplicateTab}
+                    canCloseOtherTabs={controller.canCloseOtherTabs}
+                    onOpenInNewWindow={controller.onOpenInNewWindow}
+                    canOpenInNewWindow={controller.canOpenInNewWindow}
+                    onSplitCommand={controller.onSplitCommand}
+                    taskPinnedStates={controller.taskPinnedStates}
+                    pendingSetPinnedEpicIds={controller.pendingSetPinnedEpicIds}
+                    onSetTaskPinned={controller.onSetTaskPinned}
+                    onTaskPinMenuOpen={controller.onTaskPinMenuOpen}
+                  />
                 </Fragment>
               );
             })}

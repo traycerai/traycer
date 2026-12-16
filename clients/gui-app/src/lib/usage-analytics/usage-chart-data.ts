@@ -8,7 +8,8 @@ import {
 } from "@/lib/usage-analytics/usage-series-scale";
 
 export type UsageBucket = UsageSummaryResponse["summary"]["buckets"][number];
-export type UsageMetric = "cost" | "tokens";
+export const USAGE_METRICS = ["cost", "tokens", "turns"] as const;
+export type UsageMetric = (typeof USAGE_METRICS)[number];
 export type UsageTokenTotals = UsageBucket["tokens"];
 
 /**
@@ -59,6 +60,7 @@ export function bucketMetricValue(
   bucket: UsageBucket,
   metric: UsageMetric,
 ): number {
+  if (metric === "turns") return bucket.factCount;
   return metric === "cost" ? bucket.knownCostUsd : totalTokensForBucket(bucket);
 }
 

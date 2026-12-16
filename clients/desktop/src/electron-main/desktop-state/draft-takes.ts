@@ -6,7 +6,10 @@ import {
   type DraftTakeAddress,
   type DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
-import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
+import {
+  parseMirroredDraftRow,
+  type DraftRestoreExpectation,
+} from "@traycer-clients/shared/landing-send-operations";
 
 export interface DraftTakeSlot {
   readonly draftId: string;
@@ -89,4 +92,41 @@ export function admitAuthoredDraftEdit(
         ? JSON.stringify({ ...row, draftId })
         : moveDraftPayload(row, draftId, edit.address.kind),
   };
+}
+
+export interface DraftRestoreConflict {
+  readonly kind: "conflict";
+  readonly draftId: string;
+  readonly editId: string | null;
+  readonly row: string;
+}
+
+/**
+ * Whether a restore merged over `expected` may replace `current`: `admit`
+ * when the slot is still what the restore read, a rowless slot standing for
+ * no row; a conflict naming the row now when a sibling made a later edit of
+ * that same row, so the restore is merged again over it instead of replacing
+ * it; `null` for anything else, which the restore never writes and resolves
+ * its target again for.
+ */
+export function draftRestoreVerdict(
+  expected: DraftRestoreExpectation,
+  current: DraftTakeSlot | null,
+): "admit" | DraftRestoreConflict | null {
+  if (expected.kind === "empty")
+    return current === null || current.row === null ? "admit" : null;
+  if (
+    current === null ||
+    current.row === null ||
+    current.draftId !== expected.draftId
+  )
+    return null;
+  return current.editId === expected.editId
+    ? "admit"
+    : {
+        kind: "conflict",
+        draftId: current.draftId,
+        editId: current.editId,
+        row: current.row,
+      };
 }

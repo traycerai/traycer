@@ -10,15 +10,20 @@ import {
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useStore } from "zustand";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
   ChatAttachmentScopeContext,
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
+import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
 import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
-import { CHAT_DOCK_LIST_MAX_HEIGHT_CLASS } from "@/components/chat/chat-dock-overlay-list";
+import {
+  CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  useChatDockListFit,
+} from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
 import {
   RequestPermissionCard,
@@ -53,7 +58,6 @@ import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
-import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import {
@@ -80,8 +84,9 @@ function requestTitle(
           approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
         );
       }
-      const card = approval.card;
-      return card.description.length > 0 ? card.description : card.toolName;
+      const { toolName, description, input } = approval.card;
+      const shown = approvalDisplay(toolName, description, input).description;
+      return shown.length > 0 ? shown : toolName;
     }
     case "secret":
       return request.payload.name;
@@ -147,6 +152,7 @@ export function OpenRequestsList(props: {
     );
     if (row !== null) revealInList(list, row);
   }, [currentId, expandedId]);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
     setCurrentId(entry.request.id);
@@ -349,31 +355,30 @@ function ChildRequestCard(props: {
     };
   }, [chat.hostId, chat.id, scope]);
   const approval = request.payload.approval;
-  const subject: PermissionSubject =
-    approval.kind === "fileEdit"
-      ? {
-          kind: "fileEdit",
-          paths: approval.card.paths,
-          operation: approval.card.operation,
-        }
-      : {
-          kind: "tool",
-          segment: {
-            id: request.blockId,
-            kind: "approval",
-            toolName: approval.card.toolName,
-            description: approval.card.description,
-            inputSummary: deriveToolInputSummary(
-              approval.card.toolName,
-              approval.card.input,
-            ),
-            inputDetail: deriveToolInputDetail(
-              approval.card.toolName,
-              approval.card.input,
-            ),
-            decision: null,
-          },
-        };
+  let subject: PermissionSubject;
+  if (approval.kind === "fileEdit") {
+    subject = {
+      kind: "fileEdit",
+      paths: approval.card.paths,
+      operation: approval.card.operation,
+    };
+  } else {
+    const { toolName } = approval.card;
+    subject = {
+      kind: "tool",
+      segment: {
+        id: request.blockId,
+        kind: "approval",
+        toolName,
+        ...approvalDisplay(
+          toolName,
+          approval.card.description,
+          approval.card.input,
+        ),
+        decision: null,
+      },
+    };
+  }
   return (
     <ChatAttachmentScopeContext.Provider value={childScope}>
       <RequestPermissionCard
@@ -419,12 +424,28 @@ export function ChildRequestSessions(props: {
   ));
 }
 
+/**
+ * A child's card is answered from its parent's bar, so a person attending the
+ * parent attends the child too: its host then holds the push and bell for it
+ * as it does for the parent's own requests.
+ */
 function ChildRequestSession(props: {
   readonly chatId: string;
   readonly hostId: string;
 }): ReactNode {
   const setAside = useSetAsideChat(props.chatId, props.hostId);
-  useChatSessionHandle(props.chatId, props.hostId, !setAside);
+  const handle = useChatSessionHandle(props.chatId, props.hostId, !setAside);
+  const attention = use(ChatSurfaceAttentionContext);
+  const surfaceId =
+    attention === null ? null : `child-requests:${attention.surfaceId}`;
+  const attending = attention?.attending ?? false;
+  useEffect(() => {
+    if (handle === null || surfaceId === null || !attending) return undefined;
+    handle.setSurfaceAttending(surfaceId, true);
+    return () => {
+      handle.setSurfaceAttending(surfaceId, false);
+    };
+  }, [handle, surfaceId, attending]);
   return null;
 }
 

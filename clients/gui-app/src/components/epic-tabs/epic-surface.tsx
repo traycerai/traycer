@@ -1,15 +1,6 @@
 import { useMatch } from "@tanstack/react-router";
-import {
-  memo,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  type ReactNode,
-} from "react";
-import {
-  EpicRouteSessionBody,
-  type EpicRouteSessionBodyProps,
-} from "@/components/epic-canvas/epic-route-session-body";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
+import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
 import { ArtifactFolderActivationBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
@@ -18,7 +9,6 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import {
-  type PaneSurfaceActivity,
   PaneSurfaceActivityContext,
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
@@ -31,6 +21,12 @@ import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip"
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  retireAdoptedTaskReservation,
+  useTaskReservationForTab,
+} from "@/stores/home/pending-task";
+import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
+import { cn } from "@/lib/utils";
 
 interface EpicSurfaceProps {
   readonly epicId: string;
@@ -39,8 +35,7 @@ interface EpicSurfaceProps {
 
 /** One independently retained Epic pane: sidebar and canvas share its session. */
 export function EpicSurface(props: EpicSurfaceProps) {
-  const { visible, focused } = useTabSurfaceActivity();
-  const activity = useMemo(() => ({ visible, focused }), [visible, focused]);
+  const activity = useTabSurfaceActivity();
   // Report visibility for the agent-tab-surfacing pipeline: PiP auto-surfacing
   // only arms while this epic is the visible surface. Renderer parking rolls
   // the same per-epic set up with a debounce - see `lib/epics/epic-parking.ts`,
@@ -53,42 +48,39 @@ export function EpicSurface(props: EpicSurfaceProps) {
       setEpicSurfaceVisibility(props.epicId, props.tabId, false);
     };
   }, [activity.visible, props.epicId, props.tabId]);
-  const activeSearch =
-    useMatch({
-      from: "/epics/$epicId/$tabId",
-      shouldThrow: false,
-      select: (match) =>
-        match.params.epicId === props.epicId &&
-        match.params.tabId === props.tabId
-          ? match.search
-          : null,
-      structuralSharing: true,
-    }) ?? null;
-
-  return (
-    <EpicPane
-      epicId={props.epicId}
-      tabId={props.tabId}
-      activity={activity}
-      active={Boolean(focused && activeSearch !== null)}
-      focusedAt={activeSearch?.focusedAt}
-      focusArtifactId={activeSearch?.focusArtifactId}
-      focusAgentPublicId={activeSearch?.focusAgentPublicId}
-      focusThreadId={activeSearch?.focusThreadId}
-      focusPaneId={activeSearch?.focusPaneId}
-      focusTileInstanceId={activeSearch?.focusTileInstanceId}
-    />
-  );
-}
-
-// Keep each retained session mounted while other tabs navigate. Its own
-// store and context updates still reach the sidebar and canvas directly.
-const EpicPane = memo(function EpicPane({
-  activity,
-  ...props
-}: EpicRouteSessionBodyProps & { readonly activity: PaneSurfaceActivity }) {
+  const activeRoute = useMatch({
+    from: "/epics/$epicId/$tabId",
+    shouldThrow: false,
+    select: (match) => ({
+      epicId: match.params.epicId,
+      tabId: match.params.tabId,
+      search: match.search,
+    }),
+    structuralSharing: true,
+  });
   const isMobile = useIsMobileViewport();
   const sidebarSide = useArrangementValue("sidebarSide");
+  const route = activeRoute ?? null;
+  const activeSearch =
+    route !== null &&
+    route.epicId === props.epicId &&
+    route.tabId === props.tabId
+      ? route.search
+      : null;
+  const routeMatches = activeSearch !== null;
+  // From its Send until the route moves to the task, the draft's route shows
+  // this tab, and the surface takes focus as it would on its own route.
+  const reservation = useTaskReservationForTab(props.tabId);
+  const draftRoute = useMatch({
+    from: "/draft/$draftId",
+    shouldThrow: false,
+    select: (match) => match.params.draftId,
+  });
+  const shownBySend =
+    reservation !== null && draftRoute === reservation.draftId;
+  useEffect(() => {
+    if (routeMatches) retireAdoptedTaskReservation(props.tabId);
+  }, [props.tabId, routeMatches]);
   // Phones present one full-screen surface at a time: the epic sidebar
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
@@ -124,7 +116,19 @@ const EpicPane = memo(function EpicPane({
                   sidebarSide={sidebarSide}
                   sidebar={sidebarColumn}
                 >
-                  <EpicRouteSessionBody {...props} />
+                  <EpicRouteSessionBody
+                    epicId={props.epicId}
+                    tabId={props.tabId}
+                    active={Boolean(
+                      activity.focused && (routeMatches || shownBySend),
+                    )}
+                    focusedAt={activeSearch?.focusedAt}
+                    focusArtifactId={activeSearch?.focusArtifactId}
+                    focusAgentPublicId={activeSearch?.focusAgentPublicId}
+                    focusThreadId={activeSearch?.focusThreadId}
+                    focusPaneId={activeSearch?.focusPaneId}
+                    focusTileInstanceId={activeSearch?.focusTileInstanceId}
+                  />
                 </EpicSurfaceSheets>
                 <AgentBrowserPip
                   epicId={props.epicId}
@@ -139,7 +143,7 @@ const EpicPane = memo(function EpicPane({
       </PaneVisibilityContext.Provider>
     </PaneSurfaceActivityContext.Provider>
   );
-});
+}
 
 /**
  * The epic surface, edge to edge with no enclosing box: the sidebar column
@@ -153,6 +157,9 @@ export function EpicSurfaceSheets(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { tabId, sidebarSide, sidebar } = props;
+  // The chat's message box may be drawn here or in its hosted record
+  // (`StableTileSurfaceHost`): both take the guard.
+  const messageBoxOnly = useMessageBoxOnlyGuard(tabId);
   // Hosted chat bodies (`StableTileSurfaceHost`) paint at rects the geometry
   // coordinator reads inside a ResizeObserver callback, and a ResizeObserver
   // reports SIZE changes only. Moving the sidebar to the other side moves the
@@ -167,8 +174,12 @@ export function EpicSurfaceSheets(props: {
     <div
       data-shell-sheet="task"
       style={{ anchorName: browserGuestCssSheetAnchorName(tabId) }}
-      className="flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip"
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip",
+        messageBoxOnly.className,
+      )}
       data-epic-surface={tabId}
+      onFocusCapture={messageBoxOnly.onFocusCapture}
     >
       {/* DOM order follows `sidebarSide`, never CSS `order`, so
           focus and reading order track what is on screen. Split panes each

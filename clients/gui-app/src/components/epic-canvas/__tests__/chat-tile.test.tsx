@@ -51,7 +51,7 @@ import {
   poolStatusLaneSnapshot,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { Profiler, useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -1364,7 +1364,6 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import * as revealPaint from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
@@ -1470,7 +1469,10 @@ import {
   getFocusedComposerControls,
   resetFocusedComposerControlsForTests,
 } from "@/lib/commands/composer-controls-registry";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
@@ -4339,6 +4341,34 @@ describe("<ChatTile />", () => {
         .getAttribute("data-mount-id"),
     ).toBe(mountId);
     expect(pendingTabShellMounts).toBe(1);
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("mounts the live tile, with its subscription, when the same chat is pending its move only on another host", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          originHostId: "host-elsewhere",
+          pendingMove: true,
+        },
+      ],
+      null,
+    );
+    expect(
+      epicSession.store.getState().chats.byId[CHAT_ARTIFACT.id],
+    ).toMatchObject({ hostId: "host-elsewhere", pendingMove: true });
+
+    render(chatTileProviders(queryClient, <PendingMoveTabShell />, HOST_ID));
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
     expect(chatHarness.streamCreations()).toBe(1);
   });
 
@@ -11065,6 +11095,64 @@ describe("<ChatTile />", () => {
     expect(frame.turnId).toBe("turn-1");
   });
 
+  it("draws a new task's Stop live and inert until the chat's own snapshot is in, then stops through the chat", async () => {
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: "owner-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      content: INITIAL_HANDOFF_CONTENT,
+      settings: INITIAL_HANDOFF_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-test",
+      clientActionId: "cai-test",
+      createdAt: 1,
+    });
+    renderChatTile();
+
+    const opening = await screen.findByTestId("chat-stop-button");
+    expect(opening.hasAttribute("disabled")).toBe(false);
+    expect(opening.closest("[inert]")).not.toBeNull();
+    fireEvent.click(opening);
+    expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
+      [],
+    );
+
+    await waitForChatTileLoaded();
+    act(() => {
+      chatHarness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        runStatus: "running",
+        activeTurn: {
+          agentMode: "regular",
+          sameTurnSteeringSupported: false,
+          turnId: "turn-1",
+          status: "running",
+          harnessId: "claude",
+          model: "haiku",
+          profileId: null,
+          userMessageId: "message-1",
+          startedAt: 2,
+          updatedAt: 2,
+          reasoningEffort: null,
+          serviceTier: null,
+        },
+      });
+    });
+    const live = screen.getByTestId("chat-stop-button");
+    expect(live.closest("[inert]")).toBeNull();
+    fireEvent.click(live);
+
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "stop"),
+    ).toHaveLength(1);
+  });
+
   it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
@@ -12271,7 +12359,7 @@ describe("<ChatTile />", () => {
     await screen.findByText("Implementation is complete.");
     fireEvent.click(screen.getByTestId("assistant-fork-chat"));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -13194,7 +13282,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -15271,7 +15359,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clone" }));
-    expect(await screen.findByLabelText("Fork agent title")).not.toBeNull();
+    expect(await screen.findByLabelText("Fork bot title")).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
@@ -18902,33 +18990,6 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
-
-    it("runs the session view once before committing a hide or reveal", async () => {
-      const check = vi.spyOn(revealPaint, "useChatTileRevealPaintHold");
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const tile = chatTileTestTree(queryClient, true, CHAT_ARTIFACT);
-      const onRender = vi.fn(() =>
-        check.mock.calls.map(([input]) => input.visible),
-      );
-      const tree = (visible: boolean) => (
-        <Profiler id="session" onRender={onRender}>
-          <PaneVisibilityContext value={visible}>{tile}</PaneVisibilityContext>
-        </Profiler>
-      );
-      const rendered = render(tree(true));
-      await waitForChatTileLoaded();
-
-      for (const visible of [false, true]) {
-        check.mockClear();
-        onRender.mockClear();
-        rendered.rerender(tree(visible));
-        // Later commits can follow changes to the live store.
-        expect(onRender.mock.results[0]?.value).toEqual([visible]);
-      }
-      expect(screen.getByText("Host chat content")).toBeTruthy();
-    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

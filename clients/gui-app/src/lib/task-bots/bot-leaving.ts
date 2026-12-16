@@ -14,8 +14,8 @@ interface TaskStore {
 
 /**
  * Records every bot among `ids` as leaving by delete, before the delete is
- * checked and sent, so no other bot's archive or delete counts on one of
- * them. `null`, recording nothing, when one of them is already leaving.
+ * checked and sent, so no other delete or archive of one of them starts
+ * meanwhile. `null`, recording nothing, when one of them is already leaving.
  */
 export function beginBotsDelete(
   taskId: string,
@@ -35,8 +35,8 @@ export function beginBotsDelete(
 
 /**
  * Ends a bot's delete record: at once when it was not deleted, else once the
- * task no longer lists it, so it is never counted as a bot the task keeps
- * in between.
+ * task no longer lists it, so no other delete or archive of it starts in
+ * between.
  */
 export function settleBotDelete(
   taskId: string,

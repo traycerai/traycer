@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
 import {
   useCallback,
@@ -71,6 +72,7 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
 
 /** The Browsers header's other controls: search, and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
   // Search waits for something to search. The filter stays: it also holds
@@ -84,6 +86,8 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label="Search browsers"
           data-testid="epic-browsers-panel-search"
           onClick={() => openSearch(props.tabId, BROWSERS_PANEL_ID, "")}
@@ -106,6 +110,7 @@ export function BrowserOfflineFilter(props: {
   readonly tabId: string;
   readonly mobile: boolean;
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const hostMenuTrigger = useRef<HTMLDivElement>(null);
   const hostMenuContent = useRef<HTMLDivElement>(null);
@@ -125,6 +130,7 @@ export function BrowserOfflineFilter(props: {
   );
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const placement = useColumnOverlayPlacement("row");
+  const showFilter = filterOpen && !opening;
   const label = preferences.showOffline
     ? "Filter browsers, 1 filter active"
     : "Filter browsers";
@@ -132,9 +138,9 @@ export function BrowserOfflineFilter(props: {
   return (
     <DropdownMenu
       modal={false}
-      open={filterOpen}
+      open={showFilter}
       onOpenChange={(open) =>
-        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open)
+        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open && !opening)
       }
     >
       <DropdownMenuTrigger asChild>
@@ -142,6 +148,8 @@ export function BrowserOfflineFilter(props: {
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label={label}
           data-testid={
             props.mobile
