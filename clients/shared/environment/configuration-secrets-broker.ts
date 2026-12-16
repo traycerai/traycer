@@ -31,7 +31,11 @@ import {
   type EnvironmentCloud,
   type EnvironmentHttpMethod,
 } from "./environment-cloud";
-import { refusalMessageWithout } from "./configuration-secrets";
+import {
+  refusalMessageWithout,
+  secretRemovedRefusal,
+  type SecretRemovedRefusal,
+} from "./configuration-secrets";
 
 export type SecretValueCreateResult =
   | { outcome: "created"; body: SandboxSecretValueCreateResponse }
@@ -39,7 +43,8 @@ export type SecretValueCreateResult =
 
 export type SecretAccessPutResult =
   | { outcome: "saved"; body: SandboxSecretAccessPutResponse }
-  | { outcome: "stale"; body: SandboxSecretAccessConflict };
+  | { outcome: "stale"; body: SandboxSecretAccessConflict }
+  | SecretRemovedRefusal;
 
 interface SecretsAnswer extends EnvironmentAnswer {
   /** The bearer and any value sent: never shown in a refusal. */
@@ -127,12 +132,19 @@ function checked<T>(schema: z.ZodType<T>, request: T): T {
   return parsed.data;
 }
 
-/** `null` on `404` / `501`: this server takes no environment keys. */
+/**
+ * `null` on `404` / `501`: this server takes no environment keys. Asks for
+ * `environmentSecretsEnabled`, which an older server leaves out.
+ */
 export async function readSecretsCapabilities(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<SandboxSecretsCapabilitiesResponse | null> {
-  const answer = await get(cloud, environmentId, "/capabilities");
+  const answer = await get(
+    cloud,
+    environmentId,
+    "/capabilities?include=enabled",
+  );
   if (answer.status === 404 || answer.status === 501) return null;
   return accept(answer, sandboxSecretsCapabilitiesResponseSchema);
 }
@@ -174,6 +186,8 @@ export async function putSecretAccess(
   const answer = await send(cloud, environmentId, "PUT", path, body, []);
   const stale = conflictAs(answer, sandboxSecretAccessConflictSchema);
   if (stale !== null) return { outcome: "stale", body: stale };
+  const removed = secretRemovedRefusal(answer);
+  if (removed !== null) return removed;
   return {
     outcome: "saved",
     body: accept(answer, sandboxSecretAccessPutResponseSchema),

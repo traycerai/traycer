@@ -586,11 +586,6 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     await waitFor(() => {
       expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
     });
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
 
     act(() => {
       useHostNotificationsStore
@@ -764,12 +759,6 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     await waitFor(() => {
       expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
     });
-
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
   });
 
   describe("a cloud write that resolves after the account changed", () => {

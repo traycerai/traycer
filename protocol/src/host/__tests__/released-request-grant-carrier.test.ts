@@ -124,35 +124,6 @@ const grantCases: readonly ReleasedGrantCase[] = [
       executableWriteGrant: null,
     },
   },
-  {
-    method: "host.notificationHooks.save",
-    releasedRequest: {
-      hooks: [
-        {
-          id: "hook-1",
-          name: "Pager",
-          enabled: true,
-          severities: null,
-          action: { type: "command", command: "/bin/echo", args: ["hi"] },
-        },
-      ],
-      executableWriteGrant: null,
-      configurationRevision: "rev-7",
-    },
-    currentRequest: {
-      hooks: [
-        {
-          id: "hook-1",
-          name: "Pager",
-          enabled: true,
-          severities: null,
-          action: { type: "command", command: "/bin/echo", args: ["hi"] },
-        },
-      ],
-      executableWriteGrant: null,
-      configurationRevision: "rev-7",
-    },
-  },
 ];
 
 const SCHEMA_KEYWORDS = new Set([

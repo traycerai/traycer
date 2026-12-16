@@ -185,7 +185,12 @@ import {
 } from "@/components/composer/use-staged-sandbox-send";
 import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspace-gate";
 import {
+  canPrepareDraftSandbox,
+  useDraftSandboxStart,
+} from "@/components/composer/use-draft-sandbox-start";
+import {
   handoffOwnerLive,
+  preparingDraft,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
@@ -1042,6 +1047,7 @@ function ComputerLandingComposer(
   const mentionRoots = useLandingComposerMentionRoots(draftId);
   useComposerPickerItems({
     pickerStore,
+    stagedSurfaceKey: composerSurfaceKey,
     hostClient,
     settingsPending: false,
     harnessId,
@@ -1083,10 +1089,13 @@ function ComputerLandingComposer(
           stage.target.kind === "new" &&
           stage.ownerId !== null &&
           key === landingDraftOwnSurfaceKey(stage.ownerId) &&
-          capturedChatSendPending(stage, stage.ownerId),
+          (capturedChatSendPending(stage, stage.ownerId) ||
+            (key !== composerSurfaceKey &&
+              preparingDraft(stage) &&
+              stage.failure === null)),
       ),
   );
-  usePoolSandboxDefault({
+  const poolDefault = usePoolSandboxDefault({
     hosts: useHostOptions().hosts,
     surfaceKey: composerSurfaceKey,
     landingDraftId: stagedOwnerId,
@@ -1521,6 +1530,22 @@ function ComputerLandingComposer(
     captureRetryAuthority: (ownerId) => retryAuthorityRef.current(ownerId),
     chooseAnotherHostLabel,
   });
+  const {
+    noteEdit: noteSandboxEdit,
+    line: sandboxChoice,
+    picker: sandboxPicker,
+  } = useDraftSandboxStart({
+    surfaceKey: composerSurfaceKey,
+    ownerId: stagedOwnerId,
+    eligible: canPrepareDraftSandbox({
+      poolDefault,
+      isSubmitting,
+      sendHeld,
+      canMutate: !actions.ownerReadPending,
+    }),
+    hasDraft: hasSubmittableContent,
+    preparation: stagedSend.preparation,
+  });
 
   // Submit-time refusal copy. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
@@ -1698,8 +1723,9 @@ function ComputerLandingComposer(
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
     if (runtime === null ? draftId !== null : !runtime.acceptsEdits()) return;
+    noteSandboxEdit();
     notePrestartEdit();
-  }, [draftId, notePrestartEdit, runtime]);
+  }, [draftId, notePrestartEdit, noteSandboxEdit, runtime]);
 
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }) => {
@@ -2678,7 +2704,10 @@ function ComputerLandingComposer(
   );
 
   return (
-    <ComposerStagedSurfaceKeyProvider surfaceKey={composerSurfaceKey}>
+    <ComposerStagedSurfaceKeyProvider
+      surfaceKey={composerSurfaceKey}
+      sandboxPicker={sandboxPicker}
+    >
       {prestart.connection}
       <ComposerBody
         pickerStore={pickerStore}
@@ -2794,6 +2823,7 @@ function ComputerLandingComposer(
         onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
+      {sandboxChoice}
     </ComposerStagedSurfaceKeyProvider>
   );
 }
