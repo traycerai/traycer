@@ -597,6 +597,18 @@ function capsuleConversation(): ChatMessage[] {
 function conversation(): ChatMessage[] {
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
+  if (new URLSearchParams(window.location.search).get("scene") === "tables") {
+    const report = [
+      "| PR | Scope | Merge commit | Reviews and checks | Conflicts | Landing | Final state |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| [`traycer-internal#14045`](https://github.com/traycerai/traycer-internal/pull/14045) | Fix `node-pty` file descriptor leaks | `f9c537e7fbc` | Darwin census and Linux smoke passed | None | Squash via `pr_land.py` | Merged |",
+      "",
+      "| Check | Result |",
+      "| --- | --- |",
+      "| Lint | Passed |",
+    ].join("\n");
+    return [botRow(0, START, [bubble("report", START, report)])];
+  }
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   const later = START + 2 * DAY_MS;
   return [
