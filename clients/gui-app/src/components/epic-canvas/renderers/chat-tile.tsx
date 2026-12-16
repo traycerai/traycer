@@ -2318,7 +2318,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   );
   const courierSkin = useCourierChatSkin(view.node.id);
   // The line above the message box says what the bot is doing in both views.
-  const courierChat = useIsCourierChat(view.node.id);
+  const { courierChat } = view;
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
@@ -4243,7 +4243,8 @@ function useChatTileSessionViewModel(
   // The same message moves between the two as the view switches: both draw
   // it from its one queue item.
   const steerByDefault = useCourierChatSkin(node.id);
-  const viewPending = useChatViewPending(node.id, steerByDefault);
+  const courierChat = useIsCourierChat(node.id);
+  const viewPending = useChatViewPending(node.id, courierChat);
   const queueSplit = useMemo(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
@@ -6757,6 +6758,7 @@ function useChatTileSessionViewModel(
     linkResolutionRoots,
     currentEpicId,
     snapshotLoaded: state.snapshotLoaded,
+    courierChat,
     transcriptLoaded:
       transcript.snapshotLoaded &&
       (isCopy || chatHostId !== laneHostId || !viewPending),

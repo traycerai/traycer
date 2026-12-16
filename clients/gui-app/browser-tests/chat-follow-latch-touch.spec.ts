@@ -19,7 +19,7 @@ interface Geometry {
   readonly clientHeight: number;
 }
 
-/** The row under the scroller's top edge, and its top relative to that edge. */
+/** A rendered row and its offset from the scroller’s top edge. */
 interface ReadingRow {
   readonly id: string;
   readonly top: number;
@@ -30,7 +30,7 @@ declare global {
     /** Written by the fixture: the list's live scroll geometry. */
     __geometry?: () => Geometry | null;
     /** Written by the fixture: the row the reader is looking at. */
-    __readingRow?: () => ReadingRow | null;
+    __readingRow?: (id: string | null) => ReadingRow | null;
     /** Written by the fixture: appends one row. */
     __appendRow?: () => void;
     /** Written by the fixture: streams text into the last row. */
@@ -51,9 +51,15 @@ async function geometry(page: Page): Promise<Geometry> {
   return result;
 }
 
-async function readingRow(page: Page): Promise<ReadingRow> {
-  const result = await page.evaluate(() => window.__readingRow?.() ?? null);
-  if (result === null) throw new Error("no row under the top edge");
+async function readingRow(page: Page, id: string | null): Promise<ReadingRow> {
+  const result = await page.evaluate(
+    (key) => window.__readingRow?.(key) ?? null,
+    id,
+  );
+  if (result === null)
+    throw new Error(
+      id === null ? "no row under the top edge" : `lost reading row ${id}`,
+    );
   return result;
 }
 
@@ -139,7 +145,7 @@ async function expectReadingPositionKept(
 ): Promise<void> {
   const afterSwipe = await waitForScrollSettle(page);
   expect(afterSwipe.scrollTop).toBeLessThan(start.scrollTop - 50);
-  const before = await readingRow(page);
+  const before = await readingRow(page, null);
 
   await streamContent(page);
   const afterStream = await waitForScrollSettle(page);
@@ -150,7 +156,7 @@ async function expectReadingPositionKept(
     ),
   ).toBe("false");
   expect(afterStream.scrollHeight).toBeGreaterThan(afterSwipe.scrollHeight);
-  const after = await readingRow(page);
+  const after = await readingRow(page, before.id);
   const kept = `the reader's position is kept: ${JSON.stringify({ before, after })}`;
   expect(after.id, kept).toBe(before.id);
   expect(Math.abs(after.top - before.top), kept).toBeLessThanOrEqual(2);
@@ -365,14 +371,14 @@ test.describe("touch toward the end while the stream grows", () => {
         ).toBeGreaterThan(20);
         expect(await following(page)).toBe("false");
 
-        const before = await readingRow(page);
+        const before = await readingRow(page, null);
         await streamContent(page);
         const afterStream = await waitForScrollSettle(page);
         expect(await following(page)).toBe("false");
         expect(afterStream.scrollHeight).toBeGreaterThan(
           afterLift.scrollHeight,
         );
-        const after = await readingRow(page);
+        const after = await readingRow(page, before.id);
         const kept = `the reader's position is kept: ${JSON.stringify({ before, after })}`;
         expect(after.id, kept).toBe(before.id);
         expect(Math.abs(after.top - before.top), kept).toBeLessThanOrEqual(2);
@@ -387,7 +393,7 @@ test.describe("wheel (desktop control)", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 700 });
     await loadFollowingAtEnd(page);
-    const reading = await readingRow(page);
+    const reading = await readingRow(page, null);
     await page.waitForFunction(
       (key) => window.__renderedTailProof?.(key) === true,
       reading.id,
@@ -416,7 +422,7 @@ test.describe("wheel (desktop control)", () => {
     expect(
       short.scrollHeight - short.scrollTop - short.clientHeight,
     ).toBeGreaterThan(100);
-    const reading = await readingRow(page);
+    const reading = await readingRow(page, null);
     const index = Number(reading.id.replace("row-", ""));
     expect(Number.isInteger(index)).toBe(true);
     await page.evaluate((count) => window.__keepFirstRows?.(count), index + 1);

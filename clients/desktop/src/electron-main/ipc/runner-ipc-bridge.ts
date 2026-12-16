@@ -306,7 +306,9 @@ export interface IpcPerWindowState
       | "landingMoveLifetime"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"
-      | "moveLandingDraft"
+      | "moveLandingDraftWhenReady"
+      | "pendingLandingWrite"
+      | "requestWrite"
       | "rollbackLandingDraftMove"
       | "beginLandingDraftRollback"
     > {

@@ -766,7 +766,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // (e.g. the moment a submission starts) would otherwise fire a phantom
     // `onDocumentChange` for a document that never changed. Suppress it: this
     // call carries no content change to report.
-    editor.setEditable(!disabled, false);
+    // The editor starts with this option. Reapplying it makes ProseMirror
+    // update the view again in the same commit that mounted it.
+    const editable = !disabled;
+    if (editor.options.editable !== editable) {
+      editor.setEditable(editable, false);
+    }
     if (disabled) {
       cancelPrimaryFocusIntent(
         (target) =>

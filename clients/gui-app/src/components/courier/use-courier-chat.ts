@@ -173,15 +173,17 @@ export function useCourierChatSkin(chatId: string): boolean {
 /**
  * A live transcript can beat the task's first record list. Until the row
  * arrives, mounting the classic list would show a bot's full transcript
- * and then replace it. A new task may already know its first bot.
+ * and then replace it. A new task already knows its first bot, even when
+ * the person started it in Detailed view.
  */
 export function useChatViewPending(
   chatId: string,
-  courierSkin: boolean,
+  courierChat: boolean,
 ): boolean {
   return useMaybeEpicStore(
     (s) =>
-      !courierSkin &&
+      !courierChat &&
+      s.chatRecordListReaders > 0 &&
       !Object.hasOwn(s.chats.byId, chatId) &&
       !s.chatRecordListAuthoritative &&
       !s.chatRecordListFailed,
