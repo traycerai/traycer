@@ -118,11 +118,11 @@ function rangeFrame(
 describe("chat.subscribe@1.60 held records", () => {
   const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
-  it("is the line after next steps and the latest one", () => {
+  it("is the line after next steps, below the head", () => {
     expect(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR).toBe(
       CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR + 1,
     );
-    expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
+    expect(line.latestMinor).toBeGreaterThan(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
     expect(line.versions[59].contract).toBe(chatSubscribeV159);
     expect(line.versions[60].contract).toBe(chatSubscribeV160);
     expect(chatSubscribeV160.schemaVersion).toEqual({ major: 1, minor: 60 });

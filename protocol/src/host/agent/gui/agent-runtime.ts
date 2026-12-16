@@ -663,8 +663,7 @@ export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
 export const toolCallCompletedEventSchema = lazySchema(() =>
   toolCallCompletedEventSchemaPreSkillChange.extend({
     // The skill change an agent made, host-stamped on a card the host writes
-    // itself. No registered `chat.subscribe` line carries it yet
-    // (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). Optional for the same reason as
+    // itself (`chat.subscribe@1.61`). Optional for the same reason as
     // `quotedPersonMessage`.
     skillChange: toolCallSkillChangeSchema.optional(),
   }),

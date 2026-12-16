@@ -57,6 +57,7 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
+  ToolCallSkillChange,
   ToolCallSandboxSetupProposalStamp,
   ChatRequestStamp,
   ToolCallArtifactStamp,
@@ -248,6 +249,10 @@ export interface ToolSegment {
   // the agent's own call. Routes the block to the sandbox card. Absent for
   // every call the agent made.
   readonly sandbox?: ToolCallSandboxCreated;
+  // A skill an agent's skill tool changed, on the block the host writes for it
+  // (`chat.subscribe@1.61`). Routes the block to the skill card. Absent for
+  // every call the agent made.
+  readonly skillChange?: ToolCallSkillChange;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.

@@ -2060,6 +2060,7 @@ export function AssistantSegment({
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
+          skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (
               <ReplyNextSteps
