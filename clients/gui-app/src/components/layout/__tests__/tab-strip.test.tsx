@@ -663,6 +663,7 @@ function registerChatSession(epicId: string, chatId: string): void {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),

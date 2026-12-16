@@ -12,6 +12,7 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
+import { userEvent } from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import {
   afterEach,
@@ -19,6 +20,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -33,6 +35,7 @@ import {
   type GetTaskContextsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -80,6 +83,9 @@ vi.mock("@/components/task-bots/factory-label", async () => {
         Factory of {props.taskId}
         {props.rightsUnknown ? " (rights unknown)" : ""}
       </ContextMenuCheckboxItem>
+    ),
+    FactoryLabelSheetRow: (props: { readonly taskId: string }) => (
+      <button type="button">Factory of {props.taskId}</button>
     ),
   };
 });
@@ -240,15 +246,26 @@ const WORK_GROUP = {
   position: 0,
 } as const;
 
-/** The account's view: it has a group, and nothing yet for the task. */
+/** A label of the account's own, which the Labels panel lists to be ticked. */
+const OWN_LABEL: LabelDefinition = {
+  ownerId: "user-1",
+  labelId: "mine",
+  kind: "custom",
+  systemKey: null,
+  name: "Mine",
+  color: "#112233",
+  version: "0",
+};
+
+/** The account's view: it has a group and a label, and the task's labels have loaded. */
 function accountView(
   memberships: OrganizationView["groups"]["memberships"],
 ): OrganizationView {
   return {
-    catalog: [],
+    catalog: [OWN_LABEL],
     groups: { version: "0", groups: [WORK_GROUP], memberships },
     appearances: [],
-    taskLabels: {},
+    taskLabels: { "epic-a": { labels: [], removed: [] } },
     ready: true,
     authenticationRequired: false,
     pending: [],
@@ -273,16 +290,12 @@ function organizationFixture(
   };
 }
 
-/** What "Manage labels…" in the Labels submenu asks the Labels window to allow, once clicked. */
+/** Whether the Labels panel lets the account's label be ticked on the task. */
 function labelsCanEdit(): boolean {
-  const organization = organizationState.organization;
-  if (organization === null) throw new Error("no organization fixture");
   fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-  const opened = vi.mocked(organization.openDialog).mock.calls.at(-1)?.[0];
-  if (opened?.kind !== "labels")
-    throw new Error("Labels did not open the Labels window");
-  return opened.canEdit;
+  return !screen
+    .getByRole("menuitemcheckbox", { name: "Mine" })
+    .hasAttribute("disabled");
 }
 
 /** The provider publishing a new context value, as it does when its view loads. */
@@ -444,8 +457,8 @@ describe("tab appearance and grouping controls", () => {
     expect(
       screen
         .getByRole("menuitemcheckbox", { name: "Mine" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+        .hasAttribute("disabled"),
+    ).toBe(true);
     expect(labelsCanEdit()).toBe(false);
   });
 
@@ -563,7 +576,7 @@ describe("tab appearance and grouping controls", () => {
       });
     });
 
-    it("takes Task appearance under the same edit gate as Manage labels…: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
+    it("takes Task appearance under the same edit gate as the Labels panel: both are disabled while the host cannot take organization commands, both enabled when it can", () => {
       queryClient.setQueryData(
         stripBatchKey("user-1"),
         taskContextsResponse(
@@ -581,12 +594,11 @@ describe("tab appearance and grouping controls", () => {
         supported: false,
       };
       renderMenu(false);
-      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-      expect(rowIsDisabled("Manage labels…")).toBe(true);
+      expect(labelsCanEdit()).toBe(false);
       expect(rowIsDisabled("Task appearance")).toBe(true);
 
       publishOrganization(organizationFixture(accountView([])));
-      expect(rowIsDisabled("Manage labels…")).toBe(false);
+      expect(labelsCanEdit()).toBe(true);
       expect(rowIsDisabled("Task appearance")).toBe(false);
     });
 
@@ -844,7 +856,7 @@ describe("tab appearance and grouping controls", () => {
       return organization;
     }
 
-    it("lists Factory first, then only the person's own labels, then Manage labels…", () => {
+    it("lists only the person's own labels, then Factory", () => {
       labelsMenu();
       renderMenu(false);
 
@@ -856,11 +868,76 @@ describe("tab appearance and grouping controls", () => {
       );
       expect(
         names.filter((name) =>
-          ["Factory of epic-a", "Mine", "Theirs", "Manage labels…"].includes(
-            name,
-          ),
+          ["Factory of epic-a", "Mine", "Theirs"].includes(name),
         ),
-      ).toEqual(["Factory of epic-a", "Mine", "Manage labels…"]);
+      ).toEqual(["Mine", "Factory of epic-a"]);
+    });
+
+    it("gives a task of the account's own computer New label and the pencils before the host holds a label entry for it, and sends create, then attach", async () => {
+      const randomUuid = vi
+        .spyOn(crypto, "randomUUID")
+        .mockReturnValue("00000000-0000-4000-8000-000000000001");
+      onTestFinished(() => {
+        randomUuid.mockRestore();
+      });
+      // The host keeps no label entry for a task still on its owner's computer.
+      const organization = organizationFixture({
+        ...accountView([]),
+        taskLabels: {},
+      });
+      const command = vi.spyOn(organization, "command");
+      organizationState.organization = organization;
+      organizationState.loadTaskContext.mockResolvedValue(
+        taskContextsResponse([
+          {
+            kind: "local-home-found",
+            taskId: "epic-a",
+            title: "Alpha",
+            userId: "user-1",
+            recentAt: 1,
+            pinned: false,
+          },
+        ]),
+      );
+      const user = userEvent.setup();
+      renderMenu(false);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+      await user.click(
+        await screen.findByRole("button", { name: "New label" }),
+      );
+
+      expect(screen.getByRole("button", { name: "Edit Mine" })).toBeTruthy();
+      expect(
+        screen
+          .getByRole("menuitemcheckbox", { name: "Mine" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await user.type(
+        screen.getByRole("textbox", { name: "Name of the new label" }),
+        "Chores{Enter}",
+      );
+      expect(command.mock.calls.map(([action]) => action)).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: "00000000-0000-4000-8000-000000000001",
+            name: "Chores",
+            color: "#8ab4f8",
+          },
+        },
+        {
+          kind: "labels",
+          taskId: "epic-a",
+          operations: [
+            {
+              operation: "attach",
+              labelId: "00000000-0000-4000-8000-000000000001",
+            },
+          ],
+        },
+      ]);
     });
   });
 

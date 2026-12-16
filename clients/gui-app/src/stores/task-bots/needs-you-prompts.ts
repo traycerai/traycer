@@ -1,4 +1,6 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { weakMapMemoize } from "reselect";
+import { shallow } from "zustand/shallow";
+import { useSyncExternalStore } from "react";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 import type {
@@ -9,7 +11,7 @@ import {
   needsYouItemChatId,
   needsYouItemEpicId,
   needsYouReasonOfRequest,
-  useNeedsYouItems,
+  useFiledNeedsYouItems,
   type NeedsYouItem,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
@@ -31,10 +33,17 @@ interface LiveSessionAnswer {
 const CHAT_REGISTRY = getChatSessionRegistry();
 const NO_ANSWERS: ReadonlyMap<string, LiveSessionAnswer> = new Map();
 
-let cachedAnswers: {
+interface AnswerSnapshot {
   readonly key: string;
   readonly answers: ReadonlyMap<string, LiveSessionAnswer>;
-} = { key: "", answers: NO_ANSWERS };
+  readonly byEpic: ReadonlyMap<string, ReadonlyMap<string, LiveSessionAnswer>>;
+}
+
+let cachedAnswers: AnswerSnapshot = {
+  key: "",
+  answers: NO_ANSWERS,
+  byEpic: new Map(),
+};
 
 function answerKey(epicId: string, chatId: string): string {
   return `${epicId}\u0000${chatId}`;
@@ -81,7 +90,7 @@ function answerInputsChanged(
  * Each chat with a live session in this window, and what waits on the person
  * there. A chat served by two hosts waits while either session says so.
  */
-function liveAnswersSnapshot(): ReadonlyMap<string, LiveSessionAnswer> {
+function readLiveAnswers(): AnswerSnapshot {
   const answers = new Map<string, LiveSessionAnswer>();
   for (const handle of CHAT_REGISTRY.listHandles()) {
     const state = handle.store.getState();
@@ -97,12 +106,30 @@ function liveAnswersSnapshot(): ReadonlyMap<string, LiveSessionAnswer> {
     .map(([id, answer]) => `${id}\u0000${answer.reason ?? ""}`)
     .sort()
     .join("\u0001");
-  if (key === cachedAnswers.key) return cachedAnswers.answers;
-  cachedAnswers = { key, answers };
-  return answers;
+  if (key === cachedAnswers.key) return cachedAnswers;
+  const byEpic = new Map<string, Map<string, LiveSessionAnswer>>();
+  for (const [id, answer] of answers) {
+    const previous = cachedAnswers.answers.get(id);
+    const current = previous?.reason === answer.reason ? previous : answer;
+    answers.set(id, current);
+    const group =
+      byEpic.get(answer.epicId) ?? new Map<string, LiveSessionAnswer>();
+    group.set(id, current);
+    byEpic.set(answer.epicId, group);
+  }
+  const shared = new Map<string, ReadonlyMap<string, LiveSessionAnswer>>();
+  for (const [epicId, group] of byEpic) {
+    const previous = cachedAnswers.byEpic.get(epicId);
+    shared.set(
+      epicId,
+      previous !== undefined && shallow(previous, group) ? previous : group,
+    );
+  }
+  cachedAnswers = { key, answers, byEpic: shared };
+  return cachedAnswers;
 }
 
-function subscribeLiveAnswers(onChange: () => void): () => void {
+function watchLiveAnswers(onChange: () => void): () => void {
   const subscriptions = new Map<ChatSessionStoreHandle, () => void>();
   const reconcile = (): void => {
     reconcileStoreSubscriptions(
@@ -124,6 +151,39 @@ function subscribeLiveAnswers(onChange: () => void): () => void {
     for (const unsubscribe of subscriptions.values()) unsubscribe();
     subscriptions.clear();
   };
+}
+
+// One set of session subscriptions invalidates the snapshot synchronously.
+// Outside the subscriber lifetime there is no listener to keep it current.
+const listeners = new Set<() => void>();
+let stopWatching: (() => void) | null = null;
+let currentAnswers: AnswerSnapshot | null = null;
+
+function subscribeLiveAnswers(notify: () => void): () => void {
+  listeners.add(notify);
+  if (stopWatching === null) {
+    stopWatching = watchLiveAnswers(() => {
+      currentAnswers = null;
+      for (const listener of listeners) listener();
+    });
+  }
+  return () => {
+    listeners.delete(notify);
+    if (listeners.size !== 0) return;
+    stopWatching?.();
+    stopWatching = null;
+    currentAnswers = null;
+  };
+}
+
+function liveAnswersFor(
+  epicId: string | null,
+): ReadonlyMap<string, LiveSessionAnswer> {
+  const snapshot = currentAnswers ?? readLiveAnswers();
+  if (stopWatching !== null) currentAnswers = snapshot;
+  return epicId === null
+    ? snapshot.answers
+    : (snapshot.byEpic.get(epicId) ?? NO_ANSWERS);
 }
 
 function needsYouPromptsOf(
@@ -152,20 +212,24 @@ function needsYouPromptsOf(
   return prompts;
 }
 
+const promptsOf = weakMapMemoize(needsYouPromptsOf);
+
 /**
  * Every prompt waiting on the person in a task: the notifications' unresolved
  * prompts, except that a chat with a live session in this window answers for
  * itself. Its session's pending prompts stand in for its rows, so a prompt
  * shows while the notification stream is down, and one answered in another
  * window clears without waiting for it. A secret request rides no session
- * and always comes from its row.
+ * and always comes from its row. Pass the task id when only that task is shown.
  */
-export function useNeedsYouPrompts(): ReadonlyArray<NeedsYouPrompt> {
-  const items = useNeedsYouItems();
+export function useNeedsYouPrompts(
+  epicId: string | null,
+): readonly NeedsYouPrompt[] {
+  const items = useFiledNeedsYouItems(epicId === null ? "all" : { epicId });
   const answers = useSyncExternalStore(
     subscribeLiveAnswers,
-    liveAnswersSnapshot,
+    () => liveAnswersFor(epicId),
     () => NO_ANSWERS,
   );
-  return useMemo(() => needsYouPromptsOf(items, answers), [items, answers]);
+  return promptsOf(items, answers);
 }

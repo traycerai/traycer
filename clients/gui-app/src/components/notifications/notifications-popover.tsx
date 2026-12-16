@@ -337,7 +337,7 @@ export function NotificationsPopover(
   } = props;
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
-  const allNeedsYouItems = useNeedsYouItems();
+  const allNeedsYouItems = useNeedsYouItems("all");
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
   // No notification row stands for a skill request, so the center draws
   // them under Needs you too, where the drawer draws its prompts.

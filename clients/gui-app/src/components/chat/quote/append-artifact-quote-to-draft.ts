@@ -1,5 +1,6 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { MarkdownArtifactKind } from "@traycer/protocol/common/registry";
+import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { epicArtifactMentionToken } from "@traycer/protocol/host/epic/unary-schemas";
 
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
@@ -19,7 +20,7 @@ import { appendBlocks } from "./append-quote-to-draft";
 export interface ArtifactQuote {
   readonly epicId: string;
   readonly artifactId: string;
-  readonly artifactKind: MarkdownArtifactKind;
+  readonly artifactKind: EpicArtifactKind;
   /** Artifact title, as the sidebar and the mention picker both show it. */
   readonly artifactTitle: string;
   /** Ticket/story status code, `null` for kinds that have none. */
@@ -40,8 +41,7 @@ export interface ArtifactQuote {
  *    renders as `<quoted_artifact artifact_type=… artifact_id=… epic_id=…>`, the
  *    tag that node was built for;
  * 2. a paragraph holding the artifact's mention chip - the same pointer the
- *    `@`-picker inserts, which the host resolves to the artifact's `index.md`
- *    path, so the agent can open the file and find the excerpt in it.
+ *    `@`-picker inserts, which the host resolves to the artifact path.
  *
  * The chip follows the quote rather than leading it because the quote is what
  * the user selected and the chip is the citation for it.
@@ -110,7 +110,7 @@ export function appendArtifactQuoteToNewConversationDraft(
 function artifactMention(quote: ArtifactQuote): EntityMentionAttachment {
   return {
     kind: "mention",
-    contextType: quote.artifactKind,
+    contextType: artifactMentionContextType(quote.artifactKind),
     // Same token the picker builds, so a quoted reference and a typed one are
     // indistinguishable downstream.
     path: epicArtifactMentionToken(

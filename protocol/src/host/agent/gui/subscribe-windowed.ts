@@ -1219,6 +1219,126 @@ export const chatIndexChangeSchemaV153 = lazySchema(() =>
 export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
 
 /**
+ * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client
+ * already holds, and the answer leaves out the body of each one that has not
+ * changed. Repeated asks for an old turn - a saved row, its siblings, a jump,
+ * Find, a rebuild, a late answer - then cost a few bytes after the first
+ * download instead of the turn again.
+ *
+ * The rules, for both peers:
+ *
+ * 1. A TAG is a version the host defines for one record and the client never
+ *    reads: equal tags for the same kind and id mean the host would serve the
+ *    same record on the same negotiated line. The host derives it from the
+ *    stored write the body came from together with the store's lineage (for
+ *    example a hash of its lineage witness and the record's `last_seq`), so
+ *    every write of the record, an image resolution included, gives a new
+ *    tag. A record the host cannot vouch for this way gets no tag: the running
+ *    turn's records, anything served from the session's live overlay, and
+ *    anything read while the lineage is uncertain. An untagged record is
+ *    always sent whole.
+ * 2. Every `1.60` answer names, in `recordTags`, the tag of each record it
+ *    serves whole, whether or not the request declared anything - the first
+ *    answer for a turn is where the client learns them. Tags are part of the
+ *    answer and count toward its byte budget.
+ * 3. The client declares only records it holds as the exact copy that came
+ *    with that tag, kept apart per host, epic, chat and negotiated line. It
+ *    may declare any records it holds for this scope, up to
+ *    {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX}. The host never rejects a
+ *    declared record the answer does not serve: by rule 4 such a record
+ *    changes nothing in the answer.
+ * 4. The host plans the answer exactly as it would without the list - the same
+ *    rows, row context, incomplete rows, truncation and reach - and then
+ *    leaves out the body of each record the request declared whose current
+ *    tag equals the declared one. Nothing else is ever left out, so a request
+ *    without a list gets every record whole.
+ * 5. Each record left out is named once in `omitted`, with its kind, id, tag
+ *    and its position in the complete `messages` or `events` array, so the
+ *    client restores the arrays in the host's order. A record several rows
+ *    share is named once, as it appears once in the arrays.
+ * 6. The client restores an omission only from the exact copy it declared
+ *    under that tag, never from a newer copy of the same id. The client keeps
+ *    that copy for as long as it tracks the request; an answer it cannot
+ *    rebuild exactly is treated as never received.
+ * 7. Compatibility: below `1.60` the host sends no tags and leaves nothing
+ *    out, and a client sends the list only when `1.60` or later was
+ *    negotiated. An old client on a new host sees no change, and an old host
+ *    never receives a list.
+ *
+ * What this does not make cheap: a second ask sent before the first answer
+ * for a record arrives (the client holds nothing to declare yet), snapshot
+ * tails (a snapshot is not a `loadRange`, and its records carry no tag), the
+ * running turn's records (never tagged), and records the client's cache
+ * dropped between asks.
+ *
+ * The bound holds a whole turn: stored turns over 1 MiB have been seen with up
+ * to 1,140 message records, and nearly half of them with more than 64. With ids
+ * of ASCII characters JSON does not escape, a full list at the contract's
+ * maxima (2,048 entries, 256-character ids, 64-character tags) is at most
+ * 729,089 bytes of JSON, under the 1 MiB interactive body threshold; an entry
+ * with a UUID id and a 22-character tag is about 94 bytes.
+ */
+export const TRANSCRIPT_RANGE_HELD_RECORDS_MAX = 2048;
+
+/** The longest record id a held-record declaration may name. */
+export const TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS = 256;
+
+/** The longest record tag, and its byte-safe alphabet as for `requestId`. */
+export const TRANSCRIPT_RECORD_TAG_MAX_CHARS = 64;
+
+/** A record's version as its host defines it (rule 1); opaque to the client. */
+export const transcriptRecordTagSchema = lazySchema(() =>
+  z
+    .string()
+    .min(1)
+    .max(TRANSCRIPT_RECORD_TAG_MAX_CHARS)
+    .regex(RANGE_REQUEST_ID_PATTERN),
+);
+export type TranscriptRecordTag = z.infer<typeof transcriptRecordTagSchema>;
+
+/** Which of a range's two record arrays a held or omitted record belongs to. */
+export const transcriptRecordKindSchema = lazySchema(() =>
+  z.enum(["message", "event"]),
+);
+
+/** One record a `loadRange` declares it holds, at the tag it came with. */
+export const transcriptHeldRecordSchema = lazySchema(() =>
+  z.object({
+    kind: transcriptRecordKindSchema,
+    id: z.string().min(1).max(TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS),
+    tag: transcriptRecordTagSchema,
+  }),
+);
+export type TranscriptHeldRecord = z.infer<typeof transcriptHeldRecordSchema>;
+
+/** One record an answer left out (rule 5). */
+export const transcriptOmittedRecordSchema = lazySchema(() =>
+  z.object({
+    kind: transcriptRecordKindSchema,
+    id: z.string().min(1).max(TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS),
+    tag: transcriptRecordTagSchema,
+    /**
+     * Where the record sits in the complete `messages` or `events` array -
+     * the array the host would have sent with nothing left out. Entries of
+     * one kind are listed in ascending order of this index.
+     */
+    index: z.number().int().nonnegative(),
+  }),
+);
+export type TranscriptOmittedRecord = z.infer<
+  typeof transcriptOmittedRecordSchema
+>;
+
+/** The tags of the records an answer serves whole, by kind and id. */
+export const transcriptRecordTagsSchema = lazySchema(() =>
+  z.object({
+    messages: z.record(z.string(), transcriptRecordTagSchema).default({}),
+    events: z.record(z.string(), transcriptRecordTagSchema).default({}),
+  }),
+);
+export type TranscriptRecordTags = z.infer<typeof transcriptRecordTagsSchema>;
+
+/**
  * A range of hydrated bodies, answering one `loadRange`.
  *
  * `rowIds` is the identity check and is not optional. The client compares it
@@ -1331,11 +1451,20 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     truncatedAtOrdinal: z.number().int().nonnegative().optional(),
   }),
 );
-/** The live range response: rows with the `chat.subscribe@1.54` request stamp. */
+/**
+ * The live range response: rows with the `chat.subscribe@1.54` request stamp,
+ * and from `@1.60` the record tags and omissions of
+ * {@link openChatRangeResponseSchema}.
+ */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
+    recordTags: transcriptRecordTagsSchema.optional(),
+    omitted: z
+      .array(transcriptOmittedRecordSchema)
+      .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+      .optional(),
   }),
 );
 export type ChatRangeResponse = z.infer<typeof chatRangeResponseSchema>;
@@ -1464,26 +1593,48 @@ export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
     messages: z.array(openMessageSchemaPreRequest),
   }),
 );
-/** The live range response: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/**
+ * The range response `chat.subscribe@1.59` ships: `1.54` adds the request stamp
+ * and the `request.*` events, `1.59` a send's next steps; no record tags or
+ * omissions.
+ */
+export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
     events: z.array(openChatEventSchema),
   }),
 );
+/**
+ * The live range response: `chat.subscribe@1.60` adds the tags of the records
+ * served whole and the records left out because the request declared them
+ * unchanged (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules).
+ * With `omitted` present, `messages` and `events` are the complete arrays
+ * minus those records.
+ */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreHeldRecords.extend({
+    /** Absent for a record the host cannot vouch for; it is never left out. */
+    recordTags: transcriptRecordTagsSchema.optional(),
+    /** Only records the request declared, at their current tag. */
+    omitted: z
+      .array(transcriptOmittedRecordSchema)
+      .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+      .optional(),
+  }),
+);
 export const openChatRangeResponseSchemaPreExternal = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchemaPreExternal),
   }),
 );
 export const openChatRangeResponseSchemaPreConnectorProposal = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchemaPreConnectorProposal),
   }),
 );
 /** The range response `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
 export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchemaPreNextSteps),
   }),
 );
@@ -2004,7 +2155,8 @@ function arrayMemberBytes<Item extends OpenMessage | OpenChatEvent>(
   return bytes;
 }
 
-export const chatLoadRangeRequestSchema = lazySchema(() =>
+/** The `loadRange` request `chat.subscribe@1.0` through `@1.58` ship. */
+export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
   z.object({
     /**
      * Bounded, because it is the one envelope field a CLIENT chooses and the
@@ -2027,6 +2179,21 @@ export const chatLoadRangeRequestSchema = lazySchema(() =>
      * exception, which is a confusing thing to ask for deliberately.
      */
     maxBytes: z.number().int().positive(),
+  }),
+);
+
+/** The live `loadRange` request: `chat.subscribe@1.60` adds `held`. */
+export const chatLoadRangeRequestSchema = lazySchema(() =>
+  chatLoadRangeRequestSchemaPreHeldRecords.extend({
+    /**
+     * Records the client holds, each at the tag it came with (see
+     * {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules). Absent or
+     * empty: the answer leaves nothing out.
+     */
+    held: z
+      .array(transcriptHeldRecordSchema)
+      .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+      .optional(),
   }),
 );
 export type ChatLoadRangeRequest = z.infer<typeof chatLoadRangeRequestSchema>;

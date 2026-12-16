@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
@@ -118,6 +118,10 @@ export function HostUpdateBanner(props: HostUpdateBannerProps) {
   );
 }
 
+// The bound arm must recheck health at fetch start and settlement.
+// Skip the inner banner when those checks leave its inputs unchanged.
+const BoundBannerContent = memo(HostUpdateBannerInner);
+
 /** The bound arm: identical banner, plus the durable attempt. */
 function BoundHostUpdateBanner(props: {
   readonly management: IHostManagement;
@@ -125,7 +129,7 @@ function BoundHostUpdateBanner(props: {
 }) {
   const localUpdate = useLocalHostUpdateOperation();
   return (
-    <HostUpdateBannerInner
+    <BoundBannerContent
       management={props.management}
       className={props.className}
       localUpdate={localUpdate}

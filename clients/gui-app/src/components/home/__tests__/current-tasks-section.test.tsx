@@ -789,15 +789,12 @@ describe("<CurrentTasksSection />", () => {
       expect(
         screen
           .getByRole("menuitemcheckbox", { name: "Mine" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
-      fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-      expect(openOrganizationDialog).toHaveBeenCalledWith({
-        kind: "labels",
-        taskId: "epic-a",
-        canEdit: false,
-        poolFallback: false,
-      });
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
     });
   });
 
