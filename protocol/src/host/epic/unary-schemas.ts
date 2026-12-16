@@ -53,6 +53,7 @@ import {
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { organizationVersionSchema } from "@traycer/protocol/host/organization/version-schema";
 
 const latestEpicArtifactKindSchema = getRecordSchema(
   commonRecordRegistry,
@@ -1537,6 +1538,50 @@ export const setEpicPinnedResponseSchema = lazySchema(() =>
   }),
 );
 export type SetEpicPinnedResponse = z.infer<typeof setEpicPinnedResponseSchema>;
+
+// ─── Pinned tasks list & saved order (epic.listPinned@1.0, epic.reorderPinned@1.0)
+
+export const PINNED_TASKS_MAX = 1000;
+
+export const listPinnedTasksRequestSchema = lazySchema(() =>
+  z.object({
+    extensionPhaseVersion: z.string(),
+    extensionEpicVersion: z.string(),
+  }),
+);
+export type ListPinnedTasksRequest = z.infer<
+  typeof listPinnedTasksRequestSchema
+>;
+
+export const listPinnedTasksResponseSchema = lazySchema(() =>
+  z.object({
+    version: organizationVersionSchema,
+    tasks: z.array(listTaskLightSchema).max(PINNED_TASKS_MAX),
+  }),
+);
+export type ListPinnedTasksResponse = z.infer<
+  typeof listPinnedTasksResponseSchema
+>;
+
+export const reorderPinnedTasksRequestSchema = lazySchema(() =>
+  z.object({
+    taskIds: z.array(z.string().min(1).max(36)).min(1).max(PINNED_TASKS_MAX),
+    expectedVersion: organizationVersionSchema,
+  }),
+);
+export type ReorderPinnedTasksRequest = z.infer<
+  typeof reorderPinnedTasksRequestSchema
+>;
+
+export const reorderPinnedTasksResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("saved", [
+    z.object({ saved: z.literal(true), version: organizationVersionSchema }),
+    z.object({ saved: z.literal(false) }),
+  ]),
+);
+export type ReorderPinnedTasksResponse = z.infer<
+  typeof reorderPinnedTasksResponseSchema
+>;
 
 // ─── Personal task view recency (epic.recordViewed@1.0) ─────────────────────
 

@@ -42,15 +42,19 @@ export interface SettingsOpenIntent {
    * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
-  /** A waiting change the Skills page opens its review on ({@link armSkillReviewOpenIntent}). */
+  /** A skill the Skills page opens, or a waiting change's review on it ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
 }
 
-/** The bell's Review: which change, as the list of `environmentId` holds it. */
+/**
+ * What the bell's Review or a chat's skill card asks the Skills page of
+ * `environmentId` to open: the review of the waiting change `version`, or,
+ * when `version` is null, the skill itself.
+ */
 export interface SkillReviewAsked {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
+  readonly version: string | null;
 }
 
 interface SettingsOpenIntentState {
@@ -92,7 +96,7 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
 }
 
 /**
- * Records a review for the Skills page to open, replacing whatever an earlier
+ * Records a skill or a review for the Skills page to open, replacing whatever an earlier
  * open left. Armed after the open that moves Settings to the page, which
  * clears an intent it did not ask for itself. Counted as the person's act, so
  * a later pick or another account drops it before the page opens it.
@@ -114,7 +118,7 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
   });
 }
 
-/** A review the bell asked the Skills page to open, with the act that asked. */
+/** A skill or review the bell or a skill card asked the Skills page to open, with the act that asked. */
 export interface SkillReviewIntent {
   readonly id: number;
   readonly act: number;
@@ -122,8 +126,8 @@ export interface SkillReviewIntent {
 }
 
 /**
- * The review asked of the Skills page showing `environmentId`, while that
- * Review is still the person's newest act: a pick or another account since
+ * The skill or review asked of the Skills page showing `environmentId`, while
+ * that ask is still the person's newest act: a pick or another account since
  * then drops it before it moves the page.
  */
 export function useSkillReviewAsked(
@@ -141,18 +145,19 @@ export function useSkillReviewAsked(
   return { id: intent.id, act: intent.act, review: intent.review };
 }
 
-/** Whether no act has happened since the Review that asked for `intent`. */
+/** Whether no act has happened since the ask that recorded `intent`. */
 export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
 /**
- * A Review belongs to the Settings visit that went to Skills for it. Moving
- * that visit to another section, or on a phone back to the list of sections
- * (`null`), ends it, before a configuration still being read could hand its
- * Skills page the Review: a later return to Skills opens nothing. Arriving at
- * Skills, the Review's own move, keeps it. Called by each Settings surface,
- * which stays mounted while its section changes.
+ * A skill or review asked of the Skills page belongs to the Settings visit
+ * that went to Skills for it. Moving that visit to another section, or on a
+ * phone back to the list of sections (`null`), ends it, before a
+ * configuration still being read could hand its Skills page the ask: a later
+ * return to Skills opens nothing. Arriving at Skills, the ask's own move,
+ * keeps it. Called by each Settings surface, which stays mounted while its
+ * section changes.
  */
 export function useSkillReviewEndsWithSkills(
   section: SettingsSectionId | null,
