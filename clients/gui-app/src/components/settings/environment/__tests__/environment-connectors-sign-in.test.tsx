@@ -1253,6 +1253,20 @@ describe("Connector sign-in", () => {
     });
     let created = false;
     let saved = false;
+    let connectRefused = false;
+    let createAttempts = 0;
+    let resolveCreatedList:
+      | ((answer: { status: number; text: string }) => void)
+      | undefined;
+    let signalCreatedListRead: (() => void) | undefined;
+    const createdListReadStarted = new Promise<void>((resolve) => {
+      signalCreatedListRead = resolve;
+    });
+    const heldCreatedListRead = new Promise<{ status: number; text: string }>(
+      (resolve) => {
+        resolveCreatedList = resolve;
+      },
+    );
     const base = "/api/v3/environments/env-a";
     const wire = () => {
       const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
@@ -1286,6 +1300,12 @@ describe("Connector sign-in", () => {
       text: JSON.stringify({
         connectors: [
           {
+            catalogueId: "linear",
+            tools: { status: "disconnected", serverId: null },
+            events: null,
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
+          {
             catalogueId: "github",
             tools: created
               ? { status: "disconnected", serverId: declaration.serverId }
@@ -1298,20 +1318,30 @@ describe("Connector sign-in", () => {
         ],
       }),
     }));
-    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
-      status: 200,
-      text: JSON.stringify({ servers: created ? [wire()] : [] }),
-    }));
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => {
+      if (connectRefused) {
+        signalCreatedListRead?.();
+        return heldCreatedListRead;
+      }
+      return {
+        status: 200,
+        text: JSON.stringify({ servers: created ? [wire()] : [] }),
+      };
+    });
     harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
+      createAttempts += 1;
       created = true;
       return { status: 201, text: JSON.stringify({ server: wire() }) };
     });
     harness.cloudResponses.set(
       `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
-      () => ({
-        status: 409,
-        text: JSON.stringify({ code: "oauth_client_unconfigured" }),
-      }),
+      () => {
+        connectRefused = true;
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "oauth_client_unconfigured" }),
+        };
+      },
     );
     harness.cloudResponses.set(
       `PATCH ${base}/mcp-servers/${declaration.serverId}`,
@@ -1333,8 +1363,33 @@ describe("Connector sign-in", () => {
     );
     if (row === undefined)
       throw new Error("GitHub catalogue row was not rendered.");
+    const linearConnect = () => {
+      const linear = screen
+        .getAllByRole("listitem")
+        .find((item) => item.textContent.includes("Linear"));
+      if (!linear) throw new Error("Missing Linear row");
+      return within(linear).getByRole("button", { name: "Connect" });
+    };
+    expect(linearConnect()).toHaveProperty("disabled", false);
     const fetchStart = harness.cloudRequests.length;
     await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await createdListReadStarted;
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(linearConnect()).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(createAttempts).toBe(1);
+    expect(
+      authnWritesSince(harness, fetchStart).filter(
+        (write) =>
+          write.method === "POST" && write.path === `${base}/mcp-servers`,
+      ),
+    ).toHaveLength(1);
+    if (resolveCreatedList === undefined)
+      throw new Error("Created server list refetch did not start.");
+    resolveCreatedList({
+      status: 200,
+      text: JSON.stringify({ servers: [wire()] }),
+    });
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByLabelText("Web address")).toHaveProperty(
       "value",

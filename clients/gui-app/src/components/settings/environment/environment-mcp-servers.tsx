@@ -460,13 +460,14 @@ function listedConnectorModel(
   };
 }
 
-function connectorActionsHeld(
-  uncertain: boolean,
+function connectorActionState(
   actionPending: boolean,
   directPending: boolean,
   waiting: boolean,
-): boolean {
-  return uncertain || actionPending || directPending || waiting;
+  findingCreatedServer: boolean,
+) {
+  const toolsPending = actionPending || findingCreatedServer;
+  return { toolsPending, held: toolsPending || directPending || waiting };
 }
 
 function ListedConnectorStatus(props: {
@@ -535,8 +536,7 @@ function ListedConnectorRow(props: {
   readonly canEdit: boolean;
   readonly pool: boolean;
   readonly actionPending: boolean;
-  readonly directPending: boolean;
-  readonly waiting: boolean;
+  readonly actionsHeld: boolean;
   readonly providers: readonly ProviderId[];
   readonly onPress: (
     server: ConfigurationConnectorServer,
@@ -551,12 +551,7 @@ function ListedConnectorRow(props: {
     props.combinedUnavailable,
     props.listed,
   );
-  const held = connectorActionsHeld(
-    model.uncertain,
-    props.actionPending,
-    props.directPending,
-    props.waiting,
-  );
+  const held = model.uncertain || props.actionsHeld;
   const service = model.service;
   const fence: GuardedConnectorFence | null =
     service === undefined
@@ -862,6 +857,13 @@ function EnvironmentMcpServers({
   const direct = useDirectConnectorAction((error, origin) =>
     rememberConnectRefusal(directConnectFailureLine(error), origin),
   );
+  const [findingCreatedServer, setFindingCreatedServer] = useState(false);
+  const { toolsPending, held: actionsHeld } = connectorActionState(
+    action.isPending,
+    direct.isPending,
+    livePending !== null,
+    findingCreatedServer,
+  );
   const mutateDirect = direct.mutate;
   const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
@@ -1125,6 +1127,8 @@ function EnvironmentMcpServers({
     serverId: string,
     origin: EnvironmentCloud,
   ): void => {
+    // The editor still belongs to this press until the newly created row is read.
+    setFindingCreatedServer(true);
     void query
       .refetch()
       .then((result) => {
@@ -1150,7 +1154,8 @@ function EnvironmentMcpServers({
           kind: "refused",
           line: "Couldn't read this connector. Try again.",
         });
-      });
+      })
+      .finally(() => setFindingCreatedServer(false));
   };
   const noteRefusal = (
     result: {
@@ -1448,9 +1453,8 @@ function EnvironmentMcpServers({
                 connectingServerId={connecting?.serverId ?? null}
                 canEdit={canEdit}
                 pool={source.kind === "pool"}
-                actionPending={action.isPending}
-                directPending={direct.isPending}
-                waiting={livePending !== null}
+                actionPending={toolsPending}
+                actionsHeld={actionsHeld}
                 providers={providers}
                 onPress={pressListedConnector}
                 onClearCredential={clearListedCredential}
@@ -1487,9 +1491,7 @@ function EnvironmentMcpServers({
                     type="button"
                     size="sm"
                     disabled={
-                      action.isPending ||
-                      direct.isPending ||
-                      livePending !== null ||
+                      actionsHeld ||
                       serviceActionUnavailable(ownedService, undefined) ||
                       query.data.some(
                         (server) =>
@@ -1540,12 +1542,7 @@ function EnvironmentMcpServers({
           search={search}
           canEdit={canEdit}
           inPool={source.kind === "pool"}
-          pending={connectorActionsHeld(
-            false,
-            action.isPending,
-            direct.isPending,
-            livePending !== null,
-          )}
+          pending={actionsHeld}
           onPress={(service) => runService(service, undefined)}
         />
         <ConnectorWriteDialogs
