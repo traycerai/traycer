@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useId } from "react";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
@@ -79,6 +80,17 @@ const identityProbe = vi.hoisted(() => ({
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
+
+interface StubMediaQueryList {
+  readonly matches: boolean;
+  readonly media: string;
+  readonly onchange: null;
+  readonly addEventListener: Mock<(type: string, listener: () => void) => void>;
+  readonly removeEventListener: Mock<
+    (type: string, listener: () => void) => void
+  >;
+  readonly dispatchEvent: Mock<(event: Event) => boolean>;
+}
 
 vi.mock("@/hooks/identity/use-person-identity", async (importOriginal) => ({
   ...(await importOriginal<
@@ -189,14 +201,14 @@ function expectNoActionFrame(): void {
   );
 }
 
-function stubMatchMedia(): ReturnType<typeof vi.fn> {
-  const matchMedia = vi.fn((media: string) => ({
+function stubMatchMedia(): Mock<(media: string) => StubMediaQueryList> {
+  const matchMedia = vi.fn((media: string): StubMediaQueryList => ({
     matches: false,
     media,
     onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    dispatchEvent: vi.fn(),
+    addEventListener: vi.fn<(type: string, listener: () => void) => void>(),
+    removeEventListener: vi.fn<(type: string, listener: () => void) => void>(),
+    dispatchEvent: vi.fn<(event: Event) => boolean>().mockReturnValue(true),
   }));
   vi.stubGlobal("matchMedia", matchMedia);
   return matchMedia;
