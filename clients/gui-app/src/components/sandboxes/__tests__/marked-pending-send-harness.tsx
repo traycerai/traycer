@@ -17,7 +17,9 @@ import {
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import {
   dispatchRetryHolds,
-  stageRetryHolds,
+  applyUndeliveredSendWrites,
+  NO_WRITER_JUDGE,
+  undeliveredSendWriteSchema,
   undeliveredSendRecordPrefix,
   type UndeliveredSendWrite,
   type UndeliveredSendWriteOutcome,
@@ -266,6 +268,7 @@ class FakeMain {
 
   /** Forget main's records, what a test asked of main and what it scripted. */
   reset(): void {
+    this.beforeRetryWrite = null;
     this.syncWaiters.length = 0;
     this.entries.clear();
     this.calls.length = 0;
@@ -362,6 +365,8 @@ class FakeMain {
     }
   }
 
+  beforeRetryWrite: (() => void) | null = null;
+
   private applyWrite(write: UndeliveredSendWrite): UndeliveredSendWriteOutcome {
     switch (write.kind) {
       case "put": {
@@ -372,27 +377,17 @@ class FakeMain {
         return "written";
       }
       case "put-retry": {
-        const send = this.entries.get(write.guard.sendKey);
-        if (send === undefined) return "refused";
-        const request = recordOf(write.value);
-        let holds: boolean;
-        if (write.guard.kind === "dispatch") {
-          holds = dispatchRetryHolds(recordOf(send), request);
-        } else {
-          const stage = this.entries.get(write.guard.stageKey);
-          holds =
-            stage !== undefined &&
-            stageRetryHolds(
-              recordOf(send),
-              recordOf(stage),
-              write.guard.userId,
-              write.guard.clientRequestId,
-              request,
-            );
-        }
-        if (!holds) return "refused";
-        this.entries.set(write.key, write.value);
-        return "written";
+        const run = this.beforeRetryWrite;
+        this.beforeRetryWrite = null;
+        run?.();
+        const result = applyUndeliveredSendWrites(
+          this.entries,
+          [undeliveredSendWriteSchema.parse(write)],
+          NO_WRITER_JUDGE,
+        );
+        if (result.outcomes[0] === "written")
+          this.entries.set(write.key, write.value);
+        return result.outcomes[0];
       }
       case "remove-store":
       case "cap-delivered":

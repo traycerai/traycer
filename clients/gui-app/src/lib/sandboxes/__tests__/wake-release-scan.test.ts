@@ -414,6 +414,12 @@ const REQUIREMENTS: readonly Requirement[] = [
     name: "dispatchIsCurrent",
     contains: ["wakeCurrent"],
   },
+  {
+    kind: "in-fn",
+    file: SANDBOX_SENDS,
+    fn: "beginDispatchWake",
+    call: "dispatchRetryAccepted(send.id, retryId)",
+  },
   // The wake authority needs BOTH releases: the expected row and the listed row.
   {
     kind: "conjuncts",
@@ -1243,6 +1249,12 @@ describe("wake release scan: one link at a time, on the real sources", () => {
 describe("the final gate cannot be deferred or inverted", () => {
   it.each([
     [SANDBOX_SENDS, "accepted: scope", "accepted: undefined"],
+    [SANDBOX_SENDS, "!dispatchRetryAccepted(send.id, retryId) ||", ""],
+    [
+      SANDBOX_SENDS,
+      "auth.signInCurrent(chosen) &&\n            current(auth)",
+      "auth.signInCurrent(chosen) ||\n            current(auth)",
+    ],
     [
       SANDBOX_SENDS,
       "function canIssueRetryWake(send: PendingSandboxSend): boolean {",

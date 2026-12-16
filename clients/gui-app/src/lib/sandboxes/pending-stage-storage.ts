@@ -260,9 +260,10 @@ export function requestPendingDispatchRetry(
   let prior: unknown;
   try {
     const desktop = desktopUndeliveredSends();
-    prior = parse(
-      desktop ? readUndeliveredSend(key) : localStorage.getItem(key),
-    );
+    const expectedRetry = desktop
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
+    prior = parse(expectedRetry);
     if (request.accepted) localStorage.setItem(witness(request.id), "1");
     if (desktop) {
       const written = writeRetryRequest(
@@ -270,7 +271,7 @@ export function requestPendingDispatchRetry(
           kind: "put-retry",
           key,
           value: JSON.stringify(request),
-          guard: { kind: "dispatch", sendKey: recordKey },
+          guard: { kind: "dispatch", sendKey: recordKey, expectedRetry },
         },
         request.id,
       );

@@ -1254,6 +1254,54 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     await expectMarkedRetryHeld(row);
   });
 
+  it("Retry transfer keeps the intervening desktop winner and rejects a restored predecessor", async () => {
+    const { row, requestId } = await acceptMarkedRetryWithoutDriver(
+      listedQueueRow(mocks.sandboxes[0], operationA, Date.now(), 1000),
+    );
+    const original = main.raw(row.retryKey);
+    const request =
+      usePendingSandboxSendStore.getState().sends[row.id].retryRequest;
+    if (!original || !request?.accepted)
+      throw new Error("Missing accepted retry");
+    const accepted = request.accepted;
+    const publish = () =>
+      requestPendingDispatchRetry({ ...request, id: row.id }, (next) => ({
+        ...next,
+        accepted,
+      }));
+    const attempts = () =>
+      writesTo(row.retryKey).filter((kind) => kind === "put-retry").length;
+    const before = attempts();
+    // The outer renderer read A. B commits in main before C's write arrives.
+    const winners: { id: string; journal: string }[] = [];
+    main.beforeRetryWrite = () => {
+      const winner = publish();
+      if (!winner) throw new Error("Intervening Retry failed");
+      const journal = main.raw(row.retryKey);
+      if (!journal) throw new Error("Missing intervening journal");
+      winners.push({ id: winner, journal });
+    };
+    const loser = publish();
+    expect(attempts()).toBe(before + 2);
+    expect(winners).toHaveLength(1);
+    const [winner] = winners;
+    expect(winner.id).not.toBe(requestId);
+    expect.soft(loser).toBeNull();
+    expect.soft(main.raw(row.retryKey)).toBe(winner.journal);
+    revokeDispatchRetry(row.id, requestId);
+    expect.soft(dispatchRetryAccepted(row.id, winner.id)).toBe(true);
+    // Restoring B can authorize B only if no successor was accepted.
+    main.setRaw(row.retryKey, winner.journal);
+    expect.soft(dispatchRetryAccepted(row.id, winner.id)).toBe(loser === null);
+    const successor = publish();
+    if (!successor) throw new Error("Fresh Retry failed");
+    expect(dispatchRetryAccepted(row.id, successor)).toBe(true);
+    main.setRaw(row.retryKey, winner.journal);
+    expect(dispatchRetryAccepted(row.id, winner.id)).toBe(false);
+    main.setRaw(row.retryKey, original);
+    expect(dispatchRetryAccepted(row.id, requestId)).toBe(false);
+  });
+
   it("Retry transfer cannot revive A from the journal after another renderer published a replacement", async () => {
     const { row, requestId } = await acceptMarkedRetryWithoutDriver(
       listedQueueRow(mocks.sandboxes[0], operationA, Date.now(), 1000),

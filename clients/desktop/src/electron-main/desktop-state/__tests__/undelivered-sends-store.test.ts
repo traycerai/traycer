@@ -1497,6 +1497,43 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("old"))).toBe(UNDELIVERED_TOMBSTONE);
   });
 
+  it.each([null, "A"])(
+    "keeps the first desktop dispatch Retry when both windows saw %s",
+    async (prior) => {
+      const first = await launch();
+      const key = sendKey("retry-request:s1");
+      const input = { chatId: "chat-a", hostId: "host-a" };
+      put(first, sendKey("s1"), send("s1", { dispatch: { input } }), null);
+      const value = (id: string) =>
+        JSON.stringify({ id, userId: "user-a", ...input });
+      if (prior) put(first, key, value(prior), null);
+      const prepare = (windowId: string, id: string) => {
+        const seen = first.callAs(windowId, { kind: "get", key });
+        if (seen.kind !== "value") throw new Error("Retry mailbox unavailable");
+        return () =>
+          writeAs(first, windowId, [
+            {
+              kind: "put-retry",
+              key,
+              value: value(id),
+              guard: {
+                kind: "dispatch",
+                sendKey: sendKey("s1"),
+                expectedRetry: seen.value,
+              },
+            },
+          ]);
+      };
+      const stale = prepare("w2", "C");
+      const winner = prepare("w1", "B");
+      expect(winner()).toEqual(["written"]);
+      expect(stale()).toEqual(["conflict"]);
+      expect(read(first, key)).toBe(value("B"));
+      expect(prepare("w2", "D")()).toEqual(["written"]);
+      expect(read(first, key)).toBe(value("D"));
+    },
+  );
+
   it("writes a stage retry only while its send and stage still hold", async () => {
     const first = await launch();
     const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:s1");

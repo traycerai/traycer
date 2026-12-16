@@ -872,7 +872,7 @@ function functionsNamed(source: ts.SourceFile, name: string): FnLike[] {
   return found;
 }
 
-/** Every returned expression in a function, nested functions included. */
+/** A Retry must use the mailbox check on its own path. */
 function retryResult(fn: FnLike): readonly ts.Expression[] {
   if (!fn.body || !ts.isBlock(fn.body)) return [];
   const direct = nodes(fn.body)
@@ -901,7 +901,54 @@ function retryResult(fn: FnLike): readonly ts.Expression[] {
   return retry.expression ? [retry.expression] : [];
 }
 
+/** Read only the current callback of the action passed to the two releases. */
+function authorityCallback(
+  fn: FnLike,
+  release: ts.Expression,
+): ts.Expression | null {
+  const binding = directBinding(fn.getSourceFile(), "action", release);
+  if (
+    !binding ||
+    !ts.isVariableDeclaration(binding) ||
+    binding.parent.parent.parent !== fn.body ||
+    !binding.initializer ||
+    !ts.isConditionalExpression(binding.initializer)
+  )
+    return null;
+  const action = binding.initializer.whenFalse;
+  if (!ts.isObjectLiteralExpression(action)) return null;
+  const current = action.properties.at(-1);
+  if (
+    !current ||
+    !ts.isPropertyAssignment(current) ||
+    nameText(current.name) !== "current" ||
+    !ts.isArrowFunction(current.initializer) ||
+    ts.isBlock(current.initializer.body)
+  )
+    return null;
+  return current.initializer.body;
+}
+
+function authorityResults(fn: FnLike): readonly ts.Expression[] {
+  const results = returnedExpressions(fn);
+  if (results.length !== 1 || !ts.isArrowFunction(results[0])) return [];
+  const releases = returnedExpressions(results[0]).filter(
+    (expr) => boolLiteral(expr) !== false,
+  );
+  if (releases.length !== 1) return [];
+  const callback = authorityCallback(fn, releases[0]);
+  if (!callback) return [];
+  const required = new Set(
+    conjunctsOf(callback).map((part) => squash(part.getText())),
+  );
+  return required.has("auth.signInCurrent(chosen)") &&
+    required.has("current(auth)")
+    ? releases
+    : [];
+}
+
 function returnsWithin(fn: FnLike): readonly ts.Expression[] {
+  if (fnName(fn) === "usePendingWakeAuthority") return authorityResults(fn);
   if (
     fnName(fn) === "dispatchClaimCurrent" ||
     fnName(fn) === "canIssueRetryWake"
@@ -1055,6 +1102,35 @@ function nodes(scope: ts.Node): ts.Node[] {
   return result;
 }
 
+/** Importing a saved Retry must stop before installing any new observer. */
+function refusesLostRetry(clause: ts.Node): boolean {
+  const group = clause.parent;
+  if (!ts.isParenthesizedExpression(group)) return false;
+  const condition = group.parent;
+  if (
+    !ts.isBinaryExpression(condition) ||
+    condition.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken ||
+    condition.right !== group ||
+    condition.left.getText() !== "saved"
+  )
+    return false;
+  const guard = condition.parent;
+  const fn = nearestFn(guard);
+  if (
+    !ts.isIfStatement(guard) ||
+    !fn ||
+    fnName(fn) !== "beginDispatchWake" ||
+    guard.parent !== fn.body ||
+    !ts.isReturnStatement(guard.thenStatement) ||
+    guard.thenStatement.expression?.kind !== ts.SyntaxKind.NullKeyword
+  )
+    return false;
+  const installs = callsInside(fn, "publishDispatchWake");
+  return (
+    installs.length > 0 && installs.every((call) => call.getStart() > guard.end)
+  );
+}
+
 function necessaryRefusal(node: ts.Node, fn: string): boolean {
   const negated = node.parent;
   if (
@@ -1068,6 +1144,7 @@ function necessaryRefusal(node: ts.Node, fn: string): boolean {
     clause.parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
   )
     clause = clause.parent;
+  if (fn === "beginDispatchWake") return refusesLostRetry(clause);
   if (!ts.isIfStatement(clause.parent) || clause.parent.expression !== clause)
     return false;
   return fn === "stageRelease"
