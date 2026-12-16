@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import type { ChatDockRowLead } from "@/components/chat/chat-dock-compact-context";
-import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { ChatDockLeadLine } from "@/components/chat/chat-lower-dock";
 import { SeededChatTimeline } from "@/components/chat/chat-timeline";
 import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcript-column";
@@ -129,7 +129,7 @@ export function OpeningChatTranscript(props: {
   const dock = owner?.dock ?? null;
   const dockRows = owner?.dockRows ?? null;
   const { setElement: setInsetElement, height: dockHeight } =
-    useLowerSurfacesInsetHeight(false);
+    useMeasuredElementHeight(false);
   useLayoutEffect(() => {
     setInsetElement(dock);
   }, [dock, setInsetElement]);

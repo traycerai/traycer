@@ -126,11 +126,10 @@ function expectEdgeLaneOuterWithCenteredPaint(
   },
 ): HTMLElement {
   const outerClass = (outer as HTMLElement).className;
-  const outerTokens = classTokens(outerClass);
   expect(outerClass).toContain("pointer-events-none");
   expect(outerClass).toContain("px-4");
-  expect(outerTokens.has("pointer-events-auto")).toBe(false);
-  expect(outerTokens.has("bg-canvas")).toBe(false);
+  expect(classTokens(outerClass).has("pointer-events-auto")).toBe(false);
+  expect(outerClass).not.toContain("bg-canvas");
   expect(hasAnyVerticalPadding(outerClass)).toBe(false);
 
   const centered = outer.querySelector(":scope > .max-w-3xl");
@@ -163,11 +162,10 @@ function expectEdgeLaneOuterWithClearColumn(
   },
 ): HTMLElement {
   const outerClass = (outer as HTMLElement).className;
-  const outerTokens = classTokens(outerClass);
   expect(outerClass).toContain("pointer-events-none");
   expect(outerClass).toContain("px-4");
-  expect(outerTokens.has("pointer-events-auto")).toBe(false);
-  expect(outerTokens.has("bg-canvas")).toBe(false);
+  expect(classTokens(outerClass).has("pointer-events-auto")).toBe(false);
+  expect(outerClass).not.toContain("bg-canvas");
   expect(hasAnyVerticalPadding(outerClass)).toBe(false);
 
   const centered = outer.querySelector(":scope > .max-w-3xl");
@@ -497,33 +495,13 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       // The restored overlay gets its stacking order from the pane wrapper.
       expect(overlays).toEqual([
         new Set(overlay),
-        new Set([
-          ...overlay,
-          "z-10",
-          "has-[[data-chat-dock-overlay-list]]:z-50",
-        ]),
+        new Set([...overlay, "z-10"]),
       ]);
       expect(
         sourceOf("components/epic-canvas/renderers/chat-tile.tsx"),
       ).toMatch(
         /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useRestoredDock=\{hasRestoredDock\}\s*>\s*<div className="pointer-events-none">/,
       );
-    });
-
-    it("carries only the open-list has-[] paint and pointer tokens on the dock outer box", () => {
-      const outer = renderBackgroundDock({
-        botsView: true,
-        topSpacing: "normal",
-      });
-      const tokens = classTokens(outer.className);
-      expect(tokens.has("bg-canvas")).toBe(false);
-      expect(tokens.has("pointer-events-auto")).toBe(false);
-      expect(tokens.has("has-[[data-chat-dock-overlay-list]]:bg-canvas")).toBe(
-        true,
-      );
-      expect(
-        tokens.has("has-[[data-chat-dock-overlay-list]]:pointer-events-auto"),
-      ).toBe(true);
     });
   });
 
