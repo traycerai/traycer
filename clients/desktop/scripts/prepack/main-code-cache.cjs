@@ -44,8 +44,9 @@ function readCompiled(source, filename) {
       !digest(payload).equals(data.subarray(32, 64))
     )
       return null;
-    const fn = compile(source, filename, payload);
-    return fn.cachedDataRejected ? null : fn;
+    // On rejection V8 already compiled the source. Run that function once
+    // at startup. Packaging still requires an actual cache hit.
+    return compile(source, filename, payload);
   } catch {
     return null;
   }

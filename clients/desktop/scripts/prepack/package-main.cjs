@@ -95,7 +95,7 @@ if (require.main === module) {
     );
   } else if (
     !fs.readFileSync(path.join(dir, "main.source")).equals(source) ||
-    !readCompiled(source, filename)
+    readCompiled(source, filename)?.cachedDataRejected !== false
   ) {
     throw new Error("Main companion verification failed");
   }

@@ -71,7 +71,6 @@ it("starts the packaged main entry once with accepted, stale, absent, rejected, 
           const fn = compile(...args);
           if (!args[2]?.cachedData) return fn;
           console.log(fn.cachedDataRejected ? "rejected" : "accepted");
-          if (fn.cachedDataRejected) return fn;
           return new Proxy(fn, {
             apply(target, self, params) {
               console.log("called");
@@ -136,7 +135,7 @@ it("starts the packaged main entry once with accepted, stale, absent, rejected, 
           writeFileSync(cachePath, companion);
         },
         args: [],
-        expected: ["rejected", "start index.js true true"],
+        expected: ["rejected", "called", "start index.js true true"],
         status: 0,
       },
       {
