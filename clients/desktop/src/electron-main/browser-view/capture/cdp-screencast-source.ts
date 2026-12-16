@@ -315,6 +315,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private textFocusContext: number | null = null;
   /** The observer's install failed: no observation until it installs again. */
   private textFocusFailed = false;
+  private committedSinceFocusInstall = false;
   private textFocusScript: string | null = null;
   /** Readiness goes out before the first frame, once the install is sent. */
   private awaitingTextFocusReadiness = false;
@@ -522,6 +523,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const reporter = this.textFocusReporter;
     if (reporter === null) return;
     this.textFocusFailed = false;
+    this.committedSinceFocusInstall = false;
     // Even if the binding fails first, learn which script the retry must replace.
     void Promise.allSettled([
       sessions.send(sessionId, "Runtime.addBinding", {
@@ -535,6 +537,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
       if (results.every((result) => result.status === "fulfilled")) return;
       this.textFocusFailed = true;
       this.clearTextFocus();
+      // A commit can precede the script's reply. Retry once for the latest
+      // document now that the old registration can be replaced.
+      if (this.committedSinceFocusInstall && this.events === sessionId)
+        this.installTextFocus(sessions, sessionId);
     });
     if (!this.awaitingTextFocusReadiness) return;
     this.awaitingTextFocusReadiness = false;
@@ -708,6 +714,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (event === "commit") {
       this.outstanding = Math.max(0, this.outstanding - 1);
       this.raiseFence(PAINT_HOLDING_LIMIT_MS);
+      this.committedSinceFocusInstall = true;
       if (
         this.textFocusFailed &&
         this.sessions !== null &&

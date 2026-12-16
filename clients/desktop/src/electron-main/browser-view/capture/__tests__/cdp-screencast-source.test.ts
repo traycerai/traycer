@@ -71,6 +71,8 @@ class FakeDebugger implements BrowserViewDebugger {
   /** Methods that answer with an error, once `enableGate` lets them answer. */
   readonly refused = new Set<string>();
   private scriptsAdded = 0;
+  /** While set, a script registration answers only once it resolves. */
+  scriptGate: Promise<void> | null = null;
   attachCalls = 0;
   failAttachAt: number | null = null;
   attached = true;
@@ -136,6 +138,7 @@ class FakeDebugger implements BrowserViewDebugger {
     }
     if (this.refused.has(method)) throw new Error(`${method} refused`);
     if (method === "Page.addScriptToEvaluateOnNewDocument") {
+      if (this.scriptGate !== null) await this.scriptGate;
       this.scriptsAdded += 1;
       return { identifier: `script-${String(this.scriptsAdded)}` };
     }
@@ -3572,6 +3575,83 @@ describe("CdpScreencastSource", () => {
         sessionId: h.debuggerPort.events(),
         params: { identifier: "script-2" },
       });
+      h.source.stop();
+    });
+
+    async function installWithScriptPending(bindingRefused: boolean) {
+      const h = installed();
+      const script = gate();
+      h.debuggerPort.scriptGate = script.promise;
+      if (bindingRefused) h.debuggerPort.refused.add("Runtime.addBinding");
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      await h.settle();
+      await h.debuggerPort.until(() => h.debuggerPort.pending() === 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent(h, ADD)).toHaveLength(1);
+      h.debuggerPort.refused.delete("Runtime.addBinding");
+      return { h, script };
+    }
+
+    it("replaces the failed install's script once its registration answers, without waiting for another commit", async () => {
+      const { h, script } = await installWithScriptPending(true);
+
+      h.navigate("commit");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent(h, ADD)).toHaveLength(1);
+      expect(sent(h, REMOVE)).toEqual([]);
+
+      script.open();
+      await idle(h);
+      const commands = h.debuggerPort.commands.filter(
+        (command) => command.method === ADD || command.method === REMOVE,
+      );
+      expect(commands.map((command) => command.method)).toEqual([
+        ADD,
+        REMOVE,
+        ADD,
+      ]);
+      expect(commands[1]?.params).toEqual({ identifier: "script-1" });
+      expect(commands[2]?.params).toMatchObject({ runImmediately: true });
+      h.source.stop();
+    });
+
+    it("coalesces commits during the gap into one retry", async () => {
+      const { h, script } = await installWithScriptPending(true);
+
+      h.navigate("commit");
+      h.navigate("commit");
+      script.open();
+      await idle(h);
+
+      expect(sent(h, REMOVE)).toHaveLength(1);
+      expect(sent(h, ADD)).toHaveLength(2);
+      h.source.stop();
+    });
+
+    it("sends no retry for a commit during the gap when the binding succeeded", async () => {
+      const { h, script } = await installWithScriptPending(false);
+
+      h.navigate("commit");
+      script.open();
+      await idle(h);
+
+      expect(sent(h, REMOVE)).toEqual([]);
+      expect(sent(h, ADD)).toHaveLength(1);
+      h.source.stop();
+    });
+
+    it("does not loop when the retry itself fails", async () => {
+      const { h, script } = await installWithScriptPending(true);
+
+      h.navigate("commit");
+      h.debuggerPort.refused.add(REMOVE);
+      script.open();
+      await idle(h);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(sent(h, REMOVE)).toHaveLength(1);
+      expect(sent(h, ADD)).toHaveLength(1);
+      expect(h.failures).toEqual([]);
       h.source.stop();
     });
   });
