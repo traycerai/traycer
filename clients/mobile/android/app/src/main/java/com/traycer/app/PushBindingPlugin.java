@@ -183,7 +183,8 @@ public class PushBindingPlugin extends Plugin {
         try {
             registrations.execute(() -> {
                 try {
-                    JSONObject response = store().register(incarnation.longValue(), generation.longValue(), bearer);
+                    JSONObject response = store().register(incarnation.longValue(), generation.longValue(), bearer,
+                        Boolean.TRUE.equals(call.getBoolean("probe")));
                     JSObject result = new JSObject();
                     result.put("request", response.opt("request"));
                     result.put("result", response.opt("result"));
@@ -191,6 +192,8 @@ public class PushBindingPlugin extends Plugin {
                     result.put("reopen", response.optBoolean("reopen"));
                     result.put("incarnation", response.opt("incarnation"));
                     call.resolve(result);
+                } catch (PushInstallationSecret.ReadPausedException error) {
+                    call.reject(error.getMessage(), "PUSH_ITEM_READ_PAUSED");
                 } catch (PushBindingStore.BindingException error) {
                     call.reject(error.getMessage());
                 }

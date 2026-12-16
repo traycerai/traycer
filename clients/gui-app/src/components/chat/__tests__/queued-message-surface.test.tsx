@@ -2652,6 +2652,7 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
           draftBlobBridgeSupported: () => false,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },

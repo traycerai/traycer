@@ -207,7 +207,10 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly incarnation: number;
     readonly generation: number;
     readonly bearer: string;
+    readonly probe?: true;
   }> = [];
+  /** Makes the next native register reject, as the plugin does with a coded error. */
+  rejectNextRegisterWith: Error | null = null;
   readonly nativeRegisterCompletions: NativeRegisterResult[] = [];
   readonly nativeRegisterQueue: Array<
     NativeRegisterResult | Promise<NativeRegisterResult>
@@ -403,13 +406,17 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly incarnation: number;
     readonly generation: number;
     readonly bearer: string;
+    readonly probe?: true;
   }): Promise<NativeRegisterResult> {
     this.nativeRegisters.push(options);
+    const rejection = this.rejectNextRegisterWith;
+    this.rejectNextRegisterWith = null;
     if (this.wakeDuringRegister) this.emitRegistrationRequired();
     if (this.registerGate !== null) {
       this.registerStarted();
       await this.registerGate;
     }
+    if (rejection !== null) throw rejection;
     const queued = this.nativeRegisterQueue.shift();
     if (queued !== undefined) {
       const result = await queued;
@@ -1278,7 +1285,12 @@ describe("MobilePushRegistration native registration consumer", () => {
     });
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
-      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+      {
+        incarnation: 8,
+        generation: 1,
+        bearer: bearer("family-b"),
+        probe: true,
+      },
     ]);
     expect(input.registers).toEqual([]);
   });
@@ -1422,7 +1434,390 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
 
     expect(binding.nativeRegisters[1].bearer).toBe(refreshedBearer);
+    expect(binding.nativeRegisters[1].probe).toBeUndefined();
     expect(input.registers).toEqual([]);
+  });
+
+  const probeTriggers = [
+    [
+      "the Settings retry",
+      async (input: Setup) => {
+        await input.push.retryRegistration();
+        input.plugin.emitRegistration("provider-token");
+      },
+    ],
+    [
+      "a changed credential",
+      async (input: Setup) => {
+        await input.source.signIn(
+          credentials(
+            bearer("family-a").replace("signature", "signature-changed"),
+            "user-a",
+          ),
+        );
+      },
+    ],
+  ] as const;
+
+  it.each(probeTriggers)(
+    "asks native to probe once, only for %s, and never again on the automatic retry",
+    async (_label, trigger) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startRegistered(input, "provider-token");
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+
+      await trigger(input);
+      await vi.waitFor(() =>
+        expect(binding.nativeRegisterCompletions).toHaveLength(2),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() =>
+        expect(binding.nativeRegisterCompletions).toHaveLength(3),
+      );
+
+      expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+        undefined,
+        true,
+        undefined,
+      ]);
+    },
+  );
+
+  it.each(probeTriggers)(
+    "does not pass the probe of %s on to a later registration when its provider generation fails",
+    async (_label, trigger) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      binding.rejectedProviderTokens.add("provider-token");
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+
+      await trigger(input);
+      await vi.advanceTimersByTimeAsync(30_000 * 2 ** 9);
+      expect(binding.nativeRegisters).toEqual([]);
+      binding.rejectedProviderTokens.clear();
+      input.plugin.emitRegistration("provider-token");
+      await vi.waitFor(() =>
+        expect(binding.nativeRegisterCompletions).toHaveLength(1),
+      );
+
+      expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+        undefined,
+      ]);
+    },
+  );
+
+  it("drops a Settings probe whose provider callback only arrives after the provider timeout", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+
+    await input.push.retryRegistration();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(input.push.registrationState()).toBe("failed");
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(1),
+    );
+
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+    ]);
+  });
+
+  it("does not let an automatic retry inherit the probe of a changed credential whose provider generation failed", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectedProviderTokens.add("provider-token");
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    await input.source.signIn(
+      credentials(
+        bearer("family-a").replace("signature", "signature-changed"),
+        "user-a",
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toEqual([]);
+
+    binding.rejectedProviderTokens.clear();
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** 9);
+
+    expect(binding.nativeRegisters.length).toBeGreaterThan(0);
+    expect(
+      binding.nativeRegisters.every(({ probe }) => probe === undefined),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["alone", false],
+    ["merged with a same-account preference edit before its timer fires", true],
+  ])(
+    "sends exactly one credential probe after an ordinary dispatch for the same bearer is paused, %s",
+    async (_label, withEdit) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startRegistered(input, "provider-token");
+      const permission = holdPermission(input);
+      await input.source.signIn(
+        credentials(
+          bearer("family-a").replace("signature", "signature-changed"),
+          "user-a",
+        ),
+      );
+      await permission.started;
+      binding.rejectNextRegisterWith = Object.assign(new Error("paused"), {
+        code: "PUSH_ITEM_READ_PAUSED",
+      });
+      const onWire = holdRegister(binding);
+      input.plugin.emitRegistration("provider-token");
+      await onWire.started;
+
+      const paused = deferred<void>();
+      const subscription = input.push.onRegistrationChange(() => {
+        if (input.push.registrationState() === "failed")
+          paused.resolve(undefined);
+      });
+      permission.release();
+      onWire.release();
+      await paused.promise;
+      subscription.dispose();
+      if (withEdit) await input.push.setMutedSeverities("user-a", ["done"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() =>
+        expect(binding.nativeRegisterCompletions).toHaveLength(2),
+      );
+
+      expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+        undefined,
+        undefined,
+        true,
+      ]);
+    },
+  );
+
+  it("keeps a Settings retry held for account A from asking the provider or probing again once account B has probed", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    const providerRequests = input.plugin.registerCalls;
+    const permission = holdPermission(input);
+    const retry = input.push.retryRegistration();
+    await permission.started;
+    await input.source.signOut();
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(2),
+    );
+
+    permission.release();
+    await retry;
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** 9);
+
+    expect(input.plugin.registerCalls).toBe(providerRequests);
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+      true,
+    ]);
+  });
+
+  it("gives a queued credential probe one attempt at 1000 ms after a nonterminal ordinary failure, then retries without it", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    const permission = holdPermission(input);
+    await input.source.signIn(
+      credentials(
+        bearer("family-a").replace("signature", "signature-changed"),
+        "user-a",
+      ),
+    );
+    await permission.started;
+    binding.rejectNextRegisterWith = new Error("synthetic ordinary failure");
+    const onWire = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await onWire.started;
+    // The probe's own attempt fails too, so the automatic retry that follows is the one under test.
+    binding.rejectNextRegisterWith = new Error("synthetic probe failure");
+    permission.release();
+    onWire.release();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+      undefined,
+      true,
+      undefined,
+    ]);
+  });
+
+  it("keeps a Settings probe through the expired-bearer grace and sends the automatic retry without it", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+    );
+    const expired = familyBearerExpiringAt(
+      "family-a",
+      Math.floor(Date.now() / 1000) - 60,
+    );
+    const input = setup({
+      current: credentials(expired, "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    await input.push.retryRegistration();
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(1),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(2),
+    );
+
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      true,
+      undefined,
+    ]);
+  });
+
+  it("does not revive a queued credential probe that a provider refresh invalidated when an edit merges into its timer", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    const resume = new FakeSystemResume();
+    input.push.start(input.source, resume);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(1),
+    );
+    const permission = holdPermission(input);
+    await input.source.signIn(
+      credentials(
+        bearer("family-a").replace("signature", "signature-changed"),
+        "user-a",
+      ),
+    );
+    await permission.started;
+    binding.rejectNextRegisterWith = Object.assign(new Error("paused"), {
+      code: "PUSH_ITEM_READ_PAUSED",
+    });
+    const onWire = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await onWire.started;
+    const paused = deferred<void>();
+    const subscription = input.push.onRegistrationChange(() => {
+      if (input.push.registrationState() === "failed")
+        paused.resolve(undefined);
+    });
+    permission.release();
+    onWire.release();
+    await paused.promise;
+    subscription.dispose();
+
+    resume.emit();
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(2));
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    input.plugin.emitRegistration("provider-token-refreshed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(3),
+    );
+
+    expect(binding.nativeRegisters.map(({ probe }) => probe)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("ends the retry episode, failed, when native reports the item reads are paused", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    binding.rejectNextRegisterWith = Object.assign(new Error("paused"), {
+      code: "PUSH_ITEM_READ_PAUSED",
+    });
+
+    await input.push.retryRegistration();
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input.push.registrationState()).toBe("failed");
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** 9);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(binding.nativeRegisters[1].probe).toBe(true);
+    expect(input.push.registrationState()).toBe("failed");
   });
 
   it("uses a refreshed same-family bearer after the same-address handoff settles", async () => {
@@ -1454,7 +1849,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
 
     expect(binding.nativeRegisters).toEqual([
-      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+      { incarnation: 7, generation: 1, bearer: refreshedBearer, probe: true },
     ]);
     expect(binding.providerTokens).toEqual(["provider-token"]);
     expect(input.registers).toEqual([]);
@@ -1662,7 +2057,12 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
-      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+      {
+        incarnation: 8,
+        generation: 1,
+        bearer: bearer("family-b"),
+        probe: true,
+      },
     ]);
     expect(input.registers).toEqual([]);
   });
@@ -1758,7 +2158,7 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: sameLogin.token },
-      { incarnation: 8, generation: 1, bearer: sameLogin.token },
+      { incarnation: 8, generation: 1, bearer: sameLogin.token, probe: true },
     ]);
     expect(binding.nativeRegisterCompletions[0]).toEqual(NULL_NATIVE_REQUEST);
     expect(binding.providerTokens).toEqual(["provider-token"]);
@@ -2156,7 +2556,7 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: sameLogin.token },
-      { incarnation: 8, generation: 1, bearer: sameLogin.token },
+      { incarnation: 8, generation: 1, bearer: sameLogin.token, probe: true },
     ]);
     expect(input.registers).toEqual([]);
   });
@@ -3456,7 +3856,12 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.nativeRegisters).toEqual([
-      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+      {
+        incarnation: 8,
+        generation: 1,
+        bearer: bearer("family-b"),
+        probe: true,
+      },
     ]);
     expect(input.registers).toEqual([]);
   });
@@ -3494,7 +3899,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     );
 
     expect(binding.nativeRegisters).toEqual([
-      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+      { incarnation: 7, generation: 1, bearer: refreshedBearer, probe: true },
     ]);
     expect(binding.providerTokens).toEqual([
       "provider-token",
@@ -4447,6 +4852,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       incarnation: 8,
       generation: 1,
       bearer: bearer("family-b"),
+      probe: true,
     });
     await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
 
@@ -5516,7 +5922,7 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
-      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+      { incarnation: 7, generation: 1, bearer: refreshedBearer, probe: true },
     ]);
     expect(input.push.registrationState()).toBe("registered");
   });

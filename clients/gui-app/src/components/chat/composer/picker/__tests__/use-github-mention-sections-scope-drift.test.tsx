@@ -1,9 +1,10 @@
-import { renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubMentionRow } from "@traycer/protocol/host/mention-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
 import type { HostRpcRegistry } from "@/lib/host";
+import { githubMentionRowTrailing } from "@/lib/composer/mentions/github-mention-display";
 import { ROOT_MENTION_STEP } from "@/lib/composer/mentions/providers";
 
 /**
@@ -113,9 +114,7 @@ vi.mock("@/hooks/composer/use-github-mention-search", () => ({
   useGithubMentionSearch: () => searchMock.state,
 }));
 
-vi.mock("@/lib/relative-time", () => ({
-  useSampledNow: () => 0,
-}));
+const support = vi.hoisted(() => ({ github: true }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
@@ -128,7 +127,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: () => null,
-  useHostSupportsMethod: () => true,
+  useHostSupportsMethod: () => support.github,
 }));
 
 import { useGithubMentionSections } from "../use-github-mention-sections";
@@ -242,13 +241,43 @@ function freshPullRequestsUnderNarrowScope(): void {
 }
 
 beforeEach(() => {
+  support.github = true;
   catalogMocks.reset();
   searchMock.reset();
 });
 
 afterEach(() => {
+  cleanup();
   catalogMocks.reset();
   searchMock.reset();
+});
+
+it("keeps cached issue ages current when an open step loses host support", () => {
+  vi.useFakeTimers({ now: KEPT_ISSUE.updatedAt + 10 * 60_000 });
+  try {
+    catalogMocks.issues.rows = [KEPT_ISSUE];
+    catalogMocks.issues.repositories = [KEPT_REPO];
+    catalogMocks.issues.scopeResolved = true;
+    const { result, rerender } = renderIssuesSection();
+    function age(): string {
+      const { issues, now } = result.current.context;
+      expect(issues.rows).toEqual([KEPT_ISSUE]);
+      return githubMentionRowTrailing(KEPT_ISSUE, issues.repositories, now);
+    }
+
+    expect(age()).toBe("10m");
+    support.github = false;
+    rerender();
+    expect(result.current.chrome).toBeNull();
+    expect(age()).toBe("10m");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(age()).toBe("11m");
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
 });
 
 describe("useGithubMentionSections repository scope boundary", () => {
