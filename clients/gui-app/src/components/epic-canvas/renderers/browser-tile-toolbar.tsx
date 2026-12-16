@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -13,6 +14,8 @@ import {
   EllipsisVertical,
   ExternalLink,
   Minus,
+  MousePointerBan,
+  Search,
   MonitorSmartphone,
   PictureInPicture2,
   Plus,
@@ -68,43 +71,61 @@ export interface BrowserPictureInPictureControl {
   readonly convert: () => void;
 }
 
-export function BrowserTileToolbar(props: {
+interface NativeToolbarFold {
+  readonly address: boolean;
+  readonly release: (() => void) | null;
+}
+
+function hasBrowserMoreMenu({ capabilities }: TileController): boolean {
+  return capabilities.zoom || capabilities.devtools || capabilities.siteInfo;
+}
+
+export function BrowserTileToolbar({
+  controller,
+  pictureInPicture,
+  loading,
+  rowRef,
+  nativeFold: fold,
+}: {
+  readonly nativeFold?: NativeToolbarFold;
+  readonly rowRef?: RefObject<HTMLDivElement | null>;
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
   readonly loading: boolean;
 }) {
-  const controller = props.controller;
   const capabilities = controller.capabilities;
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const navigation = useRef<HTMLDivElement>(null);
   const external = useRef<HTMLDivElement>(null);
   const showNav =
     capabilities.back || capabilities.forward || capabilities.reload;
   const showAddress = capabilities.navigate;
-  const showAdvanced =
-    capabilities.zoom || capabilities.devtools || capabilities.siteInfo;
+  const nativeFold = fold ?? { address: false, release: null };
   const showTrailing =
     controller.viewport !== null ||
     capabilities.annotate ||
-    props.pictureInPicture !== null ||
+    pictureInPicture !== null ||
     controller.profile === "isolated" ||
-    showAdvanced;
+    hasBrowserMoreMenu(controller);
   if (!showNav && !showAddress && !showTrailing) return null;
 
   return (
-    <div className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1">
+    <div
+      ref={rowRef}
+      data-browser-toolbar-row
+      className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1"
+    >
       {showNav ? (
         <div
           ref={navigation}
           className="contents @max-[16rem]/native-tools:hidden"
         >
-          <BrowserTileToolbarNav
-            controller={controller}
-            loading={props.loading}
-          />
+          <BrowserTileToolbarNav controller={controller} loading={loading} />
         </div>
       ) : null}
       {showAddress ? (
         <BrowserTileToolbarAddress
+          foldedTrigger={nativeFold.address ? moreTrigger : null}
           controller={controller}
           external={external}
         />
@@ -114,11 +135,14 @@ export function BrowserTileToolbar(props: {
       </div>
       {showTrailing ? (
         <BrowserTileToolbarTrailing
+          rowRef={rowRef}
+          nativeFold={nativeFold}
+          moreTrigger={moreTrigger}
           controller={controller}
           external={external}
           navigation={navigation}
-          loading={props.loading}
-          pictureInPicture={props.pictureInPicture}
+          loading={loading}
+          pictureInPicture={pictureInPicture}
         />
       ) : null}
     </div>
@@ -148,6 +172,7 @@ export function BrowserTileToolbarCompact(props: {
       />
       {props.controller.capabilities.navigate ? (
         <BrowserTileToolbarAddress
+          foldedTrigger={null}
           controller={props.controller}
           external={null}
         />
@@ -297,8 +322,10 @@ function BrowserTileReloadOrStop(props: {
 
 function BrowserTileToolbarAddress({
   controller,
+  foldedTrigger,
   external,
 }: {
+  readonly foldedTrigger: RefObject<HTMLButtonElement | null> | null;
   readonly external: RefObject<HTMLDivElement | null> | null;
   readonly controller: TileController;
 }) {
@@ -313,8 +340,22 @@ function BrowserTileToolbarAddress({
     onAddressRevert,
   } = controller;
   const canOpenExternally = useCanOpenExternally(url);
+  const folded = foldedTrigger !== null;
+  const form = useRef<HTMLFormElement>(null);
+  // Changing width must not remount the editor or move its caret.
+  useLayoutEffect(() => {
+    const node = form.current;
+    if (folded && node?.matches(":focus-within")) node.showPopover();
+  }, [folded]);
   return (
     <form
+      ref={form}
+      popover={folded ? "manual" : undefined}
+      onFocus={
+        folded ? (event) => event.currentTarget.showPopover() : undefined
+      }
+      onBlur={folded ? (event) => event.currentTarget.hidePopover() : undefined}
+      data-browser-address-form
       className="flex min-w-0 flex-1 items-center @min-[29rem]/native-tools:basis-1/3"
       onSubmit={onNavigate}
     >
@@ -344,13 +385,12 @@ function BrowserTileToolbarAddress({
             }
           }}
           onKeyDown={(event) => {
-            // With no draft to discard, Escape is not the field's and is left
-            // to whatever else in the app listens for it.
-            if (event.key !== "Escape" || onAddressRevert === null) return;
-            if (event.nativeEvent.isComposing) return;
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            if (onAddressRevert === null && !folded) return;
             event.preventDefault();
             event.stopPropagation();
-            onAddressRevert();
+            if (onAddressRevert !== null) onAddressRevert();
+            else foldedTrigger?.current?.focus();
           }}
           onFocus={() => onAddressFocusChange(true)}
           onBlur={() => onAddressFocusChange(false)}
@@ -413,6 +453,9 @@ function BrowserOpenExternalButton(props: {
 }
 
 function BrowserTileToolbarTrailing(props: {
+  readonly moreTrigger: RefObject<HTMLButtonElement | null>;
+  readonly nativeFold: NativeToolbarFold;
+  readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
   readonly navigation: RefObject<HTMLDivElement | null>;
   readonly external: RefObject<HTMLDivElement | null>;
   readonly loading: boolean;
@@ -447,8 +490,11 @@ function BrowserTileToolbarTrailing(props: {
           <BrowserPictureInPictureButton control={props.pictureInPicture} />
         )}
       </div>
-      {capabilities.zoom || capabilities.devtools || capabilities.siteInfo ? (
+      {hasBrowserMoreMenu(controller) ? (
         <BrowserMoreMenu
+          rowRef={props.rowRef}
+          nativeFold={props.nativeFold}
+          moreTrigger={props.moreTrigger}
           external={props.external}
           navigation={props.navigation}
           responsive={responsive}
@@ -546,6 +592,9 @@ function isFolded(group: HTMLDivElement | null): boolean {
 }
 
 function BrowserMoreMenu(props: {
+  readonly moreTrigger: RefObject<HTMLButtonElement | null>;
+  readonly nativeFold: NativeToolbarFold;
+  readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
   readonly navigation: RefObject<HTMLDivElement | null>;
   readonly external: RefObject<HTMLDivElement | null>;
   readonly responsive: RefObject<HTMLDivElement | null>;
@@ -559,7 +608,8 @@ function BrowserMoreMenu(props: {
   const controller = props.controller;
   const capabilities = controller.capabilities;
   const clearSite = props.clearSite;
-  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const { moreTrigger, nativeFold } = props;
+  const choseAddress = useRef(false);
   const canOpenExternally = useCanOpenExternally(controller.url);
   // The menu portal is outside the tile's container queries. A navigation
   // can mount the external action while the menu is already open.
@@ -570,20 +620,33 @@ function BrowserMoreMenu(props: {
     tools: false,
   });
   const { navigation, external, responsive, tools } = props;
+  const row = props.rowRef;
   const measureGroups = useCallback(
     (menu: HTMLDivElement | null) => {
       if (menu === null) return;
-      setFolded({
-        navigation: isFolded(navigation.current),
-        external: canOpenExternally && isFolded(external.current),
-        responsive: isFolded(responsive.current),
-        tools: isFolded(tools.current),
-      });
+      const measure = () => {
+        setFolded({
+          navigation: isFolded(navigation.current),
+          external: canOpenExternally && isFolded(external.current),
+          responsive: isFolded(responsive.current),
+          tools: isFolded(tools.current),
+        });
+      };
+      measure();
+      // The row can cross a breakpoint with More still open.
+      if (!row?.current) return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(row.current);
+      return () => observer.disconnect();
     },
-    [canOpenExternally, navigation, external, responsive, tools],
+    [canOpenExternally, navigation, external, responsive, tools, row],
   );
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) choseAddress.current = false;
+      }}
+    >
       <TooltipWrapper
         label="More browser controls"
         side="top"
@@ -598,7 +661,7 @@ function BrowserMoreMenu(props: {
             data-viewport-action
             ref={moreTrigger}
             aria-label="More browser controls"
-            className="shrink-0"
+            className="shrink-0 @max-[6rem]/native-browser:w-[min(24px,100cqi)] @max-[6rem]/native-browser:overflow-hidden"
           >
             <EllipsisVertical aria-hidden />
           </Button>
@@ -606,9 +669,33 @@ function BrowserMoreMenu(props: {
       </TooltipWrapper>
       <DropdownMenuContent
         ref={measureGroups}
+        // Wait for the menu to release its focus trap before selecting the address.
+        onCloseAutoFocus={(event) => {
+          if (!choseAddress.current) return;
+          choseAddress.current = false;
+          event.preventDefault();
+          controller.focusAddress();
+        }}
         align="end"
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto"
       >
+        {nativeFold.address && capabilities.navigate ? (
+          <DropdownMenuItem
+            disabled={controller.disabled}
+            onSelect={() => {
+              choseAddress.current = true;
+            }}
+          >
+            <Search />
+            Browser address
+          </DropdownMenuItem>
+        ) : null}
+        {nativeFold.release ? (
+          <DropdownMenuItem onSelect={nativeFold.release}>
+            <MousePointerBan />
+            Release
+          </DropdownMenuItem>
+        ) : null}
         {folded.navigation ? (
           <BrowserNavigationItems
             controller={controller}
