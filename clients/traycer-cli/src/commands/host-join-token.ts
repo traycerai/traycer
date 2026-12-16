@@ -20,10 +20,10 @@ interface InstallTokenInput extends NodeJS.ReadableStream {
   setRawMode?(mode: boolean): unknown;
 }
 
-function cancelled(): Error {
+function cancelled(command: string): Error {
   return cliError({
     code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-    message: "host install: cancelled.",
+    message: command + ": cancelled.",
     details: null,
     exitCode: 1,
   });
@@ -37,11 +37,15 @@ function cancelled(): Error {
  */
 function readTokenLine(
   input: InstallTokenInput,
+  command: string,
+  limit: number,
+  signal: AbortSignal | null,
   onListening: () => void,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     let line = "";
     const stop = (): void => {
+      signal?.removeEventListener("abort", cancel);
       input.off("data", onData);
       input.off("end", onEnd);
       input.off("error", onError);
@@ -55,6 +59,12 @@ function readTokenLine(
       stop();
       reject(error);
     };
+    const cancel = () => onError(cancelled(command));
+    if (signal?.aborted) {
+      reject(cancelled(command));
+      return;
+    }
+    signal?.addEventListener("abort", cancel, { once: true });
     const onData = (chunk: string | Buffer): void => {
       for (const char of chunk.toString()) {
         if (char === "\r" || char === "\n" || char === END_OF_TRANSMISSION) {
@@ -63,12 +73,12 @@ function readTokenLine(
         }
         if (char === END_OF_TEXT) {
           stop();
-          reject(cancelled());
+          reject(cancelled(command));
           return;
         }
         if (char === BACKSPACE || char === DELETE) {
           line = line.slice(0, -1);
-        } else if (line.length <= MAX_INSTALL_TOKEN_LENGTH) {
+        } else if (line.length <= limit) {
           line += char;
         }
       }
@@ -97,7 +107,13 @@ export async function readInstallToken(
   canPrompt: boolean,
 ): Promise<string> {
   if (input.isTTY !== true || input.setRawMode === undefined) {
-    return readTokenLine(input, () => undefined);
+    return readTokenLine(
+      input,
+      "host install",
+      MAX_INSTALL_TOKEN_LENGTH,
+      null,
+      () => undefined,
+    );
   }
   if (!canPrompt) {
     throw cliError({
@@ -107,12 +123,31 @@ export async function readInstallToken(
       exitCode: 1,
     });
   }
+  return readHiddenLine(
+    input,
+    prompt,
+    "host install",
+    "Install token: ",
+    MAX_INSTALL_TOKEN_LENGTH,
+    null,
+  );
+}
+
+export async function readHiddenLine(
+  input: InstallTokenInput,
+  prompt: NodeJS.WritableStream,
+  command: string,
+  label: string,
+  limit: number,
+  signal: AbortSignal | null,
+): Promise<string> {
+  if (!input.isTTY || !input.setRawMode) throw cancelled(command);
   // Nothing may tell a person to paste until the terminal has stopped echoing
   // and the reader is listening, or what they paste lands on the screen.
   input.setRawMode(true);
   try {
-    return await readTokenLine(input, () => {
-      prompt.write("Install token: ");
+    return await readTokenLine(input, command, limit, signal, () => {
+      prompt.write(label);
     });
   } finally {
     input.setRawMode(false);

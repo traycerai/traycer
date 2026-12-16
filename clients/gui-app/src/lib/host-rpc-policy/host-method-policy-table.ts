@@ -607,7 +607,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "host.getRuntimeCapabilities": { ...LATEST_SCHEDULING, poll: null },
   // Explicit, state-changing local-store repair. Unusually for this table the
   // cross-queue caveat does not apply: the request is
   // `{ confirmOldHostStopped: true }` and nothing else (`local-store/schemas.ts`),
@@ -652,19 +651,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.notifications.list": { ...LATEST_SCHEDULING, poll: null },
-  "host.notificationHooks.status": { ...LATEST_SCHEDULING, poll: null },
-  // Testing a hook sends a real notification.
-  "host.notificationHooks.test": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Saving a hook changes its persisted delivery configuration.
-  "host.notificationHooks.save": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "host.accountSettings.refresh": { ...LATEST_SCHEDULING, poll: null },
   "host.previousAccount.read": { ...LATEST_SCHEDULING, poll: null },
   "host.previousAccount.remove": {
@@ -672,21 +658,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "host.notifications.getConfig": { ...LATEST_SCHEDULING, poll: null },
-  // Setting notification configuration persists user intent.
-  "host.notifications.setConfig": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Marking one notification read persists its acknowledgement.
   "host.notifications.markRead": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Retained for compatible occurrence-scoped workflow resolution callers.
-  "host.notifications.resolve": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1195,8 +1168,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "workspace.listFileTree": { ...LATEST_SCHEDULING, poll: null },
-  "workspace.listDirectory": { ...LATEST_SCHEDULING, poll: null },
   "workspace.browseFolders": { ...LATEST_SCHEDULING, poll: null },
   "workspace.readFile": { ...LATEST_SCHEDULING, poll: null },
   // Saving a file writes to disk and each attempt carries the revision
@@ -2440,7 +2411,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "config.shell.probe": { ...LATEST_SCHEDULING, poll: null },
   // The environment methods: reads take the latest answer; writes, Verify and
   // the link steps are ordered and never joined.
-  "environment.proposals": { ...LATEST_SCHEDULING, poll: null },
   "environment.secrets.list": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
@@ -2537,11 +2507,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "host.status.refresh": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // The environments redesign: the move, a configuration through the server
   // pool, members and the retrospective sheet. Reads take the latest answer;
   // every write is ordered and never joined.
@@ -2581,14 +2546,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.configuration.mcpServers.list": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
-  },
-  "environment.configuration.skills.state": {
-    ...LATEST_SCHEDULING,
-    poll: CONFIGURATION_READ_POLL,
-  },
-  "environment.configuration.skills.search": {
-    ...LATEST_SCHEDULING,
-    poll: null,
   },
   // What the app on a computer ships changes only when that app updates: read
   // when asked, never polled.
@@ -2640,21 +2597,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.configuration.mcpServers.setEnabled": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.update": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.restoreBundled": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.import": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2730,12 +2672,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "config.browser.get": { ...LATEST_SCHEDULING, poll: null },
   "config.browser.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "config.visualization.get": { ...LATEST_SCHEDULING, poll: null },
-  "config.visualization.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

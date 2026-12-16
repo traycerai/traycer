@@ -103,12 +103,10 @@ import {
 } from "./update-progress-marker";
 import {
   retireLocalActivationPark,
-  runDesktopInstallReplacingPark,
   runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
   type DesktopStagedApply,
   type RunStagedHostApply,
-  type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
   type ExecutorClaimOutcome,
@@ -120,7 +118,6 @@ import {
   updateLockBusyMessage,
   withCliAttemptMutation,
   withCliUpdateContender,
-  withCliUpdateExecutionSegment,
   type WithCliAttemptExecutorOptions,
   type WithCliUpdateContenderOptions,
 } from "./update-contender";
@@ -158,40 +155,6 @@ export async function deferDesktopActivation(
     installGeneration,
   );
   return outcome?.kind === "committed" ? "cancelled" : "moved";
-}
-
-export async function runHostInstallWithAttempt<T>(
-  options: WithCliUpdateContenderOptions,
-  replaceDesktopPark: boolean,
-  run: RunHostInstallInAttempt<T>,
-): Promise<T> {
-  if (replaceDesktopPark) {
-    const observed = await readUpdateAttemptRecord(
-      options.hostHomeDir ?? hostHomeDir(options.environment),
-    );
-    if (observed.kind === "valid") {
-      const record = observed.value;
-      const installGeneration = record.claim?.installGeneration;
-      const continuation = record.continuation;
-      if (
-        record.execution === "parked" &&
-        installGeneration !== undefined &&
-        ((record.phase === "waiting-for-work" &&
-          continuation === "resume-apply") ||
-          (record.phase === "waiting-to-activate" &&
-            continuation === "activate"))
-      ) {
-        return runDesktopInstallReplacingPark(
-          options,
-          { record, continuation, installGeneration },
-          run,
-        );
-      }
-    }
-  }
-  return withCliUpdateExecutionSegment(options, (capability) =>
-    run(capability, options, null),
-  );
 }
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).

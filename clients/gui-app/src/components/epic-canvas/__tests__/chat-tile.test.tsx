@@ -12359,7 +12359,7 @@ describe("<ChatTile />", () => {
     await screen.findByText("Implementation is complete.");
     fireEvent.click(screen.getByTestId("assistant-fork-chat"));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -13282,7 +13282,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -15359,7 +15359,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clone" }));
-    expect(await screen.findByLabelText("Fork agent title")).not.toBeNull();
+    expect(await screen.findByLabelText("Fork bot title")).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 

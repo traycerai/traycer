@@ -10,7 +10,6 @@ import {
   hostNotificationEntrySchemaV25,
   hostNotificationEntrySchemaV26,
   hostNotificationHooksRemovedPayloadSchema,
-  hostNotificationHooksSaveV20,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV15,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV16,
   hostNotificationsListDowngradeV25ToV10,
@@ -19,29 +18,14 @@ import {
   hostNotificationsListResponseSchemaV25,
   hostNotificationsSubscribeServerFrameSchemaV16,
   hostNotificationsSubscribeServerFrameSchemaV17,
-  hostNotificationHooksSave,
   notificationHooksRemovedMessage,
-  notificationHooksSaveRequestSchema,
-  notificationHooksSaveRequestSchemaV20,
-  notificationHooksSaveRequestSchemaV10,
-  notificationHooksStatusResponseSchema,
-  notificationHooksStatusResponseSchemaV10,
   visibleHostNotificationKinds,
   type HostNotificationsSurface,
-  type NotificationHookConfig,
-  type NotificationHooksStatusResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 
 const REMOVED = "notification.hooks.removed";
 
-const COMMAND_HOOK: NotificationHookConfig = {
-  id: "hook-1",
-  name: "Pager",
-  enabled: true,
-  severities: null,
-  action: { type: "command", command: "/bin/echo", args: ["hi"] },
-};
-const HTTP_HOOK: NotificationHookConfig = {
+const HTTP_HOOK = {
   id: "hook-2",
   name: "Webhook",
   enabled: true,
@@ -52,245 +36,6 @@ const HTTP_HOOK: NotificationHookConfig = {
     headers: { "X-Tag": "t" },
   },
 };
-
-const saveLine = hostRpcRegistry["host.notificationHooks.save"];
-const statusLine = hostRpcRegistry["host.notificationHooks.status"];
-
-function required<T>(value: T | null | undefined): T {
-  if (value === null || value === undefined) {
-    throw new Error("expected the registry to install this path");
-  }
-  return value;
-}
-
-/** A frozen request carried up to the latest line, as a new host receives it. */
-function upgradeSaveV10ToLatest(legacy: {
-  hooks: NotificationHookConfig[];
-}): unknown {
-  const toV2 = required(saveLine[2].versions[0].upgradeFromPreviousVersion);
-  const toV3 = required(saveLine[3].versions[0].upgradeFromPreviousVersion);
-  return toV3.upgradeRequest(
-    toV2.upgradeRequest(notificationHooksSaveRequestSchemaV10.parse(legacy)),
-  );
-}
-
-function latestStatus(): NotificationHooksStatusResponse {
-  return {
-    configPath: "/home/me/.traycer/notification-hooks.json",
-    configError: null,
-    hooks: [
-      { ...COMMAND_HOOK, lastResult: null, localOnly: true },
-      { ...HTTP_HOOK, lastResult: null, localOnly: null },
-    ],
-    configurationRevision: "rev-7",
-    pendingRemovalNotices: [
-      {
-        id: "receipt-1",
-        hostId: "host-1",
-        hostName: "Work laptop",
-        count: 2,
-        occurredAt: 1_700_000_000_000,
-      },
-    ],
-  };
-}
-
-describe("hook saves from released clients", () => {
-  it("carries a frozen save@1 template add to the latest line with no revision", () => {
-    const upgraded = upgradeSaveV10ToLatest({ hooks: [COMMAND_HOOK] });
-
-    expect(upgraded).toEqual({
-      hooks: [COMMAND_HOOK],
-      executableWriteGrant: null,
-      configurationRevision: null,
-    });
-    expect(notificationHooksSaveRequestSchema.safeParse(upgraded).success).toBe(
-      true,
-    );
-  });
-
-  it("carries a frozen save@1 edit of an existing id unchanged", () => {
-    const edited = { ...HTTP_HOOK, name: "Renamed" };
-    const upgraded = upgradeSaveV10ToLatest({
-      hooks: [COMMAND_HOOK, edited],
-    });
-
-    expect(upgraded).toMatchObject({
-      hooks: [COMMAND_HOOK, edited],
-      configurationRevision: null,
-    });
-  });
-
-  it("carries a frozen save@2 request to the current line with no revision", () => {
-    const v2 = notificationHooksSaveRequestSchemaV20.parse({
-      hooks: [COMMAND_HOOK],
-      executableWriteGrant: "grant-token",
-    });
-    const upgraded = required(
-      saveLine[3].versions[0].upgradeFromPreviousVersion,
-    ).upgradeRequest(v2);
-
-    expect(upgraded).toEqual({
-      hooks: [COMMAND_HOOK],
-      executableWriteGrant: null,
-      configurationRevision: null,
-    });
-  });
-
-  it("never lets a direct latest caller leave the revision out or send an empty one", () => {
-    const base = { hooks: [COMMAND_HOOK], executableWriteGrant: null };
-
-    expect(notificationHooksSaveRequestSchema.safeParse(base).success).toBe(
-      false,
-    );
-    expect(
-      notificationHooksSaveRequestSchema.safeParse({
-        ...base,
-        configurationRevision: "",
-      }).success,
-    ).toBe(false);
-    expect(
-      notificationHooksSaveRequestSchema.safeParse({
-        ...base,
-        configurationRevision: "rev-7",
-      }).success,
-    ).toBe(true);
-  });
-
-  it("drops the revision when a current client saves to a released host", () => {
-    const request = notificationHooksSaveRequestSchema.parse({
-      hooks: [COMMAND_HOOK],
-      executableWriteGrant: null,
-      configurationRevision: "rev-7",
-    });
-    const toV2 = required(saveLine[3].downgradePathsFromLatest[2]);
-    const toV1 = required(saveLine[3].downgradePathsFromLatest[1]);
-
-    const v2 = toV2.downgradeRequest(request);
-    const v1 = toV1.downgradeRequest(request);
-
-    expect(v2).toEqual({
-      ok: true,
-      value: { hooks: [COMMAND_HOOK], executableWriteGrant: null },
-    });
-    expect(v1).toEqual({ ok: true, value: { hooks: [COMMAND_HOOK] } });
-    // Both released request schemas are strict: a stray revision would refuse.
-    expect(
-      hostNotificationHooksSaveV20.requestSchema.safeParse(
-        v2.ok ? v2.value : null,
-      ).success,
-    ).toBe(true);
-    expect(
-      hostNotificationHooksSave.requestSchema.safeParse(v1.ok ? v1.value : null)
-        .success,
-    ).toBe(true);
-  });
-});
-
-describe("hook status on either side of a release", () => {
-  it.each([
-    ["status", () => required(statusLine[2].downgradePathsFromLatest[1])],
-    [
-      "save@3 to save@2",
-      () => required(saveLine[3].downgradePathsFromLatest[2]),
-    ],
-    [
-      "save@3 to save@1",
-      () => required(saveLine[3].downgradePathsFromLatest[1]),
-    ],
-  ])(
-    "strips revision, notices and local-only marks from %s for a released peer",
-    (_label, path) => {
-      const downgraded = path().downgradeResponse(latestStatus());
-
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) return;
-      expect(downgraded.value).toEqual({
-        configPath: "/home/me/.traycer/notification-hooks.json",
-        configError: null,
-        hooks: [
-          { ...COMMAND_HOOK, lastResult: null },
-          { ...HTTP_HOOK, lastResult: null },
-        ],
-      });
-      expect(
-        notificationHooksStatusResponseSchemaV10.safeParse(downgraded.value)
-          .success,
-      ).toBe(true);
-    },
-  );
-
-  it("bridges a released host's status with explicit nulls, never an invented revision", () => {
-    const released = notificationHooksStatusResponseSchemaV10.parse({
-      configPath: "/home/me/.traycer/notification-hooks.json",
-      configError: null,
-      hooks: [{ ...COMMAND_HOOK, lastResult: null }],
-    });
-    const upgraded = required(
-      statusLine[2].versions[0].upgradeFromPreviousVersion,
-    ).upgradeResponse(released);
-
-    expect(upgraded).toEqual({
-      configPath: "/home/me/.traycer/notification-hooks.json",
-      configError: null,
-      hooks: [{ ...COMMAND_HOOK, lastResult: null, localOnly: null }],
-      configurationRevision: null,
-      pendingRemovalNotices: [],
-    });
-    expect(
-      notificationHooksStatusResponseSchema.safeParse(upgraded).success,
-    ).toBe(true);
-  });
-
-  it("bridges a save@2 response the same way when a current client saves to an older host", () => {
-    const released = notificationHooksStatusResponseSchemaV10.parse({
-      configPath: "/p",
-      configError: null,
-      hooks: [],
-    });
-    const upgraded = required(
-      saveLine[3].versions[0].upgradeFromPreviousVersion,
-    ).upgradeResponse(released);
-
-    expect(upgraded.configurationRevision).toBeNull();
-    expect(upgraded.pendingRemovalNotices).toEqual([]);
-  });
-
-  it("refuses a status response that carries unknown fields", () => {
-    expect(
-      notificationHooksStatusResponseSchema.safeParse({
-        ...latestStatus(),
-        restored: [HTTP_HOOK],
-      }).success,
-    ).toBe(false);
-    expect(
-      notificationHooksStatusResponseSchemaV10.safeParse(latestStatus())
-        .success,
-    ).toBe(false);
-  });
-
-  it("carries only a count, a label and an id in a pending notice", () => {
-    const notice = latestStatus().pendingRemovalNotices[0];
-    for (const extra of [
-      { url: "https://hooks.example.com/a" },
-      { headers: { Authorization: "Bearer x" } },
-      { hooks: [HTTP_HOOK] },
-    ]) {
-      expect(
-        notificationHooksStatusResponseSchema.safeParse({
-          ...latestStatus(),
-          pendingRemovalNotices: [{ ...notice, ...extra }],
-        }).success,
-      ).toBe(false);
-    }
-    expect(
-      notificationHooksStatusResponseSchema.safeParse({
-        ...latestStatus(),
-        pendingRemovalNotices: [{ ...notice, count: 0 }],
-      }).success,
-    ).toBe(false);
-  });
-});
 
 const ENTRY_BASE = {
   id: "receipt-1",

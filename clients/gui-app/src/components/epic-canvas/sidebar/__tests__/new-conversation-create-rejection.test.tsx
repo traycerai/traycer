@@ -640,7 +640,7 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     expect(testState.createRequests).toHaveLength(1);
     const settled = handoff();
     expect(settled?.status).toBe("failed");
-    expect(settled?.failureReason).toBe("Couldn't create the agent.");
+    expect(settled?.failureReason).toBe("Couldn't create the bot.");
   });
 
   // The symmetric case. `markInitialTurnStarted` was

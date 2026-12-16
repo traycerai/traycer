@@ -10,12 +10,15 @@ import {
   ROOT_MENTION_STEP,
 } from "../providers";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
-import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  artifactProjection,
+  chatProjection,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
-import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import {
   EMPTY_PROJECTED_SLICES,
+  type ArtifactProjection,
   type ChatProjection,
 } from "@/stores/epics/open-epic/types";
 
@@ -29,9 +32,10 @@ function context(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: "epic-1",
-    agentEntries: [],
     botEntries: [],
     threadEntries: [],
+    unlistedChatEntries: [],
+    workerEntries: [],
     terminalEntries: [],
     browserTabEntries: [],
     epicAttachedRoots: new Set(),
@@ -68,6 +72,32 @@ function chatEntry(
   };
 }
 
+function chat(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
+  return { ...chatProjection(id, title), ...overrides };
+}
+
+function stateOf(
+  chats: ReadonlyArray<ChatProjection>,
+  artifacts: ReadonlyArray<ArtifactProjection>,
+) {
+  return {
+    chats: {
+      byId: Object.fromEntries(chats.map((row) => [row.id, row])),
+      allIds: chats.map((row) => row.id),
+    },
+    artifacts: {
+      byId: Object.fromEntries(artifacts.map((row) => [row.id, row])),
+      allIds: artifacts.map((row) => row.id),
+    },
+    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+  };
+}
+
 function labels(entries: ReadonlyArray<MentionMenuEntry>): string[] {
   return entries.map((entry) => entry.label);
 }
@@ -76,7 +106,7 @@ function ids(entries: ReadonlyArray<MentionMenuEntry>): string[] {
   return entries.map((entry) => entry.id);
 }
 
-function stepFor(providerId: "bots" | "threads" | "chat"): MentionFlowStep {
+function stepFor(providerId: "bots" | "threads" | "workers"): MentionFlowStep {
   return { kind: "provider", providerId, stepId: "root", workspacePath: null };
 }
 
@@ -97,16 +127,16 @@ const THREADS = [
   chatEntry("thread-2", "Cache thread", "Release bot", 10),
   chatEntry("thread-1", "Lint thread", "Release bot", 80),
 ];
-const AGENT_ONLY = chatEntry("agent-1", "Review agent", "Auth epic", 50);
+const WORKER = chatEntry("worker-1", "Review worker", "Auth epic", 50);
 
 describe("Bots and Threads root rows", () => {
-  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Agents", () => {
+  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Workers", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({
         botEntries: BOTS,
         threadEntries: THREADS,
-        agentEntries: [AGENT_ONLY],
+        workerEntries: [WORKER],
         hostCount: 2,
       }),
     );
@@ -122,7 +152,7 @@ describe("Bots and Threads root rows", () => {
       "Issues",
       "Task",
       "Threads",
-      "Agents",
+      "Workers",
       "Terminals",
     ]);
     expect(ids(entries)).toContain("provider:bots");
@@ -270,190 +300,230 @@ describe("Bots and Threads steps", () => {
   });
 });
 
-describe("root search with Bots and Threads", () => {
-  const BOT_ENTRY = chatEntry("bot-a", "Fix auth bot", "Auth epic", 90);
-  const THREAD_ENTRY = chatEntry(
-    "thread-1",
-    "Fix auth thread",
-    "Fix auth bot",
-    80,
-  );
-  const OTHER_AGENT = chatEntry("agent-1", "Fix cache agent", "Auth epic", 50);
+describe("the @ menu of a real task", () => {
+  const BOT = chat("bot-a", "Build bot", { chatKind: "bot", createdAt: 1 });
+  const ARCHIVED_BOT = chat("bot-z", "Zeta bot", {
+    chatKind: "bot",
+    createdAt: 2,
+    archivedAt: 50,
+  });
+  const WORKER_OF_BOT = chat("worker-1", "Review worker", {
+    chatKind: "agent",
+    parentId: "bot-a",
+    createdAt: 3,
+    updatedAt: 30,
+  });
+  const NO_ARTIFACTS: ReadonlyArray<ArtifactProjection> = [];
 
-  function searched(overrides: Partial<ComposerMentionProviderContext>) {
-    return mentionProviderRegistry.rootEntries(
-      context({ query: "fix", ...overrides }),
+  function taskMenuContext(input: {
+    readonly chats: ReadonlyArray<ChatProjection>;
+    readonly artifacts: ReadonlyArray<ArtifactProjection>;
+    readonly currentChatId: string | null;
+    readonly query: string;
+  }): ComposerMentionProviderContext {
+    const { bots, threads, unlisted, workers } = taskBotMentionEntries({
+      state: stateOf(input.chats, input.artifacts),
+      epicId: "epic-1",
+      epicTitle: "Auth epic",
+      currentChatId: input.currentChatId,
+    });
+    return context({
+      query: input.query,
+      botEntries: bots,
+      threadEntries: threads,
+      unlistedChatEntries: unlisted,
+      workerEntries: workers,
+    });
+  }
+
+  function rootRowLabels(chats: ReadonlyArray<ChatProjection>): string[] {
+    return labels(
+      mentionProviderRegistry.entries(
+        ROOT_MENTION_STEP,
+        taskMenuContext({
+          chats,
+          artifacts: NO_ARTIFACTS,
+          currentChatId: null,
+          query: "",
+        }),
+      ),
     );
   }
 
-  it("lists a bot once, under its bot name, not again as an agent", () => {
-    const result = searched({
-      botEntries: [BOT_ENTRY],
-      agentEntries: [
-        chatEntry("bot-a", "Fix auth bot (agent name)", "Auth epic", 90),
-      ],
-    });
-    expect(labels(result.entries)).toEqual(["Fix auth bot"]);
-  });
-
-  it("lists a thread once, under its thread name, not again as an agent", () => {
-    const result = searched({
-      threadEntries: [THREAD_ENTRY],
-      agentEntries: [
-        chatEntry("thread-1", "Fix auth thread (agent name)", "x", 80),
-      ],
-    });
-    expect(labels(result.entries)).toEqual(["Fix auth thread"]);
-  });
-
-  it("still returns chats that only Agents offers", () => {
-    const result = searched({
-      botEntries: [BOT_ENTRY],
-      threadEntries: [THREAD_ENTRY],
-      agentEntries: [BOT_ENTRY, THREAD_ENTRY, OTHER_AGENT],
-    });
-    expect(ids(result.entries).toSorted()).toEqual([
-      "chat:epic-1:agent-1",
-      "chat:epic-1:bot-a",
-      "chat:epic-1:thread-1",
-    ]);
-    expect(labels(result.entries)).toContain("Fix cache agent");
-  });
-
-  it("excludes the box's own bot and own chat from root search and the Agents step", () => {
-    const ownBot: ChatProjection = {
-      ...chatProjection("bot-a", "Fix auth bot"),
-      chatKind: "bot",
-      createdAt: 1,
-      updatedAt: 90,
-    };
-    const otherBot: ChatProjection = {
-      ...chatProjection("bot-b", "Fix build bot"),
-      chatKind: "bot",
-      createdAt: 2,
-      updatedAt: 80,
-    };
-    const ownThread: ChatProjection = {
-      ...chatProjection("thread-1", "Fix auth thread"),
-      chatKind: "thread",
-      threadOf: "bot-a",
-      createdAt: 3,
-      updatedAt: 70,
-    };
-    const state = {
-      chats: {
-        byId: {
-          [ownBot.id]: ownBot,
-          [otherBot.id]: otherBot,
-          [ownThread.id]: ownThread,
-        },
-        allIds: [ownBot.id, otherBot.id, ownThread.id],
-      },
-      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
-      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
-    };
-
-    for (const currentChatId of ["bot-a", "thread-1"]) {
-      const { bots, threads } = taskBotMentionEntries({
-        state,
-        epicId: "epic-1",
-        epicTitle: "Auth epic",
-        currentChatId,
-      });
-      const agents = epicAgentMentionEntriesFromEpic(
-        state,
-        "epic-1",
-        "Auth epic",
-        currentChatId,
-      );
-      const root = searched({
-        botEntries: bots,
-        threadEntries: threads,
-        agentEntries: agents,
-      });
-      const step = mentionProviderRegistry.entries(
-        stepFor("chat"),
-        context({
-          botEntries: bots,
-          threadEntries: threads,
-          agentEntries: agents,
+  function rootSearchIds(
+    chats: ReadonlyArray<ChatProjection>,
+    query: string,
+  ): string[] {
+    return ids(
+      mentionProviderRegistry.rootEntries(
+        taskMenuContext({
+          chats,
+          artifacts: NO_ARTIFACTS,
+          currentChatId: null,
+          query,
         }),
-      );
-      expect(ids(root.entries)).not.toContain("chat:epic-1:bot-a");
-      expect(ids(step)).not.toContain("chat:epic-1:bot-a");
-      expect(ids(root.entries)).not.toContain(`chat:epic-1:${currentChatId}`);
-      expect(ids(step)).not.toContain(`chat:epic-1:${currentChatId}`);
-      expect(ids(root.entries)).toContain("chat:epic-1:bot-b");
-    }
+      ).entries,
+    );
+  }
+
+  function workersStep(
+    chats: ReadonlyArray<ChatProjection>,
+    artifacts: ReadonlyArray<ArtifactProjection>,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return mentionProviderRegistry.entries(
+      stepFor("workers"),
+      taskMenuContext({ chats, artifacts, currentChatId: null, query: "" }),
+    );
+  }
+
+  it("shows no Workers row in a task whose only chats are bots, archived ones included", () => {
+    expect(rootRowLabels([BOT, ARCHIVED_BOT])).not.toContain("Workers");
+    expect(rootRowLabels([BOT, ARCHIVED_BOT, WORKER_OF_BOT])).toContain(
+      "Workers",
+    );
   });
 
-  it("keeps a chat that Bots and Threads omit when Agents still offers it (archived thread)", () => {
-    const bot: ChatProjection = {
-      ...chatProjection("bot-a", "Fix auth bot"),
-      chatKind: "bot",
-      createdAt: 1,
-      updatedAt: 90,
-    };
-    const archivedThread: ChatProjection = {
-      ...chatProjection("thread-old", "Fix archived thread"),
+  it.each([
+    ["an archived bot", [ARCHIVED_BOT], "bot-z", "zeta"],
+    [
+      "an archived thread",
+      [
+        chat("thread-old", "Old thread", {
+          chatKind: "thread",
+          threadOf: "bot-a",
+          archivedAt: 100,
+        }),
+      ],
+      "thread-old",
+      "old thread",
+    ],
+    [
+      "a thread under an archived bot",
+      [
+        ARCHIVED_BOT,
+        chat("thread-z", "Zeta thread", {
+          chatKind: "thread",
+          threadOf: "bot-z",
+        }),
+      ],
+      "thread-z",
+      "zeta thread",
+    ],
+    [
+      "a thread nobody has written in",
+      [chat("thread-new", "", { chatKind: "thread", threadOf: "bot-a" })],
+      "thread-new",
+      "new thread",
+    ],
+  ])(
+    "finds %s at the root, and leaves it out of Workers",
+    (_name, unlisted, foundId, query) => {
+      const chats = [BOT, WORKER_OF_BOT, ...unlisted];
+      expect(rootSearchIds(chats, query)).toEqual([`chat:epic-1:${foundId}`]);
+      expect(labels(workersStep(chats, NO_ARTIFACTS))).toEqual([
+        "Back",
+        "Review worker",
+      ]);
+    },
+  );
+
+  it("lists a worker by its stated kind and a chat under another chat of the task by its place", () => {
+    const nested = chat("worker-2", "Nested worker", {
+      parentId: "worker-1",
+      createdAt: 4,
+      updatedAt: 20,
+    });
+    const rows = workersStep([BOT, WORKER_OF_BOT, nested], NO_ARTIFACTS);
+    expect(labels(rows)).toEqual(["Back", "Review worker", "Nested worker"]);
+    expect(rowFor(rows, "Review worker").action).toMatchObject({
+      kind: "complete",
+      mention: {
+        contextType: "chat",
+        path: "chat:epic-1/worker-1",
+        chatId: "worker-1",
+      },
+    });
+  });
+
+  it("lists a chat whose kind is not settled, as the palette's Workers page does", () => {
+    const artifactChat = chat("chat-spec", "Spec discussion", {
+      parentId: "spec-1",
+      createdAt: 4,
+      updatedAt: 10,
+    });
+    const rows = workersStep(
+      [BOT, WORKER_OF_BOT, artifactChat],
+      [artifactProjection("spec-1")],
+    );
+    expect(labels(rows)).toEqual(["Back", "Review worker", "Spec discussion"]);
+  });
+
+  it("offers each chat once in root search", () => {
+    const thread = chat("thread-1", "Fix auth thread", {
       chatKind: "thread",
       threadOf: "bot-a",
-      createdAt: 2,
-      updatedAt: 50,
-      archivedAt: 100,
-    };
-    const state = {
-      chats: {
-        byId: { [bot.id]: bot, [archivedThread.id]: archivedThread },
-        allIds: [bot.id, archivedThread.id],
-      },
-      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
-      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
-    };
-    const { bots, threads } = taskBotMentionEntries({
-      state,
-      epicId: "epic-1",
-      epicTitle: "Auth epic",
-      currentChatId: null,
+      createdAt: 5,
     });
-    const agents = epicAgentMentionEntriesFromEpic(
-      state,
-      "epic-1",
-      "Auth epic",
-      null,
-    );
-    expect(threads).toEqual([]);
-    const result = searched({
-      botEntries: bots,
-      threadEntries: threads,
-      agentEntries: agents,
-    });
-    expect(ids(result.entries).toSorted()).toEqual([
+    const chats = [
+      chat("bot-a", "Fix auth bot", { chatKind: "bot", createdAt: 1 }),
+      chat("bot-z", "Fix old bot", {
+        chatKind: "bot",
+        createdAt: 2,
+        archivedAt: 50,
+      }),
+      thread,
+      chat("worker-1", "Fix cache worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        createdAt: 6,
+      }),
+    ];
+    expect(rootSearchIds(chats, "fix").toSorted()).toEqual([
       "chat:epic-1:bot-a",
-      "chat:epic-1:thread-old",
+      "chat:epic-1:bot-z",
+      "chat:epic-1:thread-1",
+      "chat:epic-1:worker-1",
     ]);
   });
 
-  it("returns every agent in the Agents step regardless of Bots and Threads", () => {
-    const rows = mentionProviderRegistry.entries(
-      stepFor("chat"),
-      context({
-        botEntries: [BOT_ENTRY],
-        threadEntries: [THREAD_ENTRY],
-        agentEntries: [BOT_ENTRY, THREAD_ENTRY, OTHER_AGENT],
+  it("keeps the box's own chat and its own bot out of root search and of Workers", () => {
+    const chats = [
+      chat("bot-a", "Fix auth bot", { chatKind: "bot", createdAt: 1 }),
+      chat("bot-b", "Fix build bot", { chatKind: "bot", createdAt: 2 }),
+      chat("thread-1", "Fix auth thread", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 3,
       }),
-    );
-    expect(
-      ids(rows)
-        .filter((id) => id.startsWith("chat:"))
-        .toSorted(),
-    ).toEqual([
-      "chat:epic-1:agent-1",
-      "chat:epic-1:bot-a",
-      "chat:epic-1:thread-1",
-    ]);
+      chat("worker-1", "Fix auth worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        createdAt: 4,
+      }),
+      chat("worker-2", "Fix build worker", {
+        chatKind: "agent",
+        parentId: "bot-b",
+        createdAt: 5,
+      }),
+    ];
+
+    for (const currentChatId of ["bot-a", "thread-1", "worker-1"]) {
+      const menu = taskMenuContext({
+        chats,
+        artifacts: NO_ARTIFACTS,
+        currentChatId,
+        query: "fix",
+      });
+      const root = ids(mentionProviderRegistry.rootEntries(menu).entries);
+      const step = ids(
+        mentionProviderRegistry.entries(stepFor("workers"), menu),
+      );
+      expect(root).not.toContain("chat:epic-1:bot-a");
+      expect(root).not.toContain(`chat:epic-1:${currentChatId}`);
+      expect(step).not.toContain(`chat:epic-1:${currentChatId}`);
+      expect(root).toContain("chat:epic-1:bot-b");
+      expect(step).toContain("chat:epic-1:worker-2");
+    }
   });
 });
 
@@ -463,18 +533,12 @@ describe("completing a Bots or Threads row", () => {
     chatEntry("thread-1", "Lint thread", "Build bot", 80),
   ];
 
-  it("inserts the same action an Agents row for the same bot inserts", () => {
-    const botRows = mentionProviderRegistry.entries(
+  it("inserts the chat mention of the bot", () => {
+    const rows = mentionProviderRegistry.entries(
       stepFor("bots"),
-      context({ botEntries: [AGENT_LIST[0]], agentEntries: AGENT_LIST }),
+      context({ botEntries: [AGENT_LIST[0]] }),
     );
-    const agentRows = mentionProviderRegistry.entries(
-      stepFor("chat"),
-      context({ botEntries: [AGENT_LIST[0]], agentEntries: AGENT_LIST }),
-    );
-    const botAction = rowFor(botRows, "Build bot").action;
-    expect(botAction).toEqual(rowFor(agentRows, "Build bot").action);
-    expect(botAction).toMatchObject({
+    expect(rowFor(rows, "Build bot").action).toMatchObject({
       kind: "complete",
       mention: {
         contextType: "chat",
@@ -485,18 +549,12 @@ describe("completing a Bots or Threads row", () => {
     });
   });
 
-  it("inserts the same action an Agents row for the same thread inserts", () => {
-    const threadRows = mentionProviderRegistry.entries(
+  it("inserts the chat mention of the thread", () => {
+    const rows = mentionProviderRegistry.entries(
       stepFor("threads"),
-      context({ threadEntries: [AGENT_LIST[1]], agentEntries: AGENT_LIST }),
+      context({ threadEntries: [AGENT_LIST[1]] }),
     );
-    const agentRows = mentionProviderRegistry.entries(
-      stepFor("chat"),
-      context({ threadEntries: [AGENT_LIST[1]], agentEntries: AGENT_LIST }),
-    );
-    const threadAction = rowFor(threadRows, "Lint thread").action;
-    expect(threadAction).toEqual(rowFor(agentRows, "Lint thread").action);
-    expect(threadAction).toMatchObject({
+    expect(rowFor(rows, "Lint thread").action).toMatchObject({
       kind: "complete",
       mention: { path: "chat:epic-1/thread-1", chatId: "thread-1" },
     });

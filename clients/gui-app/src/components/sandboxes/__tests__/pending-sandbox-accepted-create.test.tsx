@@ -172,7 +172,7 @@ it("offers Retry when the host's create fails, and settles nothing for the draft
   await waitForCreateChats(1);
   await screen.findByTestId("pending-sandbox-dispatch-retry");
   expect(screen.getByTestId("pending-sandbox-dispatch").textContent).toContain(
-    "Couldn't confirm the agent was created.",
+    "Couldn't confirm the bot was created.",
   );
   expect(settle).not.toHaveBeenCalled();
   expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({

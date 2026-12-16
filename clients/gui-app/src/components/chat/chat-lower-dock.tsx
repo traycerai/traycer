@@ -289,7 +289,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // is open follows THE NODE rather than the pill that asked for it.
   //
   // A pill exists on its member's content gate, and `dockPanelContent` can
-  // still decline to draw the panel (Active agents without a self record), so
+  // still decline to draw the panel (Workers without a self record), so
   // "the pill is there" and "the panel has something to draw" are different
   // questions and the pill must not answer the second. Deriving `openSection` from the node closes
   // that for every member at once: a pressed pill pointing at an

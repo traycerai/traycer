@@ -293,9 +293,16 @@ vi.mock("@/hooks/host/use-tab-host-client", async () => {
     await import("@/lib/registries/epic-session-registry");
   return { useTabHostClient: () => use(sessionClient) };
 });
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-1",
-}));
+// The selection bar's Send to reads the tab's host context beside this hook.
+vi.mock(
+  "@/components/epic-canvas/hooks/use-tab-host-id",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/hooks/use-tab-host-id")
+    >()),
+    useTabHostId: () => "host-1",
+  }),
+);
 vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
   useArtifactAttachmentScopeValue: () => null,
 }));
@@ -322,18 +329,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 }));
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
-}));
-vi.mock("../artifact-quote/artifact-quote-popover", () => ({
-  ArtifactQuotePopover: () => null,
-}));
-vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
-  useArtifactQuoteSurface: () => ({
-    isOpen: false,
-    snapshot: null,
-    action: null,
-    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
-    dismiss: () => undefined,
-  }),
 }));
 const imagePasteHandlers = vi.hoisted(() => ({
   onPaste: vi.fn(),

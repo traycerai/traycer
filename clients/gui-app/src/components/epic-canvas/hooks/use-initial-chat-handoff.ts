@@ -218,7 +218,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         }
         useInitialChatHandoffStore
           .getState()
-          .markFailed(scope, "The agent was never created.");
+          .markFailed(scope, "The bot was never created.");
       },
       Math.max(CHAT_PROJECTION_DEADLINE_MS - (Date.now() - dispatchedAt), 0),
     );

@@ -19,7 +19,7 @@ function body(...values: string[]) {
 }
 it("retires formatting buttons on a real editable-to-viewer flip and prevents local Yjs writes", async () => {
   const first = body("Alpha target");
-  const quoteAction = { onStart: () => undefined };
+  const sendToAction = { render: () => null };
   function Fixture({ editable }: { editable: boolean }) {
     const editor = useCollabTileEditor({
       ...first,
@@ -38,7 +38,7 @@ it("retires formatting buttons on a real editable-to-viewer flip and prevents lo
           className={undefined}
           scrollTarget={null}
           commentAction={null}
-          quoteAction={quoteAction}
+          sendToAction={sendToAction}
           suppressBubbleMenu={false}
         />
         <button

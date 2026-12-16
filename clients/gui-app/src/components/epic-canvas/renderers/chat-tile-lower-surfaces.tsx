@@ -25,7 +25,7 @@ import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migrati
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   chatPowersNotice,
-  UNCHECKED_REPORT_CONTEXT,
+  uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -2050,9 +2050,10 @@ function UncheckedChatActions(): ReactNode {
 
 /** Report for a chat that could not be checked. */
 function UncheckedChatReport(): ReactNode {
+  const chatKind = useTileChatTitleKind();
   return (
     <ReportIssueAction
-      context={UNCHECKED_REPORT_CONTEXT}
+      context={uncheckedReportContext(chatKind)}
       presentation="text"
       variant="muted"
       className="shrink-0"

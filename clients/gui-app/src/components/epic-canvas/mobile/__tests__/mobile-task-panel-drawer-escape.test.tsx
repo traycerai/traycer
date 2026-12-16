@@ -249,6 +249,22 @@ describe("the phone's task drawer with the Bots search box", () => {
 });
 
 describe("the phone's task drawer menu for the chat behind it", () => {
+  it("draws the switch with a shut eye while the chat is in Focused view", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      setCourierDetailedView(BOT_ID, false);
+    });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    const item = await screen.findByRole("menuitem", { name: "Detailed view" });
+    expect(item.querySelector("svg.lucide-eye-closed")).not.toBeNull();
+    expect(item.querySelector("svg.lucide-eye")).toBeNull();
+  });
+
   it("switches the chat to Detailed view and closes the drawer", async () => {
     const user = userEvent.setup();
     const detailed = renderHook(() => useCourierDetailedView(BOT_ID));

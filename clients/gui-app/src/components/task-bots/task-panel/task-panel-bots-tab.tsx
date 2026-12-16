@@ -53,7 +53,7 @@ import {
 import { openThread } from "@/lib/bots-in-tasks";
 import {
   CHAT_POWERS_ROW_LINE,
-  SET_ASIDE_REPORT_CONTEXT,
+  setAsideReportContext,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -1129,7 +1129,7 @@ function TaskBotRow(props: {
         >
           {setAside ? (
             <ReportIssueAction
-              context={SET_ASIDE_REPORT_CONTEXT}
+              context={setAsideReportContext("bot")}
               presentation="icon"
               variant="muted"
               className={undefined}
@@ -1297,7 +1297,7 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <span className="contents" onPointerDown={stopRowDrag}>
           <ReportIssueAction
-            context={SET_ASIDE_REPORT_CONTEXT}
+            context={setAsideReportContext("thread")}
             presentation="icon"
             variant="muted"
             className={undefined}
@@ -1451,7 +1451,7 @@ function ArchivedThreadRow(props: {
         <Lock className="size-3 shrink-0" aria-hidden />
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <ReportIssueAction
-          context={SET_ASIDE_REPORT_CONTEXT}
+          context={setAsideReportContext("thread")}
           presentation="icon"
           variant="muted"
           className={undefined}

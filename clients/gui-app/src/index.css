@@ -1391,10 +1391,17 @@ html[data-chips-as-twins]
  * keeps long-string wrapping but does NOT touch min-content, so columns size to
  * their content again. Unlayered (like the code rule above) so it outranks both
  * the base-layer `.md-prose` rule and Tailwind Typography's prose table styles.
+ * Inline code sets its own overflow-wrap, including inside PR links.
  */
-.md-prose :where(th, td) {
+.md-prose :where(th, td),
+.md-prose :where(th, td) :where(:not(pre) > code) {
   word-break: normal;
   overflow-wrap: break-word;
+}
+
+/* Keep identifier labels intact while letting prose links wrap. */
+.traycer-md-table-wrap a[data-single-token] {
+  white-space: nowrap;
 }
 
 /*
@@ -1416,7 +1423,6 @@ html[data-chips-as-twins]
 }
 
 .traycer-md-table-wrap > table {
-  min-width: 480px;
   width: 100%;
   border-collapse: collapse;
 }

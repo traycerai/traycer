@@ -5,12 +5,17 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SlashCommand } from "@/lib/composer/types";
+import {
+  preparingDraft,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 
 import type { ComposerPickerStore } from "./composer-picker-store";
 import { useMentionItems } from "./use-mention-items";
 import { useSlashItems } from "./use-slash-items";
 
 export interface UseComposerPickerItemsParams {
+  readonly stagedSurfaceKey?: string;
   readonly pickerStore: ComposerPickerStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   /** A restored chat's provider commands wait for its own settings. */
@@ -43,7 +48,17 @@ export interface UseComposerPickerItemsParams {
 export function useComposerPickerItems(
   params: UseComposerPickerItemsParams,
 ): void {
+  const sandboxPending = useStagedSandboxStore((s) => {
+    if (!params.stagedSurfaceKey || params.hostClient !== null) return false;
+    const stage = s.bySurface[params.stagedSurfaceKey];
+    return (
+      stage?.phase === "creating" &&
+      stage.failure === null &&
+      preparingDraft(stage)
+    );
+  });
   useMentionItems({
+    sandboxPending,
     pickerStore: params.pickerStore,
     hostClient: params.hostClient,
     mentionRoots: params.mentionRoots,
@@ -51,6 +66,7 @@ export function useComposerPickerItems(
     currentChatId: params.currentChatId,
   });
   useSlashItems({
+    sandboxPending,
     pickerStore: params.pickerStore,
     hostClient: params.settingsPending ? null : params.hostClient,
     harnessId: params.harnessId,

@@ -22,6 +22,8 @@ import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
 
 export interface CommGraphAgentDetailPanelProps {
@@ -66,6 +68,8 @@ export function CommGraphAgentDetailPanel(
     onOpenAgent,
     onOpenAgentId,
   } = props;
+  const noun = chatNoun(useChatTitleKind(agent.id));
+  const openLabel = `Open ${noun}`;
   return (
     <CommGraphDetailPanel
       ariaLabel={`Activity for ${agent.name}`}
@@ -117,7 +121,7 @@ export function CommGraphAgentDetailPanel(
       }
       actions={
         <TooltipWrapper
-          label="Open agent"
+          label={openLabel}
           side="bottom"
           sideOffset={4}
           align="end"
@@ -126,7 +130,7 @@ export function CommGraphAgentDetailPanel(
             type="button"
             size="icon-xs"
             variant="muted"
-            aria-label="Open agent"
+            aria-label={openLabel}
             data-testid="comm-graph-agent-panel-open"
             onClick={() => onOpenAgent(agent)}
           >
@@ -138,7 +142,7 @@ export function CommGraphAgentDetailPanel(
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
-      emptyLabel="No captured activity for this agent yet. The graph records messages between agents and broker notices."
+      emptyLabel={`No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`}
       canOpenAgentForEvent={canOpenAgentForEvent}
       canJump={canJump}
       onJump={onJump}

@@ -31,8 +31,8 @@ const PREVIEW_LIMIT = 400;
 /** A row published by a host before any local composer named its chat/epic. */
 const CHAT_TITLE_FALLBACK = "Agent";
 const EPIC_TITLE_FALLBACK = "Task";
-/** Title fallback for a textless (image-only) new-agent draft. */
-const NEW_CHAT_TITLE_FALLBACK = "New agent";
+/** Title fallback for a textless (image-only) new-bot draft. */
+const NEW_CHAT_TITLE_FALLBACK = "New bot";
 
 interface DraftInventoryRowFields {
   /** Landing draft id, or the host row's `draftId` for the other kinds. */
@@ -407,7 +407,7 @@ export function draftRowSourceChip(
   if (row.kind === "landing") {
     return filter === "all" ? "New task" : null;
   }
-  const name = row.kind === "chat" ? row.chatTitle : "New agent";
+  const name = row.kind === "chat" ? row.chatTitle : NEW_CHAT_TITLE_FALLBACK;
   return row.epicId === scopeEpicId ? name : `${row.epicTitle} · ${name}`;
 }
 
