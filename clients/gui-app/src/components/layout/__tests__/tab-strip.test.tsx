@@ -1598,7 +1598,7 @@ describe("<TabStrip />", () => {
     expect(edge()).toBe("#ff0000");
   });
 
-  it("draws a task with several labels in the first label's colour alone, on its active tab and on an inactive one", async () => {
+  it("outlines a task's active tab in its first label's colour over the ordinary fill, and draws an inactive one's edge line in it", async () => {
     const { alpha, beta } = seedTwoEpicTabs();
     // Listed by name, so "Ant" is first whatever order they were added in.
     for (const ref of [alpha, beta]) {
@@ -1611,14 +1611,30 @@ describe("<TabStrip />", () => {
     const active = await screen.findByTestId("tab-epic-e-a");
     const inactive = screen.getByTestId("tab-epic-e-b");
 
-    expect(
-      within(active)
-        .getByTestId("tab-chrome-box")
-        .style.getPropertyValue("--swatch-border"),
-    ).toBe("#12ab34");
+    const box = within(active).getByTestId("tab-chrome-box");
+    expect(box.style.getPropertyValue("--swatch-border")).toBe("#12ab34");
+    expect(box.style.getPropertyValue("--swatch")).toBe(
+      "var(--color-background)",
+    );
     expect(
       within(inactive)
         .getByTestId("tab-color-edge-line")
+        .style.getPropertyValue("--swatch"),
+    ).toBe("#12ab34");
+  });
+
+  it("outlines a split pair's focused half in its task's first label colour", async () => {
+    seedSplitHeaderTabs();
+    organization.setTaskLabels(EPIC_A.id, [
+      ownTaskLabel("Bee", "#ff0000"),
+      ownTaskLabel("Ant", "#12ab34"),
+    ]);
+    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
+    const focused = await screen.findByTestId("tab-epic-e-a");
+
+    expect(
+      within(focused)
+        .getByTestId("split-member-raised-tab")
         .style.getPropertyValue("--swatch"),
     ).toBe("#12ab34");
   });

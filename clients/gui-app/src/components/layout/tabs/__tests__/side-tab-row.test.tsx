@@ -325,33 +325,6 @@ describe("SideTabRow expanded paint", () => {
     expect(bar.querySelector("[data-accent-more]")).toBeNull();
   });
 
-  it.each([
-    { colors: ["#111111", "#222222"] },
-    { colors: ["#111111", "#222222", "#333333"] },
-  ])(
-    "splits the accent bar into one piece per colour, in order, for $colors",
-    ({ colors }) => {
-      const bar = byTestId(renderRow({ colors }), "side-tab-accent");
-
-      expect(pieceColors(bar)).toEqual(colors);
-      expect(bar.querySelector("[data-accent-more]")).toBeNull();
-    },
-  );
-
-  it("draws the first two colours and three dots when a tab has more than three", () => {
-    const bar = byTestId(
-      renderRow({
-        colors: ["#111111", "#222222", "#333333", "#444444", "#555555"],
-      }),
-      "side-tab-accent",
-    );
-
-    expect(pieceColors(bar)).toEqual(["#111111", "#222222"]);
-    const more = bar.querySelector("[data-accent-more]");
-    expect(more?.children).toHaveLength(3);
-    expect(bar.lastElementChild).toBe(more);
-  });
-
   it("fills the active row and not an inactive one", () => {
     const active = renderRow({ active: true });
     expect(hasClasses(active, SIDE_TAB_ACTIVE_CLASS)).toBe(true);
@@ -425,18 +398,6 @@ describe("SideTabRow collapsed", () => {
     expect(accent.dataset.accent).toBe("true");
     expect(accent.style.getPropertyValue("--side-tab-accent")).toBe("#22aa66");
     expect(hasClasses(row, SIDE_TAB_ACTIVE_CLASS)).toBe(false);
-  });
-
-  it("draws the collapsed ring in the first colour alone when a tab has several", () => {
-    const row = renderRow({
-      variant: "collapsed",
-      colors: ["#22aa66", "#3366ff", "#aa2266"],
-    });
-
-    const accent = byTestId(row, "side-tab-accent");
-    expect(accent.dataset.accent).toBe("true");
-    expect(accent.style.getPropertyValue("--side-tab-accent")).toBe("#22aa66");
-    expect(accent.querySelector("[data-accent-piece]")).toBeNull();
   });
 
   it("renders the accent ring transparent for a colourless tab, never a hashed colour", () => {

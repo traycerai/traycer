@@ -970,11 +970,13 @@ function taskListRowOf(epicId: string): HTMLElement {
 }
 
 /** What an expanded row's accent bar draws: its pieces' colours and its dots. */
-function barOf(row: HTMLElement): {
+interface RowBar {
   readonly accent: string | undefined;
   readonly pieces: ReadonlyArray<string>;
   readonly dots: number;
-} {
+}
+
+function barOf(row: HTMLElement): RowBar {
   const bar = within(row).getByTestId("side-tab-accent");
   return {
     accent: bar.dataset.accent,
@@ -1031,24 +1033,9 @@ describe("<SideTabStrip />", () => {
     );
   });
 
-  describe("a row's colour bar", () => {
+  describe("a task-list row's colour bar", () => {
     it.each(BAR_CASES)(
-      "draws a side-strip row's $labels labels as $pieces.length pieces, in label order, and dots only past three",
-      async ({ labels, pieces, dots }) => {
-        const [alpha] = openEpicTabs(["Alpha", "Beta"]);
-        seedTabColors(alpha, BAR_COLORS.slice(0, labels));
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(barOf(screen.getByTestId("tab-epic-e-alpha"))).toEqual({
-          accent: String(labels > 0),
-          pieces,
-          dots,
-        });
-      },
-    );
-
-    it.each(BAR_CASES)(
-      "draws a task-list row's $labels labels as $pieces.length pieces, in label order, and dots only past three",
+      "draws a task with $labels labels as $pieces.length pieces, in label order, and dots only past three",
       async ({ labels, pieces, dots }) => {
         const [alpha] = openEpicTabs(["Alpha", "Beta"]);
         seedTabColors(alpha, BAR_COLORS.slice(0, labels));
@@ -1062,7 +1049,7 @@ describe("<SideTabStrip />", () => {
       },
     );
 
-    it("lists the person's own labels by name ignoring case, then other people's, and skips a system label and a label with no colour", async () => {
+    it("lists the person's own labels by name ignoring case before other people's, and skips a system label and a label with no colour", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
       organization.setTaskLabels(alpha.id, [
         customTaskLabel({
@@ -1075,16 +1062,76 @@ describe("<SideTabStrip />", () => {
         ownTaskLabel("Plain", null),
         ownTaskLabel("apple", "#111111"),
       ]);
-      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+      await renderStrip("/elsewhere", LEFT_STRIP);
 
-      expect(barOf(screen.getByTestId("tab-epic-e-alpha"))).toEqual({
+      expect(barOf(taskListRowOf("e-alpha"))).toEqual({
         accent: "true",
         pieces: ["#111111", "#222222", "#333333"],
         dots: 0,
       });
     });
 
-    it("draws nothing of a personal appearance an older host still sends: no bar colour, an expanded row with no icon, and the collapsed tile in the title's initials", async () => {
+    it("lists other people's labels by owner id, then by name", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization.setTaskLabels(alpha.id, [
+        customTaskLabel({
+          ownerId: "user-bbb",
+          name: "Aardvark",
+          color: "#333333",
+        }),
+        customTaskLabel({
+          ownerId: "user-aaa",
+          name: "Zulu",
+          color: "#222222",
+        }),
+        ownTaskLabel("Zebra", "#111111"),
+      ]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(barOf(taskListRowOf("e-alpha")).pieces).toEqual([
+        "#111111",
+        "#222222",
+        "#333333",
+      ]);
+    });
+
+    it("redraws a mounted row as a label is added, recoloured and removed", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const bar = (): RowBar => barOf(taskListRowOf("e-alpha"));
+      const setLabels = (colors: ReadonlyArray<readonly [string, string]>) => {
+        act(() => {
+          organization.setTaskLabels(
+            alpha.id,
+            colors.map(([name, color]) => ownTaskLabel(name, color)),
+          );
+        });
+      };
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+
+      setLabels([["Ant", "#111111"]]);
+      expect(bar()).toEqual({ accent: "true", pieces: ["#111111"], dots: 0 });
+
+      setLabels([
+        ["Ant", "#111111"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#111111", "#222222"]);
+
+      setLabels([
+        ["Ant", "#333333"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#333333", "#222222"]);
+
+      setLabels([["Bee", "#222222"]]);
+      expect(bar().pieces).toEqual(["#222222"]);
+
+      setLabels([]);
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+    });
+
+    it("draws nothing of a personal appearance an older host still sends: no bar colour and no icon", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
       organization = {
         ...organization,
@@ -1095,28 +1142,16 @@ describe("<SideTabStrip />", () => {
           ],
         }),
       };
-      const { unmount } = render(
-        <RouterProvider
-          router={buildRouter("/elsewhere", PHONE_EXPANDED_STRIP, undefined)}
-        />,
-      );
-      const row = await screen.findByTestId("tab-epic-e-alpha");
+      await renderStrip("/elsewhere", LEFT_STRIP);
 
+      const row = taskListRowOf("e-alpha");
       expect(barOf(row)).toEqual({ accent: "false", pieces: [], dots: 0 });
       expect(row.textContent).not.toContain("🚀");
-      unmount();
-
-      useSideTabStripStore.setState({ collapsed: true });
-      await renderStrip("/elsewhere", LEFT_STRIP);
-      const tile = screen.getByTestId("tab-epic-e-alpha");
-
-      expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
-        "false",
-      );
-      expect(tile.textContent).toBe("A");
     });
+  });
 
-    it("draws the collapsed tile's ring in the first colour alone", async () => {
+  describe("the collapsed rail's tile", () => {
+    it("draws the ring in the first colour alone", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
       seedTabColors(alpha, BAR_COLORS.slice(0, 3));
       useSideTabStripStore.setState({ collapsed: true });
@@ -1127,6 +1162,27 @@ describe("<SideTabStrip />", () => {
       );
       expect(ring.style.getPropertyValue("--side-tab-accent")).toBe("#111111");
       expect(ring.querySelector("[data-accent-piece]")).toBeNull();
+    });
+
+    it("shows the title's initials, whatever icon a personal appearance an older host still sends names", async () => {
+      const [fixLogin] = openEpicTabs(["Fix login", "Beta"]);
+      organization = {
+        ...organization,
+        context: organizationContextOf({
+          ...labelsView({}),
+          appearances: [
+            { taskId: fixLogin.id, version: "1", color: "#12ab34", icon: "🚀" },
+          ],
+        }),
+      };
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const tile = screen.getByTestId("tab-epic-e-fix-login");
+      expect(tile.textContent).toBe("FL");
+      expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
+        "false",
+      );
     });
   });
 

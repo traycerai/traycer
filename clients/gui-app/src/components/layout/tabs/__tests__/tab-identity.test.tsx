@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sideTabTileOf, tabAutoTint } from "../tab-identity";
+import { tabAutoTint } from "../tab-identity";
 
 /** The hues left out: amber, red and the info blue that marks unread. */
 const FORBIDDEN_HUE_RANGES: ReadonlyArray<readonly [number, number]> = [
@@ -49,27 +49,5 @@ describe("tabAutoTint", () => {
     );
     expect(hues).toHaveLength(2);
     expect(hues[0]).toBe(hues[1]);
-  });
-});
-
-describe("sideTabTileOf", () => {
-  const fallback = <svg data-testid="status-glyph" />;
-
-  it("shows the monogram of the title", () => {
-    expect(
-      sideTabTileOf({ title: "Fix login", titleGenerating: false, fallback }),
-    ).toEqual({ kind: "monogram", text: "FL" });
-  });
-
-  it("shows the generating tile while the title is still being written", () => {
-    expect(
-      sideTabTileOf({ title: "Fix login", titleGenerating: true, fallback }),
-    ).toEqual({ kind: "generating" });
-  });
-
-  it("falls back to the row's status glyph for a title with no letter or digit", () => {
-    expect(
-      sideTabTileOf({ title: "???", titleGenerating: false, fallback }),
-    ).toEqual({ kind: "icon", icon: fallback });
   });
 });
