@@ -322,6 +322,7 @@ describe("the search", () => {
       readonly outcome: "listed";
       readonly release: string;
       readonly skills: {
+        readonly id: string;
         readonly name: string;
         readonly description: string;
       }[];
@@ -346,7 +347,13 @@ describe("the search", () => {
     reading.resolve({
       outcome: "listed",
       release: "app-v1",
-      skills: [{ name: "traycer-review", description: "Reviews a change." }],
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-review",
+          description: "Reviews a change.",
+        },
+      ],
     });
 
     expect(
@@ -386,7 +393,11 @@ describe("the search", () => {
           outcome: "listed",
           release: "app-v1",
           skills: [
-            { name: "traycer-review", description: "Reviews a change." },
+            {
+              id: "traycer-review",
+              name: "traycer-review",
+              description: "Reviews a change.",
+            },
           ],
         };
       },

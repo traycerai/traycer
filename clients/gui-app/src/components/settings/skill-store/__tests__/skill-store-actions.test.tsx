@@ -759,7 +759,7 @@ describe("the page keeps itself true", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the list, the search and the filter when a read fails with no network, says so with Retry beside them, and Retry reads the list again", async () => {
+  it("keeps the list and the search when a read fails with no network, says so with Retry beside them, and Retry reads the list again", async () => {
     const shell = shellWith(notes({}));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -769,7 +769,6 @@ describe("the page keeps itself true", () => {
       screen.getByRole("searchbox", { name: "Search skills" }),
       "not",
     );
-    await user.click(screen.getByRole("button", { name: /^Team/ }));
     shell.failing.set("list", { kind: "no_response" });
     const failed = whenQueryState(harness, listKey, () => {
       const state = harness.queryClient.getQueryState(listKey);
@@ -783,11 +782,6 @@ describe("the page keeps itself true", () => {
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("not");
-    expect(
-      screen
-        .getByRole("button", { name: /^Team/ })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
     const retry = screen.getByRole("button", { name: "Retry" });
 

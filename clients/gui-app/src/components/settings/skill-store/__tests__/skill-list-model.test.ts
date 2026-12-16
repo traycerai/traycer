@@ -228,9 +228,21 @@ describe("where Traycer's built-ins are listed", () => {
   it("lists an untouched built-in and a customized one under Traycer, a following copy on one bot under that bot, and none that was removed here", () => {
     const shipped: readonly ShippedSkill[] = [
       ...SHIPPED,
-      { name: "traycer-custom", description: "Shipped text." },
-      { name: "traycer-follow", description: "Shipped text." },
-      { name: "traycer-gone", description: "Shipped text." },
+      {
+        id: "traycer-custom",
+        name: "traycer-custom",
+        description: "Shipped text.",
+      },
+      {
+        id: "traycer-follow",
+        name: "traycer-follow",
+        description: "Shipped text.",
+      },
+      {
+        id: "traycer-gone",
+        name: "traycer-gone",
+        description: "Shipped text.",
+      },
     ];
     const customized = listedSkill({
       skillId: "copy-custom",
@@ -281,12 +293,78 @@ describe("where Traycer's built-ins are listed", () => {
     });
   });
 
+  it("follows a built-in by its fixed id when the app renames it, keying a shipped row by that id", () => {
+    const shipped: readonly ShippedSkill[] = [
+      {
+        id: "traycer-first-name",
+        name: "traycer-renamed",
+        description: "Shipped under a new name.",
+      },
+      {
+        id: "traycer-dropped",
+        name: "traycer-dropped-renamed",
+        description: "Shipped under a new name.",
+      },
+      { id: "traycer-plain", name: "traycer-plain", description: "Shipped." },
+    ];
+    const customized = listedSkill({
+      skillId: "copy-first-name",
+      owner: TEAM_OWNER,
+      builtIn: {
+        id: "traycer-first-name",
+        name: "traycer-first-name",
+        settled: "s1",
+      },
+      inUse: {
+        version: "copy-first-name-v1",
+        name: "traycer-first-name",
+        description: "The team's text.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(10),
+      },
+    });
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([customized]),
+      shipped,
+      answeredDeleted([
+        {
+          skillId: "copy-dropped",
+          name: "traycer-dropped",
+          builtIn: true,
+          builtInId: "traycer-dropped",
+        },
+      ]),
+    );
+
+    expect(rows.map((row) => [row.key, row.name, row.builtIn])).toEqual([
+      [
+        "copy-first-name",
+        "traycer-first-name",
+        { id: "traycer-first-name", customized: true },
+      ],
+      [
+        "built-in:traycer-plain",
+        "traycer-plain",
+        { id: "traycer-plain", customized: false },
+      ],
+    ]);
+  });
+
   it("marks a stock built-in not in use when a same-name skill reaches the whole environment, and leaves it active when scoped only to a task or bot", () => {
     const shipped: readonly ShippedSkill[] = [
-      { name: "traycer-env", description: "Shipped env." },
-      { name: "traycer-everywhere", description: "Shipped everywhere." },
-      { name: "traycer-task", description: "Shipped task." },
-      { name: "traycer-bot", description: "Shipped bot." },
+      { id: "traycer-env", name: "traycer-env", description: "Shipped env." },
+      {
+        id: "traycer-everywhere",
+        name: "traycer-everywhere",
+        description: "Shipped everywhere.",
+      },
+      {
+        id: "traycer-task",
+        name: "traycer-task",
+        description: "Shipped task.",
+      },
+      { id: "traycer-bot", name: "traycer-bot", description: "Shipped bot." },
     ];
     const rows = listRows(
       TEAM_ENVIRONMENT,

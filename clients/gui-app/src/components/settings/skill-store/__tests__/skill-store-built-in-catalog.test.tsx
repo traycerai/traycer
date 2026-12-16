@@ -14,7 +14,6 @@ import {
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   hostQueryKey,
-  openBuiltIn,
   openShippedSkill,
   openPendingBuiltIn,
 } from "./skill-store-built-in-test-support";
@@ -40,7 +39,7 @@ import {
   whenQueryState,
 } from "./skill-store-test-support";
 
-describe("the Built-in tab", () => {
+describe("built-ins on the Skills tab", () => {
   it("lists the shipped skills and joins a changed copy whose built-in is no longer shipped, while hiding one removed by its owner", async () => {
     const removedCopy = {
       ...deletedSkill({ skillId: "traycer-removed" }),
@@ -55,7 +54,6 @@ describe("the Built-in tab", () => {
         description: "A retired shipped copy.",
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(20),
-        usedInstead: null,
       },
     });
     const followingOnly = listedSkill({
@@ -85,8 +83,6 @@ describe("the Built-in tab", () => {
     );
     shell.deleted = [removedCopy];
     mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
-    await openBuiltIn(user);
 
     expect(
       await screen.findByRole("button", { name: /^traycer-new/ }),
@@ -98,7 +94,7 @@ describe("the Built-in tab", () => {
       screen.getByRole("button", { name: /^traycer-retired/ }),
     ).toBeTruthy();
     expect(
-      within(screen.getByRole("tabpanel", { name: "Built-in" })).getByRole(
+      within(screen.getByRole("tabpanel", { name: /^Skills/ })).getByRole(
         "button",
         { name: /^A change is waiting\..*traycer-pending/ },
       ),
@@ -136,7 +132,6 @@ describe("the Built-in tab", () => {
     );
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
 
     const dialog = await openPendingBuiltIn(user, "traycer-pending");
 
@@ -171,7 +166,6 @@ describe("the Built-in tab", () => {
       failRead: failure,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openPendingBuiltIn(user, "traycer-pending");
     expect(
       await within(dialog).findByText("Recorded Traycer marker content."),
@@ -243,15 +237,13 @@ describe("the Built-in tab", () => {
     expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
   });
 
-  it("keeps a direct Changed detail open after its viewing host disappears", async () => {
+  it("keeps a customized built-in's detail open after its viewing host disappears", async () => {
     const hosts = [VIEWING_HOST];
     const shell = shellWith(changedSkill(undefined));
     const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
       hosts,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
     await user.click(
       await screen.findByRole("button", {
         name: /traycer-changed.*Changed copy description\./,
@@ -283,12 +275,10 @@ describe("the Built-in tab", () => {
     expect(await within(stillOpen).findByText("Changed copy.")).toBeTruthy();
   });
 
-  it("moves an open Changed detail to Follows Traycer after a refreshed list", async () => {
+  it("moves an open customized built-in's detail to Follows Traycer after a refreshed list", async () => {
     const shell = shellWith(changedSkill(undefined));
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
     await user.click(
       await screen.findByRole("button", {
         name: /traycer-changed.*Changed copy description\./,
@@ -335,7 +325,6 @@ describe("the Built-in tab", () => {
     );
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-changed");
     const guide = within(detail).getByRole("button", { name: "guide.txt" });
     await user.click(guide);
@@ -352,7 +341,6 @@ describe("the Built-in tab", () => {
           description: "Changed copy description, revised.",
           places: [{ kind: "environment" }],
           changedAt: minutesAgo(2),
-          usedInstead: null,
         },
       }),
     ];
@@ -386,7 +374,6 @@ describe("the Built-in tab", () => {
     );
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     await user.click(
       within(strip).getByRole("button", { name: "ordinary-skill" }),
@@ -416,7 +403,7 @@ describe("the Built-in tab", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
@@ -436,7 +423,7 @@ describe("the Built-in tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
@@ -445,42 +432,11 @@ describe("the Built-in tab", () => {
     mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       listNotServed: true,
     });
-    await openBuiltIn(userEvent.setup());
 
-    expect((await screen.findByRole("status")).textContent).toContain(
-      "Skills need a host running Acme.",
-    );
+    expect(
+      await screen.findByText("Skills need a host running Acme."),
+    ).toBeTruthy();
   });
-
-  it.each([
-    ["no eligible viewing computer", { hosts: [] }],
-    ["the host does not serve built-in skills", { listNotServed: true }],
-  ] as const)(
-    "shows the first Skills read failure with computer guidance when %s",
-    async (_condition, options) => {
-      const shell = shellWith();
-      shell.failing.set("list", { kind: "no_response" });
-      mountBuiltInPageWithOptions(shell, true, "admin", options);
-      await openBuiltIn(userEvent.setup());
-
-      await waitFor(() => {
-        expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
-        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-        expect(
-          screen
-            .getAllByRole("status")
-            .some((status) =>
-              status.textContent.includes("Skills need a host running Acme."),
-            ),
-        ).toBe(true);
-      });
-      expect(
-        screen.queryByRole("button", {
-          name: /^traycer-(new|changed|removed)/,
-        }),
-      ).toBeNull();
-    },
-  );
 
   it("automatically recovers on another host after an unsupported built-in method", async () => {
     const shell = shellWith();
@@ -489,7 +445,6 @@ describe("the Built-in tab", () => {
       unsupportedRequester: "viewing",
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
 
     await user.click(
@@ -525,8 +480,9 @@ describe("the Built-in tab", () => {
       catalog,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
-    const builtIn = within(screen.getByRole("tabpanel", { name: "Built-in" }));
+    const builtIn = within(
+      await screen.findByRole("tabpanel", { name: /^Skills/ }),
+    );
     expect(
       await builtIn.findByRole("button", { name: /^traycer-new/ }),
     ).toBeTruthy();
@@ -569,7 +525,6 @@ describe("the Built-in tab", () => {
       failRead: failure,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
     expect(
       await within(dialog).findByText("Couldn't read this skill."),
@@ -606,7 +561,6 @@ describe("the Built-in tab", () => {
       readFiles,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
     const guide = await within(dialog).findByRole("button", {
       name: "guide.txt",
@@ -656,46 +610,6 @@ describe("the Built-in tab", () => {
     ).toBe("true");
   });
 
-  it("filters to copies that have changed", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
-    await openBuiltIn(user);
-
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-
-    expect(
-      screen.getByRole("button", { name: /^traycer-changed/ }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
-  });
-
-  it("searches names and descriptions inside Changed", async () => {
-    const shell = shellWith(changedSkill(undefined));
-    mountBuiltInPage(shell, true, "admin");
-    const user = userEvent.setup();
-    await openBuiltIn(user);
-    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
-
-    const searches = screen.getAllByRole("searchbox", {
-      name: "Search skills",
-    });
-    expect(searches).toHaveLength(1);
-    const search = searches.at(0);
-    if (search === undefined) throw new Error("Built-in search did not render");
-    await user.type(search, "Changed copy description");
-
-    expect(
-      screen.getByRole("button", {
-        name: /traycer-changed.*Changed copy description/,
-      }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
-    await user.clear(search);
-    await user.type(search, "does not match");
-    expect(await screen.findByText("No skills match.")).toBeTruthy();
-  });
-
   it("shows no preview for undecodable and NUL files with a readable file between", async () => {
     const shell = shellWith();
     mountBuiltInPageWithOptions(shell, true, "admin", {
@@ -706,7 +620,6 @@ describe("the Built-in tab", () => {
       ],
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
 
     await user.click(
@@ -737,7 +650,6 @@ describe("the Built-in tab", () => {
     ]);
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
 
     const following = await openShippedSkill(user, "traycer-new");
     expect(within(following).getByText("Follows Traycer")).toBeTruthy();
@@ -774,7 +686,6 @@ describe("the Built-in tab", () => {
     const shell = shellWith();
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
 
     await user.hover(within(dialog).getByText("Follows Traycer"));
@@ -786,7 +697,6 @@ describe("the Built-in tab", () => {
     const shell = shellWith(changedSkill(undefined));
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
 
     expect(within(dialog).queryByRole("button", { name: "Team" })).toBeNull();
@@ -794,7 +704,7 @@ describe("the Built-in tab", () => {
     expect(screen.queryByRole("menuitem", { name: "Widen" })).toBeNull();
   });
 
-  it("opens a waiting built-in from Needs approval in Built-in, not Skills", async () => {
+  it("opens a waiting built-in from Needs approval over the Skills tab", async () => {
     const update = waitingChange({
       version: "update-v1",
       name: "traycer-changed",
@@ -809,7 +719,6 @@ describe("the Built-in tab", () => {
           description: "Changed copy.",
           places: [{ kind: "environment" }],
           changedAt: minutesAgo(20),
-          usedInstead: null,
         },
         builtIn: { name: "traycer-changed", settled: "app-v0" },
         waiting: [update],
@@ -828,7 +737,7 @@ describe("the Built-in tab", () => {
     });
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(within(dialog).getByText("Changed")).toBeTruthy();
@@ -841,7 +750,6 @@ describe("the Built-in tab", () => {
     ]);
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-changed");
     await within(detail).findByText("Changed copy.");
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
@@ -877,7 +785,6 @@ describe("the Built-in tab", () => {
       SIGNED_IN_USER,
       ENVIRONMENT_ID,
     );
-    await openBuiltIn(user);
     await openShippedSkill(user, "traycer-changed");
 
     shell.failing.set("deleted", {
@@ -924,7 +831,6 @@ describe("the Built-in tab", () => {
       SIGNED_IN_USER,
       ENVIRONMENT_ID,
     );
-    await openBuiltIn(user);
     await openShippedSkill(user, "traycer-changed");
 
     shell.failing.set("deleted", { kind: "no_response" });

@@ -730,7 +730,11 @@ export function mountSkillsPageForPick(
 
 /** Viewing-host handlers that answer `shipped` as the app's built-in skills. */
 export function shippedSkillsHandlers(
-  shipped: readonly { readonly name: string; readonly description: string }[],
+  shipped: readonly {
+    readonly id?: string;
+    readonly name: string;
+    readonly description: string;
+  }[],
 ): Parameters<typeof mountTeamPage>[1] {
   return {
     "environment.host.list": () => ({
@@ -739,7 +743,10 @@ export function shippedSkillsHandlers(
     "environment.builtInSkills.list": () => ({
       outcome: "listed",
       release: "app-v1",
-      skills: [...shipped],
+      skills: shipped.map((skill) => ({
+        ...skill,
+        id: skill.id ?? skill.name,
+      })),
     }),
   };
 }

@@ -97,7 +97,11 @@ export const RELEASE_BOT_PICK: SkillsPick = {
 
 /** What the app on a computer of the environment ships: one built-in the environment never touched. */
 export const SHIPPED: readonly ShippedSkill[] = [
-  { name: "traycer-review", description: "Reviews a change." },
+  {
+    id: "traycer-review",
+    name: "traycer-review",
+    description: "Reviews a change.",
+  },
 ];
 
 type CopyInUse = NonNullable<ListedSkill["inUse"]>;
