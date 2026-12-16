@@ -48,12 +48,15 @@ export function environmentPick(environment: SkillsPickEnvironment): SkillsPick 
   return { kind: "environment", environment };
 }
 
-/** One string per pick, for ticking the picked row and comparing picks. */
+/**
+ * One string per pick, for ticking the picked row and comparing picks. A
+ * chat's id is unique only within its task, so a bot's key names both.
+ */
 export function skillsPickKey(pick: SkillsPick): string {
   if (pick.kind === "environment")
     return `environment:${pick.environment.environmentId}`;
   if (pick.kind === "task") return `task:${pick.taskId}`;
-  return `bot:${pick.chatId}`;
+  return `bot:${pick.taskId}:${pick.chatId}`;
 }
 
 /** The pick's own name: the environment's for an environment. */

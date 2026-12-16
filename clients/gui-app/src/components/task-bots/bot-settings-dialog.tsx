@@ -643,7 +643,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
-        <BotSkillsField chatId={chat.id} name={chat.title} />
+        <BotSkillsField taskId={epicId} chatId={chat.id} />
         <ConnectorSections
           connectors={connectors}
           saving={saving}

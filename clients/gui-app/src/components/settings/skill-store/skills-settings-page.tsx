@@ -4,7 +4,6 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   environmentPickValue,
   type EnvironmentPick,
@@ -67,29 +66,30 @@ export function SkillsSettingsPage(): ReactNode {
 }
 
 /**
- * The page for a pick, read from the cloud behind its environment's
- * boundary, as every page of an environment's settings is; keyed by the
- * environment, so a pick in another one starts the page afresh.
+ * The page for a pick. The heading and the picker stay whatever the pick's
+ * environment answers, so another pick is always one press away; the list is
+ * read from the cloud behind that environment's boundary, as every page of an
+ * environment's settings is, keyed by it so a pick elsewhere starts afresh.
  */
 function PickedSkillsPage(props: { readonly pick: SkillsPick }): ReactNode {
   const { environment } = props.pick;
   useSidebarFollowsPick(props.pick);
   return (
-    <CloudPageFrame
-      key={environment.environmentId}
-      section="skills"
-      pick={environmentPickFor(environment)}
-      target={
-        environment.personal
-          ? { kind: "personal" }
-          : { kind: "team", environmentId: environment.environmentId }
-      }
-    >
-      <SkillsPageShell pick={props.pick}>
-        <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
+    <SkillsPageShell pick={props.pick}>
+      <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
+      <CloudPageFrame
+        key={environment.environmentId}
+        section="skills"
+        pick={environmentPickFor(environment)}
+        target={
+          environment.personal
+            ? { kind: "personal" }
+            : { kind: "team", environmentId: environment.environmentId }
+        }
+      >
         <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
-      </SkillsPageShell>
-    </CloudPageFrame>
+      </CloudPageFrame>
+    </SkillsPageShell>
   );
 }
 
@@ -109,7 +109,10 @@ function SkillsPageShell(props: {
       }
       headerAction={
         props.pick === null ? undefined : (
-          <SkillsPageActions pick={props.pick} />
+          <div className="flex items-center gap-2">
+            <SkillsPageMenu />
+            <AddSkillButton />
+          </div>
         )
       }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
@@ -119,55 +122,45 @@ function SkillsPageShell(props: {
   );
 }
 
-function SkillsPageActions(props: { readonly pick: SkillsPick }): ReactNode {
-  const list = useSkillListQuery(props.pick.environment.environmentId);
-  return (
-    <div className="flex items-center gap-2">
-      <SkillsPageMenu environment={props.pick.environment} list={list} />
-      <AddSkillButton pick={props.pick} />
-    </div>
-  );
-}
-
 /**
- * The sidebar's Environment picker and the page's follow each other. Opening
- * the page moves the sidebar to the pick's environment, as the person's
- * picks on the page do (`chooseSkillsPick`); after that, a choice in the
- * sidebar moves the page to that environment. A Local row, a computer whose
- * settings have not moved, shows Personal's skills.
+ * The sidebar's Environment picker and the page's follow each other, judged
+ * by the environment each shows. When they differ, whichever moved since they
+ * last agreed leads: the sidebar's choice moves the page to that environment
+ * once the environment is known (a Local row, a computer whose settings have
+ * not moved, shows Personal); otherwise the page's pick moves the sidebar,
+ * as on opening the page or a pick restored for the account. The person's
+ * own picks on the page move both at once (`chooseSkillsPick`).
  */
 function useSidebarFollowsPick(pick: SkillsPick): void {
   const sidebarPick = useEnvironmentPick();
   const sidebarValue = environmentPickValue(sidebarPick);
   const environments = useEnvironmentListQuery(true).data?.environments;
-  const personal = usePersonalEnvironment(true);
-  const sidebarSeen = useRef<string | null>(null);
-  const pickValue = environmentPickValue(environmentPickFor(pick.environment));
-  const sidebarMoved = useEffectEvent((value: string) => {
-    if (sidebarSeen.current === null) {
-      sidebarSeen.current = value;
-      if (value !== pickValue)
-        useSettingsEnvironmentPickStore
-          .getState()
-          .setPickUnprompted(environmentPickFor(pick.environment));
+  const personalId = usePersonalEnvironment(true).environmentId;
+  const pickedId = pick.environment.environmentId;
+  // The sidebar value the page last agreed with; null before the first run.
+  const agreedSidebar = useRef<string | null>(null);
+  const follow = useEffectEvent(() => {
+    const shown = environmentShownBy(sidebarPick, personalId, environments);
+    if (shown?.environmentId === pickedId) {
+      agreedSidebar.current = sidebarValue;
       return;
     }
-    if (sidebarSeen.current === value) return;
-    sidebarSeen.current = value;
-    const followed = environmentShownBy(
-      sidebarPick,
-      personal.environmentId,
-      environments,
-    );
     if (
-      followed !== null &&
-      followed.environmentId !== pick.environment.environmentId
-    )
-      useSkillsPickStore.getState().setPick(environmentPick(followed));
+      agreedSidebar.current !== null &&
+      agreedSidebar.current !== sidebarValue
+    ) {
+      if (shown === null) return;
+      agreedSidebar.current = sidebarValue;
+      useSkillsPickStore.getState().setPick(environmentPick(shown));
+      return;
+    }
+    const led = environmentPickFor(pick.environment);
+    agreedSidebar.current = environmentPickValue(led);
+    useSettingsEnvironmentPickStore.getState().setPickUnprompted(led);
   });
   useEffect(() => {
-    sidebarMoved(sidebarValue);
-  }, [sidebarValue]);
+    follow();
+  }, [sidebarValue, pickedId, personalId, environments]);
 }
 
 /**

@@ -19,13 +19,16 @@ export type SkillPlacesPages = InfiniteData<SkillPlacesAnswer, string | null>;
  * The search for the places skills apply to, as the person signed in: the
  * environments, tasks and bots whose name holds `query`, one page at a time,
  * in `environmentId` or, when it is null, in every environment the person
- * belongs to. It reads whenever it is mounted, so a caller mounts it only
- * while its list is shown.
+ * belongs to; `taskId` keeps the rows to one task and its bots. It reads
+ * whenever it is mounted, so a caller mounts it only while its list is shown.
+ * Nothing is kept once no list shows it: a task or bot removed meanwhile, or
+ * one the person can no longer open, is never offered from an earlier answer.
  */
 export function useSkillPlacesQuery(
   query: string,
   kind: SkillPlacesKind,
   environmentId: string | null,
+  taskId: string | null,
 ): UseInfiniteQueryResult<SkillPlacesPages> {
   const { auth, userId } = useSkillStoreViewer();
   return useInfiniteQuery(
@@ -39,7 +42,13 @@ export function useSkillPlacesQuery(
       readonly unknown[],
       string | null
     >({
-      queryKey: skillStoreQueryKeys.places(userId, query, kind, environmentId),
+      queryKey: skillStoreQueryKeys.places(
+        userId,
+        query,
+        kind,
+        environmentId,
+        taskId,
+      ),
       meta: signInReadMeta(userId, null),
       queryFn: ({ pageParam }) => {
         if (auth === null || userId === null) throw new Error();
@@ -49,12 +58,14 @@ export function useSkillPlacesQuery(
           query,
           kind,
           environmentId,
+          taskId,
           pageParam,
         );
       },
       initialPageParam: null,
       getNextPageParam: (lastPage) => lastPage.nextCursor,
       enabled: auth !== null && userId !== null,
+      gcTime: 0,
     }),
   );
 }

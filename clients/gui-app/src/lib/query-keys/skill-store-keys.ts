@@ -57,7 +57,17 @@ export const skillStoreQueryKeys = {
     query: string,
     kind: SkillPlacesKind,
     environmentId: string | null,
-  ) => ["skillStore", userId, "places", query, kind, environmentId] as const,
+    taskId: string | null,
+  ) =>
+    [
+      "skillStore",
+      userId,
+      "places",
+      query,
+      kind,
+      environmentId,
+      taskId,
+    ] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.
@@ -105,5 +115,6 @@ export const skillStoreMutationKeys = {
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
-  browseBot: (chatId: string) => ["skillStore.browseBot", chatId] as const,
+  browseBot: (taskId: string, chatId: string) =>
+    ["skillStore.browseBot", taskId, chatId] as const,
 };

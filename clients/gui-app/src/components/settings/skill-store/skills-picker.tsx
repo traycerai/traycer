@@ -124,7 +124,7 @@ function SkillsPickerPanel(props: {
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<SkillPlacesKind>("all");
   const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
-  const places = useSkillPlacesQuery(query, kind, null);
+  const places = useSkillPlacesQuery(query, kind, null, null);
   return (
     <>
       <div className="flex items-center gap-2">

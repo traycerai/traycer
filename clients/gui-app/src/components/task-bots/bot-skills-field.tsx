@@ -12,25 +12,26 @@ import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 /**
  * A bot's line in its settings for the skills it uses: Browse opens
  * Settings ▸ Skills with the bot picked. The bot's row is the picker's own,
- * found by the server's search, so the page names the bot and its
- * environment exactly as the picker does.
+ * read from the server's search among its task's bots, so the page names the
+ * bot and its environment exactly as the picker does.
  */
 export function BotSkillsField(props: {
+  readonly taskId: string;
   readonly chatId: string;
-  readonly name: string;
 }): ReactNode {
   const labelId = useId();
   const { auth, userId } = useSkillStoreViewer();
   const browse = useMutation<SkillsPick, Error>({
-    mutationKey: skillStoreMutationKeys.browseBot(props.chatId),
+    mutationKey: skillStoreMutationKeys.browseBot(props.taskId, props.chatId),
     mutationFn: async () => {
       if (auth === null || userId === null) throw new Error();
       const page = await readSkillPlaces(
         auth,
         userId,
-        props.name,
+        "",
         "bots",
         null,
+        props.taskId,
         null,
       );
       const row = page.rows.find(
