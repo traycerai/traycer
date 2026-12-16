@@ -49,11 +49,13 @@ export type RailEntry =
  * A stored rail may still name `railAgents`, the Workers panel's region; it
  * names no panel now (the Bots panel lists the workers), so the readers drop
  * it, and any stack naming it, as they drop every id this build does not know.
+ * It may also name `railThreads`, the Threads panel's region, retired the same
+ * way (Bots lists each bot's threads); a stack naming it keeps its other
+ * members ({@link railStackMembers}).
  */
 export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
   "railBots",
   "railArtifacts",
-  "railThreads",
   "railTerminals",
   "railBrowsers",
   "railSimulators",
@@ -73,7 +75,6 @@ export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
  */
 const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, RailPanelId>> = {
   railBots: "bots",
-  railThreads: "threads",
   railArtifacts: "artifacts",
   railTerminals: "terminals",
   railBrowsers: "browsers",
@@ -93,7 +94,6 @@ const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, RailPanelId>> = {
 export const RAIL_REGION_BY_PANEL: Readonly<Record<RailPanelId, RailRegionId>> =
   {
     bots: "railBots",
-    threads: "railThreads",
     artifacts: "railArtifacts",
     terminals: "railTerminals",
     browsers: "railBrowsers",
@@ -257,8 +257,16 @@ export function railStackId(members: ReadonlyArray<RailRegionId>): string {
 }
 
 /**
+ * The retired Threads panel's region. A stored stack naming it is read
+ * without it, so the person's stack of the panels around it stays; any other
+ * id the build does not know still voids the stack.
+ */
+const RETIRED_THREADS_REGION_ID = "railThreads";
+
+/**
  * The members a stack's id names, in order, or `null` for an id this build
- * cannot read: fewer than two, a repeat, or a panel it does not know.
+ * cannot read: fewer than two, a repeat, or a panel it does not know. The
+ * retired Threads panel is left out rather than voiding the stack.
  */
 export function railStackMembers(
   id: string,
@@ -267,6 +275,7 @@ export function railStackMembers(
   const members = id
     .slice(STACK_ID_PREFIX.length)
     .split(STACK_ID_SEPARATOR)
+    .filter((part) => part !== RETIRED_THREADS_REGION_ID)
     .map((part) => RAIL_REGION_IDS.find((candidate) => candidate === part));
   const known = members.filter(
     (member): member is RailRegionId => member !== undefined,
@@ -293,18 +302,18 @@ export function railStackOf(
 
 /**
  * The shipped rail: every panel in canonical order, no dividers (L-155), and
- * three stacks (L-166): Bots with Artifacts, Terminals with Browsers and
- * Simulators, and Git Diff with Pull Requests. A stack shares one body so that
- * a panel with little to show in a task takes no rail slot of its own, and the
- * rail names it by its top member. Where Simulators or Pull Requests does not
- * apply, the stack draws without it.
+ * three stacks (L-166): Bots with Artifacts, Browsers with Simulators, and Git
+ * Diff with Pull Requests; Terminals stands alone. A stack shares one body so
+ * that a panel with little to show in a task takes no rail slot of its own, and
+ * the rail names it by its top member. Where Simulators or Pull Requests does
+ * not apply, the stack draws without it.
  *
  * The rails earlier builds shipped are kept, frozen, where an install that
  * still has one is moved onto this one (`layout-persisted.ts`).
  */
 const DEFAULT_RAIL_STACKS: ReadonlyArray<ReadonlyArray<RailRegionId>> = [
   ["railBots", "railArtifacts"],
-  ["railTerminals", "railBrowsers", "railSimulators"],
+  ["railBrowsers", "railSimulators"],
   ["railGitDiff", "railPullRequests"],
 ];
 

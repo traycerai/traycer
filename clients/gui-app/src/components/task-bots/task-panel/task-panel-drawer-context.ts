@@ -14,7 +14,7 @@ export function useTaskPanelDrawerClose(): (() => void) | null {
 /**
  * What the drawer's menu offers for the tile behind the drawer, the phone's
  * header having no menu of its own; `null` in the desktop's column, where the
- * eye under a chat's message box switches its view.
+ * eye floating over a chat's conversation switches its view.
  */
 export const TaskPanelDrawerFrontItemsContext = createContext<ReactNode>(null);
 

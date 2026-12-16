@@ -166,7 +166,6 @@ describe("composer placement freezes its submit client", () => {
       .setSelection(COMPOSER_KEY, "host-a");
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: "host-a",
       targetHostId: "host-a",
       effectiveHostId: "host-b",
       servingPeer: { kind: "computer", hostId: "host-b" },

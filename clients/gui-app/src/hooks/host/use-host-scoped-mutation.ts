@@ -47,7 +47,6 @@ interface UseHostScopedMutationArgs<
   Captured,
 > {
   readonly method: Method;
-  readonly dispatchSignalFor?: (() => AbortSignal) | undefined;
   readonly requiredHostMethodVersion?: (
     request: RequestOfMethod<HostRpcRegistry, Method>,
   ) => RequiredHostMethodVersion | null;
@@ -222,7 +221,6 @@ export function useHostScopedMutationForClient<
     client,
     method: args.method,
     requiredHostMethodVersion: args.requiredHostMethodVersion,
-    dispatchSignalFor: args.dispatchSignalFor ?? null,
     mapVariables: (variables) => variables,
     prepareRequest: args.prepareRequest,
     admitDispatch: args.admitDispatch,

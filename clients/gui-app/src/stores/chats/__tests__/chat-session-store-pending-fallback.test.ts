@@ -110,6 +110,7 @@ function createWindowedHarness(): WindowedHarness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -161,7 +162,6 @@ function deferredWindowedSnapshot(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,

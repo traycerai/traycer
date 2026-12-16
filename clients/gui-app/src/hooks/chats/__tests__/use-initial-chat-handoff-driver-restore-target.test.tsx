@@ -146,19 +146,16 @@ describe("initial-chat-handoff driver: a refused prompt follows the draft target
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
   });
 
-  it("restores into the isolated slot the target names and leaves the ordinary slot alone", () => {
+  it("restores into the address the target resolves to, not the tile's own chat address", () => {
     const { harness } = refusedSend();
-    const isolated: ChatDraftAddress = {
+    const elsewhere: ChatDraftAddress = {
       ...ADDRESS,
-      destination: { id: "destination-handoff", isolated: true },
+      chatId: "another-chat",
     };
 
-    mount(harness, targetAt(isolated));
+    mount(harness, targetAt(elsewhere));
 
-    expect(readComposerDraftSnapshot(isolated).content).toEqual(CONTENT);
-    expect(readComposerDraftSnapshot(isolated).draftDestinationId).toBe(
-      "destination-handoff",
-    );
+    expect(readComposerDraftSnapshot(elsewhere).content).toEqual(CONTENT);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(CONTENT);
   });
 });

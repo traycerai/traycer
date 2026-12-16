@@ -28,7 +28,15 @@ import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
 import type { HostChoice, HostTypeFilter } from "./host-choice-model";
 import { HostChoiceResults } from "./host-choice-results";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+} from "./host-picker-action-row";
 import { sameChoice, useHostChoiceGestures } from "./use-host-choice-gestures";
+import {
+  HostChoiceFooterCardContext,
+  type HostChoiceFooterCard,
+} from "./host-choice-footer-card";
 import { useHostChoiceInfo } from "./use-host-choice-info";
 import { useHostChoiceRows } from "./use-host-choice-rows";
 
@@ -127,7 +135,7 @@ function HostChoiceCue(props: {
                 data-host-wake=""
                 className="peer block overflow-hidden data-overflow:invisible"
               >
-                {wake}
+                {choice.wakeCue ?? wake}
               </span>
               <span className="absolute inset-0 hidden peer-data-overflow:block">
                 Wake details…
@@ -196,11 +204,18 @@ function navigationKey(event: KeyboardEvent<HTMLElement>, inList: boolean) {
 function HostChoiceHeading(props: {
   readonly heading: string;
   readonly expanded: boolean;
+  readonly countLabel: string;
   readonly onBack: () => void;
 }): ReactNode {
   if (!props.heading && !props.expanded) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1 px-2 py-1.5 pr-9">
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-1 py-1.5 pe-9",
+        // The title, or the back arrow's glyph, starts on the rows' icon column.
+        props.expanded ? "ps-1.75" : "ps-3",
+      )}
+    >
       {props.expanded ? (
         <Button
           type="button"
@@ -216,6 +231,14 @@ function HostChoiceHeading(props: {
         <h3 className="min-w-0 text-ui-sm font-semibold wrap-anywhere">
           {props.heading}
         </h3>
+      ) : null}
+      {props.expanded ? (
+        <span
+          role="status"
+          className="ms-auto shrink-0 ps-2 text-ui-xs text-muted-foreground"
+        >
+          {props.countLabel}
+        </span>
       ) : null}
     </div>
   );
@@ -328,14 +351,25 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     const details = new Map(rows.map((row) => [row, getRowDetails(row)]));
     return (row: HostChoice) => details.get(row) ?? null;
   }, [rows, getRowDetails]);
+  const closeFooterCard = useRef<(() => void) | null>(null);
   const info = useHostChoiceInfo({
     rows,
     getRowDetails: readDetails,
     onInspect: () => {
+      closeFooterCard.current?.();
       gestures.clearIntent();
       setReview(null);
     },
   });
+  const footerCard: HostChoiceFooterCard = {
+    opened: (close) => {
+      info.dismiss();
+      closeFooterCard.current = close;
+    },
+    closed: (close) => {
+      if (closeFooterCard.current === close) closeFooterCard.current = null;
+    },
+  };
   const { active } = gestures;
   const activeId = active && optionId(active.hostId);
 
@@ -480,7 +514,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       variant="embedded"
       selection="flat"
       shouldFilter={false}
-      className="relative h-auto min-h-0 max-h-[min(75dvh,var(--radix-popover-content-available-height,75dvh))] overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      className="relative h-auto min-h-0 max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div
         ref={root}
@@ -493,6 +527,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         <HostChoiceHeading
           heading={props.heading}
           expanded={expanded}
+          countLabel={countLabel}
           onBack={() => resetFilters(false)}
         />
         {showSearch ? (
@@ -517,7 +552,6 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             choices={choices}
             filter={filter}
             ownerKey={ownerKey}
-            countLabel={countLabel}
             onFilter={(next) => {
               resetInteraction();
               setBrowse(true);
@@ -627,22 +661,25 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         />
         {hasMore ? (
           <div className="shrink-0 p-1">
-            <Button
+            <button
               type="button"
-              size="sm"
-              variant="ghost"
-              className="w-full justify-start"
+              className={HOST_PICKER_ACTION_ROW}
               onClick={() => resetFilters(true)}
             >
-              <LayoutGrid aria-hidden />
+              <LayoutGrid aria-hidden className={HOST_PICKER_ACTION_ICON} />
               Browse all hosts
-              <ChevronRight aria-hidden className="ms-auto" />
-            </Button>
+              <ChevronRight
+                aria-hidden
+                className={cn(HOST_PICKER_ACTION_ICON, "ms-auto")}
+              />
+            </button>
           </div>
         ) : null}
         {props.footer !== null && (
           <div className="max-h-48 shrink-0 overflow-y-auto overscroll-contain border-t p-1 empty:hidden">
-            {props.footer}
+            <HostChoiceFooterCardContext value={footerCard}>
+              {props.footer}
+            </HostChoiceFooterCardContext>
           </div>
         )}
         {props.heading ? (

@@ -17,7 +17,9 @@ export interface ChatTimelineRowSharedState {
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
   readonly nextStepActions: NextStepActionHandler | null;
-  readonly onRowMount: ((messageId: string) => void) | undefined;
+  readonly onRowMount:
+    | ((messageId: string, row: HTMLElement | null) => void)
+    | undefined;
 }
 
 /**
@@ -36,7 +38,9 @@ export interface ChatTimelineRowShare {
   readonly actions: ChatMessageActions | null;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
   readonly nextStepActions: NextStepActionHandler | null;
-  readonly onRowMount: ((messageId: string) => void) | undefined;
+  readonly onRowMount:
+    | ((messageId: string, row: HTMLElement | null) => void)
+    | undefined;
 }
 
 /**

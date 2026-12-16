@@ -435,7 +435,6 @@ function makeRig(
       epicMeta: { revision: 1, meta: { title, updatedAt: 3000 } },
       artifactRecords: [...artifacts],
       deletedArtifacts: [],
-      roleClaims: { revision: 1, claims: [] },
       commentThreads: [],
     });
     stateSession().emit(parsed, null);
@@ -463,7 +462,6 @@ function makeRig(
       epicMeta: { revision: 1, meta: { title, updatedAt: 4000 } },
       artifactRecords: [],
       deletedArtifacts: [],
-      roleClaims: { revision: 1, claims: [] },
       commentThreads: [],
     });
     stateSession().emit(parsed, null);
@@ -485,7 +483,6 @@ function makeRig(
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: { revision: sequence, meta: { title, updatedAt } },
-      roleClaims: null,
     });
     stateSession().emit(parsed, null);
     await drain(handle);
@@ -506,7 +503,6 @@ function makeRig(
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     if (parsed.kind !== "delta") {
       throw new Error("expected an artifact state delta");
@@ -529,7 +525,6 @@ function makeRig(
     },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 1, claims: [] },
     commentThreads: [],
   });
   stateSession().emit(initial, null);

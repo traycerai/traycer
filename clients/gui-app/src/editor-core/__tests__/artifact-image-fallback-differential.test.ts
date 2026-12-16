@@ -390,11 +390,11 @@ const HOST_LOSES_THE_ITEM: ReadonlySet<string> = new Set([
  * - `bullet > ordered, later`: `- t\n  1. t\n\n     ![a](images/x.png)`
  * - `ordered > bullet, later`: `1. t\n   - t\n\n     ![a](images/x.png)`
  *
- * What the real host converter stores (unpatched tiptap 3.31.x parse, then
+ * What the reference host converter stored (unpatched tiptap 3.31.x parse, then
  * `documentSchema`): for the first, the nested item's second block is a text
  * paragraph `"![a](images/x.png)"`, no image; for the second, the paragraph is
  * `[" ", image]` - an inline image inside a paragraph, which the schema drops.
- * This install's parser (patched tiptap 3.30.1) reads both as a nested item
+ * This install's parser (patched tiptap 3.31.4) reads both as a nested item
  * `[paragraph, image]`, so no reader here can reproduce the host's parse. The
  * serializer escapes both, which is what the real host needs. The rows below
  * pin it in both directions: if an OSS reader stops keeping the raw image, the

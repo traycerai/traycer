@@ -79,23 +79,17 @@ export function trustedMarkupToReactNodes(
   markup: string,
   contentType: TrustedMarkupContentType,
 ): ReactNode {
-  const fragment = sanitizeTrustedMarkup(markup, contentType);
+  const fragment = DOMPurify.sanitize(
+    markup,
+    contentType === "svg" ? SVG_SANITIZE_CONFIG : HTML_SANITIZE_CONFIG,
+  );
+  if (fragment === null) return null;
   if (contentType === "svg") {
     const svg = fragment.querySelector("svg");
     return svg === null ? null : renderTrustedNode(svg, 0);
   }
   return Array.from(fragment.childNodes).map((node, index) =>
     renderTrustedNode(node, index),
-  );
-}
-
-function sanitizeTrustedMarkup(
-  markup: string,
-  contentType: TrustedMarkupContentType,
-): DocumentFragment {
-  return DOMPurify.sanitize(
-    markup,
-    contentType === "svg" ? SVG_SANITIZE_CONFIG : HTML_SANITIZE_CONFIG,
   );
 }
 

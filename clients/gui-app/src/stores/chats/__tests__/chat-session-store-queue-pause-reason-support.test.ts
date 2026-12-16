@@ -49,6 +49,7 @@ function createHarness(probe: boolean | null): Harness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
       if (probe === null) {
@@ -110,6 +111,7 @@ function createLiveProbeHarness(initialProbe: boolean): LiveProbeHarness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
         queuePauseReasonProtocolSupported: () => currentProbe,
       };

@@ -153,6 +153,16 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
     why: "File Tree is off in the shipped layout, so joining it to the panel below leaves the stack with one shown member, which the rail draws standing alone",
   },
   {
+    id: "browsers-simulators-stack",
+    matches: (entry) =>
+      [
+        "rail-structure:remove-stack:stack:railBrowsers+railSimulators",
+        "rail-structure:unstack:railBrowsers",
+        "rail-structure:unstack:railSimulators",
+      ].includes(entry.id),
+    why: "Mobile simulators draws where a machine can run one or the task holds one, and neither window has either, so the shipped Browsers stack already draws as Browsers alone; removing it or unstacking either member changes nothing on screen",
+  },
+  {
     id: "side-tab-view-tabs-only",
     matches: (entry) => entry.id === "surface-row:sideStripView:layered",
     why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",

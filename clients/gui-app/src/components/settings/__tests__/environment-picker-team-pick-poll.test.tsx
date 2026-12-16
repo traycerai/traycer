@@ -45,7 +45,6 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 // the account (its lists, its sign-in) real.
 vi.mock("@/providers/use-runner-host", () => {
   const runnerHost = {
-    selectionAuthority: { activate: () => Promise.resolve({ ok: true }) },
     hostManagement: null,
   };
   return {
@@ -60,7 +59,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: [option({ hostId: "host-window" })],
-        activeHostId: "host-window",
       }),
   };
 });

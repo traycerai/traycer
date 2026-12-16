@@ -19,4 +19,17 @@ export const organizationKeys = {
       | "delete-label"
       | "save-icon",
   ) => ["organization", "workflow", control] as const,
+  /**
+   * One label ticked on or off one task: the Labels panel reads whether it
+   * is on its way, even after the row that sent it went and came back.
+   */
+  labelToggle: (taskId: string, ownerId: string, labelId: string) =>
+    [
+      "organization",
+      "workflow",
+      "toggle-label",
+      taskId,
+      ownerId,
+      labelId,
+    ] as const,
 };

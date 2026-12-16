@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from "react";
-import { Check } from "lucide-react";
+import { use, useState, type ReactNode } from "react";
+import { Check, Clock } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -37,7 +37,11 @@ import {
   RequestWhy,
   type RequestSettledHead,
 } from "@/components/chat/segments/request-shell";
-import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
+import {
+  RequestAnswerPlacementsContext,
+  settledByPerson,
+  useRequestAnswerDownLink,
+} from "@/components/chat/segments/request-answer-links";
 import {
   requestTitle,
   settledFieldValue,
@@ -45,6 +49,7 @@ import {
 } from "@/components/chat/segments/request-question-values";
 import {
   outcomeLook,
+  type OutcomeLook,
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
 } from "@/components/chat/segments/request-look";
@@ -182,7 +187,13 @@ function OpenQuestionCard(props: {
         onSend: () => send(answers),
         onSkip: () => send(null),
       }}
-      restrictedTo={restricted ? (session.ownerName ?? "the chat owner") : null}
+      footerOverride={
+        restricted ? (
+          <RequestWhy>
+            Only {session.ownerName ?? "the chat owner"} can answer this.
+          </RequestWhy>
+        ) : null
+      }
       settled={null}
     />
   );
@@ -201,6 +212,38 @@ function preemptedBy(
 /** What a frozen question's footer marks: the answer sent, or the skip. */
 type FrozenAnswer = "sent" | "skipped" | null;
 
+function useQuestionOutcome(
+  requestId: string,
+  settlement: ChatRequestSettlement,
+  session: RequestSession<"input">,
+): { look: OutcomeLook; delivery: "queued" | "delivered" | null } {
+  const look = outcomeLook(settlement.outcome);
+  if (settlement.outcome !== "answered") return { look, delivery: null };
+  // The transcript index can confirm delivery before the answer body loads.
+  // A request disappearing from the queue alone can also mean it was dropped.
+  const placement = use(RequestAnswerPlacementsContext).get(requestId);
+  if (
+    session.toldAt !== null ||
+    placement === "adjacent" ||
+    placement === "apart"
+  ) {
+    return { look: { ...look, verdict: "Delivered" }, delivery: "delivered" };
+  }
+  if (session.live !== null) {
+    return {
+      look: { icon: Clock, tone: "muted", verdict: "Answer queued" },
+      delivery: "queued",
+    };
+  }
+  return {
+    look:
+      settlement.by === "owner" && session.isOwner
+        ? look
+        : { ...look, verdict: "Answered" },
+    delivery: null,
+  };
+}
+
 function SettledQuestionCard(props: {
   readonly input: ChatRequestInput;
   readonly settlement: ChatRequestSettlement;
@@ -211,19 +254,18 @@ function SettledQuestionCard(props: {
   const { input, settlement, session } = props;
   const detailed = !useCourierSkin();
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
+  const { look, delivery } = useQuestionOutcome(
+    props.requestId,
+    settlement,
+    session,
+  );
+  const answered = settlement.outcome === "answered";
   const preempted =
     session.draft !== null &&
     !session.draft.sent &&
-    (settlement.by === "owner" || settlement.by === "member");
-  const outcome = outcomeLook(settlement.outcome);
-  const outcomeLine = questionOutcomeLine(settlement, session);
-  const verdict =
-    settlement.outcome === "answered" &&
-    !(settlement.by === "owner" && session.isOwner)
-      ? "Answered"
-      : outcome.verdict;
+    settledByPerson(settlement);
   let frozen: FrozenAnswer = null;
-  if (settlement.outcome === "answered") frozen = "sent";
+  if (answered) frozen = "sent";
   else if (settlement.outcome === "skipped") frozen = "skipped";
   return (
     <QuestionCardBody
@@ -236,13 +278,28 @@ function SettledQuestionCard(props: {
       onChange={() => undefined}
       askedAt={props.askedAt}
       actions={FROZEN_ACTIONS}
-      restrictedTo={null}
+      footerOverride={
+        delivery === "queued" ? (
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
+            <RequestWhy>
+              {session.running
+                ? "Your answer will be sent after this step."
+                : "Your answer is waiting for the agent."}
+            </RequestWhy>
+            <InterruptNow requestId={props.requestId} session={session} />
+          </div>
+        ) : null
+      }
       settled={{
         head: {
-          icon: outcome.icon,
-          tone: outcome.tone,
-          verdict,
-          subject: <QuestionSummary input={input} settlement={settlement} />,
+          ...look,
+          subject: (
+            <QuestionSummary
+              input={input}
+              settlement={settlement}
+              answerOnly={delivery !== null}
+            />
+          ),
           mono: false,
           at: settlement.at,
           answerLink,
@@ -255,7 +312,7 @@ function SettledQuestionCard(props: {
               ) : null}
               <UndeliveredNotice
                 requestId={props.requestId}
-                undelivered={session.live !== null}
+                undelivered={!answered && session.live !== null}
                 session={session}
               />
             </>
@@ -265,7 +322,7 @@ function SettledQuestionCard(props: {
           ) : null,
         },
         frozen,
-        outcomeLine,
+        outcomeLine: questionOutcomeLine(settlement, session),
       }}
     />
   );
@@ -311,13 +368,13 @@ function questionOutcomeLine(
 }
 
 /**
- * The question and its answer on one line: what was picked or typed. A
- * request with a title reads
- * as the title and every answer; one without, as each field and its answer.
+ * Delivery rows lead with the answer so a long question cannot push it
+ * out of view. Other outcomes keep the title or individual field labels.
  */
 function QuestionSummary(props: {
   readonly input: ChatRequestInput;
   readonly settlement: ChatRequestSettlement;
+  readonly answerOnly: boolean;
 }): ReactNode {
   const { input, settlement } = props;
   const valueOf = (field: RequestField): ChatRequestFieldValue | null =>
@@ -329,11 +386,12 @@ function QuestionSummary(props: {
         <span className="font-medium text-foreground">{text}</span>
       </>
     );
-  if (input.title !== null || input.fields.length <= 1) {
+  if (props.answerOnly || input.title !== null || input.fields.length <= 1) {
     const answer = input.fields
       .map((field) => valueText(field, valueOf(field)))
       .filter((text) => text.length > 0)
       .join("; ");
+    if (props.answerOnly && answer.length > 0) return answer;
     return (
       <>
         {requestTitle(input) ?? "Question"}
@@ -407,55 +465,62 @@ export function SettledFacts(props: {
   return <RequestFacts facts={[...decided, ...told]} />;
 }
 
-/**
- * Under a settled request the agent has not received yet: when it will, and,
- * while its turn runs, the owner may end the turn so the agent takes it now;
- * only the host refusing an interrupt (nothing left to interrupt) drops the
- * button.
- */
+type InterruptSession = Pick<
+  RequestSession<ChatRequest["kind"]>,
+  | "running"
+  | "isOwner"
+  | "supported"
+  | "interrupting"
+  | "interruptRefused"
+  | "interruptRequestNow"
+>;
+
 export function UndeliveredNotice(props: {
   readonly requestId: string;
-  /** The settlement is still on the stream: the agent has not taken it. */
   readonly undelivered: boolean;
-  readonly session: Pick<
-    RequestSession<ChatRequest["kind"]>,
-    | "running"
-    | "isOwner"
-    | "supported"
-    | "interrupting"
-    | "interruptRefused"
-    | "interruptRequestNow"
-  >;
+  readonly session: InterruptSession;
 }): ReactNode {
-  const { session } = props;
-  const waiting = props.undelivered && session.running;
-  if (!waiting) return null;
-  const canInterrupt =
-    session.isOwner && session.supported && !session.interruptRefused;
+  if (!props.undelivered || !props.session.running) return null;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <RequestWhy>
         The agent gets this when it finishes its current step.
       </RequestWhy>
-      {canInterrupt ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={session.interrupting}
-          onClick={() => session.interruptRequestNow(props.requestId)}
-        >
-          Interrupt now
-          {session.interrupting ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      ) : null}
+      <InterruptNow requestId={props.requestId} session={props.session} />
     </div>
+  );
+}
+
+/** Only the owner can end the running turn to deliver a queued response. */
+function InterruptNow(props: {
+  readonly requestId: string;
+  readonly session: InterruptSession;
+}): ReactNode {
+  const { session } = props;
+  if (
+    !session.running ||
+    !session.isOwner ||
+    !session.supported ||
+    session.interruptRefused
+  )
+    return null;
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      disabled={session.interrupting}
+      onClick={() => session.interruptRequestNow(props.requestId)}
+    >
+      Interrupt now
+      {session.interrupting ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
   );
 }
 
@@ -480,8 +545,8 @@ function QuestionCardBody(props: {
   readonly onChange: (fieldId: string, next: FieldDraft) => void;
   readonly askedAt: number | null;
   readonly actions: CardActions;
-  /** Who alone may answer, when that is not this person. */
-  readonly restrictedTo: string | null;
+  /** Replaces the actions when only the owner may answer or delivery is pending. */
+  readonly footerOverride: ReactNode;
   /** A settled question: its closed row, the footer's mark, its sentence. */
   readonly settled: {
     readonly head: RequestSettledHead;
@@ -503,7 +568,7 @@ function QuestionCardBody(props: {
   const title = titleIsLabel ? shown[0].label : input.title;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
-  const sentence = settled?.outcomeLine ?? null;
+  const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
       label="Question from the agent"
@@ -522,7 +587,7 @@ function QuestionCardBody(props: {
         ) : null
       }
       footer={
-        <QuestionFooter restrictedTo={props.restrictedTo}>
+        props.footerOverride ?? (
           <CardActionsRow
             fields={input.fields}
             paged={paged}
@@ -532,7 +597,7 @@ function QuestionCardBody(props: {
             frozen={settled?.frozen ?? null}
             onNext={next}
           />
-        </QuestionFooter>
+        )
       }
     >
       {title === null ? null : <RequestAsk>{title}</RequestAsk>}
@@ -643,15 +708,6 @@ function enterAction(
   if (disabled) return null;
   if (!isLast) return next;
   return actions.canSend ? actions.onSend : null;
-}
-
-/** The footer's actions, or who alone may answer when it is not this person. */
-function QuestionFooter(props: {
-  readonly restrictedTo: string | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  if (props.restrictedTo === null) return props.children;
-  return <RequestWhy>Only {props.restrictedTo} can answer this.</RequestWhy>;
 }
 
 function skipLabel(frozen: FrozenAnswer, paged: boolean): string {

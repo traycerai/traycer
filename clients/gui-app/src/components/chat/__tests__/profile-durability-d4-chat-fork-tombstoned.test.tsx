@@ -28,14 +28,11 @@ import type {
  * seeded from a chat whose profile is now tombstoned: falls back to ambient
  * for the new selection; no crash."
  *
- * The FIRST version of this fix was wrong: the seed-resolution
- * hook originally read `providers.list` from the app-wide ACTIVE host
- * instead of the host the fork's `createChat` call actually targets. The
- * dialog now resolves that host through `useHostClientForHostId(selectedHostId)`
- * (seeded to the tab host) and creates via `useEpicCreateChatForHostClient`.
+ * The profile lookup and createChat must both use the fork destination.
+ * The dialog starts with the tab's host and follows the picker.
  * `useHostQuery` here is keyed by the EXACT `client` reference it's called
  * with, so the selected-host tests below prove the dialog reads from that
- * host's client and never a decoy "active host" client.
+ * host's client even when the serving computer has different profiles.
  */
 
 const dialogMocks = vi.hoisted(() => ({
@@ -295,8 +292,7 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
 // in for a state production refuses to reach, and only the mocked mutation
 // hides it.
 const TAB_HOST_CLIENT = buildHostClient("tab-host-id");
-// A decoy standing in for "the app-wide active host" - something the dialog
-// must NEVER read profiles from. Never returned by any mocked hook below.
+// The serving computer has a separate profile list from the fork destination.
 const DECOY_ACTIVE_HOST_CLIENT = buildHostClient("decoy-active-host");
 
 function profile(
@@ -727,9 +723,7 @@ describe("D4: ChatForkDialog seeded from a tombstoned profile", () => {
           profile("work-uuid", "managed", "Work"),
         ]),
       ]);
-      // A decoy "active host" claims the profile doesn't exist there. If the
-      // dialog ever silently fell back to an app-wide active-host client
-      // instead of the selected host's client, this would wrongly null the profile.
+      // Reading the serving computer's list would wrongly clear the profile.
       dialogMocks.providersByClient.set(DECOY_ACTIVE_HOST_CLIENT, [
         claudeState([profile("ambient", "ambient", "Terminal account")]),
       ]);
@@ -745,9 +739,7 @@ describe("D4: ChatForkDialog seeded from a tombstoned profile", () => {
       dialogMocks.providersByClient.set(TAB_HOST_CLIENT, [
         claudeState([profile("ambient", "ambient", "Terminal account")]),
       ]);
-      // The decoy "active host" still has it alive. If the dialog ever
-      // silently fell back to an app-wide active-host client, this would
-      // wrongly preserve a dead id.
+      // The serving computer still lists the profile deleted on the fork destination.
       dialogMocks.providersByClient.set(DECOY_ACTIVE_HOST_CLIENT, [
         claudeState([
           profile("ambient", "ambient", "Terminal account"),

@@ -21,7 +21,6 @@ import type {
   ChatDraftSend,
   ChatDraftSendScope,
   ChatDraftTakeProjection,
-  ChatDraftTakeReceipt,
   ConfirmedLandingDraftSource,
   DisplacedDraftRecovery,
   QueueEditDraftProof,
@@ -1162,11 +1161,16 @@ export class LandingSendStore {
       )
         return this.confirmTakenDraftDelete(request);
     }
-    if (request.kind === "retirement-view")
+    if (request.kind === "retirement-view") {
+      // List can recover a held ledger. Take the retirement snapshot after
+      // that read so both halves of the startup reply describe the same turn.
+      const list = this.call({ kind: "list" }, windowId, copies).response;
       return unchanged({
         kind: "retirement-view",
         snapshot: this.retirementView,
+        deliveries: list.kind === "listed" ? list.view : null,
       });
+    }
     if (request.kind === "allocate-draft") {
       const draftId = randomUUID();
       this.unpublishedDraftIds.add(draftId);
@@ -1183,6 +1187,15 @@ export class LandingSendStore {
         : this.retirementView.revision;
       return unchanged({ kind: "draft-allocated", draftId, heldRevision });
     }
+    if (request.kind === "check-drafts")
+      return unchanged({
+        kind: "drafts-checked",
+        allowedIds: request.draftIds.filter(
+          (id) =>
+            this.retiredState(id) === "live" &&
+            !this.supersededDraftIds.has(id),
+        ),
+      });
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
       if (state === "live" && this.supersededDraftIds.has(request.draftId))
@@ -1593,7 +1606,6 @@ export class LandingSendStore {
     if (!saved) {
       this.holdChatSend(held?.[0], captured, "pending");
     }
-    const receipts: ChatDraftTakeReceipt[] = [];
     for (const { take } of drafts) {
       if (take === undefined) continue;
       this.originatedChatTakes.add(take.draftId);
@@ -1603,8 +1615,8 @@ export class LandingSendStore {
       this.supersededByDraftId.delete(take.draftId);
       if (!this.retirementReady()) this.freshDraftIds.add(take.freshId);
       this.options.ledger.applyChatDraftTake?.(take);
-      const receipt = this.ownChatTake(take, windowId);
-      if (receipt !== null) receipts.push(receipt);
+      if (windowId === null) this.chatTakeOwners.delete(take.draftId);
+      else this.chatTakeOwners.set(take.draftId, windowId);
     }
     let retiredRemapped = false;
     for (const {
@@ -1627,35 +1639,9 @@ export class LandingSendStore {
     if (drafts.some(({ take }) => take !== undefined))
       this.emitRetirementChange();
     return {
-      response:
-        receipts.length === 0
-          ? { kind: "chat-draft-send-tracked" }
-          : { kind: "chat-draft-send-tracked", receipts },
+      response: { kind: "chat-draft-send-tracked" },
       changed: saved || retiredRemapped,
       delivered: null,
-    };
-  }
-
-  /**
-   * Binds an applied take to the window that dispatched it, and receipts it
-   * once its lease is installed and unused: the window's proof that the slot
-   * is still its send's own binds to exactly that id.
-   */
-  private ownChatTake(
-    take: DraftTake,
-    windowId: string | null,
-  ): ChatDraftTakeReceipt | null {
-    if (windowId === null) this.chatTakeOwners.delete(take.draftId);
-    else this.chatTakeOwners.set(take.draftId, windowId);
-    if (this.options.ledger.canRestoreChatDraftTake?.(take, false) !== true)
-      return null;
-    return {
-      address: take.address,
-      draftId: take.draftId,
-      freshId: take.freshId,
-      kept: take.kept !== null,
-      clearRevision: take.clearRevision,
-      clearGeneration: take.clearGeneration,
     };
   }
 

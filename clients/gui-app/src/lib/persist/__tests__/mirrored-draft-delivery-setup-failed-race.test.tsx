@@ -1,7 +1,6 @@
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { expect, it } from "vitest";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatDraftTakeReceipt } from "@traycer-clients/shared/landing-send-operations";
 import {
   harness,
   mirroredDraft,
@@ -18,6 +17,7 @@ import {
   dispatchCaptured,
   identity,
   publishDraftProjection,
+  savedLease,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -48,28 +48,11 @@ function setupFailedEvent(messageId: string): ChatEvent {
   };
 }
 
-/** Main's receipts for the takes this window's sends made. */
-function watchReceipts(renderer: Renderer): ChatDraftTakeReceipt[] {
-  const receipts: ChatDraftTakeReceipt[] = [];
-  renderer.port.installDesktopLandingSends({
-    ...renderer.landingSends,
-    call: (request) => {
-      const answer = renderer.landingSends.call(request);
-      if (answer.kind === "chat-draft-send-tracked")
-        receipts.push(...(answer.receipts ?? []));
-      return answer;
-    },
-  });
-  return receipts;
-}
-
-/** The receipt main gave the last send: a send that took a draft always has one. */
-function lastReceipt(
-  receipts: readonly ChatDraftTakeReceipt[],
-): ChatDraftTakeReceipt {
-  const receipt = receipts.at(-1);
-  if (receipt === undefined) throw new Error("main issued no receipt");
-  return receipt;
+/** The draft id main's saved record leased for the chat the send took the draft from. */
+async function leasedDraftId(main: DesktopStateTestMain): Promise<string> {
+  const lease = await savedLease(main);
+  if (lease === undefined) throw new Error("main left no lease");
+  return lease.draftId;
 }
 
 async function sentWithTake(renderer: Renderer): Promise<{
@@ -132,9 +115,9 @@ async function mountSetupDriver(renderer: Renderer) {
 
 it("setup.failed before the rejection: the send keeps its restore and action id, and the rejection hands the take back once onto its lease", async () => {
   const { main, renderer } = await start();
-  const receipts = watchReceipts(renderer);
   const { messageId, clientActionId } = await sentWithTake(renderer);
   await main.flush();
+  const leasedId = await leasedDraftId(main);
   const { act } = await import("@testing-library/react");
   const driver = await mountSetupDriver(renderer);
 
@@ -168,7 +151,7 @@ it("setup.failed before the rejection: the send keeps its restore and action id,
 
   const draft = renderer.composer.readComposerDraftSnapshot(address);
   expect(draft.content).toEqual(MESSAGE_CONTENT);
-  expect(draft.draftId).toBe(lastReceipt(receipts).freshId);
+  expect(draft.draftId).toBe(leasedId);
   expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
 });
 
@@ -264,9 +247,9 @@ async function reloadWindow(
 
 it("reload of the window while the setup failure is deferred: the take is recovered once onto its lease, and said to be restored only where a composer shows it", async () => {
   const { main, ledger, renderer } = await start();
-  const receipts = watchReceipts(renderer);
   const { messageId } = await sentWithTake(renderer);
   await main.flush();
+  const leasedId = await leasedDraftId(main);
   const { act } = await import("@testing-library/react");
   await mountSetupDriver(renderer);
   act(() => appendSetupFailed(renderer, messageId));
@@ -281,7 +264,7 @@ it("reload of the window while the setup failure is deferred: the take is recove
   const row = reloaded.composer.readComposerDraftSnapshot(address);
   expect(row).toMatchObject({
     content: MESSAGE_CONTENT,
-    draftId: lastReceipt(receipts).freshId,
+    draftId: leasedId,
   });
   expect(reloaded.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
   expect(reloaded.session.handle.store.getState().errorNotices).toMatchObject([
@@ -309,9 +292,9 @@ it("reload with no composer showing the slot: the person is given the prompt to 
 
 it("reconnect of the same store while the setup failure is deferred: the take settles once, the driver's later ask restores nothing more", async () => {
   const { main, renderer } = await start();
-  const receipts = watchReceipts(renderer);
   const { messageId } = await sentWithTake(renderer);
   await main.flush();
+  const leasedId = await leasedDraftId(main);
   const { act } = await import("@testing-library/react");
   const driver = await mountSetupDriver(renderer);
   act(() => appendSetupFailed(renderer, messageId));
@@ -334,7 +317,7 @@ it("reconnect of the same store while the setup failure is deferred: the take se
 
   expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
     content: MESSAGE_CONTENT,
-    draftId: lastReceipt(receipts).freshId,
+    draftId: leasedId,
   });
   expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
   const state = store.getState();

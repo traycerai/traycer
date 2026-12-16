@@ -1,3 +1,4 @@
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   blobClientOnPress,
   useWritePress,
@@ -19,6 +20,11 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import {
+  usePoolSandboxDefault,
+  composerDraftReadyToSend,
+} from "@/components/composer/use-pool-sandbox-default";
+import { usePendingSandboxPlacement } from "@/components/composer/use-pending-sandbox-placement";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import {
   readPoolComputerUnavailable,
@@ -253,7 +259,6 @@ import {
   readStagedSandbox,
   useStagedSandbox,
   useStagedSandboxStore,
-  modalHandoffPending,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -864,6 +869,24 @@ function refuseSandboxResubmit(): StagedResubmit {
 }
 
 /**
+ * Whether this tab's modal owns a staged sandbox's handoff that has not
+ * settled yet. Phase 2 runs from the body, so the body is kept while this
+ * holds; a failure, a cancel or a clear ends it.
+ */
+function modalHandoffPending(
+  stage: StagedSandbox | undefined,
+  tabId: string,
+): boolean {
+  return (
+    stage !== undefined &&
+    stage.sendTaken &&
+    stage.ownerId === tabId &&
+    stage.phase !== "staged" &&
+    stage.failure === null
+  );
+}
+
+/**
  * Per-tab host for the shared New Conversation modal. Mounted inside the epic
  * surface (so the modal's permission/connection gating and per-epic draft
  * store resolve to this epic) for as long as the tab is retained, and shows
@@ -1200,6 +1223,9 @@ interface NewConversationModalBodyProps {
 
 export function NewConversationModalBody(props: NewConversationModalBodyProps) {
   const { epicId, hostId } = props;
+  // A named request releases its host at the start of a manual choice.
+  // That transition must not offer a second sandbox while the first starts.
+  const [openedForHost] = useState(hostId);
   const sessionHostId = useEpicSessionHostId();
   const { placement: composerPlacement, wakesSandbox } =
     useNewConversationSandboxPlacement(epicId, hostId, sessionHostId);
@@ -1209,7 +1235,8 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
   if (
     unavailable &&
     !wakesSandbox &&
-    (hostId === null || props.releaseNamedHost !== undefined)
+    hostId !== null &&
+    props.releaseNamedHost !== undefined
   ) {
     return (
       <>
@@ -1245,10 +1272,13 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
       </>
     );
   }
+  const poolUnavailable = hostId === null && unavailable && !wakesSandbox;
   return (
     <ComputerNewConversationModalBody
       {...props}
       composerPlacement={composerPlacement}
+      poolUnavailable={poolUnavailable}
+      allowSandboxDefault={openedForHost === null}
       sessionHostId={sessionHostId}
     />
   );
@@ -1257,6 +1287,8 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
 function ComputerNewConversationModalBody(
   props: NewConversationModalBodyProps & {
     readonly composerPlacement: ComposerPlacement;
+    readonly poolUnavailable: boolean;
+    readonly allowSandboxDefault: boolean;
     readonly sessionHostId: string | null;
   },
 ) {
@@ -1364,26 +1396,8 @@ function ComputerNewConversationModalBody(
       dismissPickerRef.current = null;
     };
   }, [dismissPickerRef]);
-  // Every host-derived surface below - workspace seed and controls, profile
-  // validation, picker items, and both create paths - hangs off this one
-  // client, so a pinned request cannot leave some of them on the active host
-  // and the rest on the pinned one.
-  //
-  // A request that names no host is a PLACEMENT composer with the same chip
-  // and picker as the landing one, resolved for THIS EPIC (user ruling
-  // 2026-08-18): `pin(epic) ?? the Epic session's host ?? effective`, where
-  // the per-Epic pin is this Epic's "last created chat's host" - written by
-  // the picker and RE-RECORDED on every create below (`recordPlacement`), the
-  // way the model picker's memory is. So a new agent in this Epic opens on
-  // the host the last one was created on, or - before any - on the host the
-  // Epic is served from. Resolving the window's landing pin instead (what
-  // this used to share) answered "where did the landing chip last point",
-  // which is not a fact about this Epic. A request that DOES name a host
-  // keeps it, with the picker inert (§55).
-  //
-  // Same placement UNIT as the landing composer: the READ client for this
-  // body's queries, the host-FROZEN client every create below is sent on, and
-  // the submit-time refusal all come out of one hook.
+  // Machine reads follow this epic's placement. Creates use the requester
+  // captured for the same host, even if the window moves during a send.
   const { composerPlacement, sessionHostId } = props;
   const sessionHostClient = useEpicSessionHostClient();
   useEffect(() => {
@@ -1394,7 +1408,9 @@ function ComputerNewConversationModalBody(
     };
   }, [epicId, sessionHostId]);
   const resolvedHostId = composerPlacement.target.resolvedHostId;
-  const hostClient = composerPlacement.target.client;
+  const hostClient = props.poolUnavailable
+    ? null
+    : composerPlacement.target.client;
   const submitTarget = composerPlacement.submitTarget;
   // Preparation can resume between a destination change and its passive
   // effects. Publish the latest host in the layout phase.
@@ -1512,16 +1528,8 @@ function ComputerNewConversationModalBody(
     },
     [epicId, setAccountFollowsDefault, setSettings],
   );
-  // `draftSettings` can fall back to `runSettingsSeed`/`latestSettingsSeed`
-  // (see `useNewConversationModalSeed`), neither of which is host-scoped or
-  // kept in sync with live profile removals - validated against the host this
-  // modal creates on (`hostClient`: the pinned host, else the active one) via
-  // the same machinery `useComposerToolbarStore` runs for every composer
-  // surface. Never authoritative: this modal has no reauth gate of its own,
-  // so a genuinely-removed profile must be corrected to ambient here rather
-  // than silently submitted as the new chat/agent's initial settings. The
-  // catalog reads through that same client, so a pinned modal offers the
-  // pinned host's harnesses/models, not the active host's.
+  // Recheck a remembered account against the placement host. The draft
+  // and last-run settings can outlive a profile.
   const ultracodeCarried = useUltracodeCarrierSupported(
     resolvedHostId,
     "epic.createChat",
@@ -1701,9 +1709,27 @@ function ComputerNewConversationModalBody(
     openTerminalInstead,
   );
   useNewConversationReturnedSandbox(epicId, hostId);
+  const { hosts } = useHostOptions();
+  const canSuggestSandbox = surfaceActive && props.allowSandboxDefault;
+  const pendingCreate = usePendingSandboxPlacement({
+    epicId,
+    hosts,
+    active: canSuggestSandbox,
+    hasDraft: hasSubmittableContent,
+    pin: composerPlacement.pin,
+  });
+  usePoolSandboxDefault({
+    hosts,
+    surfaceKey: stagingSurfaceKey(sandboxStaging),
+    landingDraftId: null,
+    active: canSuggestSandbox,
+    pinnedHostId: composerPlacement.pin.honoredSelection,
+    unavailable: props.poolUnavailable && !pendingCreate,
+    hasDraft: hasSubmittableContent,
+  });
   const prestart = useNewConversationPrestart({
     epicId,
-    hostId: submitTarget.resolvedHostId,
+    hostId: props.poolUnavailable ? null : submitTarget.resolvedHostId,
     hasSubmittableContent,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     toolbarStore,
@@ -1716,7 +1742,6 @@ function ComputerNewConversationModalBody(
     stagingSurfaceKey(sandboxStaging),
     workspaceAvailability,
   );
-  const workspaceCanStart = workspaceGate.canStart;
   const draftWorkspaceFolderCount = draftWorkspace.folders.length;
   const runnerHost = useRunnerHost();
   // Files go to the placement host, the one the chat is created on. A create
@@ -1907,12 +1932,15 @@ function ComputerNewConversationModalBody(
     },
   });
   const canSubmit =
-    canMutate &&
-    !isSubmitting &&
-    !attachmentPending &&
-    workspaceCanStart &&
     !agentBlocked &&
-    hasSubmittableContent;
+    composerDraftReadyToSend({
+      canMutate,
+      isSubmitting,
+      attachmentPending,
+      workspaceGate,
+      poolUnavailable: props.poolUnavailable,
+      hasSubmittableContent,
+    });
   // The staged sandbox's send (the sandboxes plan). Its phase 2 resubmits from
   // this body, which `NewConversationModalHost` keeps mounted until the stage
   // settles, though the modal closes. `handleSubmit` is declared below and
@@ -2274,10 +2302,7 @@ function ComputerNewConversationModalBody(
           return;
         }
         applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
-        // Remember these settings as the epic's (and global) last-run so the next
-        // new-chat carries them forward, mirroring the chat-tile composer's
-        // on-send write. Keyed by the host the chat is actually created on
-        // (`activeHostId`: the pinned host, else the active one resolved above).
+        // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
         applyAccountWrite(lifetime, () => {
@@ -2332,9 +2357,6 @@ function ComputerNewConversationModalBody(
         // submit cannot own its own completion through the observer.
         const created = createChat.mutateAsync({
           epicId,
-          // The host the modal resolved its own client for, checked non-null
-          // just above - the machine the user picked, not the app-wide active
-          // one (they diverge for a row-scoped child create).
           hostId: activeHostId,
           parentId,
           title: "",
@@ -2564,6 +2586,9 @@ function ComputerNewConversationModalBody(
               now: Date.now(),
             });
             if (handed !== null) {
+              // Sending to New replaces the previous placement. A pin set
+              // after this handoff belongs to a later pick, even if it dies.
+              if (staged.target.kind === "new") recordPlacement(null);
               if (delivery === null) cleanupAfterSubmit(lifetime, press);
               else {
                 const owner = signedInUserId();
@@ -2591,6 +2616,7 @@ function ComputerNewConversationModalBody(
       pickerStore,
       placement,
       raiseSendRefusal,
+      recordPlacement,
       stagedSignInCheck,
       toolbarStore,
     ],
@@ -3224,8 +3250,8 @@ function useStagedTaskAttachment(input: {
 /**
  * Workspace seed that drives the modal's workspace controls + submit intent.
  * For a child (per-row `+`, `parentId !== null`) it inherits the PARENT's
- * binding so the child lands in the parent's worktree. Read on the active host (the modal always creates
- * there); an unbound/remote parent falls back to an empty workspace the user can
+ * binding on the placement host. A parent with no binding there starts
+ * with an empty workspace the user can
  * adjust via the controls. For a top-level chat it uses the latest-conversation
  * seed.
  */

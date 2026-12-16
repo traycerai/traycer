@@ -8,13 +8,9 @@ import type {
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { workspaceMutationKeys } from "@/lib/query-keys";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 
 export function useWorkspaceWriteFile(
   client: HostClient<HostRpcRegistry> | null,
-  permission:
-    | { readonly canAct: () => boolean; readonly signal: AbortSignal }
-    | undefined,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "workspace.writeFile">,
   HostRpcError,
@@ -24,13 +20,6 @@ export function useWorkspaceWriteFile(
     client,
     method: "workspace.writeFile",
     mapVariables: (variables) => variables,
-    dispatchSignalFor: () =>
-      permission
-        ? guardHostDispatch(
-            AbortSignal.any([permission.signal]),
-            permission.canAct,
-          )
-        : undefined,
     options: {
       mutationKey: workspaceMutationKeys.writeFile(),
     },

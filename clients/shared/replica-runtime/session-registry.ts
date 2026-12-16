@@ -186,10 +186,14 @@ export interface WarmCapEvaluation<TSession> {
  * throws once the directory or user is gone, and a throw from effect cleanup
  * would leave a demand-free entry whose stream is already closed.
  *
+ * "warm-defer-cap" parks immediately but lets a synchronous handoff finish
+ * before the next microtask applies the warm cap. It still respects
+ * `retainWhenIdle` and starts the idle clock on release.
+ *
  * Required at every call site rather than defaulted, so a caller with a reason
  * to destroy a session states it where the reason is.
  */
-export type ReleaseDisposition = "warm" | "dispose";
+export type ReleaseDisposition = "warm" | "warm-defer-cap" | "dispose";
 
 export interface SessionRegistryPolicy<TSession> {
   /**
@@ -561,6 +565,7 @@ export function createSessionRegistry<TSession>(
   const order = createMonotonicSequence();
   let transactionDepth = 0;
   let notifyPending = false;
+  let warmCapPending = false;
 
   function emit(): void {
     for (const listener of Array.from(listeners)) {
@@ -747,6 +752,16 @@ export function createSessionRegistry<TSession>(
       return;
     }
     armFreshIdleWindow(entry);
+    if (disposition === "warm-defer-cap") {
+      if (!warmCapPending) {
+        warmCapPending = true;
+        environment.scheduler.scheduleMicrotask(() => {
+          warmCapPending = false;
+          enforceWarmCap();
+        });
+      }
+      return;
+    }
     enforceWarmCap();
   }
 

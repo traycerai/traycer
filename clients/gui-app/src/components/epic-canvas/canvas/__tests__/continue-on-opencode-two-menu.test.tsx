@@ -102,7 +102,6 @@ function chatRecord(overrides: Record<string, unknown>) {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
     ...overrides,
   });
 }
@@ -132,6 +131,7 @@ function openSession(overrides: Record<string, unknown>): void {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       }),

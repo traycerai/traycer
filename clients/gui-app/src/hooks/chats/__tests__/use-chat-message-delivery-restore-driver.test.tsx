@@ -115,6 +115,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -173,7 +174,6 @@ function emitSnapshot(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -531,14 +531,14 @@ describe("useChatMessageDeliveryRestoreDriver: waits for a composer that takes t
     emitSnapshot(harness.callbacks(), {
       messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
     });
-    const isolated: ChatDraftAddress = {
+    const elsewhere: ChatDraftAddress = {
       ...ADDRESS,
-      destination: { id: "destination-1", isolated: true },
+      chatId: "another-chat",
     };
 
-    mountWithTarget(harness.handle, targetAt(isolated));
+    mountWithTarget(harness.handle, targetAt(elsewhere));
 
-    expect(readComposerDraftSnapshot(isolated).content).toEqual(RESTORED);
+    expect(readComposerDraftSnapshot(elsewhere).content).toEqual(RESTORED);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
   });
 });

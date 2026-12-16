@@ -152,6 +152,7 @@ const handle = createChatSessionStore({
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   },
@@ -244,7 +245,6 @@ function chatRecord(withEarlier: boolean): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

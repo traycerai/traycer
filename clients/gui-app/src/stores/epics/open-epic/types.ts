@@ -19,7 +19,6 @@
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatKind,
@@ -223,10 +222,6 @@ export interface HeldChatRecordRow
   readonly pendingMove: boolean;
 }
 
-export interface AgentRolesSlice {
-  readonly byAgentId: Readonly<Record<string, readonly RoleClaim[]>>;
-}
-
 /**
  * Comment threads as the records lane serves them, grouped by artifact.
  *
@@ -392,7 +387,6 @@ export interface EpicProjectedSlices {
   readonly docChats: ChatsSlice;
   /** Doc entries unioned with the host's records. Components read THIS. */
   readonly chats: ChatsSlice;
-  readonly agentRoles: AgentRolesSlice;
   readonly tree: TreeSlice;
 }
 
@@ -446,10 +440,6 @@ export const EMPTY_RECORD_STAND_INS: RecordStandIns = Object.freeze({
   provisionalChatSourceHosts: NO_PROVISIONAL_CHAT_SOURCE_HOSTS,
 });
 
-export const EMPTY_AGENT_ROLES_SLICE: AgentRolesSlice = Object.freeze({
-  byAgentId: Object.freeze({} as Record<string, readonly RoleClaim[]>),
-});
-
 /**
  * "Nothing said about any artifact's threads" - the pre-lane state, and the
  * state of every legacy connection, whose comment threads still come from the
@@ -491,6 +481,5 @@ export const EMPTY_PROJECTED_SLICES: EpicProjectedSlices = Object.freeze({
   }),
   docChats: EMPTY_CHATS_SLICE,
   chats: EMPTY_CHATS_SLICE,
-  agentRoles: EMPTY_AGENT_ROLES_SLICE,
   tree: EMPTY_TREE_SLICE,
 });

@@ -224,6 +224,7 @@ function installHeldStream(): void {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
     return client;
@@ -334,7 +335,6 @@ function deliverFirstSnapshot(input: {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: "owner-1", canAct: true },
       queue: { status: "idle", items: [] },

@@ -289,6 +289,7 @@ function installChatStreams(): void {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   });
@@ -353,7 +354,6 @@ export function openStreamInTurn(
           updatedAt: 0,
           archivedAt: null,
           pinnedUserProviderHandle: null,
-          lastDeliveredRolesDigest: null,
           isTitleEditedByUser: false,
           settings: SETTINGS,
           activeSessionChain: null,

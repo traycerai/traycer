@@ -32,7 +32,6 @@ import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
-  useEpicAgentRoleClaims,
   useEpicNodeHostId,
   useEpicNodeOwnerKind,
   useRegisteredEpicTitle,
@@ -204,7 +203,6 @@ function CommGraphLocalAgentNode(props: {
     hoverHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   const hoverOwnerKind = useEpicNodeOwnerKind(data.agentId);
-  const roleClaims = useEpicAgentRoleClaims(data.agentId);
   const button = (
     <button
       key={data.searchHighlightNonce}
@@ -318,7 +316,6 @@ function CommGraphLocalAgentNode(props: {
       // while a local host finishes booting.
       ownerHostUnreachable={hoverHostReachability.status === "unreachable"}
       ownerKind={hoverOwnerKind}
-      roleClaims={roleClaims}
       // The graph node adds nothing of its own: everything it knows about an
       // agent is already in the shared card.
       extraContent={null}

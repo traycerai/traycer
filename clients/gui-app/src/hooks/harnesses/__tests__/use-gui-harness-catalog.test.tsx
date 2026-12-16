@@ -105,7 +105,6 @@ vi.mock("@/components/chat/composer/picker/use-mention-items", () => ({
 function setEffectiveHostId(hostId: string | null): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },

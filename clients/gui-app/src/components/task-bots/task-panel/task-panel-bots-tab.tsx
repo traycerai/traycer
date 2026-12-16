@@ -78,6 +78,7 @@ import {
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
+  useTaskPanelStore,
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
@@ -189,16 +190,20 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const tabId = useEpicViewTabId() ?? "";
   const activePanel = useActiveLeftPanelId(tabId);
   const pendingReveal = useSidebarNodeRevealRequest(tabId);
-  const reveal =
-    activePanel === "bots" &&
-    (pendingReveal?.destination === undefined ||
-      pendingReveal.destination === "bots")
-      ? pendingReveal
-      : null;
+  const reveal = activePanel === "bots" ? pendingReveal : null;
   const [seenReveal, setSeenReveal] = useState(reveal);
   if (reveal !== seenReveal) {
     setSeenReveal(reveal);
     if (reveal !== null) setQuery("");
+  }
+  // So does a control that opens the list itself (`clearSearch`).
+  const searchClears = useTaskPanelStore(
+    (state) => state.searchClearsByTabId[props.tabId] ?? 0,
+  );
+  const [seenClears, setSeenClears] = useState(searchClears);
+  if (searchClears !== seenClears) {
+    setSeenClears(searchClears);
+    setQuery("");
   }
   const searching = query.trim().length > 0;
   return (
@@ -984,8 +989,9 @@ function TaskBotFlatRow(props: {
  * control opens the bot. Every other control comes after the name and is
  * positioned, so it paints above that overlay and keeps its own press.
  *
- * The row drags to a message box to mention the bot. The "…" keeps its press
- * from starting it.
+ * The row drags to a message box to mention the bot, and onto the canvas to
+ * open it there as an artifact row does. The "…" keeps its press from
+ * starting it.
  *
  * While the task's chats are updated, a bot that carries a reason says so in
  * its state line, working or not. One set aside does not open and has no
@@ -1044,7 +1050,9 @@ function TaskBotRow(props: {
     sessionHostId: props.sessionHostId,
     chat: bot.chat,
     rowKind: "bot",
-    label: title,
+    // As its title button: a set-aside bot shows none, and `openBotTab`
+    // opens nothing for a bot the host is still moving.
+    opens: !setAside && !bot.chat.pendingMove,
   });
   return (
     <SidebarRowMenuHost
@@ -1264,12 +1272,15 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
     chat: thread.chat,
     rowKind: "thread",
-    label: title,
+    opens: powers !== "set-aside",
   });
-  // Set aside: it does not open, and Report is all it offers.
+  // Set aside: it does not open, and Report is all it offers. It still drags
+  // onto a message box, as the @-menu still offers it, and nowhere else.
   if (powers === "set-aside") {
     return (
       <div
+        ref={dragRef}
+        onPointerDown={onPointerDown}
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
@@ -1277,18 +1288,22 @@ function TaskThreadRow(props: {
           props.first && THREAD_FIRST_CLASS,
           THREAD_ROW_BODY_CLASS,
           "text-foreground/75",
+          cursorClass,
+          isDragging && "opacity-60",
         )}
       >
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
-        <ReportIssueAction
-          context={SET_ASIDE_REPORT_CONTEXT}
-          presentation="icon"
-          variant="muted"
-          className={undefined}
-        />
+        <span className="contents" onPointerDown={stopRowDrag}>
+          <ReportIssueAction
+            context={SET_ASIDE_REPORT_CONTEXT}
+            presentation="icon"
+            variant="muted"
+            className={undefined}
+          />
+        </span>
       </div>
     );
   }

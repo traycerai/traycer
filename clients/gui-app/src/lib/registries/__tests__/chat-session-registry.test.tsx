@@ -1,3 +1,14 @@
+import {
+  IDS,
+  rangeEnvelope,
+  snapshotEnvelope,
+} from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
+import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import {
+  chatLoadRangeRequestSchema,
+  openChatRangeResponseSchema,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   afterAll,
@@ -50,6 +61,7 @@ import {
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  openChatWindowedSnapshotSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toast } from "sonner";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
@@ -65,14 +77,7 @@ import {
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  readBoundChatSessions,
-  readChatTileSurfaceOwner,
-  readMountedChatTileBinding,
-  useChatTileLiveSurface,
-  type ChatTileOpening,
-} from "@/lib/chats/chat-tile-surface-owner";
-import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
@@ -250,6 +255,7 @@ import {
   disposeAllChatSessions,
   getChatSessionRegistry,
   useChatSessionHandle,
+  useChatHasOpenTile,
   useExistingChatSessionClosure,
   useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
@@ -515,7 +521,6 @@ function localEntry(
 function publishLease(lease: HostLeaseSnapshot): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: lease.hostId,
     targetHostId: lease.hostId,
     effectiveHostId: lease.hostId,
     servingPeer: { kind: "computer", hostId: lease.hostId },
@@ -1531,6 +1536,61 @@ describe("the production chat stream client factory forwards every probe", () =>
     );
   });
 
+  it("declares a tagged record on the next loadRange after reconnecting on the held-records line", async () => {
+    const fake = new FakeStreamClient(false);
+    const snapshot = snapshotEnvelope([], []);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const minor = CHAT_SUBSCRIBE_HELD_RECORDS_MINOR;
+    act(() => {
+      session.negotiatedSchemaVersion = { major: 1, minor: minor - 1 };
+      session.emitStatus("open");
+      session.emitStatus("reconnecting");
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emitStatus("open");
+      session.emit(
+        {
+          ...snapshot,
+          snapshot: {
+            ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot),
+            rowCount: 2,
+            tail: { fromOrdinal: 2, messages: [], events: [] },
+          },
+        },
+        null,
+      );
+    });
+    const first = chatLoadRangeRequestSchema.parse(
+      session.framesOfKind("loadRange")[0].request,
+    );
+    expect(first.held).toBeUndefined();
+    act(() => {
+      const answer = rangeEnvelope([], [assistantRow([])]);
+      session.emit(
+        {
+          ...answer,
+          range: {
+            ...openChatRangeResponseSchema.parse(answer.range),
+            requestId: first.requestId,
+            rowIds: ["assistant-1"],
+            reachedEnd: false,
+            recordTags: { messages: { "assistant-1": "v1" }, events: {} },
+          },
+        },
+        null,
+      );
+      handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 2 });
+    });
+    expect(session.framesOfKind("loadRange")[1]).toMatchObject({
+      request: {
+        fromOrdinal: 1,
+        held: [{ kind: "message", id: "assistant-1", tag: "v1" }],
+      },
+    });
+  });
+
   it.each(FORWARDED_PROBES)(
     "%s reaches the store from the real ChatStreamClient",
     async (probe) => {
@@ -2495,6 +2555,38 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     });
   }
 
+  function holdWarmSharedSession(): void {
+    getChatSessionRegistry().acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: OWNER_HOST_ID,
+        scopeKey: "warm-shared-chat",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: OWNER_HOST_ID,
+          epicId,
+          chatId,
+          userId: null,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            close: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
+          }),
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+        }),
+    );
+  }
+
   /** The key a tab opened now would read for `instanceId`, with no binding mounted. */
   function addressRead(instanceId: string) {
     return renderHook(() => useTileSessionAddress(instanceId), {
@@ -2607,6 +2699,49 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
     expect(result.current.address).toEqual(OWN);
     expect(result.current.otherInstance).toBeNull();
+  });
+
+  it("tracks only a chat tile that remains on a canvas", async () => {
+    const opened = servePoolAndOwner();
+    const ownTile = renderHook(() => useChatHasOpenTile(EPIC_ID, CHAT_ID), {
+      wrapper,
+    });
+    const otherChat = renderHook(
+      () => useChatHasOpenTile(EPIC_ID, "another-chat"),
+      { wrapper },
+    );
+    const otherEpic = renderHook(
+      () => useChatHasOpenTile("another-epic", CHAT_ID),
+      { wrapper },
+    );
+    expect(ownTile.result.current).toBe(false);
+    expect(otherChat.result.current).toBe(false);
+    expect(otherEpic.result.current).toBe(false);
+
+    holdWarmSharedSession();
+    openTile(INSTANCE);
+    const tile = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => {
+      expect(on(opened, POOL_HOST_ID)).toBeDefined();
+      expect(tile.result.current.address).toEqual(OWN);
+      expect(ownTile.result.current).toBe(true);
+      expect(otherChat.result.current).toBe(false);
+      expect(otherEpic.result.current).toBe(false);
+    });
+
+    tile.unmount();
+    expect(ownTile.result.current).toBe(true);
+    closeTile(INSTANCE);
+    await waitFor(() => expect(ownTile.result.current).toBe(false));
+    expect(
+      getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID),
+    ).not.toBeNull();
+    expect(otherChat.result.current).toBe(false);
+    expect(otherEpic.result.current).toBe(false);
+
+    ownTile.unmount();
+    otherChat.unmount();
+    otherEpic.unmount();
   });
 
   it("keeps the pool address when the returning owner refuses the store before proving its transcript", async () => {
@@ -2742,6 +2877,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     };
@@ -3047,116 +3183,5 @@ describe("the registry watches the canvas for its tile session record from the f
     expect(addresses.map((address) => address.current)).toEqual(
       instances.map(() => null),
     );
-  });
-});
-
-describe("mounted chat opening owner proof", () => {
-  const EPIC_ID = "mounted-opening-epic";
-  const CHAT_ID = "mounted-opening-chat";
-  const HOST_ID = "mounted-opening-host";
-  const INSTANCE_ID = "mounted-opening-tile";
-  const OWNER_ID = "mounted-opening-owner";
-  const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID, hostId: HOST_ID };
-
-  afterEach(() => {
-    cleanup();
-    __resetChatOpenExpectationsForTests();
-    useAuthStore.setState({ profile: null, status: "signed-out" });
-  });
-
-  function mountOpening(overrides: {
-    readonly openingOwnerId?: string;
-    readonly expectationToken?: string | null;
-    readonly permits?: () => boolean;
-  }) {
-    signInTo(useAuthStore);
-    const filed = installChatOpenExpectation(
-      ADDRESS,
-      { ownerUserId: OWNER_ID, publicId: "agt-public-1" },
-      "agt-public-1",
-    );
-    if (filed.kind !== "filed" && filed.kind !== "joined") {
-      throw new Error("the mounted opening expectation was not filed");
-    }
-    const opening: ChatTileOpening = {
-      hostId: HOST_ID,
-      instanceId: INSTANCE_ID,
-      ownerUserId: overrides.openingOwnerId ?? OWNER_ID,
-      expectationToken: overrides.expectationToken ?? filed.token,
-      permits: overrides.permits ?? (() => true),
-      canAct: () => true,
-    };
-    return mountLiveSurface({
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      hostId: HOST_ID,
-      instanceId: INSTANCE_ID,
-      ownerTag: OWNER_ID,
-      shownOwnerUserId: OWNER_ID,
-      viewerUserId: CHAT_PROFILE_USER_ID,
-      opening,
-    });
-  }
-
-  const ownerQuery = {
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    hostId: HOST_ID,
-    instanceId: INSTANCE_ID,
-    ownerUserId: OWNER_ID,
-  };
-
-  it("admits the currently mounted, stamped owner surface without a registry lease", () => {
-    const mounted = mountOpening({});
-    const binding = readMountedChatTileBinding(INSTANCE_ID);
-
-    expect(binding).not.toBeNull();
-    expect(binding?.opening?.ownerUserId).toBe(OWNER_ID);
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBe(OWNER_ID);
-    expect(
-      readBoundChatSessions({
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        hostId: HOST_ID,
-        ownerUserId: OWNER_ID,
-      }),
-    ).toMatchObject([{ handle: binding?.handle }]);
-    expect(getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
-
-    mounted.unmount();
-  });
-
-  it.each([
-    ["owner", { openingOwnerId: "different-owner" }],
-    ["expectation", { expectationToken: "stale-expectation" }],
-  ] as const)(
-    "rejects a mounted opening with a mismatched %s",
-    (_name, overrides) => {
-      const mounted = mountOpening(overrides);
-
-      expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
-      expect(
-        readBoundChatSessions({
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          hostId: HOST_ID,
-          ownerUserId: OWNER_ID,
-        }),
-      ).toEqual([]);
-
-      mounted.unmount();
-    },
-  );
-
-  it("rechecks opening permission and retracts proof after its mount ends", () => {
-    let permitted = true;
-    const mounted = mountOpening({ permits: () => permitted });
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBe(OWNER_ID);
-
-    permitted = false;
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
-    mounted.unmount();
-    expect(readMountedChatTileBinding(INSTANCE_ID)).toBeNull();
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
   });
 });

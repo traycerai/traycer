@@ -254,13 +254,6 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
-    "method-on-non-schema SURVIVING_CONTROL_CHARACTER.test (protocol/src/persistence/epic/role-claims.ts)",
-    {
-      count: 1,
-      reason: "the regex has the u flag only, so `.test` keeps no lastIndex",
-    },
-  ],
-  [
     "method-on-non-schema BROWSER_VIEWPORT_MAX_PIXELS.toLocaleString (protocol/src/host/browser/viewport.ts)",
     {
       count: 1,
@@ -1363,10 +1356,6 @@ const REGEX_PREMISES: readonly {
     name: "SEMVER_PATTERN",
   },
   { file: "protocol/src/config/installation-records.ts", name: "SHA256_HEX" },
-  {
-    file: "protocol/src/persistence/epic/role-claims.ts",
-    name: "SURVIVING_CONTROL_CHARACTER",
-  },
   {
     file: "protocol/src/host/workspace/unary-schemas.ts",
     name: "ABSOLUTE_HOST_PATH",

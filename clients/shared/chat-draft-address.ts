@@ -7,20 +7,14 @@
 export interface ChatDraftAddress {
   readonly epicId: string;
   readonly chatId: string;
-  /** Set by the freshly authorized composer. Only use a separate device
-   * slot when the ordinary row cannot be attributed to this destination. */
-  readonly destination?: { readonly id: string; readonly isolated: boolean };
 }
 
 /**
- * Both parts are percent-encoded. A separate device slot has an additional
- * separator so ordinary inventory and mirror readers never pick it up.
+ * The map and storage key for `address`. Both parts are percent-encoded, so
+ * the one `:` is the separator and `chatDraftAddressFromKey` reads it back.
  */
 export function chatDraftKey(address: ChatDraftAddress): string {
-  const key = `${encodeURIComponent(address.epicId)}:${encodeURIComponent(address.chatId)}`;
-  return address.destination?.isolated
-    ? `${key}:${address.destination.id}`
-    : key;
+  return `${encodeURIComponent(address.epicId)}:${encodeURIComponent(address.chatId)}`;
 }
 
 /**

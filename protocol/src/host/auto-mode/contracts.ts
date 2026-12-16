@@ -55,7 +55,7 @@
  *
  * Neither may live in the CLI config's `features` block either: that store
  * re-parses on every read and fails CLOSED to defaults on any error, so a
- * harness id an older build does not recognize would take `agentRoles` down
+ * harness id an older build does not recognize would take `artifactVersioning` down
  * with it. They get their own host config files instead
  * (`auto-judge.json`, and the account policy fetched through the cloud data
  * service), which is what these methods front.
@@ -546,7 +546,7 @@ function projectAutoJudgeVerdictToV10(
  * So the dispatcher calls this after canonical validation and before the
  * caller's `1.0` parse, from the same-major projection table
  * (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in `@traycerai/common`, applied by
- * `projectResponseWithinMajor`), the seam `agent.roles.claim` uses. The
+ * `projectResponseWithinMajor`). The
  * registry's `responseGrowthProjectionGated` on `1.1` is the reviewed claim
  * that this projection runs. The `1.0` contract is never wrapped in a
  * preprocess, because its schema object identity is what the freeze tests pin.

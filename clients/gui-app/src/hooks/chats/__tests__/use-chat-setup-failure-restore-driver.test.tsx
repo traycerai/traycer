@@ -203,18 +203,15 @@ describe("useChatSetupFailureRestoreDriver: waits for a composer that takes the 
   it("restores into the address the target resolves to, not the plain chat address", () => {
     const harness = open();
     const sent = send(harness, false);
-    const isolated: ChatDraftAddress = {
+    const elsewhere: ChatDraftAddress = {
       ...ADDRESS,
-      destination: { id: "destination-setup", isolated: true },
+      chatId: "another-chat",
     };
     setupFailed(harness, sent.messageId);
 
-    mount(harness, targetAt(isolated));
+    mount(harness, targetAt(elsewhere));
 
-    expect(readComposerDraftSnapshot(isolated).content).toEqual(CONTENT);
-    expect(readComposerDraftSnapshot(isolated).draftDestinationId).toBe(
-      "destination-setup",
-    );
+    expect(readComposerDraftSnapshot(elsewhere).content).toEqual(CONTENT);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(CONTENT);
   });
 });

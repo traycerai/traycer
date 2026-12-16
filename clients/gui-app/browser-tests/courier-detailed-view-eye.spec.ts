@@ -2,12 +2,13 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// The view eye in the composer's footer row
+// The view eye in the New task composer's footer row
 // (`src/__tests__/browser/courier-detailed-view-eye.tsx`). Where the row has
 // room it opens to the left to its words on hover or keyboard focus, while
-// the context ring beside it and its own right edge stay put. Where the row
-// is too narrow (a 320px tile) it stays an icon and shows a tooltip instead.
-// After a click with the pointer away, or a tap on a phone, it shows neither.
+// the trailing stand-in beside it and its own right edge stay put. Where the
+// row is too narrow (a 320px box) it stays an icon and shows a tooltip
+// instead. On a touch screen a tap shows the new view's words (or tooltip in a
+// narrow slot) for two seconds, then hides them.
 
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const WORDS = '[data-testid="courier-detailed-view-words"]';
@@ -193,25 +194,40 @@ for (const width of [390, 360] as const) {
       deviceScaleFactor: 1,
     });
 
-    test("on a tap: switches the view with no words, no tooltip, and the anchors stay put", async ({
+    test("on a tap: switches the view, shows the new view's words or tooltip for two seconds, and keeps anchors put", async ({
       page,
     }) => {
+      await page.clock.install();
       await open(page, "");
       const eye = page.locator(EYE);
       const rest = await anchors(page);
-      const restWidth = (await box(eye)).width;
-      expect(await wordsWidth(page)).toBeLessThan(1);
+      const hasWords = (await page.locator(WORDS).count()) > 0;
+      if (hasWords) {
+        expect(await wordsWidth(page)).toBeLessThan(1);
+      }
 
       await eye.tap();
 
       await expect(eye).toHaveAttribute("aria-pressed", "true");
-      await expect
-        .poll(async () => (await wordsWidth(page)) < 1, { timeout: 500 })
-        .toBe(true);
-      await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: 500 });
-      await expectSettled(page, false);
+      if (hasWords) {
+        await expect
+          .poll(async () => (await wordsWidth(page)) > 1, { timeout: 2_000 })
+          .toBe(true);
+        await expect(page.locator(WORDS)).toHaveText("Detailed view");
+      } else {
+        await expect(page.getByRole("tooltip")).toHaveText("Detailed view");
+      }
+
+      await page.clock.runFor(2_100);
+
+      if (hasWords) {
+        await expect
+          .poll(async () => (await wordsWidth(page)) < 1, { timeout: 2_000 })
+          .toBe(true);
+      } else {
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
+      }
       const after = await anchors(page);
-      expect((await box(eye)).width).toBeCloseTo(restWidth, 0);
       expect(after.ring).toBeCloseTo(rest.ring, 0);
       expect(after.eyeRight).toBeCloseTo(rest.eyeRight, 0);
     });

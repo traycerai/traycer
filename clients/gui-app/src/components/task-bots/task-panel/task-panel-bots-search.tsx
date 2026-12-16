@@ -32,7 +32,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
@@ -53,7 +53,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
@@ -179,54 +179,56 @@ export function TaskBotsSearchList(props: {
     subject: TaskSearchSubject,
     hit: ChatSearchMessageHit | null,
   ) => {
-    if (subject.kind === "teammate-bot" || subject.kind === "teammate-thread") {
-      return openCloud(
-        subject.chat,
-        titleOf(subject),
-        subject.kind === "teammate-bot" ? "bots" : "side",
-      );
-    }
-    if (subject.kind === "other") {
-      const open = () =>
+    switch (subject.kind) {
+      case "bot":
+        openBotTab(epicId, subject.chat, sessionHostId);
+        break;
+      case "thread":
+        openThread(epicId, subject.chat.id);
+        break;
+      case "agent":
+        openAgentChat(epicId, sessionHostId, subject.chat);
+        break;
+      case "teammate-bot":
+        openCloud(subject.chat, titleOf(subject), "bots");
+        return;
+      case "teammate-thread":
+        openCloud(subject.chat, titleOf(subject), "side");
+        return;
+      case "other":
         openHit({
           epicId,
           chatId: subject.chatId,
-          messageId: hit?.messageId ?? null,
+          messageId: hit === null ? null : hit.messageId,
         });
-      if (hit?.tier !== "reply") return open();
-      // The search route opens the chat. The reply's own parked request
-      // resolves to the send card within that chat.
-      return openWithTranscriptJump(
-        { hostId: sessionHostId, chatId: subject.chatId, tileId: undefined },
-        chatSearchHitJumpTarget(hit),
-        open,
-      );
+        // The route parks a plain `message` jump for the hit, on the session
+        // host and synchronously; a bot's reply replaces it with its own, so
+        // an archived bot or thread lands on the send as an open one does.
+        if (hit !== null && hit.tier === "reply") {
+          useChatTranscriptJumpStore
+            .getState()
+            .requestJump(
+              sessionHostId,
+              subject.chatId,
+              chatSearchHitJumpTarget(hit),
+            );
+        }
+        return;
     }
-    const open = (): void => {
-      switch (subject.kind) {
-        case "bot":
-          return openBotTab(epicId, subject.chat, sessionHostId);
-        case "thread":
-          return openThread(epicId, subject.chat.id);
-        case "agent":
-          return openAgentChat(epicId, sessionHostId, subject.chat);
-      }
-    };
-    if (hit === null) return open();
-    // Copies have their own canvas id but consume jumps under the chat id.
-    const node = taskChatTileRef({
+    if (hit === null) return;
+    // Parked under the host the chat's tile reads its jumps under: its owner's
+    // for a live tile, the session host's for a published copy.
+    const tileHostId = taskChatTileRef({
       taskId: epicId,
       chatId: subject.chat.id,
       name: subject.chat.title,
       ownerHostId: subject.chat.hostId,
       ownerUserId: subject.chat.userId,
       sessionHostId,
-    });
-    openWithTranscriptJump(
-      { hostId: node.hostId, chatId: subject.chat.id, tileId: node.id },
-      chatSearchHitJumpTarget(hit),
-      open,
-    );
+    }).hostId;
+    useChatTranscriptJumpStore
+      .getState()
+      .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
   };
   const total = inBots.length + other.length;
   const groups = [
@@ -495,8 +497,8 @@ function searchStatusLine(total: number, waiting: boolean): string {
  */
 function KeyboardSpacer(): ReactNode {
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const inset = useVirtualKeyboardInset();
-  if (!inDrawer || isMobileApp() || inset === 0) return null;
+  const inset = useVirtualKeyboardInsetWhen(inDrawer && !isMobileApp());
+  if (inset === 0) return null;
   return <div aria-hidden style={{ height: inset }} className="shrink-0" />;
 }
 

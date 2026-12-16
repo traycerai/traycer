@@ -1,5 +1,5 @@
-import { resumeNotificationClick } from "@/lib/perf/task-open";
 import { useEffect, useMemo, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isNotificationPayloadRoutable,
@@ -21,7 +21,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   useMergedNotificationRow,
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
 import {
@@ -75,7 +75,7 @@ export function NotificationFocusBridge(): null {
   );
   const effectiveHostId = useEffectiveHostId();
   const { activate } = useNotificationActivation();
-  const actions = useMergedNotificationsActions();
+  const actions = useNotificationReadActions();
   useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
   const parsed = useMemo(
@@ -141,15 +141,13 @@ export function NotificationFocusBridge(): null {
         useNotificationsPopoverStore.getState().setOpen(true);
         return;
       }
-      resumeNotificationClick(notificationEvent, () =>
-        activate({
-          payload: parsed.payload,
-          receivedAt: notificationEvent.receivedAt,
-          feedId: null,
-          originHostId: null,
-          onResult: null,
-        }),
-      );
+      activate({
+        payload: parsed.payload,
+        receivedAt: notificationEvent.receivedAt,
+        feedId: null,
+        originHostId: null,
+        onResult: null,
+      });
       return;
     }
 
@@ -181,24 +179,20 @@ export function NotificationFocusBridge(): null {
       envelope.feed,
       notificationEvent.userId,
     );
-    resumeNotificationClick(notificationEvent, () =>
-      activate({
-        payload: envelope.route,
-        receivedAt: notificationEvent.receivedAt,
+    activate({
+      payload: envelope.route,
+      receivedAt: notificationEvent.receivedAt,
+      feedId,
+      originHostId: envelope.originHostId,
+      onResult: activationResultHandler({
+        row: candidateRow,
         feedId,
-        originHostId: envelope.originHostId,
-        onResult: activationResultHandler({
-          row: candidateRow,
-          feedId,
-          surface: "native",
-          markAsRead:
-            occurrenceRead === null
-              ? actions.markAsRead
-              : leaveToOccurrenceQueue,
-          onSuccess: occurrenceRead,
-        }),
+        surface: "native",
+        markAsRead:
+          occurrenceRead === null ? actions.markAsRead : leaveToOccurrenceQueue,
+        onSuccess: occurrenceRead,
       }),
-    );
+    });
   }, [
     notificationEvent,
     parsed,
@@ -273,7 +267,23 @@ function useOccurrenceReadDelivery(
   const occurrenceReads = useCloudNotificationsStore(
     (state) => state.occurrenceReads,
   );
-  const rows = useCloudNotificationsStore((state) => state.rows);
+  // Only clicks received before the account was known need ownership proof.
+  // Wake delivery when one of those entries appears or leaves the feed.
+  const provenEntries = useCloudNotificationsStore(
+    useShallow((state) => {
+      let proven: Set<string> | null = null;
+      for (const id in state.occurrenceReads) {
+        if (
+          state.occurrenceReads[id]?.accountId === null &&
+          state.rows[cloudNotificationFeedId(id)] !== undefined
+        ) {
+          proven ??= new Set<string>();
+          proven.add(id);
+        }
+      }
+      return proven;
+    }),
+  );
   const laneKey = useCloudNotificationsStore(selectCloudServingKey);
   const servedAccountId = useCloudNotificationsStore(
     (state) => state.accountId,
@@ -302,8 +312,7 @@ function useOccurrenceReadDelivery(
         continue;
       }
       const ownerUnproven =
-        read.accountId === null &&
-        rows[cloudNotificationFeedId(entryId)] === undefined;
+        read.accountId === null && !provenEntries?.has(entryId);
       if (ownerUnproven) continue;
       const attempt = store.beginOccurrenceReadAttempt(entryId);
       if (attempt === null) continue;
@@ -316,7 +325,13 @@ function useOccurrenceReadDelivery(
       });
     }
     store.dropOccurrenceReads(settled);
-  }, [occurrenceReads, rows, servingKey, servedAccountId, markCloudEntryRead]);
+  }, [
+    occurrenceReads,
+    provenEntries,
+    servingKey,
+    servedAccountId,
+    markCloudEntryRead,
+  ]);
   // Unmounted, this sender delivers nothing: its successor starts a new
   // generation, so an answer to one of its attempts is judged by that.
   useEffect(
@@ -362,11 +377,6 @@ function isOriginUnavailable(input: {
   ) {
     return false;
   }
-  // A foreign-origin route lands on the origin-unavailable center rather
-  // than moving the app (redesign P1.2). The app-wide
-  // selection has exactly one writer - Settings ▸ Activate, through the
-  // authority - and a notification click is not it. What used to happen here
-  // was a "transient" switch whose only way back was the restore machinery
-  // this phase deletes, so keeping it would have made the move PERMANENT.
+  // The notification center explains why this origin cannot be reached.
   return true;
 }

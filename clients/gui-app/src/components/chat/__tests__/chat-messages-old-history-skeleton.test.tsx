@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -24,10 +24,6 @@ import {
   userRow,
 } from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 // The rows' own drawing is not the claim here, and a placeholder or a row of
 // the windowed line needs a host connection the real one reads.

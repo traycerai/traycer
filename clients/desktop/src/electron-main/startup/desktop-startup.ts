@@ -1302,7 +1302,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   log.debug("[desktop] authn base URL", { authnBaseUrl: config.authnBaseUrl });
   const bridge = new RunnerIpcBridge({
-    desktopState: desktopStateService,
     sandboxArtifacts: state.sandboxArtifacts,
     host,
     hostController,
@@ -1382,10 +1381,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       );
     },
     returnTo: (windowId) => {
-      const window = windowRegistry.getWindowById(windowId);
-      if (window !== null && !window.isDestroyed() && window.isMinimized()) {
-        window.restore();
-      }
       windowRegistry.focusById(windowId);
     },
   });
@@ -2353,12 +2348,9 @@ async function createTraySafe(
 // `TWindow` (rather than hardcoding the default `BrowserWindow`) so a test's
 // `WindowRegistry<FakeRegistryWindow>` can be passed directly - the bound is
 // exactly the surface this function actually calls, nothing Electron-specific.
-export function createMruWindowProxy<
-  TWindow extends RegistryManagedWindow & {
-    isMinimized(): boolean;
-    restore(): void;
-  },
->(registry: WindowRegistry<TWindow>): TrayManagedWindow & ShortcutTargetWindow {
+export function createMruWindowProxy<TWindow extends RegistryManagedWindow>(
+  registry: WindowRegistry<TWindow>,
+): TrayManagedWindow & ShortcutTargetWindow {
   const current = (): TWindow | null => registry.getMruRecord()?.window ?? null;
   return {
     isDestroyed: () => {

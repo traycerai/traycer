@@ -410,7 +410,7 @@ vi.mock("../../runner/runner", async (importOriginal) => {
   };
 });
 
-import { buildProgram, buildProgramWithAgentRoles } from "../../index";
+import { buildProgram } from "../../index";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
 // Native-packaging follow-up bug: previously `traycer-cli/src/index.ts`
@@ -488,7 +488,7 @@ function renderedHelp(cmd: Command): string {
 
 describe("traycer CLI entrypoint registration", () => {
   it("keeps epic and sender context env-only across the entire command tree", () => {
-    const flags = collectOptionFlags(buildProgramWithAgentRoles(true));
+    const flags = collectOptionFlags(buildProgram());
     expect(flags).not.toContain("--epic-id");
     expect(flags).not.toContain("--sender-agent-id");
   });

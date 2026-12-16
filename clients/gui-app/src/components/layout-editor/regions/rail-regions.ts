@@ -66,15 +66,6 @@ export const RAIL_BOTS_REGION: LayoutRegion<"railBots"> = {
   ...railRegionBase("railBots", ["bots", "assistants", "teammates"], null),
 };
 
-export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {
-  id: "railThreads",
-  ...railRegionBase(
-    "railThreads",
-    ["threads", "messages", "discussions"],
-    null,
-  ),
-};
-
 export const RAIL_TERMINALS_REGION: LayoutRegion<"railTerminals"> = {
   id: "railTerminals",
   ...railRegionBase("railTerminals", ["terminals", "shell", "console"], null),

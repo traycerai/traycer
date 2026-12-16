@@ -52,7 +52,10 @@ interface ChatMessageProps {
  *  - `cross-question` - a fork FROM a pending question: same working copy (its
  *    binding verbatim: local stays local, an existing worktree is adopted) to
  *    interrogate the assistant, with the question carried as inline reference
- *    and the composer immediately free. Titled "Cross Question".
+ *    and the composer immediately free. Titled "Cross Question". In a bot's or
+ *    a thread's chat it is a thread of the bot instead, with the question
+ *    quoted in its message box (`crossQuestionInThread`); it forks only where
+ *    `/side` would.
  *  - `ab-worktree` - a fork FROM a pending question into NEW worktrees off each
  *    folder's current branch carrying uncommitted + staged changes, to proceed
  *    down an alternate path in parallel, with the question re-opened as an
@@ -341,8 +344,8 @@ function ChatMessageImpl(props: ChatMessageProps) {
       {/* Mounted for the row's life, so a change of status - "Sending" to
           "Sent · waiting for" the bot, or to "Setting up" - is announced; the
           visible status above is not a live region, as its stamp would
-          announce every tick. In a bot's conversation this is the only place
-          the status is read: the bubble shows its time and a thin bar. */}
+          announce every tick. In a bot's conversation the bubble shows only
+          its time, a thin bar and "Waiting": the full status is read here. */}
       <span className="sr-only" role="status">
         {status ?? ""}
       </span>

@@ -4,11 +4,11 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A teammate's bot and thread in the task panel. The fixture is the real
-// `TaskPanelBotsTab` and `TaskPanelThreadsTab` over one bot of the viewer's
-// own and the rows a task's cloud chat list holds for a teammate: a bot and
-// a thread of it. The claims: their bot is listed in the Bots tab after the
-// viewer's own, with the lock line and no gear or plus; their thread is
-// listed in the Threads tab under All threads, and not under My threads.
+// `TaskPanelBotsTab` over one bot of the viewer's own and the rows a task's
+// cloud chat list holds for a teammate: a bot and a thread of it. The claims:
+// their bot is listed in the Bots tab after the viewer's own, with the lock
+// line and no gear or plus; their thread is listed under their bot once All
+// threads is chosen, and not under My threads.
 //
 // WRITTEN, NOT RUN on the machine it was written on; it runs in CI.
 
@@ -72,25 +72,6 @@ test('their bot has no "…", and the viewer\'s own bot still has one', async ()
   );
   await expect(own.getByTestId(`epic-sidebar-more-${OWN_BOT_ID}`)).toHaveCount(
     1,
-  );
-});
-
-test("their thread is under All threads, and not under My threads", async () => {
-  const page = getPage();
-  const threads = page.getByTestId("task-panel-threads");
-  const group = threads.getByRole("group", { name: "Which threads" });
-
-  await group.getByRole("button", { name: "My threads", exact: true }).click();
-  await expect(
-    threads.getByTestId("task-panel-teammate-thread-row"),
-  ).toHaveCount(0);
-
-  await group.getByRole("button", { name: "All threads", exact: true }).click();
-  const row = threads.getByTestId("task-panel-teammate-thread-row");
-  await expect(row).toBeVisible();
-  await expect(row).toContainText("Which quarter first?");
-  await expect(row).toContainText(
-    "Opens read-only from the last published copy.",
   );
 });
 

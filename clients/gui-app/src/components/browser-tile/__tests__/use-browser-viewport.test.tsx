@@ -8,39 +8,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState, useSyncExternalStore, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  OpenViewBinding,
-  OpenViewConfirmation,
-} from "@traycer/protocol/host/open-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
-import {
-  FakeStreamClient,
-  type FakeStreamSession,
-} from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import {
-  TaskAdmission,
-  TaskPresentationContext,
-  type TaskPresentation,
-} from "@/lib/registries/task-presentation";
-import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
-import {
-  browserGuestOverlay,
-  clearBrowserGuestTilePlacement,
-  setBrowserGuestTilePlacement,
-  startPersistentBrowserGuestHost,
-} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { readVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
-import {
-  BrowserReleaseButton,
-  BrowserViewportFrame,
-} from "../browser-viewport-frame";
-import { OverGuestPage } from "../over-guest-page";
+import { BrowserViewportFrame } from "../browser-viewport-frame";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -62,8 +38,6 @@ const coordinatorSnapshot = vi.hoisted(() => ({
 const pointerSnapshot = vi.hoisted(() => ({ coarse: false }));
 
 const viewportResizeObservers: ControllableViewportResizeObserver[] = [];
-const activeTaskAdmissions: TaskAdmission[] = [];
-const viewportGuestCleanups: Array<() => void> = [];
 
 class ControllableViewportResizeObserver implements ResizeObserver {
   readonly callback: ResizeObserverCallback;
@@ -616,12 +590,6 @@ function NativeFrameProbe(input: {
 
 afterEach(() => {
   cleanup();
-  while (viewportGuestCleanups.length > 0) {
-    viewportGuestCleanups.pop()?.();
-  }
-  while (activeTaskAdmissions.length > 0) {
-    activeTaskAdmissions.pop()?.close("test");
-  }
   Reflect.deleteProperty(navigator, "virtualKeyboard");
   Reflect.deleteProperty(window, "visualViewport");
   // The window hand-off is module state; a press ends whatever a test left.
@@ -1841,6 +1809,7 @@ describe("useBrowserViewport", () => {
         </BrowserSessionsContext.Provider>
       </QueryClientProvider>,
     );
+
     fireEvent.click(screen.getByRole("button", { name: "Resize viewport" }));
     await waitFor(() => {
       expect(setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
@@ -2138,6 +2107,56 @@ describe("useBrowserViewport", () => {
       expect.objectContaining({ claim: true }),
     );
     expect(setViewport).not.toHaveBeenCalled();
+  });
+
+  it("asks a non-holder to Take over only while the agent is acting on the tab", () => {
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const queryClient = new QueryClient();
+    const tree = (agentDriven: boolean): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider
+          value={{
+            ...sessionsState(
+              vi.fn<BrowserSessionsState["setViewport"]>(() =>
+                Promise.resolve(),
+              ),
+              {
+                ...viewportState(),
+                applied: { width: 800, height: 600, dpr: 1 },
+              },
+              vi.fn<BrowserSessionsState["reportViewport"]>(),
+              true,
+            ),
+            items: [
+              sessionInfo({
+                sessionId: "session-1",
+                hostId: "host-1",
+                tabs: [tabInfo({ tabId: "tab-1", agentDriven })],
+              }),
+            ],
+          }}
+        >
+          <NativeFrameProbe focusRect={null} />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    // A required takeover blocks the page behind it; an idle tab only offers a
+    // claim that stays invisible until focused.
+    const takeOverShownAsBlocking = (): boolean =>
+      screen
+        .getByRole("button", { name: "Take over" })
+        .parentElement?.classList.contains("pointer-events-auto") === true;
+
+    const view = render(tree(true));
+    expect(takeOverShownAsBlocking()).toBe(true);
+
+    view.rerender(tree(false));
+    expect(takeOverShownAsBlocking()).toBe(false);
+
+    view.rerender(tree(true));
+    expect(takeOverShownAsBlocking()).toBe(true);
   });
 
   it.each([1, 2])(
@@ -2611,445 +2630,5 @@ describe("useBrowserViewport", () => {
     expect(
       reportViewport.mock.calls.filter(([input]) => input.claim),
     ).toHaveLength(1);
-  });
-
-  function createReadyTaskAdmission(canWrite: boolean): {
-    readonly admission: TaskAdmission;
-    readonly session: FakeStreamSession;
-    readonly subscribe: (listener: () => void) => () => void;
-  } {
-    const client = new FakeStreamClient(true);
-    const listeners = new Set<() => void>();
-    const admission = new TaskAdmission({
-      epicId: "epic-1",
-      hostId: "host-1",
-      userId: "viewer-1",
-      transport: null,
-      retained: client,
-      changed: () => {
-        for (const listener of listeners) listener();
-      },
-    });
-    activeTaskAdmissions.push(admission);
-    const session = client.sessions.at(0);
-    if (session === undefined) {
-      throw new Error("expected TaskAdmission openView stream");
-    }
-    session.negotiatedSchemaVersion = { major: 1, minor: 0 };
-    const binding: OpenViewBinding = {
-      attemptId: "attempt-1",
-      viewId: "view-1",
-    };
-    const confirmation: OpenViewConfirmation = {
-      kind: "openViewConfirmed",
-      hasBinaryPayload: false,
-      confirmationId: "conf-1",
-      binding,
-      subscriberId: "sub-1",
-      readId: null,
-      cut: { revision: "1", anchor: "state", window: 0, empty: false },
-    };
-    session.emit(
-      {
-        kind: "reserved",
-        hasBinaryPayload: false,
-        binding,
-        subscriberId: "sub-1",
-        readId: null,
-        preview: null,
-      },
-      null,
-    );
-    session.emit(
-      {
-        kind: "granted",
-        hasBinaryPayload: false,
-        binding,
-        sequence: 0,
-        remainingMs: 15_000,
-        canDraft: false,
-        home: { kind: "local", hostId: "host-1", generation: 1 },
-        environmentId: null,
-      },
-      null,
-    );
-    admission.opening.confirm(confirmation);
-    admission.appliedSnapshot(binding.attemptId, "1");
-    const confirmed = admission.presentation.confirmation;
-    if (confirmed === null) {
-      throw new Error("expected confirmed task admission");
-    }
-    admission.painted(confirmed);
-    session.emit(
-      {
-        kind: "ready",
-        hasBinaryPayload: false,
-        binding,
-        confirmationId: "conf-1",
-        canWrite,
-      },
-      null,
-    );
-    return {
-      admission,
-      session,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    };
-  }
-
-  function TaskAdmissionProvider(props: {
-    readonly subscribe: (listener: () => void) => () => void;
-    readonly getSnapshot: () => TaskPresentation;
-    readonly children: ReactElement;
-  }): ReactElement {
-    const presentation = useSyncExternalStore(
-      props.subscribe,
-      props.getSnapshot,
-      props.getSnapshot,
-    );
-    return (
-      <TaskPresentationContext value={presentation}>
-        {props.children}
-      </TaskPresentationContext>
-    );
-  }
-
-  function mountViewportGuestOverlay(registrationId: string): HTMLElement {
-    const bridge = new FakeBrowserViewBridge({});
-    const stopHost = startPersistentBrowserGuestHost(bridge, {
-      pointerDown: () => undefined,
-      focus: () => undefined,
-    });
-    const owner = Symbol("viewport-guest");
-    bridge.emitGuestMountRequested({
-      registrationId,
-      partition: "persist:primary",
-    });
-    setBrowserGuestTilePlacement(owner, {
-      registrationId,
-      instanceId: "native-frame",
-      viewTabId: "view-1",
-      viewTabKind: "epic",
-      paneId: "pane-1",
-      presented: true,
-      viewport: null,
-    });
-    viewportGuestCleanups.push(() => {
-      clearBrowserGuestTilePlacement(owner, registrationId);
-      stopHost();
-    });
-    const overlay = browserGuestOverlay(registrationId);
-    if (overlay === null) {
-      throw new Error("expected guest overlay portal container");
-    }
-    return overlay;
-  }
-
-  function TaskLockedFrameProbe(input: {
-    readonly registrationId: string;
-  }): ReactElement {
-    const [tick, setTick] = useState(0);
-    const viewport = useBrowserViewport({
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: "tab-1",
-      instanceId: "native-frame",
-      registrationId: input.registrationId,
-      visible: true,
-      disabled: false,
-      pageZoom: 1,
-      native: true,
-    });
-    return (
-      <div data-testid="task-locked-frame-root" data-tick={tick}>
-        <BrowserReleaseButton
-          shown={viewport.canRelease}
-          onRelease={viewport.release}
-        />
-        <BrowserViewportFrame
-          viewport={viewport}
-          surfaceRef={null}
-          registrationId={input.registrationId}
-        >
-          <div data-testid="task-locked-frame-content" />
-        </BrowserViewportFrame>
-        <OverGuestPage registrationId={input.registrationId}>
-          <div data-testid="independent-guest-portal">
-            Prompt or certificate
-          </div>
-        </OverGuestPage>
-        <button type="button" onClick={viewport.takeOver}>
-          Invoke takeOver
-        </button>
-        <button type="button" onClick={viewport.claim}>
-          Invoke claim
-        </button>
-        <button type="button" onClick={viewport.release}>
-          Invoke release
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setTick((current) => current + 1);
-            void viewport.controller
-              ?.resize(640, 480, null)
-              .catch(() => undefined);
-          }}
-        >
-          Invoke resize
-        </button>
-        <output data-testid="task-locked-state">
-          {String(viewport.locked)}
-        </output>
-        <output data-testid="task-locked-scale">
-          {viewport.controller?.previewScale ?? "none"}
-        </output>
-      </div>
-    );
-  }
-
-  it("locks viewport actions, Take over portal, and handles under a read-only task while keeping OverGuestPage mounted", async () => {
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const overlay = mountViewportGuestOverlay("reg-readonly");
-    const { admission, subscribe } = createReadyTaskAdmission(false);
-    expect(admission.presentation.ready).toBe(true);
-    expect(admission.opening.canAct()).toBe(false);
-
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
-      Promise.resolve(),
-    );
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab = vi.fn();
-    const releaseTab = vi.fn();
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const sessionsFor = (fitOwnerId: string | null): BrowserSessionsState => ({
-      ...sessionsState(
-        setViewport,
-        { ...fixedViewportState(), fitOwnerId },
-        reportViewport,
-        true,
-      ),
-      takeOverTab,
-      releaseTab,
-      items: [
-        sessionInfo({
-          sessionId: "session-1",
-          hostId: "host-1",
-          tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
-        }),
-      ],
-    });
-    const tree = (fitOwnerId: string | null): ReactElement => (
-      <QueryClientProvider client={queryClient}>
-        <TaskAdmissionProvider
-          subscribe={subscribe}
-          getSnapshot={() => admission.presentation}
-        >
-          <BrowserSessionsContext.Provider value={sessionsFor(fitOwnerId)}>
-            <TaskLockedFrameProbe registrationId="reg-readonly" />
-          </BrowserSessionsContext.Provider>
-        </TaskAdmissionProvider>
-      </QueryClientProvider>
-    );
-    const view = render(tree(null));
-
-    expect(screen.getByTestId("task-locked-state").textContent).toBe("true");
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(
-      screen.queryByRole("separator", { name: "Resize viewport width" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: "Resize viewport from bottom right",
-      }),
-    ).toBeNull();
-    expect(
-      overlay.contains(screen.getByTestId("independent-guest-portal")),
-    ).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "Invoke takeOver" }));
-    fireEvent.click(screen.getByRole("button", { name: "Invoke claim" }));
-    fireEvent.click(screen.getByRole("button", { name: "Invoke resize" }));
-
-    view.rerender(tree(JSON.stringify(["window-a", "native-frame"])));
-    expect(
-      screen.queryByRole("separator", { name: "Resize viewport width" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Invoke release" }));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(releaseTab).not.toHaveBeenCalled();
-    expect(setViewport).not.toHaveBeenCalled();
-    expect(reportViewport.mock.calls.filter(([input]) => input.claim)).toEqual(
-      [],
-    );
-  });
-
-  it("clears pending gestures, unmounts Take over and handles, and blocks mutations when canAct() is withdrawn live", async () => {
-    pointerSnapshot.coarse = true;
-    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const overlay = mountViewportGuestOverlay("reg-withdraw");
-
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
-      Promise.resolve(),
-    );
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab = vi.fn();
-    const releaseTab = vi.fn();
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const sessionsFor = (fitOwnerId: string | null): BrowserSessionsState => ({
-      ...sessionsState(
-        setViewport,
-        { ...fixedViewportState(), fitOwnerId },
-        reportViewport,
-        true,
-      ),
-      takeOverTab,
-      releaseTab,
-      items: [
-        sessionInfo({
-          sessionId: "session-1",
-          hostId: "host-1",
-          tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
-        }),
-      ],
-    });
-
-    const first = createReadyTaskAdmission(true);
-    expect(first.admission.presentation.ready).toBe(true);
-    expect(first.admission.opening.canAct()).toBe(true);
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <TaskAdmissionProvider
-          subscribe={first.subscribe}
-          getSnapshot={() => first.admission.presentation}
-        >
-          <BrowserSessionsContext.Provider value={sessionsFor(null)}>
-            <TaskLockedFrameProbe registrationId="reg-withdraw" />
-          </BrowserSessionsContext.Provider>
-        </TaskAdmissionProvider>
-      </QueryClientProvider>,
-    );
-
-    expect(screen.getByTestId("task-locked-state").textContent).toBe("false");
-    expect(
-      overlay.contains(screen.getByRole("button", { name: "Take over" })),
-    ).toBe(true);
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TaskAdmissionProvider
-          subscribe={first.subscribe}
-          getSnapshot={() => first.admission.presentation}
-        >
-          <BrowserSessionsContext.Provider
-            value={sessionsFor(JSON.stringify(["window-a", "native-frame"]))}
-          >
-            <TaskLockedFrameProbe registrationId="reg-withdraw" />
-          </BrowserSessionsContext.Provider>
-        </TaskAdmissionProvider>
-      </QueryClientProvider>,
-    );
-    expect(
-      screen.getByRole("separator", { name: "Resize viewport width" }),
-    ).toBeTruthy();
-
-    const content = screen.getByTestId("task-locked-frame-content");
-    fireEvent.pointerDown(content, {
-      pointerId: 1,
-      pointerType: "touch",
-      clientX: 100,
-      clientY: 100,
-      button: 0,
-      buttons: 1,
-    });
-    fireEvent.pointerDown(content, {
-      pointerId: 2,
-      pointerType: "touch",
-      clientX: 200,
-      clientY: 100,
-      button: 0,
-      buttons: 1,
-    });
-    fireEvent.pointerMove(content, {
-      pointerId: 2,
-      pointerType: "touch",
-      clientX: 250,
-      clientY: 100,
-      button: 0,
-      buttons: 1,
-    });
-    const scaleBeforeWithdrawal =
-      screen.getByTestId("task-locked-scale").textContent;
-    expect(scaleBeforeWithdrawal).toBe("1.5");
-    reportViewport.mockClear();
-
-    act(() => {
-      first.session.emit(
-        { kind: "closed", hasBinaryPayload: false, reason: "withdrawn" },
-        null,
-      );
-    });
-
-    expect(first.admission.opening.canAct()).toBe(false);
-    expect(screen.getByTestId("task-locked-state").textContent).toBe("true");
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(
-      overlay.contains(screen.getByTestId("independent-guest-portal")),
-    ).toBe(true);
-
-    fireEvent.pointerMove(content, {
-      pointerId: 2,
-      pointerType: "touch",
-      clientX: 300,
-      clientY: 100,
-      button: 0,
-      buttons: 1,
-    });
-    expect(screen.getByTestId("task-locked-scale").textContent).toBe(
-      scaleBeforeWithdrawal,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Invoke takeOver" }));
-    fireEvent.click(screen.getByRole("button", { name: "Invoke claim" }));
-    fireEvent.click(screen.getByRole("button", { name: "Invoke release" }));
-    fireEvent.click(screen.getByRole("button", { name: "Invoke resize" }));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(
-      screen.queryByRole("separator", { name: "Resize viewport width" }),
-    ).toBeNull();
-    expect(
-      overlay.contains(screen.getByTestId("independent-guest-portal")),
-    ).toBe(true);
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(releaseTab).not.toHaveBeenCalled();
-    expect(setViewport).not.toHaveBeenCalled();
-    expect(reportViewport.mock.calls.filter(([input]) => input.claim)).toEqual(
-      [],
-    );
   });
 });

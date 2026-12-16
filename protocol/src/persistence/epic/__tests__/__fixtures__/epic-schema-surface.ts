@@ -7929,17 +7929,6 @@ export const epicSchemaSurfaceBaseline = {
                 }
               ]
             },
-            "lastDeliveredRolesDigest": {
-              "default": null,
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "routing": {
               "type": "string",
               "enum": [
@@ -10318,17 +10307,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "type": "string"
                 }
@@ -10498,17 +10476,6 @@ export const epicSchemaSurfaceBaseline = {
                   ]
                 },
                 "pinnedUserProviderHandle": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "lastDeliveredRolesDigest": {
                   "default": null,
                   "anyOf": [
                     {
@@ -10705,17 +10672,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "type": "string"
                 }
@@ -10895,17 +10851,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "default": null,
                   "anyOf": [
@@ -10933,52 +10878,6 @@ export const epicSchemaSurfaceBaseline = {
                 "agentMode"
               ]
             }
-          ]
-        }
-      },
-      "roleClaims": {
-        "default": {},
-        "type": "object",
-        "propertyNames": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "additionalProperties": {
-          "type": "object",
-          "properties": {
-            "claimId": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
-            "agentId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "userId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "role": {
-              "type": "string"
-            },
-            "scope": {
-              "type": "string"
-            },
-            "claimedAt": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            }
-          },
-          "required": [
-            "claimId",
-            "agentId",
-            "userId",
-            "role",
-            "scope",
-            "claimedAt"
           ]
         }
       }
@@ -19320,17 +19219,6 @@ export const epicSchemaSurfaceBaseline = {
                 }
               ]
             },
-            "lastDeliveredRolesDigest": {
-              "default": null,
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "routing": {
               "type": "string",
               "enum": [
@@ -19366,8 +19254,7 @@ export const epicSchemaSurfaceBaseline = {
             "messages",
             "events",
             "archivedAt",
-            "pinnedUserProviderHandle",
-            "lastDeliveredRolesDigest"
+            "pinnedUserProviderHandle"
           ],
           "additionalProperties": false
         }
@@ -21764,17 +21651,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "type": "string"
                 }
@@ -21800,7 +21676,6 @@ export const epicSchemaSurfaceBaseline = {
                 "archivedAt",
                 "pendingForkSourceHarnessSessionId",
                 "pinnedUserProviderHandle",
-                "lastDeliveredRolesDigest",
                 "harnessSessionId"
               ],
               "additionalProperties": false
@@ -21964,17 +21839,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "default": null,
                   "anyOf": [
@@ -22008,7 +21872,6 @@ export const epicSchemaSurfaceBaseline = {
                 "archivedAt",
                 "pendingForkSourceHarnessSessionId",
                 "pinnedUserProviderHandle",
-                "lastDeliveredRolesDigest",
                 "harnessSessionId"
               ],
               "additionalProperties": false
@@ -22172,17 +22035,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "type": "string"
                 }
@@ -22208,7 +22060,6 @@ export const epicSchemaSurfaceBaseline = {
                 "archivedAt",
                 "pendingForkSourceHarnessSessionId",
                 "pinnedUserProviderHandle",
-                "lastDeliveredRolesDigest",
                 "harnessSessionId"
               ],
               "additionalProperties": false
@@ -22372,17 +22223,6 @@ export const epicSchemaSurfaceBaseline = {
                     }
                   ]
                 },
-                "lastDeliveredRolesDigest": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "harnessSessionId": {
                   "default": null,
                   "anyOf": [
@@ -22416,59 +22256,11 @@ export const epicSchemaSurfaceBaseline = {
                 "archivedAt",
                 "pendingForkSourceHarnessSessionId",
                 "pinnedUserProviderHandle",
-                "lastDeliveredRolesDigest",
                 "harnessSessionId"
               ],
               "additionalProperties": false
             }
           ]
-        }
-      },
-      "roleClaims": {
-        "default": {},
-        "type": "object",
-        "propertyNames": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "additionalProperties": {
-          "type": "object",
-          "properties": {
-            "claimId": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
-            "agentId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "userId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "role": {
-              "type": "string"
-            },
-            "scope": {
-              "type": "string"
-            },
-            "claimedAt": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            }
-          },
-          "required": [
-            "claimId",
-            "agentId",
-            "userId",
-            "role",
-            "scope",
-            "claimedAt"
-          ],
-          "additionalProperties": false
         }
       }
     },
@@ -22481,8 +22273,7 @@ export const epicSchemaSurfaceBaseline = {
       "chats",
       "artifacts",
       "deletedArtifacts",
-      "tuiAgents",
-      "roleClaims"
+      "tuiAgents"
     ],
     "additionalProperties": false,
     "$defs": {

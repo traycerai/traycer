@@ -2652,6 +2652,7 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
           draftBlobBridgeSupported: () => false,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },
@@ -2674,7 +2675,6 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
       events: [],
       archivedAt: null,
       pinnedUserProviderHandle: null,
-      lastDeliveredRolesDigest: null,
     };
     stream.onConnectionStatus("open", null, null, null);
     stream.onSnapshot({

@@ -7,7 +7,7 @@ import { READERS, textsOf, type IngestReader } from "./artifact-ingest-readers";
 /**
  * Growth rows for the whitespace trims the patched tiptap packages run while a
  * Markdown or HTML body is read (`patches/@tiptap%2F{core,extension-list,
- * markdown}@3.30.1.patch`). Each row reads one input at N and at 4N through the
+ * markdown}@3.31.4.patch`). Each row reads one input at N and at 4N through the
  * real readers and requires the larger run to cost about 4x the smaller, not
  * 16x: `.replace(/[ \t\n]+$/, "")` retries a long whitespace run that sits
  * INSIDE the text from every position of the run, which is quadratic. There is

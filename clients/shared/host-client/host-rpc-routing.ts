@@ -34,10 +34,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `sender-host` - `agent.sendMessage`: the host that runs the SENDING
  *   agent's chat. The send contract authorizes only a local sender, and
  *   cross-host delivery happens from there; the pool refuses it.
- * - `selected-host` - RPCs about the person's input devices (`speech.*`):
- *   the person's own selected single-tenant host, whatever the caller's
- *   target is. Never a sandbox and never the pool, so audio and on-device
- *   models never leave the person's machines.
+ * - `selected-host` - Input-device RPCs (`speech.*`) go to the effective
+ *   computer regardless of the caller's target. Sandboxes and the pool
+ *   cannot serve input devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
@@ -59,8 +58,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), and the owner-qualified at-rest stream
- *   (`chat.boundAtRest`). Always the pool in a build with one.
+ *   (`chat.serving.subscribe`), the server's published fact. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
@@ -334,11 +333,10 @@ function streamFamilyAnswerer(
 }
 
 /**
- * Where one unary call of `method` goes. `target` is the host the caller's
- * requester names, or `null` for a requester bound to no host (the app served
- * by the pool has no effective computer), and `targetMethods` what that peer
- * negotiated (`null` before its first handshake); `selectedHost` is the
- * person's selected host, for `selected-host`; `serving` and
+ * Where one unary call of `method` goes. `target` is the requester's host
+ * or `null` if unbound. `targetMethods` lists the methods that peer negotiated
+ * (`null` before its first handshake). `selectedHost` is the effective
+ * computer for `selected-host` calls. `serving` and
  * `callEnvironmentId` decide an `account-wide` call.
  */
 export function decideHostRpcDispatch(
@@ -491,8 +489,8 @@ export function decideHostStreamDispatch(
  * cache entry are filed under it, so a list's key names the peer that answers
  * it and a move between peers is one refetch; within a session the answer is
  * stable, since it moves only with the serving peer or that peer's manifest.
- * An input-device answer is filed under the person's selected host when the
- * reader knows it (`null` keeps the caller's).
+ * An input-device answer is filed under the effective computer when the
+ * reader knows it (`null` keeps the caller's host id).
  */
 export function hostRpcServingTierHostId(
   method: string,
@@ -642,9 +640,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.listProviderProfiles": "target-host",
   "agent.resolveMessagePeer": "target-host",
   "agent.resolveReference": "addressed-peer",
-  "agent.roles.claim": "target-host",
-  "agent.roles.list": "target-host",
-  "agent.roles.relinquish": "target-host",
   "agent.selectionGuide": "target-host",
   "agent.selectionGuide.getGlobal": "target-host",
   "agent.selectionGuide.getGlobalOnboardingDraft": "target-host",
@@ -1135,7 +1130,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
   "canvas.subscribe": "target-host",
-  "chat.boundAtRest": "pool-only",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
@@ -1144,7 +1138,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
-  "epic.openView": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",
@@ -1164,7 +1157,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.notifications.feed.subscribe": "target-host",
   "host.notifications.subscribe": "target-host",
   "host.sandbox.egress.subscribe": "target-host",
-  "host.taskAccess.watch": "target-host",
   "host.tunnel.open": "target-host",
   "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeOutput": "target-host",

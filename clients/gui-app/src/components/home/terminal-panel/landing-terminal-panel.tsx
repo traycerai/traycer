@@ -65,7 +65,7 @@ import {
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
@@ -2090,11 +2090,6 @@ function LandingTerminalPanelContents(
     props.landingPageId,
     landingPanelCoverage({ panelOpen: props.panelOpen, fullOverlay }),
   );
-  // Same touch-key treatment as the epic terminal tiles: at phone width the
-  // open panel is a full overlay, so the key bar mounts under the body and
-  // the keyboard inset pads the covered strip (0 wherever the platform
-  // resizes the layout itself). Desktop keeps its physical keyboard.
-  const keyboardInset = useVirtualKeyboardInset();
   // Under the installed app's native-resize keyboard mode the measured inset
   // stays 0 while the keyboard is up; the plugin-fed native state is the live
   // signal there (drives the key bar's padding, not the overlay geometry).
@@ -2108,6 +2103,7 @@ function LandingTerminalPanelContents(
     activeInstanceId: props.activeInstanceId,
   });
   const keyBarActive = isMobile && props.panelOpen && keyBarInstanceId !== null;
+  const keyboardInset = useVirtualKeyboardInsetWhen(keyBarActive);
   const { onOpenNewTab } = props;
   const openNewTab = useCallback(() => onOpenNewTab?.(), [onOpenNewTab]);
   useLandingTerminalShortcuts({

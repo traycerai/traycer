@@ -36,7 +36,7 @@ import * as loginFlow from "../login-flow";
 import * as installAuth from "../../host/install-auth";
 import * as credentialProvisioning from "../../host/credential-provisioning";
 import { config } from "../../config";
-import { buildProgramWithAgentRoles } from "../../index";
+import { buildProgram } from "../../index";
 import { runSignInPreflight } from "../../host/install-auth";
 
 const logger = vi.hoisted(() => ({
@@ -184,7 +184,7 @@ async function publishLiveHost(): Promise<void> {
 }
 
 async function runCli(args: string[]) {
-  const program = buildProgramWithAgentRoles(false);
+  const program = buildProgram();
   program.exitOverride();
   for (const command of program.commands) command.exitOverride();
   let stdout = "";

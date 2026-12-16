@@ -180,7 +180,7 @@ test.describe("the canvas at the top placement", () => {
     // The pipeline end to end, with real moves onto three regions of three
     // kinds: a rail icon, a composer control and a dock member. The sweep
     // above is what makes each of the twenty-two of them work.
-    for (const regionId of ["railThreads", "mic", "changedFiles"]) {
+    for (const regionId of ["railSharing", "mic", "changedFiles"]) {
       const box = await requireRect(page, regionSelector(regionId));
       await moveTo(page, box.cx, box.cy);
       await expect
@@ -208,7 +208,7 @@ test.describe("the canvas at the top placement", () => {
       "model",
       "access",
       "mic",
-      "railThreads",
+      "railSharing",
       "changedFiles",
     ];
     const names = await probeValue<Readonly<Partial<Record<string, string>>>>(
@@ -321,8 +321,8 @@ test.describe("the canvas at the top placement", () => {
 
   test("a real drag of a rail icon across a divider is one history step", async () => {
     // The tight geometry, on the rail as it is measured: the divider sits
-    // right before Terminals (a 4px gap, an 8px divider, a 4px gap), the Bots
-    // stack and Threads before it.
+    // right before Terminals (a 4px gap, an 8px divider, a 4px gap), with the
+    // Bots stack before it.
     // Terminals' leading edge is aimed DROP_OVERSHOOT past the divider and the
     // pointer placed half a member behind it, so the pointer travels further
     // than the member (`drag-engine.ts` takes its grab point at the move that
@@ -804,7 +804,6 @@ test.describe("the canvas at the top placement", () => {
  */
 const CANVAS_REGIONS = [
   "railBots",
-  "railThreads",
   "railTerminals",
   "railGitDiff",
   "railSharing",
@@ -979,16 +978,15 @@ const DROP_OVERSHOOT = 18;
 
 /**
  * `railTerminals` ended up above the divider, however the gesture got it there.
- * Terminals heads a three-member stack, so dragging its icon carries the whole
- * stack (Terminals, Browsers, Simulators) above the divider together.
+ * Terminals stands alone in the shipped rail, so dragging its icon moves only
+ * Terminals above the divider.
  *
  * The shipped rail carries no dividers (L-155), so the rail plan puts one in
- * first through the product's own add-divider action - between Threads and
- * Terminals, so Terminals is the icon beside the divider and the measured
- * geometry the overshoot is tuned on is unchanged.
+ * first through the product's own add-divider action - between Artifacts and
+ * Terminals. Terminals crosses on its own, leaving the divider before Browsers
+ * and the Browsers+Simulators stack.
  *
- * `stack:railBots+railArtifacts`,
- * `stack:railTerminals+railBrowsers+railSimulators` and
+ * `stack:railBots+railArtifacts`, `stack:railBrowsers+railSimulators` and
  * `stack:railGitDiff+railPullRequests` are the shipped rail's stack LINKS
  * (L-166), each named after the members it joins. A link is a member of the
  * order like any other entry, so they are named here; the rail draws each
@@ -998,12 +996,11 @@ const TERMINALS_ABOVE_THE_DIVIDER = [
   "railBots",
   "stack:railBots+railArtifacts",
   "railArtifacts",
-  "railThreads",
   "railTerminals",
-  "stack:railTerminals+railBrowsers+railSimulators",
-  "railBrowsers",
-  "railSimulators",
   "divider:1",
+  "railBrowsers",
+  "stack:railBrowsers+railSimulators",
+  "railSimulators",
   "railGitDiff",
   "stack:railGitDiff+railPullRequests",
   "railPullRequests",

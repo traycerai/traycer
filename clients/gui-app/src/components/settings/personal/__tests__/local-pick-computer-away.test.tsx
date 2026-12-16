@@ -194,7 +194,6 @@ function holdServingLeaseOnAway(): void {
   mountTestSelectionAuthority({
     hosts: WINDOW_AND_AWAY_FLEET,
     localHostId: WINDOW_HOST_ID,
-    savedPick: WINDOW_HOST_ID,
     readyComputers: [WINDOW_HOST_ID, AWAY_HOST_ID],
     pool: "disabled",
   });
@@ -935,7 +934,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 });
 
-/** The window's own computer is the active host, and G is the picked one. */
+/** G is the only computer in the fleet and has no live session. */
 function setActiveAwayHostLists(input: {
   readonly awayConnectivity: HostListItem["status"]["connectivity"];
   readonly leases: readonly HostLeaseSnapshot[];
@@ -944,19 +943,20 @@ function setActiveAwayHostLists(input: {
   world.localHostId = WINDOW_HOST_ID;
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
-  // The ambient requester follows the effective host, which is G itself: the
-  // authority's own pick, the computer a person saved. No session is live, so
-  // the computer's offline listing is not contradicted by a lease.
+  // With only the remote computer in the authority fleet (no local host up),
+  // derivation's single-host arm sets effectiveHostId to G directly. No session
+  // is live, so G's offline listing is not contradicted by a lease.
   mountTestSelectionAuthority({
-    hosts: WINDOW_AND_AWAY_FLEET,
-    localHostId: WINDOW_HOST_ID,
-    savedPick: AWAY_HOST_ID,
+    hosts: WINDOW_AND_AWAY_FLEET.filter(
+      (entry) => entry.hostId === AWAY_HOST_ID,
+    ),
+    localHostId: null,
     readyComputers: [],
     pool: "disabled",
   });
 }
 
-describe("Local pick naming the window's active computer, listed offline: regions that read the ambient host", () => {
+describe("Settings panels when the local pick names the only computer and it is offline", () => {
   it("Permissions ▸ Browser shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
     recordRegionManifests();
     localPick();

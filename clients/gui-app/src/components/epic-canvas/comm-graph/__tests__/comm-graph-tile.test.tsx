@@ -78,9 +78,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-a",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
   useDerivedEffectiveHostId: () => "host-a",
@@ -332,8 +330,7 @@ function seedDoc(doc: Y.Doc): void {
   archived.set("messages", new Y.Array<unknown>());
   chats.set(ARCHIVED_CHAT_ID, archived);
 
-  // Predates `Chat.hostId` - stays unattributed rather than being guessed at
-  // from the app's active host.
+  // A legacy chat without Chat.hostId stays unattributed.
   const legacy = new Y.Map<unknown>();
   legacy.set("id", LEGACY_CHAT_ID);
   legacy.set("title", "Legacy");
@@ -1063,9 +1060,8 @@ describe("CommGraphTile", () => {
         screen.getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`),
       ).toBeDefined();
     });
-    // Rendered, marked, and NOT attributed to the app's active host - which
-    // would otherwise move the node (and reset that host's subscription,
-    // events and cursor) every time the user switched hosts elsewhere.
+    // Assigning the serving computer would reset the node's subscription,
+    // events and cursor whenever the app connects to another computer.
     // `host-unknown` is a property of the agent's OWN record (a legacy chat
     // predating `Chat.hostId`), never a subscription status, so it can never
     // reach `snapshot.hosts` and the header's feed-health dot has no way to

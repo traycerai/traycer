@@ -131,7 +131,11 @@ describe("text typed before the chat's host answers", () => {
     ];
     view.rerender(restoredPlacementUi("writable", true, null));
     expect(await screen.findByRole("textbox")).toBe(editor);
-    expect(screen.getByTestId("open-requests-bar")).toBeTruthy();
+    // The requests are read where they are answered: their count is told to
+    // a screen reader, and the dock's line shows their chip.
+    expect(
+      screen.getAllByRole("status").map((node) => node.textContent),
+    ).toContain("3 need you");
     expect(editor.textContent).toContain("saved + unsent");
     expect(answers.submit?.sendDisabled).toBe(false);
 

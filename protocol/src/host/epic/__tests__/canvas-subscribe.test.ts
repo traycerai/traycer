@@ -6,42 +6,13 @@ import {
   canvasSubscribeOpenRequestSchemaV10,
   canvasSubscribeServerFrameSchemaV10,
   canvasSubscribeV10,
-  canvasSubscribeV11,
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 
-describe("canvas.subscribe contract", () => {
-  it("keeps the original subscription alongside bound openings", () => {
+describe("canvas.subscribe@1.0 contract", () => {
+  it("registers canvas.subscribe at v1.0 in hostStreamRpcRegistry", () => {
     const line = hostStreamRpcRegistry[CANVAS_SUBSCRIBE_METHOD][1];
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(0);
     expect(line.versions[0].contract).toBe(canvasSubscribeV10);
-    expect(line.versions[1].contract).toBe(canvasSubscribeV11);
-  });
-
-  it("retains the binding and ordered confirmation only on the new minor", () => {
-    const binding = { attemptId: "attempt", viewId: "view" };
-    const request = {
-      epicId: "epic-1",
-      artifactId: "canvas-1",
-      opening: binding,
-    };
-    const confirmation = {
-      kind: "openViewConfirmed",
-      hasBinaryPayload: false,
-      binding,
-      subscriberId: "subscriber",
-      confirmationId: "confirmation",
-      readId: null,
-      cut: { revision: "1", anchor: "canvas", window: 0, empty: false },
-    };
-    expect(canvasSubscribeV11.openRequestSchema.parse(request)).toEqual(
-      request,
-    );
-    expect(canvasSubscribeV11.serverFrameSchema.parse(confirmation)).toEqual(
-      confirmation,
-    );
-    expect(
-      canvasSubscribeV10.serverFrameSchema.safeParse(confirmation).success,
-    ).toBe(false);
   });
 
   it("accepts valid open requests and rejects empty identifiers", () => {

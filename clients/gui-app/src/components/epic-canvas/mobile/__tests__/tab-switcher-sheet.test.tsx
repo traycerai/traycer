@@ -160,7 +160,7 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       ...reversed
-        .filter((panelId) => panelId !== "bots" && panelId !== "threads")
+        .filter((panelId) => panelId !== "bots")
         .map((panelId) => `mobile-switcher-tab-${panelId}`),
     ]);
   });
@@ -254,24 +254,21 @@ describe("<TabSwitcherSheet />", () => {
     expect(screen.getByTestId("mock-artifacts-list")).toBeTruthy();
   });
 
-  it.each(["bots", "threads"] as const)(
-    "shows its first panel, with one selected tab and one visible body, when the drawer left %s chosen, and keeps that choice for the drawer",
-    (chosen) => {
-      useLeftPanelStore.getState().setActivePanelId(TAB_ID, chosen);
+  it("shows its first panel, with one selected tab and one visible body, when the drawer left bots chosen, and keeps that choice for the drawer", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
 
-      renderSheet(true, () => {});
+    renderSheet(true, () => {});
 
-      const selected = screen.getAllByRole("tab", { selected: true });
-      expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
-        "mobile-switcher-tab-artifacts",
-      ]);
-      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-      expect(screen.getByRole("tabpanel", { name: "Artifacts" })).toBeTruthy();
-      expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
-        chosen,
-      );
-    },
-  );
+    const selected = screen.getAllByRole("tab", { selected: true });
+    expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
+      "mobile-switcher-tab-artifacts",
+    ]);
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(screen.getByRole("tabpanel", { name: "Artifacts" })).toBeTruthy();
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
+      "bots",
+    );
+  });
 
   it("carries no visible 'Switch tab' heading - the DrawerTitle is screen-reader only", () => {
     renderSheet(true, () => {});

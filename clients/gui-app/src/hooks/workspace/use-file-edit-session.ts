@@ -52,15 +52,12 @@ export function useFileEditSession(props: {
   readonly diskContent: string | null;
   readonly surfaceId: string;
   readonly autoAttach: boolean;
-  readonly permission?:
-    | { readonly canAct: () => boolean; readonly signal: AbortSignal }
-    | undefined;
 }): FileEditSessionController {
   const identityKey = useMemo(
     () => fileEditIdentityKey(props.identity),
     [props.identity],
   );
-  const { mutateAsync } = useWorkspaceWriteFile(props.client, props.permission);
+  const { mutateAsync } = useWorkspaceWriteFile(props.client);
   const writer = useCallback(
     (request: Parameters<typeof mutateAsync>[0]) => mutateAsync(request),
     [mutateAsync],

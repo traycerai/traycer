@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   focusedTurnBody,
   type FocusedTurnBody,
@@ -562,7 +562,7 @@ describe("focusedTurnBody", () => {
     expect(json).not.toContain("PRIVATE-TOOL-NAME");
   });
 
-  it("preserves block type on PR stand-ins (tool_call stays tool_call, command stays command)", () => {
+  it("reduces PR creation tools and commands to an empty run without display parts", () => {
     const turn = assistantTurnWith(
       [
         toolCall({
@@ -587,19 +587,8 @@ describe("focusedTurnBody", () => {
     );
 
     const body = buildTurnBody([turn], [], "t-pr", false);
-    const blocks = assistantBlocksOf(body);
-    const toolStandIn = blocks.find((block) => block.blockId === "pr-tool");
-    const cmdStandIn = blocks.find((block) => block.blockId === "pr-cmd");
-
-    expect(toolStandIn?.type).toBe("tool_call");
-    if (toolStandIn?.type === "tool_call") {
-      expect(toolStandIn.toolName).toBe("create_pull_request");
-    }
-    expect(cmdStandIn?.type).toBe("command");
-    if (cmdStandIn?.type === "command") {
-      expect(cmdStandIn.command).toBe("gh pr create --repo owner/repo");
-      expect(cmdStandIn.cwd).toBeNull();
-    }
+    expect(body.slices.get(0)?.partIds).toEqual([]);
+    expect(assistantBlocksOf(body)).toMatchObject([{ type: "text", text: "" }]);
   });
 });
 
@@ -1512,7 +1501,6 @@ describe("focusedTurnBody assembly", () => {
       "interview-1",
       "approval-1",
       "react-1",
-      "pr-1",
     ]);
     const copied = new Set(assistantBlocksOf(body).map((b) => b.blockId));
     for (const id of partIds) expect(copied.has(id)).toBe(true);

@@ -242,7 +242,6 @@ vi.mock("@/components/ui/tooltip-wrapper", () => ({
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactRecords: () => mocks.records,
-  useEpicAgentRoleClaimsByAgentId: () => ({}),
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
 }));

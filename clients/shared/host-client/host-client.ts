@@ -32,7 +32,6 @@ import {
   type AvailabilityRecoveryKind,
 } from "../host-transport/availability-recovery-kind";
 import type { HostDirectoryEntry } from "./host-directory";
-import { anyAbortSignal } from "../auth/request-abort";
 import { StaleHostBindingAuthorityError } from "./host-binding-authority-error";
 import { HostBindingAuthorityRegistry } from "./host-binding-authority-registry";
 import {
@@ -198,7 +197,7 @@ export interface HostClientOptions<Registry extends VersionedRpcRegistry> {
 export interface HostClientRouting {
   /** Frozen at load from build configuration; see `HostRpcTierPlan`. */
   readonly plan: HostRpcTierPlan;
-  /** The person's selected host, read at dispatch. */
+  /** The effective computer, read at dispatch. */
   readonly selectedHostId: () => string | null;
   /** The app's serving peer and its manifest, read at dispatch. */
   readonly serving: () => HostServingDecision;
@@ -1101,14 +1100,11 @@ export class HostClient<
       entry,
       method,
       params,
-      options.signal,
+      options,
       schedulingContract,
       options.copyReadRetryId,
       (authority) => {
-        const abortSignal =
-          options.dispatchSignal === undefined
-            ? authority.abortSignal
-            : anyAbortSignal([authority.abortSignal, options.dispatchSignal]);
+        const { abortSignal } = authority;
         const lifetime = options.dispatchSignal;
         if (lifetime !== undefined) {
           if (abortSignal.aborted) return Promise.reject(abortSignal.reason);
@@ -1126,7 +1122,7 @@ export class HostClient<
 
         const requestOptions = {
           idempotencyKey,
-          authority: { ...authority, abortSignal },
+          authority,
           ...(callerContract === undefined ? {} : { callerContract }),
           // Every dispatch this client originates is a caller's FIRST attempt.
           // The replay requirement is raised one layer down, by
@@ -1240,7 +1236,7 @@ export class HostClient<
       entry,
       method,
       params,
-      undefined,
+      { signal: undefined },
       undefined,
       undefined,
       (authority) =>
@@ -1257,7 +1253,7 @@ export class HostClient<
     entry: HostDirectoryEntry | null,
     method: Method,
     params: RequestOfMethod<Registry, Method>,
-    signal: AbortSignal | undefined,
+    options: Pick<HostRequestDispatchOptions, "signal" | "dispatchSignal">,
     callerContract: HostCallerContract | undefined,
     copyReadRetryId: string | undefined,
     execute: (
@@ -1291,17 +1287,22 @@ export class HostClient<
       if (routed === null || this.requestContext === null) {
         return Promise.reject(new StaleHostBindingAuthorityError("unbound"));
       }
-      const captured = this.captureAuthority(routed, this.requestContext);
+      const context = this.requestContext;
+      const captured = this.captureAuthority(routed, context);
       return this.requestCoordinator.request({
         hostId: routed.hostId,
-        userId: this.requestContext.identity.userId,
+        userId: context.identity.userId,
         method,
         params,
         ...(callerContract === undefined ? {} : { callerContract }),
         copyReadRetryId,
         authority: captured.authority,
         authorityDomain: captured.authorityDomain,
-        signal,
+        lifetimes: {
+          context: context.abortSignal,
+          dispatch: options.dispatchSignal,
+        },
+        signal: options.signal,
         execute,
       });
     } catch (error) {
@@ -1372,8 +1373,7 @@ export class HostClient<
       authority: {
         endpoint: binding.endpoint,
         bearer: context.credentials,
-        // Not `AbortSignal.any`, which the iOS WebView floor lacks.
-        abortSignal: anyAbortSignal([binding.abortSignal, context.abortSignal]),
+        abortSignal: binding.abortSignal,
         // A READER over this exact context, not its value at capture. The
         // earlier version snapshotted here and argued that pairing it with the
         // bearer made them "one snapshot"; that was wrong in the one direction

@@ -2,7 +2,13 @@ import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { createChatCapture } from "./chat-tile-queue-edit-captures";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  createChatCapture,
+  createChatMutationTestState,
+  submitCapture,
+} from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -152,4 +158,32 @@ describe("/btw that is not a thread", () => {
       sourceChatId: CHAT_ARTIFACT.id,
     });
   });
+});
+
+it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
+  const firstMutation = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = firstMutation;
+
+  const rerender = await mountSideChatTile("bot", 6, true);
+  const initialCallback = submitCapture.onSideChat;
+  expect(initialCallback).not.toBeNull();
+
+  rerender();
+
+  expect(submitCapture.onSideChat).toBe(initialCallback);
+
+  const currentMutation = vi.fn(
+    (_request: CreateChatMutationInput) =>
+      new Promise<CreateChatResponseV12>(() => undefined),
+  );
+  createChatMutationTestState.mutateAsync = currentMutation;
+
+  rerender();
+  mountComposer(TYPED).submit();
+
+  expect(firstMutation).not.toHaveBeenCalled();
+  expect(currentMutation).toHaveBeenCalledOnce();
 });

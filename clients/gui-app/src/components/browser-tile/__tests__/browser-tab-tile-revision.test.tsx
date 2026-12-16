@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { BROWSER_SCREENCAST_FRAME_MINOR } from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   BrowserSessionInfo,
@@ -304,11 +303,6 @@ function end(stream: FakeStreamSession): void {
 }
 
 function paintFrame(stream: FakeStreamSession): HTMLImageElement {
-  const version = stream.getNegotiatedSchemaVersion();
-  const provenance =
-    version?.major === 2 && version.minor >= BROWSER_SCREENCAST_FRAME_MINOR
-      ? { provenance: { replaySeed: false, reuse: null } }
-      : {};
   act(() => {
     stream.emit(
       {
@@ -325,7 +319,6 @@ function paintFrame(stream: FakeStreamSession): HTMLImageElement {
         kind: "frame",
         hasBinaryPayload: true,
         sequence: 1,
-        ...provenance,
         metadata: {
           offsetTop: 0,
           pageScaleFactor: 1,
@@ -572,7 +565,7 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   expect(streamClient.sessions).toEqual([stream]);
 });
 
-it("does not retain an unclassified task frame in a dormant placeholder", () => {
+it("keeps a dormant placeholder scoped to its frame identity and cache generation", () => {
   const streamClient = new ScreencastLineStreamClient(
     true,
     CURRENT_SCREENCAST_LINE,
@@ -592,7 +585,6 @@ it("does not retain an unclassified task frame in a dormant placeholder", () => 
   const stream = liveStream({ streamClient });
   open(stream);
   const painted = paintFrame(stream);
-  expect(painted.getAttribute("src")).toBeTruthy();
 
   const native = sessionInfo({
     ...session,
@@ -615,7 +607,9 @@ it("does not retain an unclassified task frame in a dormant placeholder", () => 
   expect(
     screen.getByTestId("browser-session-dormant-placeholder"),
   ).toBeTruthy();
-  expect(screen.queryByAltText("")).toBeNull();
+  expect(screen.getByAltText("").getAttribute("src")).toBe(
+    painted.getAttribute("src"),
+  );
 
   act(() => clearAllBrowserPeekFrames());
   expect(

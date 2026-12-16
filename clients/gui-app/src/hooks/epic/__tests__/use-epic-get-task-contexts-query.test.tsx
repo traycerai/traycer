@@ -8,6 +8,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { userEvent } from "@testing-library/user-event";
@@ -42,7 +43,10 @@ import {
 } from "@/components/organization/task-organization-menu";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { FactoryLabelItem } from "@/components/task-bots/factory-label";
+import {
+  FactoryLabelItem,
+  FactoryLabelSheetRow,
+} from "@/components/task-bots/factory-label";
 import { useListedTask } from "@/components/task-bots/listed-task";
 import { registerTaskListActions } from "@/components/task-bots/new-conversation-actions";
 import {
@@ -991,6 +995,61 @@ describe("a task the list reads by id", () => {
     expect(kindWrite()).toBeUndefined();
   });
 
+  /**
+   * The Factory label as the phone's Labels sheet draws it. Resolves once the
+   * task's own read has answered, so a case asserts the settled row.
+   */
+  async function renderFactorySheetRow(
+    taskId: string,
+    canEdit: boolean,
+    onPressed: () => void,
+  ): Promise<HTMLElement> {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    openTask.epicId = taskId;
+    render(
+      <FactoryLabelSheetRow
+        taskId={taskId}
+        canEdit={canEdit}
+        rightsUnknown={false}
+        onPressed={onPressed}
+      />,
+      { wrapper },
+    );
+    const row = await screen.findByRole("checkbox", { name: /Factory/ });
+    await waitFor(() => {
+      expect(row.textContent).not.toContain("Checking this task…");
+    });
+    return row;
+  }
+
+  it("ticks a task into a factory from the phone's Labels sheet, which then closes", async () => {
+    const onPressed = vi.fn();
+    const row = await renderFactorySheetRow(TASK_ID, true, onPressed);
+    expect(row.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(row);
+
+    await waitFor(() => {
+      expect(kindWrite()).toEqual({
+        epicId: TASK_ID,
+        kind: "factory",
+        appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+      });
+    });
+    expect(onPressed).toHaveBeenCalledOnce();
+  });
+
+  it("is disabled in the phone's Labels sheet for a task the person may not edit, and a press neither writes nor closes it", async () => {
+    const onPressed = vi.fn();
+    const row = await renderFactorySheetRow(TASK_ID, false, onPressed);
+
+    expect(row.hasAttribute("disabled")).toBe(true);
+    expect(row.textContent).toContain("You can't edit this task.");
+    fireEvent.click(row);
+    expect(setTaskKindCalls()).toBe(0);
+    expect(onPressed).not.toHaveBeenCalled();
+  });
+
   it("ticks a task into a factory in the first colour no listed factory has, and closes the menu", async () => {
     const item = await renderFactoryLabel(TASK_ID, true, false);
     expect(item.getAttribute("aria-checked")).toBe("false");
@@ -1489,15 +1548,17 @@ describe("a task the list reads by id", () => {
       },
     );
 
-    it("lists Factory first in the Labels submenu", async () => {
+    it("lists Factory under System labels in the Labels panel", async () => {
       const item = await settled(
         await openHistoryFactory(PATHS[0], TASK_ID, true),
       );
 
-      const rows = screen
-        .getByRole("menu", { name: /Labels/ })
-        .querySelectorAll('[role^="menuitem"]');
-      expect(rows[0]).toBe(item);
+      expect(
+        within(screen.getByRole("group", { name: "System labels" })).getByRole(
+          "menuitemcheckbox",
+          { name: /Factory/ },
+        ),
+      ).toBe(item);
     });
 
     it.each([

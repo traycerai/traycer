@@ -928,7 +928,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$99.00")).toBeNull();
   });
 
-  it("redials the requester's active host on transport refusal before retrying sandbox reporting", async () => {
+  it("redials the requester's host after transport refusal before retrying sandbox reporting", async () => {
     fixtureCurrentHostId = "different-ui-host";
     const user = userEvent.setup();
     const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);
@@ -1034,6 +1034,53 @@ describe("account sandbox usage scope", () => {
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
+  });
+
+  it("keeps the signed-in team's all-computer sandbox summary loading until typed refusal settles", async () => {
+    const user = userEvent.setup();
+    const { sandboxRequests, queryClient, setSandboxReply } = renderPanel(null);
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    expect(
+      screen.getByRole("combobox", { name: "All computers" }),
+    ).toBeDefined();
+
+    const heldSummary = Promise.withResolvers<SandboxResponse>();
+    setSandboxReply(() => heldSummary.promise);
+    await user.click(screen.getByTestId("usage-owner-picker"));
+    await user.click(
+      await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
+    );
+    await waitFor(() =>
+      expect(sandboxRequests.at(-1)).toMatchObject({
+        epicId: null,
+        owner: { kind: "environment", environmentId: TEAM_ID },
+        windowDays: 30,
+      }),
+    );
+    const duringFetch = {
+      loading: screen.queryByText("Loading sandbox usage…") !== null,
+      unavailable: screen.queryByText("Sandbox usage unavailable.") !== null,
+    };
+
+    await act(async () => {
+      heldSummary.reject(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      );
+      await heldSummary.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByText("Loading sandbox usage…")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+    expect(duringFetch).toEqual({ loading: true, unavailable: false });
   });
 
   it("does not query or display an all-host sandbox total on the local-only plane", async () => {

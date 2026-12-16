@@ -13,7 +13,6 @@ import type {
   DraftRestoreExpectation,
   ChatDraftSendScope,
   ChatDraftTakeProjection,
-  ChatDraftTakeReceipt,
   DesktopDraftDelivery,
   ConfirmedLandingDraftSource,
   LandingDraftDeleteTarget,
@@ -144,8 +143,6 @@ interface KeptHandBack {
 }
 
 const mainDraftHandBacks = new Map<string, KeptHandBack>();
-/** Main's receipt for each slot a send of this window's took, by address. */
-const takeReceipts = new Map<string, ChatDraftTakeReceipt>();
 
 /**
  * Serve the landing sends from main in this window. The desktop entry calls
@@ -155,7 +152,6 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
   appliedDraftClear = 0;
   mainDraftHandBacks.clear();
-  takeReceipts.clear();
   useLandingSendStamps.setState({
     view: null,
     ledgerRead: "reading",
@@ -169,13 +165,21 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (receipt !== undefined)
       importDesktopLandingDraftRetirement(id, receipt, null);
   }
-  const retirement = callLandingRetirement({ kind: "retirement-view" });
-  if (retirement.kind === "retirement-view")
-    hearRetirements(retirement.snapshot);
   next.onChange((view) => {
     if (bridge === next) hearView(view, false);
   });
-  readLandingSendsView();
+  const initial = callLandingRetirement({ kind: "retirement-view" });
+  if (initial.kind === "retirement-view") {
+    hearRetirements(initial.snapshot);
+    if (initial.deliveries !== undefined) {
+      hearView(initial.deliveries, true);
+      return;
+    }
+  }
+  // Losing the retirement reply must not prevent independent delivery
+  // reconciliation. A received null delivery view above is authoritative.
+  const list = callLandingRetirement({ kind: "list" });
+  hearView(list.kind === "listed" ? list.view : null, true);
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -301,19 +305,6 @@ export function acknowledgeDesktopDraftRestore(
     callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
 }
 
-/**
- * Main's receipt for the slot at `address` that this window's last send took,
- * handed over once to the proof that the slot is still the send's own.
- */
-export function takeDesktopDraftReceipt(
-  address: DraftTakeAddress,
-): ChatDraftTakeReceipt | null {
-  const key = JSON.stringify([address.kind, address.key]);
-  const receipt = takeReceipts.get(key) ?? null;
-  takeReceipts.delete(key);
-  return receipt;
-}
-
 export function occupyDesktopDraftSlot(
   address: DraftTakeAddress,
   clearRevision: number,
@@ -369,6 +360,19 @@ export function desktopLandingDraftAdmission(
   return answer.delivered ? "retired" : "allowed";
 }
 
+/** One main turn for a synchronous group of reads. Never carry this
+ * answer across a wait, a store write, or into publication. A null batch
+ * leaves the caller on its single-row path. */
+export function desktopAllowedDraftIds(
+  ids: string[],
+): ReadonlySet<string> | null {
+  if (bridge === null || ids.length < 2) return null;
+  const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
+  // A missing batch falls back to independent checks. A successful empty
+  // set rejects every row, even if a later read would give another answer.
+  return reply.kind === "drafts-checked" ? new Set(reply.allowedIds) : null;
+}
+
 export function admitDesktopDraftPublication(
   draftId: string,
   writingTo: LandingDraftDeleteTarget,
@@ -402,7 +406,6 @@ export function allocateLandingDraftId(): string {
 export function landingDraftClearApplied(revision: number): void {
   appliedDraftClear = Math.max(appliedDraftClear, revision);
   mainDraftHandBacks.clear();
-  takeReceipts.clear();
 }
 
 export function retireDesktopLandingDraft(
@@ -600,13 +603,7 @@ function trackChatDraft(
     kind: "track-chat-draft-send",
     send: { ...scope, messageId, ...evidence, drafts: [...(drafts ?? [])] },
   });
-  if (answer.kind !== "chat-draft-send-tracked") return false;
-  for (const receipt of answer.receipts ?? [])
-    takeReceipts.set(
-      JSON.stringify([receipt.address.kind, receipt.address.key]),
-      receipt,
-    );
-  return true;
+  return answer.kind === "chat-draft-send-tracked";
 }
 
 export function settleDesktopChatDraftSend(
@@ -909,11 +906,6 @@ export function recordDesktopDraftDeliveries(
 
 function heard(response: LandingSendsResponse): void {
   if ("view" in response) hearView(response.view, false);
-}
-
-function readLandingSendsView(): void {
-  const answer = callLandingRetirement({ kind: "list" });
-  hearView(answer.kind === "listed" ? answer.view : null, true);
 }
 
 /**

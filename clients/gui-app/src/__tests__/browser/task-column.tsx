@@ -5,7 +5,9 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   LIST_CLOUD_TASKS_REQUEST,
@@ -31,9 +33,11 @@ import {
   dispatchAction,
   type KeybindingRouter,
 } from "@/lib/keybindings/dispatch";
+import { hostQueryKeys } from "@/lib/query-keys";
 import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
   RAIL_REGION_IDS,
+  railDividerId,
   railStackId,
   type RailEntry,
 } from "@/lib/layout/rail";
@@ -79,10 +83,13 @@ interface TaskColumnProbe {
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
   readonly setPendingChange: (present: boolean) => void;
+  readonly setWorktrees: (count: number) => Promise<void>;
+  readonly setRejectedChange: (present: boolean) => void;
   readonly setReparentFailure: (present: boolean) => void;
   readonly setMusicControls: (enabled: boolean) => void;
   readonly setMusicWaitingForLock: (waiting: boolean) => void;
   readonly setTeamSlug: (slug: string | null) => void;
+  readonly openedTiles: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -95,6 +102,40 @@ const EPIC_ID = "task-column-epic";
 const HOST_ID = "task-column-host";
 const OWNER_ID = "task-column-owner";
 const NOW = Date.now();
+let taskWorktreeCount = 0;
+
+function taskWorktree(index: number): WorktreeHostEntryV16 {
+  return {
+    worktreePath: `/home/fixture/worktrees/task-${String(index + 1)}`,
+    repoLabel: "Fixture",
+    repoIdentifier: null,
+    branch: "main",
+    inUse: false,
+    uncommittedCount: 0,
+    gitRemovable: true,
+    scripts: null,
+    lastActivityAt: NOW,
+    owners: [
+      {
+        epicId: EPIC_ID,
+        ownerKind: "chat",
+        ownerId: "task-column-bot",
+        updatedAt: NOW,
+      },
+    ],
+    branchStatus: null,
+    createdAt: NOW,
+    prState: null,
+    prNumber: null,
+    prUrl: null,
+    mergedHeadShaMatches: false,
+    submodules: [],
+    atBaseCommit: false,
+    resolvedAt: NOW,
+    presence: "present",
+    gitUnreadable: false,
+  };
+}
 
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 if (PAGE_PARAMS.get("theme") === "dark") {
@@ -120,7 +161,16 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "host.usage.summary": { major: 1, minor: 0 },
 });
+recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+  "worktree.listAllForHost": { major: 1, minor: 7 },
+});
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "worktree.listAllForHost": () => ({
+    worktrees: Array.from({ length: taskWorktreeCount }, (_unused, index) =>
+      taskWorktree(index),
+    ),
+    nextCursor: null,
+  }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -379,17 +429,30 @@ export function Column(): ReactNode {
         showEveryRailRegion();
       },
       showOverflowWithTrailingStack: () => {
+        const dividerAfter = new Map<string, number>([
+          ["railBots", 1],
+          ["railTerminals", 2],
+          ["railGitDiff", 3],
+        ]);
         const entries: RailEntry[] = RAIL_REGION_IDS.flatMap(
-          (id): ReadonlyArray<RailEntry> =>
-            id === "railSharing"
-              ? [
+          (id): ReadonlyArray<RailEntry> => {
+            if (id === "railSharing") {
+              return [
+                { kind: "panel", id },
+                {
+                  kind: "stack",
+                  id: railStackId(["railSharing", "railComments"]),
+                },
+              ];
+            }
+            const dividerSeq = dividerAfter.get(id);
+            return dividerSeq === undefined
+              ? [{ kind: "panel", id }]
+              : [
                   { kind: "panel", id },
-                  {
-                    kind: "stack",
-                    id: railStackId(["railSharing", "railComments"]),
-                  },
-                ]
-              : [{ kind: "panel", id }],
+                  { kind: "divider", id: railDividerId(dividerSeq) },
+                ];
+          },
         );
         applyRail(entries);
         showEveryRailRegion();
@@ -420,6 +483,42 @@ export function Column(): ReactNode {
                   attempts: 1,
                   expectedEntityVersion: null,
                   resolution: null,
+                },
+              ]
+            : [],
+        });
+      },
+      setWorktrees: async (count) => {
+        taskWorktreeCount = count;
+        await queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            mockLocalHostEntry.hostId,
+            "worktree.listAllForHost",
+          ),
+        });
+      },
+      setRejectedChange: (present) => {
+        SESSION.store.setState({
+          writeCommands: present
+            ? [
+                {
+                  commandId: "task-column-rejected-1",
+                  intent: {
+                    kind: "rename-artifact",
+                    artifactId: "task-column-plan",
+                    title: "Release plan v2",
+                  },
+                  state: "rejected",
+                  delivery: "settled",
+                  issuedAtMs: NOW,
+                  attempts: 1,
+                  expectedEntityVersion: null,
+                  resolution: {
+                    kind: "rejected",
+                    code: "CONFLICT",
+                    reason: "Change was refused",
+                    retryable: false,
+                  },
                 },
               ]
             : [],
@@ -512,6 +611,18 @@ export function Column(): ReactNode {
             hasMore: false,
           },
         );
+      },
+      openedTiles: () => {
+        const tiles: string[] = [];
+        for (const canvas of Object.values(
+          useEpicCanvasStore.getState().canvasByTabId,
+        )) {
+          if (canvas === undefined) continue;
+          for (const ref of Object.values(canvas.tilesByInstanceId)) {
+            if (ref !== undefined) tiles.push(`${ref.type}:${ref.id}`);
+          }
+        }
+        return tiles;
       },
     };
     return () => {

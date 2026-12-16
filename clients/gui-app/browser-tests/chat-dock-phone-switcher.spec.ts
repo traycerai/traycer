@@ -9,6 +9,7 @@ const WORKING_STATUS = '[data-testid="courier-working-status"]';
 const DOCK = '[data-testid="chat-lower-dock"]';
 const DOCK_FRAME = '[data-testid="chat-dock-frame"]';
 const SWITCHER = '[data-testid="chat-dock-switcher"]';
+const ATTACHED_SLOT = '[data-testid="chat-dock-attached-panel-slot"]';
 const COMPOSER = "[data-composer-shell]";
 const RECONNECTING = '[data-testid="chat-composer-reconnecting"]';
 
@@ -23,6 +24,44 @@ async function boxOf(locator: Locator): Promise<Box> {
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`no layout box for ${locator.toString()}`);
   return box;
+}
+
+async function waitForStableBoxAcrossFrames(locator: Locator): Promise<void> {
+  await expect(locator).toBeVisible();
+  const settled = await locator.evaluate(
+    (element) =>
+      new Promise<boolean>((resolve) => {
+        let previous: ReadonlyArray<number> | null = null;
+        let stableFrames = 0;
+        let frameCount = 0;
+        const sample = (): void => {
+          frameCount += 1;
+          if (frameCount > 600) {
+            resolve(false);
+            return;
+          }
+          const rect = element.getBoundingClientRect();
+          const current = [rect.x, rect.y, rect.width, rect.height];
+          const previousBox = previous;
+          if (
+            previousBox !== null &&
+            current.every((value, index) => value === previousBox[index])
+          ) {
+            stableFrames += 1;
+          } else {
+            stableFrames = 0;
+          }
+          previous = current;
+          if (stableFrames >= 4) {
+            resolve(true);
+            return;
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }),
+  );
+  expect(settled).toBe(true);
 }
 
 const right = (box: Box): number => box.x + box.width;
@@ -618,6 +657,7 @@ test.describe("phone switcher tabs", () => {
       '[data-testid="chat-dock-attached-panel-resize"]',
     );
     await expect(handle).toBeVisible();
+    await waitForStableBoxAcrossFrames(page.locator(ATTACHED_SLOT));
     await handle.evaluate((element) => {
       element.addEventListener(
         "pointerdown",
@@ -880,10 +920,10 @@ test.describe("keyboard fallback row fits the phone pane", () => {
   });
 });
 
-test.describe("desktop outside clicks preserve the open list", () => {
+test.describe("desktop outside clicks close the open list", () => {
   test.use({ viewport: { width: 900, height: 800 }, deviceScaleFactor: 1 });
 
-  test("does not close a desktop list when the transcript is clicked", async ({
+  test("closes a desktop list when the conversation is clicked and lets the click reach it", async ({
     page,
   }) => {
     await openDock(page, {
@@ -895,10 +935,28 @@ test.describe("desktop outside clicks preserve the open list", () => {
       list: "failed",
     });
     await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-testid="lower-dock-transcript"]',
+      );
+      if (el === null) throw new Error("transcript missing");
+      el.dataset.outsideClickCount = "0";
+      el.addEventListener("click", () => {
+        const prev = Number(el.dataset.outsideClickCount ?? "0");
+        el.dataset.outsideClickCount = String(prev + 1);
+      });
+    });
     const transcript = await boxOf(
       page.locator('[data-testid="lower-dock-transcript"]'),
     );
     await page.mouse.click(60, transcript.y + 24);
-    await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+    await expect(page.locator('[data-worker-list="failed"]')).toHaveCount(0);
+    const clicks = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-testid="lower-dock-transcript"]',
+      );
+      return Number(el?.dataset.outsideClickCount ?? "0");
+    });
+    expect(clicks).toBe(1);
   });
 });

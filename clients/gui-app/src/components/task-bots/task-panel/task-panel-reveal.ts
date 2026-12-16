@@ -8,10 +8,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { tileChatIdentity } from "@/components/task-bots/chat-authority";
 import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  isLeftPanelSwitchedOff,
-  useLeftPanelStore,
-} from "@/stores/epics/left-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -32,11 +29,10 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 }
 
 /**
- * Shows the list that has a row for a chat and asks it to reveal the row: a
- * bot in Bots, a thread in Threads, or under its bot in Bots while Threads is
- * switched off on the desktop, switching the list to All threads when the
- * person did not start this one. Only a chat with such a row is revealed
- * ({@link revealableTaskChat}): no list has one for a worker or for a thread
+ * Shows Bots and asks it to reveal a chat's row: a bot's own, or a thread's
+ * under its bot, switching the list to All threads when the person did not
+ * start this one. Only a chat with such a row is revealed
+ * ({@link revealableTaskChat}): Bots has none for a worker or for a thread
  * nobody has written in.
  */
 export function revealChatInTaskPanel(
@@ -62,10 +58,6 @@ export function revealChatInTaskPanel(
   }
   const chatList = taskPanelChatList(state, chatId);
   if (chatList !== "bots" && chatList !== "threads") return;
-  const list =
-    chatList === "threads" && !phone && isLeftPanelSwitchedOff("threads")
-      ? "bots"
-      : chatList;
   if (chatList === "threads") {
     const chat = state.chats.byId[chatId];
     const starterUserId = recordedStarter(
@@ -83,10 +75,10 @@ export function revealChatInTaskPanel(
     }
   }
   if (phone) {
-    useLeftPanelStore.getState().setActivePanelId(tabId, list);
+    useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   } else {
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, list);
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "bots");
   }
-  requestPanelChatReveal(tabId, chatId, list);
+  requestPanelChatReveal(tabId, chatId);
 }

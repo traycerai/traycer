@@ -1,5 +1,4 @@
 import {
-  isViewportReleaseDisabled,
   useBrowserViewport,
   type BrowserViewportPresentation,
 } from "./use-browser-viewport";
@@ -72,8 +71,6 @@ import {
 } from "@/lib/browser-view/sessions/peek-frame-cache";
 import {
   useScreencastSession,
-  type BoundBrowserViewer,
-  type ScreencastSessionOptions,
   type ScreencastLifecycle,
   type ScreencastImage,
   type ScreencastSession,
@@ -133,17 +130,7 @@ export type BrowserPeekCompleteMeaning =
 
 export type BrowserCrashRecoveryChange = "pending" | "failed" | "succeeded";
 
-export interface BrowserTileOpening {
-  readonly client: NonNullable<ScreencastSessionOptions["client"]>;
-  readonly viewer: BoundBrowserViewer;
-  readonly viewerId: string;
-  readonly enabled: boolean;
-  readonly fail: () => void;
-}
-
 interface BrowserPeekTileProps {
-  readonly opening?: BrowserTileOpening | undefined;
-  readonly setupOnly?: boolean;
   readonly scope: HostResourceScope;
   readonly node: BrowserPeekNode;
   /** Whether the tile body is actually on screen, not merely mounted. */
@@ -454,17 +441,14 @@ function useCrashRetry(args: {
   };
 }
 
-function usePeekConnection(props: BrowserPeekViewerProps) {
+function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   const { node, visible } = props;
-  const viewerId = useBrowserViewerId(node.instanceId, props.opening?.viewerId);
-  const gated = props.opening?.enabled === false;
+  const coarsePointer = useCoarsePointer();
+  const viewerId = useBrowserViewerId(node.instanceId);
+  const { retryIdentity, retryPending, setPendingCrashIdentity } = props;
   const hostEntry = useHostDirectoryEntry(node.hostId);
   const auth = useStreamAuthRevalidator();
-  const ordinaryClient = useHostStreamClientFor(
-    props.opening || props.setupOnly ? null : hostEntry,
-    auth,
-  );
-  const client = props.opening?.client ?? ordinaryClient;
+  const client = useHostStreamClientFor(hostEntry, auth);
   useRegisterVisibleBrowserTile({
     hostId: node.hostId,
     sessionId: node.sessionId,
@@ -479,8 +463,7 @@ function usePeekConnection(props: BrowserPeekViewerProps) {
     tabId: node.tabId,
     instanceId: node.instanceId,
     visible,
-    disabled: client === null || gated,
-    boundViewerId: props.opening?.viewerId,
+    disabled: client === null,
     pageZoom: 1,
     native: false,
     registrationId: null,
@@ -490,37 +473,8 @@ function usePeekConnection(props: BrowserPeekViewerProps) {
     props.hostUnreachable === true,
     browserSessions,
   );
-  const watchOnly = gated || presentedViewport.watchOnly;
-  const snapshot = useVideoSnapshot(
-    frameCacheKey,
-    props.frameGeneration,
-    props.scope.kind === "independent" && !props.opening,
-  );
-  return {
-    client,
-    viewerId,
-    gated,
-    viewport,
-    presentedViewport,
-    snapshot,
-    watchOnly,
-    browserSessions,
-    hostEntry,
-    holding,
-  };
-}
-
-function usePeekSession(props: BrowserPeekViewerProps) {
-  const {
-    node,
-    visible,
-    retryIdentity,
-    retryPending,
-    setPendingCrashIdentity,
-  } = props;
-  const connection = usePeekConnection(props);
-  const { client, viewerId, snapshot, watchOnly, browserSessions, holding } =
-    connection;
+  const watchOnly = presentedViewport.watchOnly;
+  const snapshot = useVideoSnapshot(frameCacheKey, props.frameGeneration);
   const peekedSession = browserSessions?.items.find(
     (item) => item.sessionId === node.sessionId,
   );
@@ -532,7 +486,6 @@ function usePeekSession(props: BrowserPeekViewerProps) {
   );
   const session = useScreencastSession({
     client,
-    viewer: props.opening?.viewer,
     scope: props.scope,
     onRequestNewTab: props.onRequestNewTab,
     onRequestCloseTab: props.onRequestCloseTab,
@@ -544,12 +497,12 @@ function usePeekSession(props: BrowserPeekViewerProps) {
     visible,
     hasRetainedPicture: snapshot.image !== null,
     pageCrashed: crashed,
-    suppressSubscription: crashed || props.setupOnly === true,
+    suppressSubscription: crashed,
     hostUnreachable: holding,
     captureDormantSnapshot: snapshot.capture,
     onJpegPresented: snapshot.notePresented,
     onStreamStarted: props.onStreamStarted,
-    onStreamStopped: props.opening?.fail ?? props.onStreamStopped,
+    onStreamStopped: props.onStreamStopped,
   });
   const crashRetry = useCrashRetry({
     identity: retryIdentity,
@@ -566,17 +519,18 @@ function usePeekSession(props: BrowserPeekViewerProps) {
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
   const sessionProfile = peekedSession?.profile ?? "primary";
-  const { image, armedEpoch } = session;
+  const { image, navState, armedEpoch, dialog } = session;
   const presentedArmed = useHeldArmed(armedEpoch !== null, holding);
   const noteLatest = snapshot.noteLatest;
   useLayoutEffect(() => {
-    noteLatest?.(image);
+    noteLatest(image);
   }, [image, noteLatest]);
   const showReconnecting = useReconnectingMarker(
     session.reconnecting,
     crashed,
     session.reconnectingAfterMask,
   );
+  const { tileRef, viewportRef } = session.refs;
   useScreencastWatchOnly(watchOnly, session.refs);
   const inputOwnerId =
     armedEpoch === null
@@ -597,36 +551,6 @@ function usePeekSession(props: BrowserPeekViewerProps) {
     };
   }, [inputOwnerId, releaseForwardedPageKeys]);
 
-  return {
-    ...connection,
-    session,
-    sessionProfile,
-    inputOwnerId,
-    presentedArmed,
-    showReconnecting,
-    crashed,
-    crashRetry,
-    promptAnswerMaxChars,
-  };
-}
-
-function usePeekChrome(props: BrowserPeekViewerProps) {
-  const viewer = usePeekSession(props);
-  const { node, visible } = props;
-  const coarsePointer = useCoarsePointer();
-  const {
-    hostEntry,
-    browserSessions,
-    showReconnecting,
-    session,
-    crashed,
-    gated,
-    presentedViewport,
-    sessionProfile,
-    viewport,
-  } = viewer;
-  const { tileRef } = session.refs;
-  const { navState } = session;
   const hostLabel = peekHostLabel(hostEntry, node.hostId);
   const status = useMemo(
     () =>
@@ -661,8 +585,11 @@ function usePeekChrome(props: BrowserPeekViewerProps) {
 
   const { hasTextFocusSupport } = session;
   const unavailable = crashed || session.presentation === "unavailable";
-  const inputDisabled =
-    gated || isPageInputDisabled(session, presentedViewport, crashed);
+  const inputDisabled = isPageInputDisabled(
+    session,
+    presentedViewport,
+    crashed,
+  );
   const visibleViewport = disabledViewport(
     presentedViewport,
     inputDisabled,
@@ -729,8 +656,7 @@ function usePeekChrome(props: BrowserPeekViewerProps) {
       chrome.onAddressFocusChange(focused);
     },
   };
-  const showStartPage =
-    !gated && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  const showStartPage = chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
   // Enter on the start page owes the page the keyboard: the key input is
   // disabled there, and the stream briefly reports the start page again as a
   // load begins. The debt is paid once the navigation it started ends on a
@@ -761,66 +687,15 @@ function usePeekChrome(props: BrowserPeekViewerProps) {
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
-    if (
-      gated ||
-      unavailable ||
-      session.presentation === "held" ||
-      session.inputHeld
-    )
+    if (unavailable || session.presentation === "held" || session.inputHeld)
       return;
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
-  return {
-    ...viewer,
-    chrome,
-    controller,
-    coarsePointer,
-    claimFitOn,
-    showStartPage,
-    inputDisabled,
-    visibleViewport,
-    unavailable,
-    status,
-  };
-}
-
-function BrowserPeekViewer(props: BrowserPeekViewerProps) {
-  const { node, visible, retryPending } = props;
-  const {
-    session,
-    gated,
-    client,
-    viewport,
-    presentedArmed,
-    showReconnecting,
-    crashed,
-    watchOnly,
-    snapshot,
-    inputOwnerId,
-    crashRetry,
-    promptAnswerMaxChars,
-    chrome,
-    controller,
-    coarsePointer,
-    claimFitOn,
-    showStartPage,
-    inputDisabled,
-    visibleViewport,
-    unavailable,
-    status,
-  } = usePeekChrome(props);
-  const { image, navState, armedEpoch, dialog, hasTextFocusSupport } = session;
-  const { tileRef, viewportRef } = session.refs;
-  const releaseDisabled =
-    inputDisabled || isViewportReleaseDisabled(visibleViewport);
   return (
     <div
       ref={tileRef}
-      className={cn(
-        "flex h-full w-full flex-col text-foreground",
-        !gated && "bg-canvas",
-      )}
+      className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={(event) => {
         // A press on the page claims once the surface has taken it
         // (`onPointerDown`), so that the claim waits for that press too.
@@ -860,7 +735,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           </div>
           <BrowserReleaseButton
             shown={visibleViewport.canRelease}
-            disabled={releaseDisabled}
+            disabled={inputDisabled}
             onRelease={() => {
               viewport.release();
               session.disarm();
@@ -881,7 +756,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           loading={navState.loading}
           armed={presentedArmed}
           canRelease={visibleViewport.canRelease}
-          releaseDisabled={releaseDisabled}
+          releaseDisabled={inputDisabled}
           status={status}
           onRelease={() => {
             viewport.release();
@@ -899,7 +774,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         <BrowserViewportToolbar controller={visibleViewport.controller} />
       </fieldset>
       <BrowserViewportFrame
-        waitingForPaint={gated}
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
         focusRect={session.textFieldRect}
@@ -910,7 +784,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           ref={viewportRef}
           className={cn(
             "relative h-full w-full min-h-0 cursor-default overflow-hidden bg-background p-0 text-left outline-none",
-            gated && "bg-transparent",
             armedEpoch !== null && "ring-2 ring-primary ring-inset",
           )}
         >
@@ -930,7 +803,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               />
             ) : null}
             <ScreencastPeekSurface
-              bound={props.opening !== undefined}
               session={session}
               visible={visible}
               unavailable={unavailable}
@@ -950,7 +822,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               disabled={crashRetry.disabled}
               pending={retryPending}
             />
-            {gated || showStartPage || dialog === null ? null : (
+            {showStartPage || dialog === null ? null : (
               <BrowserDialogOverlay
                 key={dialog.generation}
                 dialog={dialog}
@@ -976,29 +848,20 @@ interface HeldVideoSnapshot {
   readonly jpeg: ScreencastImage | null;
 }
 
-function useVideoSnapshot(
-  key: string,
-  generation: number,
-  independent: boolean,
-) {
+function useVideoSnapshot(key: string, generation: number) {
   const lastJpeg = useRef<ScreencastImage | null>(null);
   const [image, setImage] = useState<HeldVideoSnapshot | null>(() => {
-    const frame = independent ? getLastBrowserPeekFrame(key) : null;
+    const frame = getLastBrowserPeekFrame(key);
     return frame === null ? null : { src: frame.src, jpeg: null };
   });
   const [paintedJpeg, setPaintedJpeg] = useState<ScreencastImage | null>(null);
-  useRetainLastBrowserPeekFrame(
-    key,
-    independent ? paintedJpeg : null,
-    generation,
-  );
+  useRetainLastBrowserPeekFrame(key, paintedJpeg, generation);
   const noteLatest = useCallback((next: ScreencastImage | null) => {
     lastJpeg.current = next;
   }, []);
   const capture = useCallback(
     (video: HTMLVideoElement, active: boolean) => {
-      if (!independent || !isBrowserPeekFrameGenerationCurrent(generation))
-        return;
+      if (!isBrowserPeekFrameGenerationCurrent(generation)) return;
       const before = getLastBrowserPeekFrame(key);
       snapshotVideoFrameIntoPeekCache(key, video, active);
       if (!active || video.videoWidth <= 0 || video.videoHeight <= 0) return;
@@ -1006,7 +869,7 @@ function useVideoSnapshot(
       if (frame !== null && frame !== before)
         setImage({ src: frame.src, jpeg: lastJpeg.current });
     },
-    [key, generation, independent],
+    [key, generation],
   );
   const notePresented = useCallback((presented: ScreencastImage) => {
     setPaintedJpeg(presented);
@@ -1014,15 +877,7 @@ function useVideoSnapshot(
       current !== null && current.jpeg !== presented ? null : current,
     );
   }, []);
-  // A task viewer must drop every picture on invalidation. Only the separate
-  // Start Page owns a snapshot or a previous JPEG to cover replacements.
-  return {
-    noteLatest: independent ? noteLatest : undefined,
-    image: independent ? image : null,
-    paintedJpeg: independent ? paintedJpeg : null,
-    capture,
-    notePresented: independent ? notePresented : undefined,
-  };
+  return { noteLatest, image, paintedJpeg, capture, notePresented };
 }
 
 function retainedPicture(
@@ -1181,7 +1036,6 @@ function PeekNativeElsewhereGate(props: {
 }
 
 interface ScreencastPeekSurfaceProps {
-  readonly bound?: boolean;
   readonly session: ScreencastSession;
   readonly visible: boolean;
   readonly unavailable: boolean;
@@ -1246,10 +1100,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         hidden={props.showStartPage}
         disabled={controlsDisabled}
         tabIndex={controlsDisabled ? -1 : undefined}
-        className={cn(
-          SCREENCAST_SURFACE_CLASS,
-          props.bound && "bg-transparent",
-        )}
+        className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""
         data-screencast-surface=""
@@ -1257,7 +1108,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
       >
         <ScreencastSurface
           session={session}
-          showLoader={props.bound ? false : opening}
+          showLoader={opening}
           videoSnapshot={props.videoSnapshot}
         />
         {props.overlay === null ? null : (

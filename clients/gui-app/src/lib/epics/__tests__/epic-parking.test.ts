@@ -235,6 +235,7 @@ function noopChatStreamClientFactory() {
     draftBlobBridgeSupported: () => true,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
 }
@@ -390,6 +391,7 @@ function buildTestChatHandleWithFrames(
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -432,7 +434,6 @@ function emitOwnerChatSnapshot(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -733,7 +734,6 @@ function emitOwnerChatSnapshotWithQueue(
     events: [...events],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -789,7 +789,6 @@ function emitOwnerWindowedChatSnapshot(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -1232,6 +1231,7 @@ describe("epic-parking - B1: retention-pool / warm-session key", () => {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });

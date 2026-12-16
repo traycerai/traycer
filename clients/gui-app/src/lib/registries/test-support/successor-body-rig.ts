@@ -496,7 +496,6 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
       },
     ],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
@@ -695,7 +694,6 @@ export async function openProofScenario(
       teamOwned: false,
       route: "relay" as const,
     })),
-    savedPick: computers.at(0) ?? null,
     readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
     authenticatedSessions: true,
   });

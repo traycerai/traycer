@@ -1,7 +1,9 @@
+import type { StreamWebSocketLike } from "../stream-websocket";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   IStreamSession,
+  StreamDialCapture,
   ServerFrameHandler,
   StatusChangeHandler,
   StreamCloseReason,
@@ -131,6 +133,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   private held = false;
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
+  declare private firstDial?: StreamDialCapture;
 
   constructor(init: LogicalStreamInit) {
     this.currentStreamId = init.streamId;
@@ -149,6 +152,10 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
 
   get streamId(): number {
     return this.currentStreamId;
+  }
+
+  captureFirstSubscribeDial(capture: StreamDialCapture): void {
+    if (!this.openRequestSent) this.firstDial = capture;
   }
 
   recordPoolStreamHandshake(
@@ -271,11 +278,6 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.openRequestSent;
   }
 
-  /** Only a fresh subscribe can promote a dial. A restore keeps its retry priority. */
-  awaitingFirstDial(): boolean {
-    return this.status === "connecting" && !this.openRequestSent;
-  }
-
   isDisposed(): boolean {
     return this.disposed;
   }
@@ -285,7 +287,11 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * was queued or while it sealed: a SUBSCRIBE that never reached the socket
    * never reached the host, and its replay is the request the person made.
    */
-  noteOpenRequestSent(): void {
+  noteOpenRequestSent(socket: Pick<StreamWebSocketLike, "dialTiming">): void {
+    if (this.firstDial) {
+      this.firstDial.dial = socket.dialTiming;
+      delete this.firstDial;
+    }
     this.openRequestSent = true;
   }
 

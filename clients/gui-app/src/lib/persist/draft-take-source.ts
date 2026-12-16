@@ -134,8 +134,7 @@ export function restoredDesktopDraft(
   if (accountId === undefined) return { kind: "refused" };
   editorId ??= uuid();
   nextEdit += 1;
-  const { slot } = expected;
-  const draftId = slot.kind === "empty" ? row.draftId : slot.draftId;
+  const draftId = expected.kind === "row" ? expected.draftId : row.draftId;
   const edit = {
     address,
     draftId,
@@ -149,7 +148,7 @@ export function restoredDesktopDraft(
     lastEdits.set(JSON.stringify(address), {
       edit,
       admittedId: answer.draftId,
-      baseEditId: slot.kind === "row" ? slot.editId : null,
+      baseEditId: expected.kind === "row" ? expected.editId : null,
     });
   return answer;
 }

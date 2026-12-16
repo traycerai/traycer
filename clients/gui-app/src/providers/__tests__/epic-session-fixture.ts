@@ -88,7 +88,6 @@ function stateSnapshot(sourceRoot: Y.Doc): EpicStateSnapshotFrame {
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title, updatedAt: 1 },

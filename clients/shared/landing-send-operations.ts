@@ -121,27 +121,17 @@ export type ChatDraftSendScope = Pick<
 >;
 
 /**
- * The slot a programmatic restore observed before it merged into it, and
- * whose slot it is: an unscoped composer's shared row, or an opening's
- * ordinary or isolated slot for `destinationId`. An ordinary restore names
- * the same destination's isolated slot, whose row takes precedence over it.
- * `lease` is the empty lease the restoring window's own send left, proved by
- * main's receipt for that take.
+ * The slot a programmatic restore observed before it merged into it: the row
+ * it read, by id and edit, or no row.
  */
-export const draftRestoreExpectationSchema = z.strictObject({
-  scope: z.enum(["unscoped", "ordinary", "isolated"]),
-  destinationId: idSchema.nullable(),
-  isolatedKey: z.string().min(1).max(1024).nullable(),
-  slot: z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("row"),
-      draftId: idSchema,
-      editId: idSchema.nullable(),
-    }),
-    z.strictObject({ kind: z.literal("lease"), draftId: idSchema }),
-    z.strictObject({ kind: z.literal("empty") }),
-  ]),
-});
+const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("row"),
+    draftId: idSchema,
+    editId: idSchema.nullable(),
+  }),
+  z.strictObject({ kind: z.literal("empty") }),
+]);
 export type DraftRestoreExpectation = z.infer<
   typeof draftRestoreExpectationSchema
 >;
@@ -316,6 +306,12 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     confirmedSource: confirmedLandingDraftSourceSchema.optional(),
   }),
   z.strictObject({
+    kind: z.literal("check-drafts"),
+    draftIds: z
+      .array(z.string())
+      .transform((ids) => ids.filter((id) => idSchema.safeParse(id).success)),
+  }),
+  z.strictObject({
     kind: z.literal("check-draft"),
     draftId: idSchema,
     writingTo: deleteTargetSchema.optional(),
@@ -406,19 +402,6 @@ export interface LandingDraftRetirementSnapshot {
   readonly pendingIds?: readonly string[];
 }
 
-/**
- * What a send's take left at a slot: the id taken, the id main leased the
- * slot, and whether the take kept a row there (`kept`) or left it empty.
- */
-export interface ChatDraftTakeReceipt {
-  readonly address: DraftTakeAddress;
-  readonly draftId: string;
-  readonly freshId: string;
-  readonly kept: boolean;
-  readonly clearRevision: number;
-  readonly clearGeneration: number;
-}
-
 /** Where main put a refused send's draft back: the slot and its id there. */
 export interface ChatDraftReturnDestination {
   readonly address: DraftTakeAddress;
@@ -465,10 +448,7 @@ export type LandingSendsResponse =
       readonly returnedTo: ChatDraftReturnDestination | null;
       readonly holdsReturn: boolean;
     }
-  | {
-      readonly kind: "chat-draft-send-tracked";
-      readonly receipts?: readonly ChatDraftTakeReceipt[];
-    }
+  | { readonly kind: "chat-draft-send-tracked" }
   | {
       readonly kind: "displaced-chat-drafts";
       readonly drafts: readonly {
@@ -493,7 +473,10 @@ export type LandingSendsResponse =
   | {
       readonly kind: "retirement-view";
       readonly snapshot: LandingDraftRetirementSnapshot;
+      /** Absent when the dev renderer reloads against an older main. */
+      readonly deliveries?: LandingSendsView | null;
     }
+  | { readonly kind: "drafts-checked"; readonly allowedIds: readonly string[] }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
   | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {

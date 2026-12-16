@@ -98,7 +98,6 @@ function legacyFrame(chatId: string): LegacyChatSnapshotFrame {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: "owner-1", canAct: true },
       queue: { status: "idle", items: [] },

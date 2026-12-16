@@ -1,5 +1,4 @@
-import { use, type ComponentProps, type ReactNode, type UIEvent } from "react";
-import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
+import type { ComponentProps, ReactNode, UIEvent } from "react";
 import type { FileDiffContentsLoader } from "@pierre/diffs";
 import type { GitGetFileDiffResponse } from "@traycer/protocol/host";
 import {
@@ -41,9 +40,6 @@ interface FileDiffContentProps {
  * parse cache invalidates on file/oid change.
  */
 export function FileDiffContent(props: FileDiffContentProps) {
-  const opening = use(ReviewOpeningContext);
-  const hasHunk =
-    props.diff.patch.startsWith("@@ ") || props.diff.patch.includes("\n@@ ");
   const stagedOid = props.diff.stagedOid ?? "null";
   const worktreeOid = props.diff.worktreeOid ?? "null";
   const cacheScope = `${props.diff.filePath}:${stagedOid}:${worktreeOid}`;
@@ -69,7 +65,6 @@ export function FileDiffContent(props: FileDiffContentProps) {
         }
       >
         <DiffContentPrimitive
-          onDrawn={hasHunk ? opening?.onPaint : opening?.onUnavailable}
           patch={props.diff.patch}
           cacheScope={cacheScope}
           mode={props.mode}

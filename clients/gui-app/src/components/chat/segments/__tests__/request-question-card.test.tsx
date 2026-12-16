@@ -18,7 +18,10 @@ import type {
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import { updateRequestDraft } from "@/components/chat/segments/use-request-session";
+import {
+  requestAnswerMessageId,
+  updateRequestDraft,
+} from "@/components/chat/segments/use-request-session";
 import {
   choiceField,
   inputRequest,
@@ -587,25 +590,86 @@ describe("RequestQuestionCard settled", () => {
     expect(screen.queryByText("Decided by")).toBeNull();
   });
 
-  it("keeps an answer the agent has not received yet in plain view", () => {
-    const request = inputRequest("undelivered", CURRENCY, {
-      settlement: answeredUsd,
-    });
-    seatRequests(session, OWNER_ACCESS, [request]);
-    session.handle.store.setState({ runStatus: "running" });
-    render(
-      withScope(
-        <RequestQuestionCard
-          askedAt={null}
-          stamp={stampOf(request.id, CURRENCY, answeredUsd)}
-        />,
-      ),
-    );
+  describe("an answer the agent has not received", () => {
+    const showQueued = (
+      id: string,
+      access: typeof OWNER_ACCESS | typeof VIEWER_ACCESS,
+    ) => {
+      const request = inputRequest(id, CURRENCY, { settlement: answeredUsd });
+      seatRequests(session, access, [request]);
+      session.handle.store.setState({ runStatus: "running" });
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(id, CURRENCY, answeredUsd)}
+          />,
+        ),
+      );
+      return screen.getByRole("button", {
+        expanded: false,
+        name: /^Answer queued\s*US dollars$/,
+      });
+    };
 
-    const line = screen.getByText(
-      "The agent gets this when it finishes its current step.",
-    );
-    expect(line).toBeDefined();
+    it("keeps timing and the owner's interrupt inside the expandable answer", () => {
+      const toggle = showQueued("queued-owner", OWNER_ACCESS);
+      const timing = screen.getByText(
+        "Your answer will be sent after this step.",
+      );
+      expect(timing.closest("[inert]")).not.toBeNull();
+      expect(
+        screen.getByText("Interrupt now").closest("[inert]"),
+      ).not.toBeNull();
+      expect(screen.queryByText("Answer sent")).toBeNull();
+
+      fireEvent.click(toggle);
+      expect(timing.closest("[inert]")).toBeNull();
+      fireEvent.click(press("Interrupt now"));
+      expect(
+        session.sent.filter((frame) => frame.kind === "requestInterruptNow"),
+      ).toEqual([expect.objectContaining({ requestId: "queued-owner" })]);
+    });
+
+    it("offers a viewer no interrupt", () => {
+      fireEvent.click(showQueued("queued-viewer", VIEWER_ACCESS));
+      expect(
+        screen.queryByRole("button", { name: "Interrupt now" }),
+      ).toBeNull();
+    });
+
+    it("updates the same row when the answer reaches the transcript", () => {
+      const id = "queued-delivered";
+      const toggle = showQueued(id, OWNER_ACCESS);
+      act(() => {
+        session.callbacks().onRequestFrame({
+          kind: "requestClosed",
+          hasBinaryPayload: false,
+          ...REQUEST_IDS,
+          requestId: id,
+        });
+        session.handle.store.setState({
+          messages: [
+            {
+              role: "user",
+              messageId: requestAnswerMessageId(id),
+              sender: { type: "user", userId: REQUEST_IDS.userId },
+              message: {
+                kind: "user",
+                content: paragraphOf({ type: "text", text: "US dollars" }),
+                browserAnnotations: [],
+              },
+              timestamp: NOW,
+              sessionAnchor: null,
+            },
+          ],
+        });
+      });
+      expect(
+        screen.getByRole("button", { name: /^Delivered\s*US dollars$/ }),
+      ).toBe(toggle);
+      expect(screen.queryByText("Interrupt now")).toBeNull();
+    });
   });
 
   it("counts an answer the host refused as not sent", () => {

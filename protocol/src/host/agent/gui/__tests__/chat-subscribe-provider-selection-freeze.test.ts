@@ -153,7 +153,6 @@ const LEGACY_CHAT = {
   messages: [],
   archivedAt: null,
   pinnedUserProviderHandle: null,
-  lastDeliveredRolesDigest: null,
 };
 
 const WINDOWED_CHAT = {

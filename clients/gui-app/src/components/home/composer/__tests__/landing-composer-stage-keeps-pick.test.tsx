@@ -1,3 +1,5 @@
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
   act,
   cleanup,
@@ -78,6 +80,7 @@ interface RecordBinding extends SetupOriginBinding {
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  poolOnly: false,
   harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
@@ -102,8 +105,11 @@ const host = vi.hoisted(() => ({
   renderPicker: false,
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
+  /** A remote computer the host list shows beside the local one. */
+  remoteComputer: null as "team" | "teamDirectoryOnly" | "personal" | null,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
+  submittedHost: vi.fn<(hostId: string | null) => void>(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
   submit:
     vi.fn<
@@ -231,13 +237,14 @@ vi.mock(
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
     useGuiHarnessesQueryForClient: () => ({
-      data: host.harnesses,
+      data: host.poolOnly ? undefined : host.harnesses,
       dataUpdatedAt: host.harnessesUpdatedAt,
     }),
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,
       harnessId: string,
     ) => {
+      if (host.poolOnly) return { data: undefined };
       if (harnessId === "claude")
         return { data: host.claudeModelsLoaded ? CLAUDE_MODELS : undefined };
       return {
@@ -328,8 +335,8 @@ vi.mock("@/components/home/composer/composer-body", async () => {
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useComposerPlacement: () => {
     const target = {
-      resolvedHostId: host.placementHostId ?? HOST_ID,
-      client: host.placementClient ?? PLACEMENT_CLIENT,
+      resolvedHostId: host.poolOnly ? null : (host.placementHostId ?? HOST_ID),
+      client: host.poolOnly ? null : (host.placementClient ?? PLACEMENT_CLIENT),
       hostLabel: "Local",
       isPinned: false,
       namedHostDead: false,
@@ -337,9 +344,13 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     return {
       pin: {
         selection: null,
+        honoredSelection: null,
         setSelection: () => undefined,
-        resolvedHostId: host.placementHostId ?? HOST_ID,
-        readResolvedHostId: () => host.placementHostId ?? HOST_ID,
+        resolvedHostId: host.poolOnly
+          ? null
+          : (host.placementHostId ?? HOST_ID),
+        readResolvedHostId: () =>
+          host.poolOnly ? null : (host.placementHostId ?? HOST_ID),
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
@@ -366,11 +377,17 @@ vi.mock(
       throw new Error("real landing composer actions were not loaded");
     actualActionHook.current = candidate.useLandingComposerActions;
     return {
-      useLandingComposerActions: () => ({
+      useLandingComposerActions: (target: {
+        resolvedHostId: string | null;
+      }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
         admitIntroDraft: () => null,
-        submit: (args: LandingComposerSubmitArgs) =>
-          host.realSubmit === null ? host.submit(args) : host.realSubmit(args),
+        submit: (args: LandingComposerSubmitArgs) => {
+          host.submittedHost(target.resolvedHostId);
+          return host.realSubmit === null
+            ? host.submit(args)
+            : host.realSubmit(args);
+        },
         startTaskOnStagedSandbox: host.startTask,
         placementAdmitsTask: () => host.placementAdmits,
         isPending: false,
@@ -382,19 +399,49 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture, hostScopeOptionFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const named = hostOptionsFixture({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "host-test",
-        name: "Hardiks-MacBook-Pro---Traycer.local",
-        isLocalMachine: true,
-      }),
-    ],
+  const {
+    hostOptionsFixture,
+    hostScopeOptionFixture,
+    teamComputerOptionFixture,
+  } = await import("@/components/settings/host-scope/host-scope-fixture");
+  const { hostListItemToDirectoryEntry } =
+    await import("@traycer-clients/shared/host-client/remote-fetcher");
+  const local = hostScopeOptionFixture({
+    hostId: "host-test",
+    name: "Hardiks-MacBook-Pro---Traycer.local",
+    isLocalMachine: true,
   });
+  const team = teamComputerOptionFixture("host-remote", false);
+  const personal = {
+    ...team,
+    item: team.item && {
+      ...team.item,
+      owner: { kind: "user", id: "user-a" } as const,
+    },
+  };
+  const teamDirectoryOnly = {
+    ...team,
+    registered: false,
+    item: null,
+    entry:
+      team.item && hostListItemToDirectoryEntry(team.item, "wss://relay.test"),
+  };
+  const named = hostOptionsFixture({ hosts: [local] });
+  const withRemote = {
+    team: hostOptionsFixture({ hosts: [local, team] }),
+    teamDirectoryOnly: hostOptionsFixture({
+      hosts: [local, teamDirectoryOnly],
+    }),
+    personal: hostOptionsFixture({ hosts: [local, personal] }),
+  };
   const unlisted = hostOptionsFixture({ hosts: [] });
-  return { useHostOptions: () => (host.directoryNamesHost ? named : unlisted) };
+  return {
+    useHostOptions: () => {
+      if (!host.directoryNamesHost) return unlisted;
+      if (host.remoteComputer === null) return named;
+      return withRemote[host.remoteComputer];
+    },
+  };
 });
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
@@ -488,7 +535,7 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: { providers: [] },
+      data: host.poolOnly ? POOL_CATALOGUE : { providers: [] },
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -628,7 +675,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
+import {
+  landingDraftOwnSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
@@ -782,7 +833,13 @@ function lastRunSettings() {
   return useComposerRunSettingsStore.getState().getGlobalRunSettings(HOST_ID);
 }
 
+const POOL_CATALOGUE = readinessCatalogue({
+  warm: 0,
+  coldCreateMeasuredMs: 60_000,
+});
+
 beforeEach(() => {
+  host.poolOnly = false;
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
@@ -792,6 +849,7 @@ beforeEach(() => {
   host.cloudModels = undefined;
   host.cloudFetching = false;
   host.directoryNamesHost = true;
+  host.remoteComputer = null;
   host.renderPicker = false;
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
@@ -813,6 +871,7 @@ beforeEach(() => {
       return null;
     },
   );
+  host.submittedHost.mockReset();
   host.submit.mockReset();
   host.clearEditor.mockReset();
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -1294,6 +1353,305 @@ describe("a landing composer with a sandbox staged", () => {
       expect(screen.queryByText(/doesn't run on this sandbox/)).toBeNull();
     });
   });
+
+  async function prepareCloudLanding() {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "user-a",
+    });
+    authority.publishRegistry([]);
+    host.poolOnly = true;
+    host.placementAdmits = false;
+    const signIn = await createRealSignInBinding();
+    actionSignIn = signIn;
+    host.writePressBinding = signIn.binding;
+    bindAccountPreferences({ accountId: "user-a", legacyEmail: null });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    const auth = signIn.binding.auth;
+    vi.spyOn(auth, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: POOL_CATALOGUE,
+    });
+    host.cloudModels = ["traycer-saved"];
+    return { authority, auth };
+  }
+
+  it.each(["sends on", "picks"] as const)(
+    "keeps A's suggested sandbox when draft B %s the returning computer",
+    async (action) => {
+      const { authority, auth } = await prepareCloudLanding();
+      const create = vi
+        .spyOn(auth, "createSandbox")
+        .mockResolvedValue({ kind: "network-error", detail: "offline" });
+      const a = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+      const first = mount(a, TRAYCER_PICK);
+      await waitFor(() =>
+        expect(readStagedSandbox(SURFACE)?.target.kind).toBe("new"),
+      );
+      const original = readStagedSandbox(SURFACE)?.target;
+      act(() => {
+        host.installEditor?.();
+        host.snapshot?.();
+      });
+      first.unmount();
+      const b = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+      const second = mount(b, TRAYCER_PICK);
+      act(() => {
+        host.poolOnly = false;
+        host.placementAdmits = true;
+        authority.publishFleet(
+          [
+            {
+              hostId: HOST_ID,
+              kind: "local",
+              teamOwned: false,
+              route: "relay",
+            },
+          ],
+          HOST_ID,
+        );
+        authority.connectComputer(HOST_ID);
+        authority.succeedDial(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      second.rerender(composer(b, TRAYCER_PICK));
+      expect(authority.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: HOST_ID,
+      });
+      if (action === "picks") {
+        const picker = renderHook(() =>
+          useLandingDraftSandboxSurfaceKey(b, null),
+        );
+        await act(async () => {
+          await useStagedSandboxStore
+            .getState()
+            .pick(picker.result.current, null, HOST_ID);
+          useSurfaceHostSelectionStore
+            .getState()
+            .setSelection(SURFACE, HOST_ID);
+        });
+        onTestFinished(() =>
+          useSurfaceHostSelectionStore.getState().setSelection(SURFACE, null),
+        );
+        picker.unmount();
+        expect(
+          useSurfaceHostSelectionStore.getState().selections[SURFACE],
+        ).toBe(HOST_ID);
+      } else {
+        act(() => {
+          host.installEditor?.();
+          host.snapshot?.();
+        });
+        second.rerender(composer(b, TRAYCER_PICK));
+        const send = screen.getByRole("button", { name: "Submit landing" });
+        expect(send).toHaveProperty("disabled", false);
+        await userEvent.click(send);
+        expect(host.startTask).not.toHaveBeenCalled();
+        expect(host.submit.mock.calls.map(([args]) => args.draftId)).toEqual([
+          b,
+        ]);
+        expect(host.submittedHost).toHaveBeenCalledWith(HOST_ID);
+        expect(
+          Object.keys(usePendingSandboxSendStore.getState().sends),
+        ).toHaveLength(0);
+      }
+      second.unmount();
+      expect(draftById(a)?.closedOnThisDevice).toBe(true);
+      useLandingDraftStore.getState().openDraft(a);
+      mount(a, draftSettings(a));
+      const picker = renderHook(() =>
+        useLandingDraftSandboxSurfaceKey(a, null),
+      );
+      expect(readStagedSandbox(picker.result.current)?.target).toBe(original);
+      expect(picker.result.current).toBe(landingDraftOwnSurfaceKey(a));
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stages an already typed landing suggestion on its own draft", async () => {
+    const { authority } = await prepareCloudLanding();
+    authority.publishRegistry(null);
+    const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+    mount(id, TRAYCER_PICK);
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      authority.publishRegistry([]);
+    });
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(id))?.target.kind).toBe(
+      "new",
+    );
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it.each([
+    { listing: "the registry", remoteComputer: "team" },
+    { listing: "the directory alone", remoteComputer: "teamDirectoryOnly" },
+  ] as const)(
+    "suggests a new sandbox while only a team's remote computer, listed by $listing, holds a ready lease",
+    async ({ remoteComputer }) => {
+      const { authority } = await prepareCloudLanding();
+      host.remoteComputer = remoteComputer;
+      act(() => {
+        authority.publishFleet(
+          [
+            {
+              hostId: "host-remote",
+              kind: "remote",
+              teamOwned: true,
+              route: "relay",
+            },
+          ],
+          null,
+        );
+        authority.publishRegistry(["host-remote"]);
+        authority.connectComputer("host-remote");
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+      expect(authority.snapshot().leases).toContainEqual(
+        expect.objectContaining({ hostId: "host-remote", status: "ready" }),
+      );
+      const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+      mount(id, TRAYCER_PICK);
+      await waitFor(() =>
+        expect(readStagedSandbox(SURFACE)?.target.kind).toBe("new"),
+      );
+    },
+  );
+
+  it("suggests no sandbox while a returning personal computer holds a ready lease under damping", async () => {
+    const { authority } = await prepareCloudLanding();
+    host.remoteComputer = "personal";
+    const previous = {
+      hostId: "previous",
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    } as const;
+    const returning = { ...previous, hostId: "host-remote" };
+    act(() => {
+      authority.publishFleet([previous], null);
+      authority.connectComputer(previous.hostId);
+      authority.succeedDial(previous.hostId);
+      authority.goCold(previous.hostId);
+      authority.publishFleet([returning, previous], null);
+      authority.publishRegistry([returning.hostId, previous.hostId]);
+      authority.connectComputer(returning.hostId);
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(authority.snapshot().leases).toContainEqual(
+      expect.objectContaining({ hostId: "host-remote", status: "ready" }),
+    );
+    const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+    mount(id, TRAYCER_PICK);
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(id))).toBeNull();
+    act(() => {
+      authority.goCold(returning.hostId);
+    });
+    await waitFor(() =>
+      expect(
+        readStagedSandbox(landingDraftOwnSurfaceKey(id))?.target.kind,
+      ).toBe("new"),
+    );
+  });
+
+  it.each([
+    { choice: "an account model", settings: TRAYCER_PICK },
+    { choice: "the sandbox's own default", settings: null },
+  ])(
+    "sends on a keyed personal sandbox with $choice before a host catalog answers",
+    async ({ settings }) => {
+      const { authority, auth } = await prepareCloudLanding();
+      const creating = Promise.withResolvers<void>();
+      const create = vi
+        .spyOn(auth, "createSandbox")
+        .mockImplementation(async () => {
+          await creating.promise;
+          return { kind: "network-error", detail: "offline" };
+        });
+      const draftId = useLandingDraftStore.getState().createDraft(settings);
+      const view = mount(draftId, settings);
+      await waitFor(() =>
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          clientRequestId: null,
+          phase: "staged",
+          target: { kind: "new", configuration: { kind: "personal" } },
+        }),
+      );
+      act(() => {
+        host.installEditor?.();
+        host.snapshot?.();
+      });
+      view.rerender(composer(draftId, settings));
+      const send = screen.getByRole("button", { name: "Submit landing" });
+      expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+      expect(toolbar().getState().catalog.harnesses).toBeUndefined();
+      expect(create).not.toHaveBeenCalled();
+      expect(send).toHaveProperty("disabled", false);
+      await userEvent.click(send);
+      await waitFor(() => expect(create).toHaveBeenCalledOnce());
+      const ownKey = landingDraftOwnSurfaceKey(draftId);
+      const stage = readStagedSandbox(ownKey);
+      expect(stage?.clientRequestId).toEqual(expect.any(String));
+      expect(create.mock.calls[0][0]).toMatchObject({
+        clientRequestId: stage?.clientRequestId,
+        environmentId: null,
+      });
+      // An empty model asks the ready sandbox to resolve its own default.
+      expect(stage?.chatLaunch?.settings.model).toBe(settings?.model ?? "");
+      expect(host.submit).not.toHaveBeenCalled();
+      try {
+        if (settings !== null) {
+          view.unmount();
+          const secondId = useLandingDraftStore
+            .getState()
+            .createDraft(settings);
+          const second = mount(secondId, settings);
+          act(() => {
+            host.installEditor?.();
+            host.snapshot?.();
+          });
+          second.rerender(composer(secondId, settings));
+          expect(readStagedSandbox(SURFACE)).toBeNull();
+          expect(
+            readStagedSandbox(landingDraftOwnSurfaceKey(secondId)),
+          ).toBeNull();
+          await userEvent.click(
+            screen.getByRole("button", { name: "Submit landing" }),
+          );
+          expect(readStagedSandbox(ownKey)).toMatchObject({
+            phase: "creating",
+            sendTaken: true,
+            ownerId: draftId,
+            clientRequestId: stage?.clientRequestId,
+          });
+          expect(
+            Object.keys(usePendingSandboxSendStore.getState().sends),
+          ).toHaveLength(0);
+        }
+      } finally {
+        creating.resolve();
+      }
+      await waitFor(() =>
+        expect(readStagedSandbox(ownKey)?.failure).toMatchObject({
+          kind: "unverified",
+        }),
+      );
+      expect(create).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps a staged resubmit after its initial handoff settles as refused", async () => {
     const signIn = await createRealSignInBinding();

@@ -1,5 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
@@ -309,4 +312,36 @@ export async function publishDraftProjection(
     .replaceDraft(elsewhere, composerDoc("unrelated"), null);
   other.composer.recordComposerAuthoredEdit(elsewhere);
   await main.flush();
+}
+
+export interface SavedComposerState {
+  readonly drafts: Record<string, string | undefined>;
+  readonly draftSlotsByAddress: Record<
+    string,
+    { draftId: string; used: boolean; released?: boolean } | undefined
+  >;
+}
+
+/** The composer record state main has saved, once main has written what it holds. */
+export async function savedComposerState(main: {
+  flush: () => Promise<void>;
+  directory: string;
+}): Promise<SavedComposerState> {
+  await main.flush();
+  const record = JSON.parse(
+    await readFile(
+      join(main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    ),
+  ) as { body: { state: SavedComposerState } };
+  return record.body.state;
+}
+
+/** The lease main's saved composer record holds for the test's chat. */
+export async function savedLease(
+  main: Parameters<typeof savedComposerState>[0],
+) {
+  return (await savedComposerState(main)).draftSlotsByAddress[
+    chatDraftKey(address)
+  ];
 }

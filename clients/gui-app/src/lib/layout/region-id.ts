@@ -38,7 +38,6 @@ export type DockRegionId =
  */
 export type RailRegionId =
   | "railBots"
-  | "railThreads"
   | "railTerminals"
   | "railBrowsers"
   | "railSimulators"

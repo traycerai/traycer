@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
-import type {
-  ChatDraftTakeReceipt,
-  LandingSendsRequest,
-} from "@traycer-clients/shared/landing-send-operations";
+import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -28,6 +25,7 @@ import {
   dispatchCaptured,
   holdComposerProjections,
   publishDraftProjection,
+  savedLease,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -36,7 +34,7 @@ import {
  * A withdrawn opening comes back through Main's conditional `restore-draft`
  * admission, as a real Main answers it: onto the lease a send's take left at
  * the slot, claimed once across windows, refused when the slot's clear
- * revision or destination moved, and merged over a sibling's typing that
+ * revision moved, and merged over a sibling's typing that
  * reached Main between the restore's read of the slot and its admission.
  */
 const RESTORED: JsonContent = composerDoc("restored opening");
@@ -49,7 +47,6 @@ interface Window {
   ) => Promise<{ readonly rerender: (next: ChatRestoreDraftTarget) => void }>;
   /** Main's request, rewritten on its way in, until cleared. */
   tamper: ((request: LandingSendsRequest) => LandingSendsRequest) | null;
-  readonly receipts: ChatDraftTakeReceipt[];
   readonly restoreRequests: LandingSendsRequest[];
 }
 
@@ -68,7 +65,6 @@ async function openWindow(
   const window: Window = {
     renderer,
     tamper: null,
-    receipts: [],
     restoreRequests: [],
     mountDelivery: (initial) => {
       const view = renderHook(
@@ -93,10 +89,7 @@ async function openWindow(
         window.restoreRequests.push(request);
       }
       const sent = window.tamper === null ? request : window.tamper(request);
-      const answer = renderer.landingSends.call(sent);
-      if (answer.kind === "chat-draft-send-tracked")
-        window.receipts.push(...(answer.receipts ?? []));
-      return answer;
+      return renderer.landingSends.call(sent);
     },
   });
   return window;
@@ -157,9 +150,9 @@ async function sendAndLeaveLeased(
   const messageId = dispatchCaptured(renderer);
   renderer.composer.detachComposerDraftAfterDispatch(address);
   await main.flush();
-  const receipt = window.receipts.at(-1);
-  if (receipt === undefined) throw new Error("main issued no receipt");
-  return { messageId, freshId: receipt.freshId };
+  const lease = await savedLease(main);
+  if (lease === undefined) throw new Error("main left no lease");
+  return { messageId, freshId: lease.draftId };
 }
 
 function acks(renderer: Renderer): number {
@@ -236,40 +229,6 @@ it("refuses when Main's clear revision moved: no acknowledgement, the prompt sta
     w1.renderer.composer.readComposerDraftSnapshot(address).content,
   ).toEqual(RESTORED);
   expect(acks(w1.renderer)).toBe(1);
-});
-
-it("refuses a restore into a slot whose row is stamped for another destination", async () => {
-  const { main, ledger } = await newMain();
-  const w1 = await openWindow(main, ledger, "w1");
-  const { messageId } = await sendAndLeaveLeased(main, w1);
-  withdraw(w1.renderer, messageId);
-  const stamped: ChatDraftAddress = {
-    ...address,
-    destination: { id: "destination-sent-from", isolated: false },
-  };
-  // Another destination's row now holds the slot in main.
-  w1.renderer.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(stamped, SIBLING, null);
-  w1.renderer.composer.recordComposerAuthoredEdit(stamped);
-  await main.flush();
-  const asking: ChatDraftAddress = {
-    ...address,
-    destination: { id: "destination-asking", isolated: false },
-  };
-
-  await w1.mountDelivery({ resolve: () => asking });
-  await main.flush();
-
-  expect(acks(w1.renderer)).toBe(0);
-  expect(
-    w1.renderer.session.handle.store
-      .getState()
-      .peekMessageDeliveryRestoration(),
-  ).toMatchObject({ messageId });
-  expect(
-    w1.renderer.composer.readComposerDraftSnapshot(address).content,
-  ).toEqual(SIBLING);
 });
 
 it("merges over a sibling's typing that reached Main after the restore read the slot, without overwriting it", async () => {

@@ -32,8 +32,7 @@ import {
  * What the desktop column's panels read from the task's bots, given around
  * the column once its session is open: the notification indicators of the
  * task's chats, which the bots' states read; the canvas screen the front bot
- * is found on; the bots and teammates' bots the Bots and Threads panels
- * list; and Git Diff's Add folder, which goes to a bot's box.
+ * is found on; the bots and teammates' bots the Bots panel lists; and Git Diff's Add folder, which goes to a bot's box.
  */
 export function TaskRailScope(props: {
   readonly epicId: string;
@@ -94,7 +93,7 @@ function TaskRailBotsScope(props: {
 /**
  * Opens the column on the panel a hover card asked for before this task's tab
  * existed (the first of its view's panels the person has not switched off),
- * with the Threads filter it needs.
+ * with the threads filter it needs.
  */
 function useApplyPendingPanel(epicId: string, tabId: string): void {
   const pending = useTaskPanelStore((state) =>

@@ -58,10 +58,6 @@ vi.mock("../logger", async (importOriginal) => {
     }),
   };
 });
-vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettingsSync: () => ({ agentRoles: false }),
-}));
 vi.mock("../data-migration-admission", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../data-migration-admission")>()),
   admitCliInvocation: () => Promise.resolve({ kind: "admitted" }),

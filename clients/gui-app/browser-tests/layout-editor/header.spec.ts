@@ -8,8 +8,8 @@ import {
   type ThemeName,
 } from "../support/layout-editor/canvas.ts";
 import {
-  hostMenuProblems,
-  openHostMenu,
+  accountMenuProblems,
+  openAccountMenu,
 } from "../support/layout-editor/foot.ts";
 import { pressKey } from "../support/layout-editor/input.ts";
 import { layoutEditorUse, sharedPage } from "../support/layout-editor/pages.ts";
@@ -35,8 +35,7 @@ import {
 // trigger, inside the window and no wider than 256px.
 //
 // What decides these is a box laid out by a real engine, which jsdom has none
-// of. Which items the header draws is jsdom's (`app-header-bar-clusters.test.tsx`),
-// as are the account menu's host rows and keyboard (`user-menu-host-section.test.tsx`).
+// of. Which items the header draws is jsdom's (`app-header-bar-clusters.test.tsx`).
 
 test.use(layoutEditorUse());
 
@@ -181,9 +180,10 @@ test.describe("the host-loading header", () => {
 
   test("its account menu opens below its trigger on one click, inside the window and no wider than 256px", async () => {
     const page = getPage();
-    await openHostMenu(page);
+    await openAccountMenu(page);
+    await expect(page.getByTestId("user-menu-manage-hosts")).toHaveCount(0);
     expect(
-      await hostMenuProblems(page, "below"),
+      await accountMenuProblems(page, "below"),
       "G4: the account menu under the header",
     ).toEqual([]);
     await pressKey(page, "Escape");

@@ -42,8 +42,6 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "scalar sidecar bounded by outstanding restore actions",
   passiveFollowDemands: "one retry ledger per reader until release or reset",
   passiveRetryTimers: "one timer handle per outstanding passive read",
-  recentOpeningReplies:
-    "duplicate suppression capped at MAX_OPENING_RANGE_SCOPES request IDs",
   observedTurnWriteMarks:
     "one sequence number per turn written since the oldest outstanding read",
   observedInterviewSettlements:
@@ -67,6 +65,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   unconfirmedInterviewRows:
     "temporary ordinal set for snapshot proof withholding",
   hydrationRequestMarks: "at most eight outstanding range requests",
+  retiredRangeTimes:
+    "send time and a fixed tag for at most eight retired range requests; removed when its answer arrives, cleared on a null reset",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:
     "bounded by in-flight actions; values reference recovery evidence",
@@ -138,6 +138,7 @@ function openStore() {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

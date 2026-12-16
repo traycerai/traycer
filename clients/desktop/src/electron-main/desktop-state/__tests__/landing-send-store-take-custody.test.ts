@@ -16,9 +16,9 @@ import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
 
 /**
- * What main tells a window about the takes its sends made: a receipt for each
- * slot a take left leased and empty, and, once the window whose document made
- * a take is gone, that take as one a later document must recover.
+ * What main tells a window about the takes its sends made: once the window
+ * whose document made a take is gone, that take as one a later document must
+ * recover.
  */
 const NO_COPIES: LandingDraftCopies = {};
 const quiet = {
@@ -121,27 +121,6 @@ function takes() {
   if (answer.kind !== "chat-draft-takes") throw new Error("takes unread");
   return answer.takes;
 }
-
-it("answers a send's track with a receipt for the slot it left empty and leased", () => {
-  const answer = track("w1", "draft-1", "message-1", "chat");
-
-  expect(answer).toMatchObject({
-    kind: "chat-draft-send-tracked",
-    receipts: [
-      {
-        address: { kind: "chat-composer", key: "epic:chat" },
-        draftId: "draft-1",
-        kept: false,
-        clearRevision: 0,
-      },
-    ],
-  });
-  if (answer.kind !== "chat-draft-send-tracked")
-    throw new Error("expected a track answer");
-  const [receipt] = answer.receipts ?? [];
-  expect(receipt?.freshId).toEqual(expect.any(String));
-  expect(receipt?.freshId).not.toBe("draft-1");
-});
 
 it("reports a take whose dispatching document ended as resumed, after the grace the host is owed, and leaves another window's take as it was", () => {
   track("w1", "draft-1", "message-1", "chat-1");

@@ -413,10 +413,9 @@ export const catalogOverridesOnlyConfigSchema = lazySchema(() =>
 export const featureSettingsSchema = lazySchema(() =>
   z
     .object({
-      agentRoles: z.boolean().default(false),
       artifactVersioning: z.boolean().default(false),
     })
-    .default({ agentRoles: false, artifactVersioning: false }),
+    .default({ artifactVersioning: false }),
 );
 export type FeatureSettings = z.infer<typeof featureSettingsSchema>;
 
@@ -558,7 +557,7 @@ export const EMPTY_CLI_CONFIG: CliConfig = {
   shell: { path: null, args: null, entries: [] },
   envOverrides: {},
   logs: { cliLogLevel: DEFAULT_LOG_LEVEL, hostLogLevel: DEFAULT_LOG_LEVEL },
-  features: { agentRoles: false, artifactVersioning: false },
+  features: { artifactVersioning: false },
   browser: { agentAccess: true },
   worktrees: { agentCreate: "allow" },
   catalog: { probeTimeoutSeconds: CATALOG_PROBE_TIMEOUT_DEFAULT_SECONDS },

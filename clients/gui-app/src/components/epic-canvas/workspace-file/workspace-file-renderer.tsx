@@ -2,7 +2,6 @@ import { useThemeRevision } from "@/providers/use-theme-revision";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -74,8 +73,6 @@ export function WorkspaceFileRenderer(props: {
   readonly revealNonce: number | null;
   readonly findTarget: WorkspaceFileSourceFindTargetWithNonce | null;
   readonly onRevealConsumed: () => void;
-  readonly onPaint?: (() => void) | undefined;
-  readonly showEmptyEdit?: boolean;
   /**
    * Stable file identity for cross-surface find/navigation and exact-host
    * resolution (parity with `DiffContentFrame`/`DiffBundleFileSectionFrame`)
@@ -99,10 +96,6 @@ export function WorkspaceFileRenderer(props: {
   const { resolvedTheme } = useResolvedTheme();
   const themeName = resolveDiffThemeName(resolvedTheme);
   const [container, setContainer] = useState<HTMLElement | null>(null);
-  const { onPaint } = props;
-  useLayoutEffect(() => {
-    if (container !== null) onPaint?.();
-  }, [container, onPaint]);
   // `cacheKey` must stay unique-and-stable for as long as `Editor`'s
   // `persistState` (always on - see `editorOptions` in
   // `use-diff-click-to-edit.ts`) needs to recognize "this is the same
@@ -254,8 +247,7 @@ export function WorkspaceFileRenderer(props: {
   // activation is still attaching - keep the affordance up until
   // `editAdapter.attached` confirms the real editor took over, not merely
   // until `editing` flips (which happens before the editor exists).
-  const showEmptyOriginAffordance =
-    content === "" && !editAdapter.attached && props.showEmptyEdit !== false;
+  const showEmptyOriginAffordance = content === "" && !editAdapter.attached;
 
   return (
     <div

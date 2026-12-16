@@ -43,12 +43,7 @@ const CLAIM: ChatDraftRestoreClaim = {
   kind: "message-delivery",
   id: "message-1",
 };
-const UNSCOPED_EMPTY = {
-  scope: "unscoped",
-  destinationId: null,
-  isolatedKey: null,
-  slot: { kind: "empty" },
-} as const;
+const EMPTY_SLOT = { kind: "empty" } as const;
 
 /** Node's file calls, refusing every write on request. */
 class WriteDeniedFs implements UndeliveredSendsFs {
@@ -156,7 +151,7 @@ function restoreRequest(
       clearRevision: 0,
       row: JSON.stringify({ draftId, content: "restored prompt" }),
     },
-    expected: UNSCOPED_EMPTY,
+    expected: EMPTY_SLOT,
     ...(claim === null ? {} : { claim }),
   };
 }

@@ -463,6 +463,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -520,6 +521,7 @@ function createProtocolChainHarness(
         requestResnapshot: () => {
           client.requestResnapshot();
         },
+        heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           client.interviewSettlementActionsProtocolSupported(),
         close: () => {
@@ -816,7 +818,6 @@ function emitSnapshotFrame(input: SnapshotFrameInput): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   input.callbacks.onSnapshot({
     kind: "snapshot",
@@ -882,7 +883,6 @@ function emitSnapshotWithWorktree(
         events: [...events],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -1256,6 +1256,7 @@ describe("createChatSessionStore", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => {
             closeCalls += 1;
           },
@@ -1318,6 +1319,7 @@ describe("createChatSessionStore", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },
@@ -11259,7 +11261,6 @@ describe("createChatSessionStore", () => {
           events: [],
           archivedAt: null,
           pinnedUserProviderHandle: null,
-          lastDeliveredRolesDigest: null,
         },
         access: {
           role: "owner",
@@ -11433,7 +11434,6 @@ describe("createChatSessionStore", () => {
           events: [],
           archivedAt: null,
           pinnedUserProviderHandle: null,
-          lastDeliveredRolesDigest: null,
         },
         access: {
           role: "owner",
@@ -12598,6 +12598,7 @@ function createCoalesceHarness(): CoalesceHarness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -12998,6 +12999,7 @@ describe("surface visibility rollup", () => {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });
@@ -13502,6 +13504,7 @@ describe("createChatSessionStore - persisted auth-error provider nudge", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },

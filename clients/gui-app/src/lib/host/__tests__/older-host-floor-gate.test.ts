@@ -162,7 +162,6 @@ function streamFor(target: HostDirectoryEntry) {
 function attachNarration(): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: FLOOR_HOST,
     targetHostId: FLOOR_HOST,
     effectiveHostId: FLOOR_HOST,
     servingPeer: { kind: "computer", hostId: FLOOR_HOST },

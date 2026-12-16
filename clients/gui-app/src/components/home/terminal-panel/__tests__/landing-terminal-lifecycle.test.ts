@@ -154,7 +154,7 @@ describe("landing terminal lifecycle", () => {
     ).toBe("supported");
   });
 
-  it("preserves persisted state while no active host is selected", () => {
+  it("preserves persisted state while the terminal has no host", () => {
     useLandingPanelStore
       .getState()
       .addTab(tab({ instanceId: "a", sessionId: "session-a", hostId: HOST_A }));
@@ -647,7 +647,7 @@ describe("landing terminal lifecycle", () => {
       excludedSessionKeys: new Set(),
       mintInstanceId: () => "adopted-instance",
       // Deliberately answers for every id: the classifier is only ever asked
-      // about the ACTIVE host's sessions, and the hook binds it to that host.
+      // about sessions on the terminal's current host.
       providerLoginProviderFor: () => "reasonix",
     });
 
@@ -780,7 +780,7 @@ describe("landing terminal lifecycle", () => {
     ]);
   });
 
-  it("leaves other-host refs untouched while reconciling the active host", () => {
+  it("leaves other computers' refs untouched when reconciling the terminal's host", () => {
     const result = reconcileLandingTerminalTabs({
       tabs: [
         tab({ instanceId: "active", sessionId: "current", hostId: HOST_A }),
@@ -1336,7 +1336,7 @@ describe("resolveLandingTerminalLaunchCwd", () => {
     ).toBe("/workspace/project");
   });
 
-  it("falls back to the reconciled active host home", () => {
+  it("falls back to the home directory reconciled for the terminal's host", () => {
     expect(resolveLandingTerminalLaunchCwd(null, hostAHome, HOST_A)).toBe(
       "/Users/dev",
     );

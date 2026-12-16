@@ -24,7 +24,6 @@ import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
   inertLocalHostOutageSignal,
-  InMemoryPreferredHostStore,
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
@@ -3163,21 +3162,21 @@ describe("DesktopHostFleetSource projects a held K onto retained rows only", () 
   });
 });
 
-describe("a preferred host whose row is withheld for its K", () => {
+describe("a host whose row is withheld for its K", () => {
   afterEach(() => {
     clearHostKeyPinStore();
   });
 
-  it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
+  it("remains registered until a complete listing omits it", async () => {
     const dir = await makeTempDir();
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
     const keyed: HostListItem = {
-      ...buildHostListItem("preferred-host"),
-      publicKey: staticKeyHex("preferred-host"),
-      pqPublicKey: pqKeyWire("preferred-host"),
+      ...buildHostListItem("withheld-host"),
+      publicKey: staticKeyHex("withheld-host"),
+      pqPublicKey: pqKeyWire("withheld-host"),
     };
     const other = buildHostListItem("other-host");
     let rows: HostListItem[] = [keyed, other];
@@ -3191,21 +3190,20 @@ describe("a preferred host whose row is withheld for its K", () => {
         response: { hosts: rows },
       }),
     });
-    const preferredStore = new InMemoryPreferredHostStore();
-    preferredStore.save("user-a", "preferred-host");
     const engine = new SelectionAuthorityEngineImpl({
       fleet,
       identity,
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
-      preferredStore,
       clock: createFakeAuthorityClock(1_000),
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentLog,
       poolConfigured: false,
     });
     await fleet.refresh();
-    expect(preferredStore.load("user-a")).toBe("preferred-host");
+    expect(engine.snapshot().fleetMembership?.hostIds).toContain(
+      "withheld-host",
+    );
 
     // Registered, but listed without the K this process holds: not absent.
     rows = [{ ...keyed, pqPublicKey: null }, other];
@@ -3213,18 +3211,12 @@ describe("a preferred host whose row is withheld for its K", () => {
 
     // The withheld row is not offered to anyone to dial.
     expect(fleet.snapshot().hosts.map((entry) => entry.hostId)).not.toContain(
-      "preferred-host",
+      "withheld-host",
     );
-    expect(engine.snapshot().fleetMembership?.hostIds).toContain(
-      "preferred-host",
-    );
-    expect(
-      fleetConfirmsHostAbsent(
-        engine.snapshot().fleetMembership,
-        "preferred-host",
-      ),
-    ).toBe(false);
-    expect(preferredStore.load("user-a")).toBe("preferred-host");
+    const membership = engine.snapshot().fleetMembership;
+    expect(membership?.complete).toBe(true);
+    expect(membership?.hostIds).toContain("withheld-host");
+    expect(fleetConfirmsHostAbsent(membership, "withheld-host")).toBe(false);
 
     rows = [other];
     await fleet.refresh();
@@ -3232,10 +3224,9 @@ describe("a preferred host whose row is withheld for its K", () => {
     expect(
       fleetConfirmsHostAbsent(
         engine.snapshot().fleetMembership,
-        "preferred-host",
+        "withheld-host",
       ),
     ).toBe(true);
-    expect(preferredStore.load("user-a")).toBeNull();
     engine.dispose();
     fleet.dispose();
   });
@@ -3247,11 +3238,10 @@ describe("a push never establishes that a host left the account", () => {
   });
 
   /**
-   * The preferred host was a personal host, and is now a team's: the personal
-   * push omits it, the bearer read has not yet listed it under the team, and
-   * the registry has held it throughout.
+   * A host moving to a team disappears from the personal push before
+   * the bearer read lists it under the team. It stays registered throughout.
    */
-  async function preferredPersonalHost() {
+  async function movingPersonalHost() {
     const dir = await makeTempDir();
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
@@ -3270,21 +3260,18 @@ describe("a push never establishes that a host left the account", () => {
         response: { hosts: rows },
       }),
     });
-    const preferredStore = new InMemoryPreferredHostStore();
-    preferredStore.save("user-a", "moving-host");
     const engine = new SelectionAuthorityEngineImpl({
       fleet,
       identity,
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
-      preferredStore,
       clock: createFakeAuthorityClock(1_000),
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentLog,
       poolConfigured: false,
     });
     await fleet.refresh();
-    expect(preferredStore.load("user-a")).toBe("moving-host");
+    expect(engine.snapshot().fleetMembership?.hostIds).toContain("moving-host");
 
     // The real subscription, as selection-authority-ipc wires it.
     const streamClient = new FakeStreamClient(true);
@@ -3316,7 +3303,6 @@ describe("a push never establishes that a host left the account", () => {
     return {
       engine,
       fleet,
-      preferredStore,
       other,
       moving,
       setRegistry: (next: HostListItem[]) => {
@@ -3350,9 +3336,9 @@ describe("a push never establishes that a host left the account", () => {
   }
 
   it.each([false, true])(
-    "keeps the preference through a personal push that omits the host (stale: %s), until a complete bearer read does",
+    "waits for a complete registry read after the personal push omits a host (stale: %s)",
     async (stale) => {
-      const world = await preferredPersonalHost();
+      const world = await movingPersonalHost();
 
       await world.pushWithout(stale);
 
@@ -3362,7 +3348,6 @@ describe("a push never establishes that a host left the account", () => {
           "moving-host",
         ),
       ).toBe(false);
-      expect(world.preferredStore.load("user-a")).toBe("moving-host");
 
       // The bearer read sees it under the team: still in the registry.
       world.setRegistry([
@@ -3373,7 +3358,9 @@ describe("a push never establishes that a host left the account", () => {
         },
       ]);
       await world.fleet.refresh();
-      expect(world.preferredStore.load("user-a")).toBe("moving-host");
+      expect(world.engine.snapshot().fleetMembership?.hostIds).toContain(
+        "moving-host",
+      );
 
       // Only a complete bearer read that leaves it out removes it.
       world.setRegistry([world.other]);
@@ -3384,7 +3371,6 @@ describe("a push never establishes that a host left the account", () => {
           "moving-host",
         ),
       ).toBe(true);
-      expect(world.preferredStore.load("user-a")).toBeNull();
       world.dispose();
     },
   );
@@ -3449,14 +3435,11 @@ describe("a bearer read overtaken by a newer push", () => {
         return next();
       },
     });
-    const preferredStore = new InMemoryPreferredHostStore();
-    preferredStore.save("user-a", "moving-host");
     const engine = new SelectionAuthorityEngineImpl({
       fleet,
       identity,
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
-      preferredStore,
       clock: createFakeAuthorityClock(1_000),
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentLog,
@@ -3464,7 +3447,7 @@ describe("a bearer read overtaken by a newer push", () => {
     });
     setNow(1_000);
     await fleet.refresh();
-    expect(preferredStore.load("user-a")).toBe("moving-host");
+    expect(engine.snapshot().fleetMembership?.hostIds).toContain("moving-host");
 
     holdKeyedRead = true;
     setNow(2_000);
@@ -3486,14 +3469,15 @@ describe("a bearer read overtaken by a newer push", () => {
     expect(
       fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, "moving-host"),
     ).toBe(false);
-    expect(preferredStore.load("user-a")).toBe("moving-host");
 
     pinRead.resolve(null);
     await push;
     // Once nothing newer is pending, a complete bearer read settles it.
     setNow(4_000);
     await fleet.refresh();
-    expect(preferredStore.load("user-a")).toBeNull();
+    expect(
+      fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, "moving-host"),
+    ).toBe(true);
     engine.dispose();
     fleet.dispose();
   });
@@ -4395,7 +4379,6 @@ describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
       localOutage: inertLocalHostOutageSignal,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentLog,
       poolConfigured: true,
     });

@@ -88,13 +88,8 @@ export function useFocusStopAgent(): UseMutationResult<
             cascade: variables.cascade,
           });
         }),
-      // Read at SEND time, not at settle time. For a `null`-host agent the
-      // request goes out on whatever host the window addresses THEN, and the
-      // user can activate another host in Settings while it is in flight -
-      // which would otherwise drop `agent.list` for the new host and leave the
-      // one that actually stopped the agent listing it as running. This is the
-      // host-swap rule in gui-app AGENTS.md, and what `useHostScopedMutation`
-      // does for every other host mutation in the app.
+      // Invalidate the host that received the stop even if the serving
+      // computer changes before the reply.
       onMutate: (variables: FocusStopAgentInput): FocusStopAgentContext => ({
         hostId: variables.hostId ?? followingClient.getActiveHostId() ?? null,
       }),

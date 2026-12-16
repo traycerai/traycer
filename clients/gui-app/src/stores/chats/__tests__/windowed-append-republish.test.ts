@@ -164,7 +164,6 @@ function republishSnapshot(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -240,6 +239,7 @@ function createHarness(): Harness {
         requestResnapshot: () => {
           resnapshots += 1;
         },
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

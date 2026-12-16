@@ -32,7 +32,7 @@ const TELEMETRY_FLAG_KEY = "traycer:perf:telemetry";
 
 export type PerfFieldValue = number | string | boolean | null;
 
-export function telemetryEnabled(): boolean {
+function telemetryEnabled(): boolean {
   if (typeof window === "undefined") return false;
   // An explicit flag wins in every build: opt-in for prod, and lets a test
   // force the emitter on despite the test-mode default-off below.

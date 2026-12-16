@@ -14,6 +14,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __growRow?: (index: number, by: number) => void;
+    __takeTouchHold?: () => number;
+    __releaseTouchHold?: (id: number) => void;
   }
 }
 
@@ -72,6 +74,37 @@ async function growRow(page: Page, index: number): Promise<void> {
       window.__growRow(index, by);
     },
     [index, GROWTH] as const,
+  );
+}
+
+async function takeTouchHold(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    if (window.__takeTouchHold === undefined) {
+      throw new Error("list has no touch-hold probe");
+    }
+    return window.__takeTouchHold();
+  });
+}
+
+async function releaseTouchHold(page: Page, id: number): Promise<void> {
+  await page.evaluate((holdId) => {
+    if (window.__releaseTouchHold === undefined) {
+      throw new Error("list has no touch-hold release probe");
+    }
+    window.__releaseTouchHold(holdId);
+  }, id);
+}
+
+function scrollerSettled(page: Page): Promise<void> {
+  return page.locator(SCROLLER).evaluate(
+    (scroller) =>
+      new Promise<void>((resolve) => {
+        scroller.addEventListener(
+          "legend-list-scroller-settled",
+          () => resolve(),
+          { once: true },
+        );
+      }),
   );
 }
 
@@ -239,3 +272,122 @@ function scrollEnd(page: Page): Promise<number> {
     return scroller.scrollHeight - scroller.clientHeight;
   }, SCROLLER);
 }
+
+test("a held touch contact keeps an adjustment pending until release", async ({
+  page,
+}) => {
+  await open(page);
+  await report(page, 20 * ROW);
+  await recordWrites(page);
+  const before = await rowTop(page, 20);
+  const hold = await takeTouchHold(page);
+
+  await growRow(page, 18);
+
+  await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
+  expect(await scrollTop(page)).toBe(20 * ROW);
+  expect(await rowTop(page, 20)).toBe(before);
+
+  const settled = scrollerSettled(page);
+  await releaseTouchHold(page, hold);
+  await settled;
+
+  expect(await writes(page)).toEqual([
+    { from: 20 * ROW, to: 20 * ROW + GROWTH },
+  ]);
+  expect(await rowTop(page, 20)).toBe(before);
+});
+
+test("a finger lifting during a hold leaves the adjustment pending", async ({
+  page,
+}) => {
+  await open(page);
+  await report(page, 40 * ROW);
+  await recordWrites(page);
+  const before = await rowTop(page, 40);
+  const hold = await takeTouchHold(page);
+
+  await touch(page);
+  await growRow(page, 38);
+
+  await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
+  expect(await scrollTop(page)).toBe(40 * ROW);
+  expect(await rowTop(page, 40)).toBe(before);
+
+  const settled = scrollerSettled(page);
+  await releaseTouchHold(page, hold);
+  await settled;
+
+  expect(await writes(page)).toEqual([
+    { from: 40 * ROW, to: 40 * ROW + GROWTH },
+  ]);
+  expect(await rowTop(page, 40)).toBe(before);
+});
+
+test("releasing the last hold commits the adjustment while a finger is down", async ({
+  page,
+}) => {
+  await open(page);
+  await report(page, 40 * ROW);
+  await recordWrites(page);
+  const before = await rowTop(page, 40);
+  const scroller = await page.locator(SCROLLER).boundingBox();
+  if (scroller === null) throw new Error("no scroller box");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      {
+        x: scroller.x + scroller.width / 2,
+        y: scroller.y + scroller.height / 2,
+      },
+    ],
+  });
+  const hold = await takeTouchHold(page);
+  await growRow(page, 38);
+
+  await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
+  expect(await scrollTop(page)).toBe(40 * ROW);
+  expect(await rowTop(page, 40)).toBe(before);
+
+  const settled = scrollerSettled(page);
+  await releaseTouchHold(page, hold);
+  await settled;
+  expect(await writes(page)).toEqual([
+    { from: 40 * ROW, to: 40 * ROW + GROWTH },
+  ]);
+
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await cdp.detach();
+  await nextFrames(page, 3);
+  expect(await writes(page)).toHaveLength(1);
+  expect(await rowTop(page, 40)).toBe(before);
+});
+
+test("a repeated release is harmless and two holds release only after both", async ({
+  page,
+}) => {
+  await open(page);
+  await report(page, 20 * ROW);
+  await recordWrites(page);
+  const first = await takeTouchHold(page);
+  const second = await takeTouchHold(page);
+
+  await growRow(page, 18);
+  await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
+  await releaseTouchHold(page, first);
+  await releaseTouchHold(page, first);
+  expect(await scrollTop(page)).toBe(20 * ROW);
+  expect(await writes(page)).toEqual([]);
+
+  const settled = scrollerSettled(page);
+  await releaseTouchHold(page, second);
+  await settled;
+
+  expect(await writes(page)).toEqual([
+    { from: 20 * ROW, to: 20 * ROW + GROWTH },
+  ]);
+});

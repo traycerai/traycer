@@ -77,7 +77,7 @@ describe("hostPickerOptionsForScope", () => {
     expect(listedIds(options)).toEqual(["h1", "h2", "h3"]);
   });
 
-  it("lists every host for the app-wide active scope", () => {
+  it("lists every host when the composer determines placement", () => {
     const options = hostPickerOptionsForScope(
       ACTIVE_HOST_WORKSPACE_CONTROLS_SCOPE,
       H1,

@@ -50,6 +50,8 @@ describe("staged landing source-removal capability", () => {
     });
     cleanups.push(() => images.dispose());
     await images.load();
+    // Loading starts the clear-cutoff write; cleanup can remove its directory before it settles.
+    await images.clearCompleted();
     const sends = await UndeliveredSendsTestMain.attach({
       service: main.service,
       folder: main.directory,

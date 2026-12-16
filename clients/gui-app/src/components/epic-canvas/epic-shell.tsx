@@ -8,12 +8,14 @@
  */
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
-import { use, useEffect, useMemo, useState } from "react";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { displayTaskStore } from "@/lib/perf/open-timing";
 import {
   RestoredCanvasGeometry,
   TileCanvas,
 } from "@/components/epic-canvas/canvas/tile-canvas";
-import { SelectedCanvas } from "./opening/selected-canvas";
+import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
 import {
@@ -23,6 +25,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
@@ -45,19 +48,22 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { ClientUpdateAction } from "@/components/host/client-update-required-action";
-import { createEditorFocusScope } from "./renderers/editor-focus-handover";
+import {
+  createEditorFocusScope,
+  type EditorFocusScope,
+} from "./renderers/editor-focus-handover";
 import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  selectHasActiveInitialChatHandoffForEpic,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+
 interface EpicShellProps {
-  readonly focus?: {
-    readonly artifact: string | undefined;
-    readonly instance: string | undefined;
-    readonly agent: string | undefined;
-  };
   readonly epicId: string;
   readonly tabId: string;
   readonly active: boolean;
@@ -71,12 +77,35 @@ interface EpicShellProps {
  */
 export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
-  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handle = useMaybeOpenEpicHandle();
+  const sessionReady = handle !== null;
+  useLayoutEffect(() => {
+    if (active && handle !== null) return displayTaskStore(tabId, handle.store);
+  }, [active, handle, tabId]);
   const presentation = use(EpicSessionPresentationContext);
   const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
+  const snapshotLoaded = useMaybeEpicStore(
+    (state) => state.snapshotLoaded,
+    false,
+  );
+  const snapshotFailed = useMaybeEpicStore(
+    (state) => state.snapshotFetchError !== null,
+    false,
+  );
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
+    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+  );
+  const openingHostId = useOpeningLocalHost(sessionReady, presentation);
+  const showPrewarm =
+    !snapshotFailed &&
+    failure === null &&
+    !hasActiveHandoff &&
+    (sessionReady || (active && openingHostId !== null));
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
@@ -86,54 +115,72 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
-      <EditorFocusScopeContext.Provider value={editorFocusScope}>
-        <SelectedCanvas epicId={epicId} tabId={tabId} focus={props.focus}>
-          <EpicSessionGate
-            fallback={
-              <EpicShellFallback
-                epicId={epicId}
-                tabId={tabId}
-                failure={failure}
-                successor={successor}
-              />
-            }
-          >
-            {/*
-             * The failure is surfaced OVER a mounted body, never in place of it.
-             * Swapping `EpicShellSessionBody` out for the card unmounted
-             * `TileCanvas` and every tile with it, discarding scroll positions,
-             * drafts and editor state that a Retry one click away would have
-             * restored for free - and it did so on a path where nothing is
-             * necessarily wrong with the session at all (see the deadline trigger
-             * below).
-             *
-             * `establishing` keeps the body mounted. `failed` must retain it too,
-             * so a recoverable retry does not discard the live tile state.
-             *
-             * A move to any server, and a first open, keep trying after the
-             * deadline. While the attempt is pending, keep the displayed editor
-             * reachable and put the delay and recovery actions beside the canvas.
-             *
-             * The gate's FALLBACK arm renders the card full-bleed for a definite
-             * failure, and the loading body with the same delay line for an
-             * attempt still running: there is no handle there, so there is no
-             * canvas to preserve and nothing is being destroyed.
-             */}
-            <>
-              <EpicShellSessionBody
-                epicId={epicId}
-                tabId={tabId}
-                active={active}
-                readOnly={readOnly}
-                blockAll={failure !== null}
-              />
-              <EpicRepointOverlays successor={successor} failure={failure} />
-            </>
-          </EpicSessionGate>
-        </SelectedCanvas>
-      </EditorFocusScopeContext.Provider>
+      {showPrewarm ? (
+        <ChatStreamPrewarm
+          epicId={epicId}
+          tabId={tabId}
+          snapshotLoaded={snapshotLoaded}
+          openingHostId={openingHostId}
+        />
+      ) : null}
+      <EpicSessionGate
+        fallback={
+          <EpicShellFallback
+            epicId={epicId}
+            tabId={tabId}
+            failure={failure}
+            successor={successor}
+          />
+        }
+      >
+        {/*
+         * The failure is surfaced OVER a mounted body, never in place of it.
+         * Swapping `EpicShellSessionBody` out for the card unmounted
+         * `TileCanvas` and every tile with it, discarding scroll positions,
+         * drafts and editor state that a Retry one click away would have
+         * restored for free - and it did so on a path where nothing is
+         * necessarily wrong with the session at all (see the deadline trigger
+         * below).
+         *
+         * `establishing` keeps the body mounted. `failed` must retain it too,
+         * so a recoverable retry does not discard the live tile state.
+         *
+         * A move to any server, and a first open, keep trying after the
+         * deadline. While the attempt is pending, keep the displayed editor
+         * reachable and put the delay and recovery actions beside the canvas.
+         *
+         * The gate's FALLBACK arm renders the card full-bleed for a definite
+         * failure, and the loading body with the same delay line for an
+         * attempt still running: there is no handle there, so there is no
+         * canvas to preserve and nothing is being destroyed.
+         */}
+        <>
+          <EpicShellSessionBody
+            editorFocusScope={editorFocusScope}
+            epicId={epicId}
+            tabId={tabId}
+            active={active}
+            readOnly={readOnly}
+            blockAll={failure !== null}
+          />
+          <EpicRepointOverlays successor={successor} failure={failure} />
+        </>
+      </EpicSessionGate>
     </div>
   );
+}
+
+function useOpeningLocalHost(
+  sessionReady: boolean,
+  presentation: EpicSessionPresentation | null,
+) {
+  const desktopOwnershipClaimed =
+    presentation?.desktopOwnershipClaimed === true;
+  const targetHostId = presentation?.targetHostId ?? null;
+  const openingHost = useHostDirectoryEntry(
+    !sessionReady && desktopOwnershipClaimed ? targetHostId : null,
+  );
+  return openingHost?.kind === "local" ? targetHostId : null;
 }
 
 function epicShellPresentation(presentation: EpicSessionPresentation | null) {
@@ -183,6 +230,7 @@ function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
     readonly blockAll: boolean;
+    readonly editorFocusScope: EditorFocusScope;
   },
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
@@ -219,7 +267,9 @@ function EpicShellSessionBody(
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
             inert={props.blockAll}
           >
-            <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+            <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
+              <TileCanvas epicId={props.epicId} tabId={props.tabId} />
+            </EditorFocusScopeContext.Provider>
           </div>
         }
       />

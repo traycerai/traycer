@@ -255,7 +255,6 @@ function objectRestoreStates(
 
 export function DeletedArtifactsTile(props: {
   readonly node: DeletedArtifactsTileRef;
-  readonly openingId?: string;
 }): ReactNode {
   const hostId = useTabHostId();
   const available = useDeletedArtifactsAvailable(hostId);
@@ -296,12 +295,11 @@ export function DeletedArtifactsTile(props: {
     );
   }
 
-  return <DeletedArtifactsTileContent {...props} />;
+  return <DeletedArtifactsTileContent node={props.node} />;
 }
 
 function DeletedArtifactsTileContent(props: {
   readonly node: DeletedArtifactsTileRef;
-  readonly openingId?: string;
 }): ReactNode {
   const client = useTabHostClient();
   const hostId = useTabHostId();
@@ -314,9 +312,7 @@ function DeletedArtifactsTileContent(props: {
     client,
     method: "epic.deletedArtifacts.list",
     params: { epicId: props.node.epicId, cursor: null, limit: 50 },
-    cacheKeyIdentity: props.openingId
-      ? [support.listMinor, props.openingId]
-      : [support.listMinor],
+    cacheKeyIdentity: [support.listMinor],
     options: { enabled: true },
   });
   const { refetch: refetchDeleted } = deleted;
@@ -370,7 +366,6 @@ function DeletedArtifactsTileContent(props: {
     return (
       <RecordsDeletedArtifactsTile
         epicId={props.node.epicId}
-        openingId={props.openingId}
         firstPage={deleted.data}
         firstPageFailed={deleted.isError}
         firstPageFetching={deleted.isFetching}
@@ -492,7 +487,6 @@ function sameDeletions(
 /** The records list is paged in the order the host supplies. */
 function RecordsDeletedArtifactsTile(props: {
   readonly epicId: string;
-  readonly openingId: string | undefined;
   readonly firstPage: RecordsDeletedPage;
   readonly firstPageFailed: boolean;
   readonly firstPageFetching: boolean;
@@ -517,7 +511,7 @@ function RecordsDeletedArtifactsTile(props: {
       method: "epic.deletedArtifacts.list" as const,
       params: { epicId: props.epicId, cursor, limit: 50 },
     })),
-    cacheKeyIdentity: props.openingId,
+    cacheKeyIdentity: undefined,
     options: null,
   });
   useEffect(() => {
@@ -606,9 +600,7 @@ function RecordsDeletedArtifactsTile(props: {
       <DeletedArtifactsHeader />
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-1">
         <div className="min-h-0 overflow-y-auto border-b p-5 lg:border-r lg:border-b-0">
-          {entries.length === 0 ? (
-            <p data-deleted-empty="">No deleted artifacts</p>
-          ) : null}
+          {entries.length === 0 ? <p>No deleted artifacts</p> : null}
           <div className="space-y-2">
             {entries.map((entry) => (
               <div
@@ -617,7 +609,6 @@ function RecordsDeletedArtifactsTile(props: {
               >
                 <button
                   type="button"
-                  data-pane-navigation=""
                   aria-label={`Preview deleted artifact ${entry.title ?? "Untitled artifact"}`}
                   aria-pressed={
                     selected !== null &&
@@ -629,7 +620,7 @@ function RecordsDeletedArtifactsTile(props: {
                     setSelectedKey(restoreKey(entry.artifactId, entry.deleteId))
                   }
                 >
-                  <p data-deleted-entry="" className="truncate font-medium">
+                  <p className="truncate font-medium">
                     {entry.title ?? "Untitled artifact"}
                   </p>
                   <p className="text-ui-xs text-muted-foreground">
@@ -680,7 +671,6 @@ function RecordsDeletedArtifactsTile(props: {
                 Couldn't refresh deleted artifacts.
               </p>
               <Button
-                data-pane-navigation=""
                 variant="outline"
                 size="sm"
                 disabled={props.firstPageFetching}
@@ -703,7 +693,6 @@ function RecordsDeletedArtifactsTile(props: {
                 Couldn't load more deleted artifacts.
               </p>
               <Button
-                data-pane-navigation=""
                 variant="outline"
                 size="sm"
                 disabled={failedPage.isFetching}
@@ -724,7 +713,6 @@ function RecordsDeletedArtifactsTile(props: {
           ) : null}
           {failedPage === undefined && nextCursor !== null ? (
             <Button
-              data-pane-navigation=""
               variant="outline"
               size="sm"
               disabled={loadingNext}
@@ -965,7 +953,6 @@ function DeletedArtifactList(props: {
             Couldn&apos;t load deleted artifacts.
           </p>
           <Button
-            data-pane-navigation=""
             variant="outline"
             size="sm"
             className="mt-2"
@@ -985,9 +972,7 @@ function DeletedArtifactList(props: {
       ) : null}
       {empty ? (
         <div className="rounded-xl border border-dashed p-8 text-center">
-          <p data-deleted-empty="" className="font-medium">
-            No deleted artifacts
-          </p>
+          <p className="font-medium">No deleted artifacts</p>
           <p className="mt-1 text-ui-sm text-muted-foreground">
             Artifacts retained after deletion will appear here.
           </p>
@@ -1051,15 +1036,12 @@ function DeletedArtifactListEntry(props: {
     >
       <button
         type="button"
-        data-pane-navigation=""
         aria-label={`Preview deleted artifact ${title}`}
         aria-pressed={props.selected}
         className="min-w-0 flex-1 p-4 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
         onClick={() => props.onSelect(props.entry.artifactId)}
       >
-        <p data-deleted-entry="" className="truncate font-medium">
-          {title}
-        </p>
+        <p className="truncate font-medium">{title}</p>
         {props.objectKind === null ? (
           <p className="text-ui-xs text-muted-foreground">
             Deleted {formatDeletedAt(props.entry.deletedAt)} ·{" "}

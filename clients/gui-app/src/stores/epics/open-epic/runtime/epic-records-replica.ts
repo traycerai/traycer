@@ -7,7 +7,7 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  *
  * Class `"records"` even though the `@1` line delivers it as CRDT bytes. What
  * the projector builds out of this doc is the artifact index, the chat
- * rows, the role claims and the epic header - server-arbitrated rows,
+ * rows and the epic header - server-arbitrated rows,
  * every one - and the doc is the transport for them on this line, not the
  * application state model. That distinction is what lets the same replica be
  * fed by `epic.state.subscribe` later without the projection layer noticing,

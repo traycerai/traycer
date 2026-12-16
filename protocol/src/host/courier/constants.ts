@@ -1,4 +1,4 @@
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 
 /**
  * The recipient an agent names in `traycer_send_message` to speak to the

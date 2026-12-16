@@ -1,7 +1,9 @@
+import { weakMapMemoize } from "reselect";
+import { useShallow } from "zustand/react/shallow";
 import { useEffect, useRef } from "react";
 import {
-  useMergedNotificationRows,
-  useMergedNotificationsActions,
+  useMergedNotificationSelector,
+  useNotificationReadActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -12,26 +14,39 @@ export interface BrowserAttentionTarget {
   readonly tabId: string | null;
 }
 
-export function browserAttentionMatches(
-  row: MergedNotificationRow,
-  target: BrowserAttentionTarget,
-): boolean {
-  return (
-    row.hostKind === "browser.human.needed" &&
-    row.readAt === null &&
-    row.resolvedAt === null &&
-    row.originHostId === target.hostId &&
-    row.payload?.kind === "browserSession" &&
-    row.payload.epicId === target.epicId &&
-    row.payload.sessionId === target.sessionId &&
-    row.payload.tabId === target.tabId
-  );
+const NO_ATTENTION: readonly MergedNotificationRow[] = [];
+
+function browserKey(target: BrowserAttentionTarget): string {
+  return JSON.stringify([
+    target.hostId,
+    target.epicId,
+    target.sessionId,
+    target.tabId,
+  ]);
 }
 
+const byBrowser = weakMapMemoize((rows: readonly MergedNotificationRow[]) => {
+  const index = new Map<string, MergedNotificationRow[]>();
+  for (const row of rows) {
+    if (
+      row.hostKind !== "browser.human.needed" ||
+      row.readAt !== null ||
+      row.resolvedAt !== null ||
+      row.originHostId === null ||
+      row.payload?.kind !== "browserSession"
+    )
+      continue;
+    const key = browserKey({ ...row.payload, hostId: row.originHostId });
+    const group = index.get(key);
+    if (group === undefined) index.set(key, [row]);
+    else group.push(row);
+  }
+  return index;
+});
+
 export function useBrowserAttention(target: BrowserAttentionTarget): boolean {
-  return useMergedNotificationRows().some((row) =>
-    browserAttentionMatches(row, target),
-  );
+  const key = browserKey(target);
+  return useMergedNotificationSelector((rows) => byBrowser(rows).has(key));
 }
 
 /** Read the notice when its browser becomes the foreground surface. This
@@ -40,8 +55,12 @@ export function useConsumeBrowserAttention(
   target: BrowserAttentionTarget,
   active: boolean,
 ): void {
-  const rows = useMergedNotificationRows();
-  const { markAsRead } = useMergedNotificationsActions();
+  const key = active ? browserKey(target) : null;
+  const matchingRows = useShallow((rows: readonly MergedNotificationRow[]) =>
+    key === null ? NO_ATTENTION : (byBrowser(rows).get(key) ?? NO_ATTENTION),
+  );
+  const rows = useMergedNotificationSelector(matchingRows);
+  const { markAsRead } = useNotificationReadActions();
   const { epicId, hostId, sessionId, tabId } = target;
   const consumed = useRef(new Set<string>());
   const foreground = useRef(false);
@@ -55,14 +74,10 @@ export function useConsumeBrowserAttention(
       if (document.visibilityState !== "visible" || !document.hasFocus())
         return;
       for (const row of rows) {
-        if (
-          browserAttentionMatches(row, { epicId, hostId, sessionId, tabId })
-        ) {
-          const occurrence = `${row.feedId}:${row.createdAt}`;
-          if (consumed.current.has(occurrence)) continue;
-          consumed.current.add(occurrence);
-          markAsRead(row);
-        }
+        const occurrence = `${row.feedId}:${row.createdAt}`;
+        if (consumed.current.has(occurrence)) continue;
+        consumed.current.add(occurrence);
+        markAsRead(row);
       }
     };
     const consumeOnForeground = () => {

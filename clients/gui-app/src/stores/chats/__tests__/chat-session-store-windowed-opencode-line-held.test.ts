@@ -38,6 +38,7 @@ function createWindowedHarness(): WindowedHarness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -115,7 +116,6 @@ function windowedChat() {
     isTitleEditedByUser: false,
     settings: null,
     archivedAt: null,
-    lastDeliveredRolesDigest: null,
     activeSessionChain: null,
     claudePendingWakes: [],
     pinnedUserProviderHandle: null,

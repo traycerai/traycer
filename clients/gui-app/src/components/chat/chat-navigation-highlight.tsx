@@ -23,23 +23,25 @@ import { cn } from "@/lib/utils";
 export { queryMountedChatBlock };
 
 /**
- * Temporary flash painted on an external-navigation landing: a whole transcript
- * row when the jump names a message, or a single card when it names a block.
- * Find uses a different highlighter; the minimap does not flash.
+ * Temporary highlight painted on an external-navigation landing: a whole
+ * transcript row when the jump names a message, or a single card/bubble when
+ * it names a block. Styled via isolated `::before` (tint behind text) and
+ * `::after` (inset ring) overlays in `index.css` so text keeps full contrast
+ * while the chrome fades in, holds, and dissolves. Find uses a different
+ * highlighter; the minimap does not flash.
  */
-export const CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME =
-  "bg-primary/15 ring-2 ring-inset ring-primary/80 motion-safe:animate-pulse";
+export const CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME = "chat-navigation-highlight";
 
 /**
- * The same flash in a bot's conversation, in the info role: there the row's
- * text stands on the chat's bare ground, and the info foreground holds 3:1 as a
- * ring and 4.5:1 for the text under its tint in every preset, where
+ * The same highlight in a bot's conversation, in the info role: there the
+ * row's text stands on the chat's bare ground, and the info foreground holds
+ * 3:1 as a ring and 4.5:1 for the text under its tint in every preset, where
  * `--primary` does not.
  */
 export const COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME =
-  "bg-info/6 ring-2 ring-inset ring-info-foreground/80 motion-safe:animate-pulse";
+  "courier-navigation-highlight";
 
-export const CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS = 3_000;
+export const CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS = 2_200;
 
 /**
  * The landing on a pending card in the composer slot (an approval or an
@@ -74,6 +76,7 @@ export function useRestartHighlightPulse(
 export interface ChatNavigationHighlightTarget {
   readonly messageId: string;
   readonly blockId: string | null;
+  readonly generation?: number;
 }
 
 export interface NavigationHighlightStore {
@@ -90,7 +93,11 @@ function highlightTargetsEqual(
 ): boolean {
   if (left === right) return true;
   if (left === null || right === null) return false;
-  return left.messageId === right.messageId && left.blockId === right.blockId;
+  return (
+    left.messageId === right.messageId &&
+    left.blockId === right.blockId &&
+    (left.generation ?? 0) === (right.generation ?? 0)
+  );
 }
 
 export function createNavigationHighlightStore(
@@ -121,44 +128,94 @@ const EMPTY_NAVIGATION_HIGHLIGHT_STORE = createNavigationHighlightStore(null);
 export const NavigationHighlightStoreContext =
   createContext<NavigationHighlightStore>(EMPTY_NAVIGATION_HIGHLIGHT_STORE);
 
-export type ChatRowNavigationHighlight = "none" | "row" | "block";
-
-export function useRowNavigationHighlight(
+/**
+ * Positive generation when `messageId` is row-highlighted (`blockId === null`),
+ * or `0` otherwise so non-matching rows never re-render when generation moves.
+ */
+export function useRowNavigationHighlightGeneration(
   store: NavigationHighlightStore,
   messageId: string,
-): ChatRowNavigationHighlight {
+): number {
   return useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
-    if (snapshot === null || snapshot.messageId !== messageId) return "none";
-    return snapshot.blockId === null ? "row" : "block";
+    if (
+      snapshot === null ||
+      snapshot.messageId !== messageId ||
+      snapshot.blockId !== null
+    ) {
+      return 0;
+    }
+    return Math.max(1, snapshot.generation ?? 1);
   });
 }
 
-function useIsNavigationHighlightedBlock(blockId: string): boolean {
+function useNavigationHighlightedBlockGeneration(blockId: string): number {
   const store = use(NavigationHighlightStoreContext);
-  return useSyncExternalStore(
-    store.subscribe,
-    () => store.getSnapshot()?.blockId === blockId,
-  );
+  return useSyncExternalStore(store.subscribe, () => {
+    const snapshot = store.getSnapshot();
+    if (snapshot === null || snapshot.blockId !== blockId) return 0;
+    return Math.max(1, snapshot.generation ?? 1);
+  });
+}
+
+/**
+ * Rewinds and plays any active `navigation-highlight-overlay` pseudo-element
+ * animations inside `elementRef` whenever `generation` advances, so repeated
+ * jumps to an already-highlighted row or block replay from 0% in lockstep with
+ * the refreshed dismissal timer.
+ */
+export function useReplayNavigationHighlight(
+  generation: number,
+  elementRef: RefObject<HTMLElement | null>,
+): void {
+  const previousGenerationRef = useRef(generation);
+  useLayoutEffect(() => {
+    const previousGeneration = previousGenerationRef.current;
+    previousGenerationRef.current = generation;
+    if (generation === 0 || previousGeneration === generation) return;
+    const node = elementRef.current;
+    if (node === null || typeof node.getAnimations !== "function") return;
+    for (const animation of node.getAnimations({ subtree: true })) {
+      if (
+        "animationName" in animation &&
+        animation.animationName === "navigation-highlight-overlay"
+      ) {
+        animation.currentTime = 0;
+        animation.play();
+      }
+    }
+  }, [elementRef, generation]);
 }
 
 export type ChatBlockScrollAttempt = "scrolled" | "row-absent" | "block-absent";
+
+// A split turn can have several mounted parts. An outgoing part can still
+// be in the DOM when a glide frame or a deferred reveal runs.
+function indexedChatBlock(
+  scroller: HTMLElement,
+  messageId: string,
+  blockId: string,
+  index: ReadonlyMap<string, number>,
+): HTMLElement | "row-absent" | "block-absent" {
+  let mounted = false;
+  for (const root of queryMountedChatMessageRoots(scroller, messageId)) {
+    const key = root.dataset.rowKey;
+    if (key === undefined || !index.has(key)) continue;
+    mounted = true;
+    const block = queryMountedChatBlock(root, blockId);
+    if (block !== null) return block;
+  }
+  return mounted ? "block-absent" : "row-absent";
+}
 
 export function scrollChatBlockIntoView(
   scroller: HTMLElement,
   messageId: string,
   blockId: string,
+  index: ReadonlyMap<string, number>,
 ): ChatBlockScrollAttempt {
-  // Across every mounted part of the turn: a split turn draws its blocks over
-  // several list items, and the one holding this block is not necessarily the
-  // first mounted.
-  const messageRoots = queryMountedChatMessageRoots(scroller, messageId);
-  if (messageRoots.length === 0) return "row-absent";
-  const blockRoot = messageRoots.reduce<HTMLElement | null>(
-    (found, root) => found ?? queryMountedChatBlock(root, blockId),
-    null,
-  );
-  if (blockRoot === null) return "block-absent";
+  const blockRoot = indexedChatBlock(scroller, messageId, blockId, index);
+  if (typeof blockRoot === "string") return blockRoot;
   announceChatTimelineReveal(blockRoot);
   blockRoot.scrollIntoView({
     block: "center",
@@ -169,6 +226,42 @@ export function scrollChatBlockIntoView(
 }
 
 /**
+ * The scroll offset at which `scrollChatBlockIntoView` would leave the card,
+ * centred as the browser centres it (the card's scroll margin inside the
+ * scroller's scroll padding) and kept within the scroller's range, or `null`
+ * while the card is not mounted.
+ */
+export function chatBlockCenteredScrollTop(
+  scroller: HTMLElement,
+  messageId: string,
+  blockId: string,
+  index: ReadonlyMap<string, number>,
+): number | null {
+  const blockRoot = indexedChatBlock(scroller, messageId, blockId, index);
+  if (typeof blockRoot === "string") return null;
+  const block = blockRoot.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const margin = getComputedStyle(blockRoot);
+  const padding = getComputedStyle(scroller);
+  const boxTop = block.top - pixels(margin.scrollMarginTop);
+  const boxBottom = block.bottom + pixels(margin.scrollMarginBottom);
+  const portTop = view.top + pixels(padding.scrollPaddingTop);
+  const portBottom = view.bottom - pixels(padding.scrollPaddingBottom);
+  const centered =
+    scroller.scrollTop + (boxTop + boxBottom) / 2 - (portTop + portBottom) / 2;
+  return Math.min(
+    Math.max(0, centered),
+    Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+  );
+}
+
+/** A computed length in px; `auto` and anything unparsed is 0. */
+function pixels(length: string): number {
+  const value = Number.parseFloat(length);
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
  * After a row-level `scrollToIndex` has settled, the named card may still be
  * off-screen inside a tall assistant turn, or not mounted until an activity
  * group opens. If the scroller or row is absent, stop and wait for
@@ -176,13 +269,14 @@ export function scrollChatBlockIntoView(
  * deadline — a late `setOpen` must still be able to center the card.
  */
 export function useChatNavigationBlockReveal(args: {
+  readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   readonly getScroller: () => HTMLElement | null;
 }): {
   readonly requestReveal: (messageId: string, blockId: string) => void;
   readonly clearReveal: () => void;
   readonly onRowMount: (messageId: string) => void;
 } {
-  const { getScroller } = args;
+  const { getScroller, rowIndexByKeyRef } = args;
   const pendingRef = useRef<{
     readonly messageId: string;
     readonly blockId: string;
@@ -205,39 +299,43 @@ export function useChatNavigationBlockReveal(args: {
 
   const attemptRef = useRef<(generation: number) => void>(() => undefined);
 
-  const attempt = useCallback((generation: number): void => {
-    const pending = pendingRef.current;
-    if (pending === null || pending.generation !== generation) return;
-    if (Date.now() >= pending.expiresAt) {
-      pendingRef.current = null;
-      return;
-    }
-    const scroller = getScrollerRef.current();
-    if (scroller === null) {
-      // Keep `pending` so `onRowMount` can revive; do not spin.
-      return;
-    }
-    const result = scrollChatBlockIntoView(
-      scroller,
-      pending.messageId,
-      pending.blockId,
-    );
-    if (result === "scrolled") {
-      if (pendingRef.current?.generation === generation) {
+  const attempt = useCallback(
+    (generation: number): void => {
+      const pending = pendingRef.current;
+      if (pending === null || pending.generation !== generation) return;
+      if (Date.now() >= pending.expiresAt) {
         pendingRef.current = null;
+        return;
       }
-      return;
-    }
-    // Row not mounted: leave pending for `onRowMount`. Do not reschedule —
-    // Find returns the same way.
-    if (result === "row-absent") {
-      return;
-    }
-    frameRef.current = window.requestAnimationFrame(() => {
-      frameRef.current = null;
-      attemptRef.current(generation);
-    });
-  }, []);
+      const scroller = getScrollerRef.current();
+      if (scroller === null) {
+        // Keep `pending` so `onRowMount` can revive; do not spin.
+        return;
+      }
+      const result = scrollChatBlockIntoView(
+        scroller,
+        pending.messageId,
+        pending.blockId,
+        rowIndexByKeyRef.current,
+      );
+      if (result === "scrolled") {
+        if (pendingRef.current?.generation === generation) {
+          pendingRef.current = null;
+        }
+        return;
+      }
+      // Row not mounted: leave pending for `onRowMount`. Do not reschedule —
+      // Find returns the same way.
+      if (result === "row-absent") {
+        return;
+      }
+      frameRef.current = window.requestAnimationFrame(() => {
+        frameRef.current = null;
+        attemptRef.current(generation);
+      });
+    },
+    [rowIndexByKeyRef],
+  );
 
   useLayoutEffect(() => {
     attemptRef.current = attempt;
@@ -301,19 +399,26 @@ export function useChatNavigationBlockReveal(args: {
  */
 export function ChatBlockNavigationAnchor(props: {
   readonly blockId: string;
+  readonly className?: string;
   readonly children: ReactNode;
 }): ReactElement {
-  const highlighted = useIsNavigationHighlightedBlock(props.blockId);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const highlightGeneration = useNavigationHighlightedBlockGeneration(
+    props.blockId,
+  );
+  const highlighted = highlightGeneration > 0;
+  useReplayNavigationHighlight(highlightGeneration, anchorRef);
   const courierSkin = useCourierSkin();
   return (
     <div
+      ref={anchorRef}
       data-block-id={props.blockId}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(
         // A block that draws nothing (a setup card before setup reads as on)
         // takes no gap in the turn's column.
-        "rounded-md transition-[background-color,box-shadow] duration-300 empty:hidden",
-        "min-w-0",
+        "min-w-0 rounded-md empty:hidden",
+        props.className,
         highlighted &&
           (courierSkin
             ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME
@@ -329,12 +434,13 @@ export function ChatBlockNavigationAnchor(props: {
 export function useNavigationHighlightStore(
   messageId: string | null | undefined,
   blockId: string | null | undefined,
+  generation: number | undefined,
 ): NavigationHighlightStore {
   const [store] = useState<NavigationHighlightStore>(() =>
     createNavigationHighlightStore(
       messageId === undefined || messageId === null
         ? null
-        : { messageId, blockId: blockId ?? null },
+        : { messageId, blockId: blockId ?? null, generation: generation ?? 0 },
     ),
   );
 
@@ -342,9 +448,9 @@ export function useNavigationHighlightStore(
     store.setHighlightedTarget(
       messageId === undefined || messageId === null
         ? null
-        : { messageId, blockId: blockId ?? null },
+        : { messageId, blockId: blockId ?? null, generation: generation ?? 0 },
     );
-  }, [blockId, messageId, store]);
+  }, [blockId, generation, messageId, store]);
 
   return store;
 }

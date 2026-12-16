@@ -30,7 +30,6 @@ function renderSwitcher(refusalByHostId: ReadonlyMap<string, string>): void {
       inertExceptHostId={null}
       hosts={[UNKNOWN, OLD, ABSENT]}
       selected={UNKNOWN}
-      activeHostId={UNKNOWN.hostId}
       onSelect={() => undefined}
       action={{ kind: "manage-hosts", onSelect: () => undefined }}
       surface="field"
@@ -108,7 +107,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, other]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"
@@ -154,7 +152,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, OLD, ABSENT]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"
@@ -217,7 +214,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         inertExceptHostId="tab-host"
         hosts={[tab, offline, outdated]}
         selected={tab}
-        activeHostId={tab.hostId}
         onSelect={() => undefined}
         action={{ kind: "manage-hosts", onSelect: () => undefined }}
         surface="field"

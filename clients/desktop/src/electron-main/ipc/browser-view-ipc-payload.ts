@@ -14,7 +14,6 @@ import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
   BrowserViewAttachSurface,
-  BrowserViewGuestFrameRequest,
   BrowserViewCertificateTrust,
   BrowserViewDetachSurface,
   BrowserViewDownloadCancel,
@@ -220,17 +219,11 @@ const downloadCancelSchema: z.ZodType<BrowserViewDownloadCancel> = z.object({
 });
 const certificateTrustSchema: z.ZodType<BrowserViewCertificateTrust> =
   tileKeySchema.extend({ certificateErrorId: z.string() });
-const attachSurfaceSchema = nativeTabCapabilitySchema.extend({
-  bindingId: nonEmptyStringSchema,
-  surface: tileKeySchema,
-}) satisfies z.ZodType<BrowserViewAttachSurface>;
-const guestFrameSchema: z.ZodType<BrowserViewGuestFrameRequest> =
-  attachSurfaceSchema
-    .extend({
-      navigationAttempt: z.number().int().nonnegative(),
-      visibleSince: z.number().positive(),
-    })
-    .strict();
+const attachSurfaceSchema: z.ZodType<BrowserViewAttachSurface> =
+  nativeTabCapabilitySchema.extend({
+    bindingId: nonEmptyStringSchema,
+    surface: tileKeySchema,
+  });
 const detachSurfaceSchema: z.ZodType<BrowserViewDetachSurface> =
   nativeTabCapabilitySchema.extend({ bindingId: nonEmptyStringSchema });
 const electronTabControlSchema: z.ZodType<BrowserViewElectronTabControl> =
@@ -285,7 +278,12 @@ const sessionsStreamKeySchema: z.ZodType<BrowserSessionsStreamKey> =
   z.strictObject({
     scope: sessionsStreamScopeSchema,
     hostId: nonEmptyStringSchema.max(128),
-    identityKey: nonEmptyStringSchema.max(512),
+    // remoteAwareOwnerIdentity includes 1,624 base64 characters for the
+    // 1,216-byte X-Wing key, 64 hex for the static key, the host ID twice
+    // (128 raw + up to 768 JSON-escaped), and 33 for tags, suite and framing.
+    // Budget 512 for the user ID and 4,096 for the relay URL, including dev
+    // overrides. That totals 7,225 characters, rounded up to 8,192.
+    identityKey: nonEmptyStringSchema.max(8192),
   });
 
 /**
@@ -365,7 +363,6 @@ export const browserViewIpcPayload = {
   annotationStart: annotationStartSchema,
   annotationTargetChatLabel: annotationTargetChatLabelSchema,
   attachSurface: attachSurfaceSchema,
-  guestFrame: guestFrameSchema,
   certificateTrust: certificateTrustSchema,
   detachSurface: detachSurfaceSchema,
   downloadCancel: downloadCancelSchema,

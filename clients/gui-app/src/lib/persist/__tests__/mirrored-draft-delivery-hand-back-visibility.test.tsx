@@ -143,7 +143,7 @@ it("slot, not shown by the composer: the prompt is stated for copying, never cal
   const { act } = await import("@testing-library/react");
   const elsewhere: ChatDraftAddress = {
     ...address,
-    destination: { id: "destination-moved-on", isolated: true },
+    chatId: "another-chat",
   };
   await mountHandoffDriver(renderer, showing(elsewhere));
 

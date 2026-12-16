@@ -9,7 +9,6 @@ import {
   epicDeletedArtifactRecordSchema,
   epicStateMetaPatchSchema,
   epicStateMetaProjectionSchema,
-  epicStateRoleClaimsProjectionSchema,
   epicStateSnapshotBasisSchema,
   epicStateSubscribeClientFrameSchemaV10,
   epicStateSubscribeOpenRequestSchemaV10,
@@ -83,44 +82,40 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 
 describe("registry shape: the epic lane surface installs at the versions the split promised", () => {
   it("installs epic.state.subscribe / epic.status.subscribe / artifact.subscribe at major 1, each with a @1.0 line", () => {
-    // The opening binding extends each lane while all prior minors stay installed.
+    // `epic.state.subscribe` grew `@1.1` (tombstones carry artifact metadata)
+    // `@1.2` (the epic files arm) and `@1.3` (the html, canvas and file
+    // artifact kinds) and `@1.4` (anchor fields on comment thread records),
+    // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
+    // status),
+    // `epic.status.subscribe` grew `@1.1` to `@1.3` after `@1.0` shipped, and
+    // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
+    // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
+    // `@1.5` for the optional chain position and `@1.6` for a client position request.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 8],
-      ["epic.status.subscribe", 4],
-      ["artifact.subscribe", 7],
+      ["epic.state.subscribe", 7],
+      ["epic.status.subscribe", 3],
+      ["artifact.subscribe", 6],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
-      expect(Object.keys(majorLine.versions).map(Number)).toEqual(
-        Array.from({ length: latestMinor + 1 }, (_, minor) => minor),
-      );
       expect(majorLine.versions[0].contract.schemaVersion).toEqual({
         major: 1,
         minor: 0,
       });
     }
-  });
-
-  it("retains the opening binding only on the new lane contracts", () => {
-    const state = hostStreamRpcRegistry["epic.state.subscribe"][1].versions;
-    const status = hostStreamRpcRegistry["epic.status.subscribe"][1].versions;
-    const artifact = hostStreamRpcRegistry["artifact.subscribe"][1].versions;
-    const opening = { attemptId: "attempt-1", viewId: "view-1" };
-    const epicId = "epic-1";
-    for (const [prior, latest, request] of [
-      [state[7], state[8], { epicId, resume: null }],
-      [status[EPIC_STATUS_CHAT_MIGRATION_MINOR], status[4], { epicId }],
-      [
-        artifact[ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR],
-        artifact[7],
-        { epicId, artifactId: "artifact-1", authorityEpoch: "epoch-1" },
-      ],
-    ] as const) {
-      const bound = { ...request, opening };
-      expect(prior.contract.openRequestSchema.parse(bound)).toEqual(request);
-      expect(latest.contract.openRequestSchema.parse(request)).toEqual(request);
-      expect(latest.contract.openRequestSchema.parse(bound)).toEqual(bound);
-    }
+    // `@1.0` staying INSTALLED is the durable half of what the split promised;
+    // the top of each line is not. cli-v1.3.0 shipped all three at `@1.0`;
+    // `epic.status.subscribe` has since grown `@1.1` for the durability legs
+    // `@1.2` for `artifactSync` and `@1.3` for the chat migration, and
+    // `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
+    // correct way for a shipped lane to grow, so the table above pins each
+    // line's top rather than a flat `latestMinor: 0`.
+    expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
+      EPIC_STATUS_CHAT_MIGRATION_MINOR,
+    );
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
+      ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+    );
   });
 
   it("adds the optional readOnly mark in artifact.subscribe@1.3", () => {
@@ -371,8 +366,6 @@ const commentThreadRemovalFixture = {
   revision: 0,
 };
 
-const emptyRoleClaimsProjectionFixture = { revision: 0, claims: [] };
-
 const epicMetaFixture = { title: "An epic", updatedAt: 1 };
 const epicMetaSnapshotFixture = { revision: 0, meta: epicMetaFixture };
 const epicMetaPatchFixture = {
@@ -416,7 +409,6 @@ describe("epic.state.subscribe@1.0", () => {
       epicMeta: epicMetaSnapshotFixture,
       artifactRecords: [specArtifactFixture],
       deletedArtifacts: [deletedSpecArtifactFixture],
-      roleClaims: emptyRoleClaimsProjectionFixture,
       commentThreads: [commentThreadFixture],
       hasBinaryPayload: false,
     });
@@ -471,7 +463,6 @@ describe("epic.state.subscribe@1.0", () => {
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
 
@@ -487,7 +478,6 @@ describe("epic.state.subscribe@1.0", () => {
       ["commentThreadUpserts", [commentThreadFixture]],
       ["commentThreadRemovals", [commentThreadRemovalFixture]],
       ["epicMeta", epicMetaPatchFixture],
-      ["roleClaims", emptyRoleClaimsProjectionFixture],
     ] as const)("accepts a delta carrying only %s", (field, value) => {
       const delta = { ...emptyDelta, [field]: value };
       const result = epicStateSubscribeServerFrameSchemaV10.safeParse(delta);
@@ -509,7 +499,6 @@ describe("epic.state.subscribe@1.0", () => {
           epicMeta: epicMetaSnapshotFixture,
           artifactRecords: [],
           deletedArtifacts: [],
-          roleClaims: emptyRoleClaimsProjectionFixture,
           commentThreads: [],
         },
       ],
@@ -527,7 +516,6 @@ describe("epic.state.subscribe@1.0", () => {
           commentThreadUpserts: [],
           commentThreadRemovals: [],
           epicMeta: null,
-          roleClaims: null,
         },
       ],
       [
@@ -709,22 +697,6 @@ describe("epic.state.subscribe@1.0", () => {
     ).toBe(true);
   });
 
-  describe("epicStateRoleClaimsProjectionSchema is a revisioned SET, not a bare array", () => {
-    it("accepts {revision, claims}", () => {
-      expect(
-        epicStateRoleClaimsProjectionSchema.safeParse(
-          emptyRoleClaimsProjectionFixture,
-        ).success,
-      ).toBe(true);
-    });
-
-    it("rejects the old bare-array shape", () => {
-      expect(epicStateRoleClaimsProjectionSchema.safeParse([]).success).toBe(
-        false,
-      );
-    });
-  });
-
   describe("epic meta is a revisioned RECORD - the same racing-cold-read problem epic.getWorkspaceContext's epicLight creates for the title", () => {
     it("epicStateMetaProjectionSchema parses {revision, meta}", () => {
       expect(
@@ -780,7 +752,6 @@ describe("epic.state.subscribe@1.0", () => {
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: withoutRevision,
-        roleClaims: null,
         hasBinaryPayload: false,
       };
       expect(
@@ -814,7 +785,6 @@ describe("epic.state.subscribe@1.0", () => {
           "artifactRecords",
           "deletedArtifacts",
           "commentThreads",
-          "roleClaims",
           "epicMeta",
         ],
       },
@@ -1590,7 +1560,6 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
 
@@ -1707,7 +1676,6 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
   const newKindSnapshot = {
@@ -1719,7 +1687,6 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: [htmlRecord, canvasRecord, fileRecord, markdownRecord],
     deletedArtifacts: tombstones,
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   };
@@ -1858,7 +1825,6 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     commentThreadUpserts: [anchoredThread],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
   const snapshot = {
@@ -1870,7 +1836,6 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [anchoredThread],
     hasBinaryPayload: false,
   };
@@ -1912,10 +1877,10 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.8 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the @1.7 head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(7);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
@@ -1965,7 +1930,6 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       epicMeta: epicMetaSnapshotFixture,
       artifactRecords,
       deletedArtifacts,
-      roleClaims: emptyRoleClaimsProjectionFixture,
       commentThreads: [],
       hasBinaryPayload: false,
     };
@@ -1984,7 +1948,6 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
   }

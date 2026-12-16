@@ -20,11 +20,9 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   const activityTiers = new Map();
-  const roleClaims = {};
   return {
     ...actual,
     useEpicAgentActivityTiers: () => activityTiers,
-    useEpicAgentRoleClaimsByAgentId: () => roleClaims,
     useEpicNodeHostId: () => "host-1",
     useEpicNodeOwnerKind: () => "chat",
   };

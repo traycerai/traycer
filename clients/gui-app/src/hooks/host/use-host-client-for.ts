@@ -71,7 +71,7 @@ export function useHostClientFor(
 ): HostClient<HostRpcRegistry> | null {
   // The SPINE, not the app-wide client: this builds a requester for an
   // explicitly named host, so taking the effective host's requester here
-  // would make the memo churn on every activation and would resolve one host
+  // would churn the memo on failover and resolve one host
   // through another host's routing view.
   const globalClient = useHostRuntimeClient();
   const userId = useRequestContextUserId(globalClient);

@@ -473,7 +473,7 @@ describe("<CurrentTasksSection />", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
 
-  it("routes a local-home pool-listed Current Tasks pin to the serving computer", async () => {
+  it("routes a local-home pool-listed Current Tasks pin to the serving computer", () => {
     const selection = mountTestSelectionAuthority({
       hosts: [
         {
@@ -486,9 +486,6 @@ describe("<CurrentTasksSection />", () => {
       localHostId: mockLocalHostEntry.hostId,
       readyComputers: [mockLocalHostEntry.hostId],
       pool: "ready",
-    });
-    expect(await selection.activate(mockLocalHostEntry.hostId)).toEqual({
-      ok: true,
     });
     expect(selection.snapshot().servingPeer).toEqual({
       kind: "computer",
@@ -792,15 +789,12 @@ describe("<CurrentTasksSection />", () => {
       expect(
         screen
           .getByRole("menuitemcheckbox", { name: "Mine" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
-      fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
-      expect(openOrganizationDialog).toHaveBeenCalledWith({
-        kind: "labels",
-        taskId: "epic-a",
-        canEdit: false,
-        poolFallback: false,
-      });
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
     });
   });
 

@@ -16,7 +16,7 @@ import { useGithubMentionSearch } from "@/hooks/composer/use-github-mention-sear
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowForDisplay } from "@/lib/relative-time";
 import {
   filterGithubMentionRows,
   githubMentionChromeFor,
@@ -122,15 +122,13 @@ export function useGithubMentionSections(
     [currentEpicId, hostId, mentionRoots],
   );
 
-  // The shared 60s clock, not `Date.now()`: every row's relative age in one
-  // render agrees, the labels re-tick with the rest of the app, and reading it
-  // during render stays pure.
-  const now = useSampledNow();
-
   // `pickerActive` is the menu session, and it is deliberately NOT `enabled`:
   // each read is disabled while the other section is open, and the follow-up
   // guard must outlive that - see `UseGithubMentionCatalogParams.pickerActive`.
   const pickerActive = supported && active;
+  // An open step can still show cached rows after the host drops support.
+  // A closed picker has no ages to update on a sibling chat's clock refresh.
+  const now = useSampledNowForDisplay(active);
   const pullRequestCatalog = useGithubMentionCatalog({
     client,
     scope,

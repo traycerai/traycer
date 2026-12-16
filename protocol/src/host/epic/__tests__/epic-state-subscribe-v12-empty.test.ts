@@ -21,7 +21,7 @@ describe("epic.state.subscribe@1.2 (files arm removed before release)", () => {
     );
   });
 
-  it("stays installed at minor 2, below the @1.8 head", () => {
+  it("stays installed at minor 2, below the @1.7 head", () => {
     expect(epicStateSubscribeV12.schemaVersion).toEqual({
       major: 1,
       minor: 2,
@@ -30,7 +30,7 @@ describe("epic.state.subscribe@1.2 (files arm removed before release)", () => {
       epicStateSubscribeServerFrameSchemaV12,
     );
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(7);
     expect(line.versions[2].contract).toBe(epicStateSubscribeV12);
   });
 
@@ -44,7 +44,6 @@ describe("epic.state.subscribe@1.2 (files arm removed before release)", () => {
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
     expect(

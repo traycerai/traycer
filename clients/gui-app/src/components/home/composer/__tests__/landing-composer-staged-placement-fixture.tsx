@@ -1606,6 +1606,7 @@ export const stagedSend = async (
           admission.writeAdmissionId ?? admission.admissionId,
           id,
           source,
+          "settled-file",
         );
       expect(retiredFor(pendingId)).toBe(true);
       expect(retiredFor(`${pendingId}-different`)).toBe(false);

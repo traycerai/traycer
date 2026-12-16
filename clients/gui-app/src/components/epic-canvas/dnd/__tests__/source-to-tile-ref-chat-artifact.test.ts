@@ -101,7 +101,7 @@ describe("sourceToTileRef - sidebar-node branch", () => {
     // tile's host for life: the root DndContext mounts at the app shell, so
     // during an A->B re-point the app-wide client already answers B while the
     // dragged row still belongs to the A-backed Epic. `sourceToTileRef` used
-    // to resolve that fallback from the app-wide active host instead of
+    // to resolve that fallback from the serving computer instead of
     // `source.hostId` (the payload's bound host, stamped by the sidebar
     // producers from the Epic SESSION host) - in a test environment with no
     // app host client mounted, that fallback resolves to
@@ -137,7 +137,9 @@ describe("sourceToTileRef - sidebar-node branch", () => {
       viewTabId: "tab-1",
       hostId: "host-a",
       nodeId: "chat-1",
+      ownerUserId: null,
       mentionOnly: false,
+      chatRow: false,
     };
     const ref = sourceToTileRef(source);
 

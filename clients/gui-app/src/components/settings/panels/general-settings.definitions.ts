@@ -1,7 +1,7 @@
 import { modLabel } from "@/lib/keybindings/platform";
 import {
   alwaysAvailable,
-  isAgentRolesRowAvailable,
+  isAgentFeedbackRowAvailable,
   isHostLifecycleRowAvailable,
   isPreventSleepRowAvailable,
   isVoiceInputRowAvailable,
@@ -164,16 +164,6 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["branch", "naming", "prefix", "git", "worktree", "checkout"],
   },
-  agentRoles: {
-    kind: "row",
-    group: "agents",
-    search: { anchor: "general-agent-roles" },
-    label: "Agent roles",
-    description:
-      "Let agents claim durable responsibilities and coordinate through role-aware tools and prompts.",
-    availableWhen: isAgentRolesRowAvailable,
-    keywords: ["roles", "coordination", "delegation"],
-  },
   agentFeedback: {
     kind: "row",
     group: "agents",
@@ -181,7 +171,7 @@ export const GENERAL = defineSettingsSection("general", {
     label: "Let agents draft feedback for you to review",
     description:
       "Agents can draft problems and suggestions about Traycer for its maintainers. Nothing is sent until you review a draft and press Send.",
-    availableWhen: isAgentRolesRowAvailable,
+    availableWhen: isAgentFeedbackRowAvailable,
     keywords: ["feedback", "suggestions", "telemetry", "privacy", "sentry"],
   },
   // Gated on the SELECTED HOST (both `chatAutoArchive.*` methods advertised),

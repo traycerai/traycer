@@ -150,6 +150,7 @@ function noopChatStreamClientFactory(bridgeSupported: boolean) {
     draftBlobBridgeSupported: () => bridgeSupported,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   });
 }
@@ -199,7 +200,6 @@ function markSnapshotLoadedAndActable(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   handle.store.setState({
     connectionStatus: "open",

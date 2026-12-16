@@ -270,7 +270,6 @@ describe("board text never overflows its board - the F11 absolute property", () 
         statusById,
         nameById,
         hostNameById: new Map(),
-        roleClaims: {},
         projector,
         lod: 1,
         zoom,

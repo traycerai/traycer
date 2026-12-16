@@ -76,11 +76,9 @@ const MOBILE: SettingsAvailabilityContext = {
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
 const FEATURE_SETTINGS = {
-  get: () => Promise.resolve({ agentRoles: false, agentFeedback: true }),
+  get: () => Promise.resolve({ agentFeedback: true }),
   setAgentFeedbackEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
-  setAgentRolesEnabled: (enabled: boolean) =>
-    Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
+    Promise.resolve({ agentFeedback: enabled }),
 };
 
 /** The labels a query returns, in rank order. */
@@ -512,14 +510,16 @@ describe("settings search", () => {
       }
     });
 
-    it("offers Agent roles exactly while the feature-settings bridge exists", () => {
-      expect(labelsFor("Agent roles", DESKTOP)).not.toContain("Agent roles");
+    it("offers Let agents draft feedback for you to review exactly while the feature-settings bridge exists", () => {
       expect(
-        labelsFor("Agent roles", {
+        labelsFor("Let agents draft feedback for you to review", DESKTOP),
+      ).not.toContain("Let agents draft feedback for you to review");
+      expect(
+        labelsFor("Let agents draft feedback for you to review", {
           ...DESKTOP,
           featureSettings: FEATURE_SETTINGS,
         }),
-      ).toContain("Agent roles");
+      ).toContain("Let agents draft feedback for you to review");
     });
 
     it("finds delivery and chime words under Alerts, never under Sounds", () => {

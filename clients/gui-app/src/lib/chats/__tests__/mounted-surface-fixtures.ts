@@ -1,6 +1,6 @@
 /**
  * A live chat body mounted for one tile occurrence, as the #4406 chip, route and
- * focus tests need it: a real session held by the registry or a pane, its
+ * focus tests need it: a real session registered at the tile's address, its
  * baseline committed on an open connection, the serving lease ready, and the
  * real `useChatTileLiveSurface` publishing what the body shows.
  */
@@ -11,7 +11,6 @@ import {
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
 import {
-  type ChatTileOpening,
   useChatTileCopySurface,
   useChatTileLiveSurface,
 } from "@/lib/chats/chat-tile-surface-owner";
@@ -76,8 +75,7 @@ function scopeKeyUnder(token: string | null): string {
  * `viewerUserId` must be the signed-in user. The session is built under the
  * expectation held at the address when it mounts and, as the registry does,
  * rebuilt under whichever token is held after that: the filing's own scan reads
- * the session as it stood, and every later read finds it rebuilt. A bound
- * opening stays pinned to the supplied token for its entire mount.
+ * the session as it stood, and every later read finds it rebuilt.
  */
 export function mountLiveSurface(args: {
   readonly epicId: string;
@@ -87,7 +85,6 @@ export function mountLiveSurface(args: {
   readonly ownerTag: string | undefined;
   readonly shownOwnerUserId: string;
   readonly viewerUserId: string;
-  readonly opening?: ChatTileOpening;
 }): MountedLiveSurface {
   const { epicId, chatId, hostId, instanceId } = args;
   const address = { chatId, tileInstanceId: instanceId };
@@ -117,22 +114,20 @@ export function mountLiveSurface(args: {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });
-    const handle =
-      args.opening !== undefined
-        ? built
-        : registry.acquire(
-            {
-              epicId,
-              chatId,
-              hostId,
-              scopeKey: scopeKeyUnder(builtUnder),
-              tileInstanceId: instanceId,
-            },
-            () => built,
-          );
+    const handle = registry.acquire(
+      {
+        epicId,
+        chatId,
+        hostId,
+        scopeKey: scopeKeyUnder(builtUnder),
+        tileInstanceId: instanceId,
+      },
+      () => built,
+    );
     act(() => {
       handle.store.setState({
         connectionStatus: "open",
@@ -146,7 +141,7 @@ export function mountLiveSurface(args: {
         },
       });
     });
-    const body = renderHook(() => {
+    view = renderHook(() => {
       useChatTileLiveSurface({
         epicId,
         chatId,
@@ -155,20 +150,12 @@ export function mountLiveSurface(args: {
         ownerTag: args.ownerTag,
         handle,
         address,
-        ...(args.opening === undefined ? {} : { opening: args.opening }),
       });
     });
-    view = {
-      unmount: () => {
-        body.unmount();
-        if (args.opening !== undefined) handle.dispose();
-      },
-    };
   }
   mountUnder(token);
   let unmounted = false;
   const stopFollowing = subscribeChatOpenExpectations(() => {
-    if (args.opening !== undefined) return;
     const next = heldToken();
     if (next === token) return;
     token = next;

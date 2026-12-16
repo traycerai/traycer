@@ -66,9 +66,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: directoryRef.entries }),
 }));
-// What the app-wide active host resolves to. The tab is bound elsewhere, so
-// anything reading this instead of the tab's binding lands on the wrong host -
-// which is exactly the failure this suite reproduces.
+// The tab belongs to a different computer from the one serving the app.
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => DEFAULT_HOST.hostId,
 }));
@@ -148,8 +146,7 @@ function buildGlobalClient(): HostClient<HostRpcRegistry> {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  // Pinned to the DEFAULT host: a create that resolves the app-wide active
-  // host issues its RPC straight off this requester.
+  // A create sent through the app's default requester reaches this computer.
   return spine.createRequester(DEFAULT_HOST);
 }
 
@@ -268,14 +265,7 @@ describe("useTerminalQuoteActions host routing", () => {
     expect(JSON.stringify(draft?.content)).toContain("drwxr-xr-x");
   });
 
-  /**
-   * The other half: the modal creates on the host its open request pinned,
-   * not the app-wide active one. This is the composition the modal body makes
-   * (`useHostClientForHostId` -> `useEpicCreateChatForHostClient`), driven
-   * against the same real transport, so a regression that sends this request
-   * on the app-wide active host fails here.
-   */
-  it("creates on the host the open request pinned, never the active one", async () => {
+  it("creates on the host pinned when the modal opened", async () => {
     globalClientRef.value = buildGlobalClient();
     directoryRef.entries = [DEFAULT_HOST, TAB_HOST];
 

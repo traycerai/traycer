@@ -69,7 +69,7 @@ import { useRecolorProviderProfileForClient } from "@/hooks/providers/use-recolo
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfileForClient } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import type { ProviderLoginStartCopy } from "@/components/providers/provider-login-start";
 import {
   ProviderLoginRefusalAction,

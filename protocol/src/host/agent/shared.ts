@@ -455,7 +455,7 @@ export function canUseA2ATools(target: A2ACapabilityTarget): boolean {
  * transport that will wake it and hand the message over? See
  * {@link canUseA2ATools} for why this is a separate question.
  *
- * Use this for send/create-target admission, role-awareness routing, and any
+ * Use this for send/create-target admission and any
  * "can I message this agent" capability the client renders. A tool-capable
  * agent that fails this check can still send; it just cannot be sent to, so
  * it must never be promised a reply.
