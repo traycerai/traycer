@@ -230,8 +230,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher thread actions",
         source: "src/components/epic-canvas/mobile/switcher-comments-list.tsx",
-        evidence:
-          "<CommentSidebarPanel epicId={epicId} activeArtifactId={artifactId} />",
+        evidence: "<CommentSidebarPanel\n",
       },
     ],
   },

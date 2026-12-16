@@ -45,7 +45,13 @@ import {
   tileIntent,
   type TileOpenGesture,
 } from "@/lib/canvas/tile-open/intent";
-import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import {
+  epicNodeRefForIndexArtifact,
+  epicNodeRefForNodeId,
+} from "@/lib/epic-selectors";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
   highlightSegmentsFromByteRanges,
   type SnippetByteRange,
@@ -263,28 +269,43 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const { openTile } = useEpicTileNavigation();
   const surface = useArtifactTreeSurface();
   const [staleArtifactId, setStaleArtifactId] = useState<string | null>(null);
+  const indexSession = useArtifactIndexSession();
+  const requestPin = useArtifactPinRequest(indexSession);
 
   const openHit = useCallback(
     (hit: SearchArtifactHit, gesture: TileOpenGesture) => {
-      // Re-resolve the hit against the authoritative Y.Doc projection rather
-      // than the disk mirror it was found in: a stale / deleted hit resolves to
-      // `null` and is reported in place instead of opening anything.
-      const ref = epicNodeRefForNodeId(
-        handle.store.getState(),
-        hit.artifactId,
-        activeHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-      );
-      if (ref === null) {
-        setStaleArtifactId(hit.artifactId);
+      const hostId = activeHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+      const open = (ref: EpicNodeRef | null): void => {
+        if (ref === null) {
+          setStaleArtifactId(hit.artifactId);
+          return;
+        }
+        setStaleArtifactId(null);
+        openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
+        // As a row's tap: the surface gets out of the way, the hit already in
+        // front included.
+        surface?.onRowActivated();
+      };
+      // Re-resolve the hit against the task's own index rather than the disk
+      // mirror it was found in - its pin where the task is read through the
+      // index lane, else the Y.Doc projection: a stale / deleted hit resolves
+      // to nothing and is reported in place instead of opening anything.
+      if (indexSession === null) {
+        open(
+          epicNodeRefForNodeId(handle.store.getState(), hit.artifactId, hostId),
+        );
         return;
       }
-      setStaleArtifactId(null);
-      openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
-      // As a row's tap: the surface gets out of the way, the hit already in
-      // front included.
-      surface?.onRowActivated();
+      void requestPin(hit.artifactId).then((outcome) => {
+        if (outcome.state === "cancelled") return;
+        open(
+          outcome.state === "live"
+            ? epicNodeRefForIndexArtifact(outcome.row.artifact, hostId)
+            : null,
+        );
+      });
     },
-    [handle, activeHostId, openTile, surface, tabId],
+    [handle, activeHostId, indexSession, requestPin, openTile, surface, tabId],
   );
 
   // ── Combobox keyboard navigation ──────────────────────────────────────────

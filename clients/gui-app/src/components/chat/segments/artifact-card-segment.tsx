@@ -24,12 +24,8 @@ import {
   isMarkdownArtifactKind,
   EPIC_NODE_SENTENCE_NOUNS,
 } from "@/lib/artifacts/node-display";
-import {
-  useArtifactById,
-  useEpicDeletedArtifact,
-  useEpicFileArtifactViewer,
-  useOpenEpicId,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
+import { useArtifactCardFacts } from "./use-artifact-card-facts";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
@@ -494,12 +490,11 @@ function canOpenArtifactCard(input: {
 
 /**
  * Lighter single-row card for one artifact create / update / delete (no group
- * header / count). Resolution is REACTIVE: the live title / ticket status comes
- * from `artifacts.byId[artifactId]` and the deletion tombstone from
- * `deletedArtifacts.byId[artifactId]`, both subscribed - so a just-minted or
- * cross-host-synced id that is absent at first render fills in (pending →
- * resolved) without a remount, and a later rename/status-change/delete reflects
- * live. The whole card opens the artifact in the epic's canvas (a tombstone has
+ * header / count). Resolution is REACTIVE: the live title / ticket status and
+ * the deletion tombstone come from `useArtifactCardFacts`, subscribed - so a
+ * just-minted or cross-host-synced id that is absent at first render fills in
+ * (pending → resolved) without a remount, and a later rename/status-change/
+ * delete reflects live. The whole card opens the artifact in the epic's canvas (a tombstone has
  * no body, so a deleted card is not openable).
  */
 export function ArtifactCardSegment(props: ArtifactCardSegmentProps) {
@@ -652,9 +647,9 @@ function FileArtifactCardShell(props: {
 }
 
 function ObjectArtifactCard(props: ObjectArtifactCardProps) {
-  const live = useArtifactById(props.artifactId);
-  const tombstone = useEpicDeletedArtifact(props.artifactId);
-  const fileViewer = useEpicFileArtifactViewer(props.artifactId);
+  const { live, tombstone, fileViewer } = useArtifactCardFacts(
+    props.artifactId,
+  );
   const epicId = useOpenEpicId();
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -820,8 +815,7 @@ function artifactCardDiffStateKey(props: ArtifactCardSegmentProps): string {
 
 function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const { operation, artifactKind, artifactId } = props;
-  const live = useArtifactById(artifactId);
-  const tombstone = useEpicDeletedArtifact(artifactId);
+  const { live, tombstone, answered } = useArtifactCardFacts(artifactId);
   const epicId = useOpenEpicId();
   const activeHostId = useTabHostId();
   const { openTile } = useEpicTileNavigation();
@@ -838,11 +832,15 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const title = resolveArtifactTitle(projectionTitle, props.title);
   const hasLiveArtifact = live !== null;
   const hasTombstone = tombstone !== null;
-  const unavailableWithTitle = isUnavailableDeletedArtifact({
-    hasLiveArtifact,
-    hasTombstone,
-    title,
-  });
+  // Absence is an answer only once the artifact's pin has one: a card whose
+  // pin still waits is not shown as gone.
+  const unavailableWithTitle =
+    answered &&
+    isUnavailableDeletedArtifact({
+      hasLiveArtifact,
+      hasTombstone,
+      title,
+    });
   // A delete can race tombstone projection, and older history may point at an
   // artifact that no longer exists. If the artifact is already unavailable and
   // we still have a title, show the missing/deleted title treatment while

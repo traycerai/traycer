@@ -26,12 +26,19 @@ import {
   ARTIFACT_READ,
   artifactStatusesMatching,
   useArtifactFilter,
+  type ArtifactReadFilter,
 } from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPins } from "@/stores/epics/artifact-index/use-artifact-pins";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
+const NO_HIT_IDS: readonly string[] = Object.freeze([]);
+const NO_ARTIFACTS: Readonly<Record<string, ArtifactProjection>> =
+  Object.freeze({});
 
 export interface ArtifactSearchResults {
   /** Whether a non-blank query is in flight or answered. */
@@ -140,32 +147,7 @@ export function useArtifactSearchResults(args: {
     isUnservedMethodCode(query.error.code);
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
-  // Read filter (renderer-only). Resolve each hit's authoritative `updatedAt`
-  // from the open-Epic projection; a hit missing from the projection is stale
-  // and cannot be classified, so it drops out whenever a read filter is active.
-  const readFilter = filter.read;
-  const artifactsById = useEpicStore((s) => s.artifacts.byId);
-  const readState = useArtifactReadStateStore(
-    useShallow((s) => ({
-      seedAtByEpic: s.seedAtByEpic,
-      lastSeenByArtifact: s.lastSeenByArtifact,
-    })),
-  );
-  const results = useMemo<ReadonlyArray<SearchArtifactHit>>(() => {
-    if (response === null) return EMPTY_HITS;
-    if (readFilter === ARTIFACT_READ.All) return response.results;
-    return response.results.filter((hit) => {
-      if (!Object.hasOwn(artifactsById, hit.artifactId)) return false;
-      const unread = isArtifactUnread({
-        epicId,
-        artifactId: hit.artifactId,
-        updatedAt: artifactsById[hit.artifactId].updatedAt,
-        seedAtByEpic: readState.seedAtByEpic,
-        lastSeenByArtifact: readState.lastSeenByArtifact,
-      });
-      return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
-    });
-  }, [response, readFilter, artifactsById, readState, epicId]);
+  const results = useReadFilteredHits(epicId, filter.read, response);
 
   return {
     searchActive,
@@ -180,6 +162,70 @@ export function useArtifactSearchResults(args: {
       void query.refetch();
     },
   };
+}
+
+/**
+ * Hits after the renderer-only read filter. Where the task is read through
+ * the index lane, each hit's pin says whether it is unread for this device;
+ * elsewhere its authoritative `updatedAt` comes from the open-Epic
+ * projection. A hit that cannot be classified yet (not in the projection, or
+ * a pin not live) drops out whenever a read filter is active.
+ */
+function useReadFilteredHits(
+  epicId: string,
+  readFilter: ArtifactReadFilter,
+  response: SearchArtifactsResponse | null,
+): ReadonlyArray<SearchArtifactHit> {
+  const indexSession = useArtifactIndexSession();
+  const hitPins = useArtifactPins(
+    indexSession,
+    indexSession !== null &&
+      readFilter !== ARTIFACT_READ.All &&
+      response !== null
+      ? response.results.map((hit) => hit.artifactId)
+      : NO_HIT_IDS,
+    "row",
+  );
+  const artifactsById = useEpicStore((s) =>
+    indexSession === null ? s.artifacts.byId : NO_ARTIFACTS,
+  );
+  const readState = useArtifactReadStateStore(
+    useShallow((s) => ({
+      seedAtByEpic: s.seedAtByEpic,
+      lastSeenByArtifact: s.lastSeenByArtifact,
+    })),
+  );
+  return useMemo<ReadonlyArray<SearchArtifactHit>>(() => {
+    if (response === null) return EMPTY_HITS;
+    if (readFilter === ARTIFACT_READ.All) return response.results;
+    if (indexSession !== null) {
+      return response.results.filter((hit) => {
+        const view = hitPins.get(hit.artifactId);
+        if (view?.state !== "live") return false;
+        const unread = view.row.unread === "self";
+        return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
+      });
+    }
+    return response.results.filter((hit) => {
+      if (!Object.hasOwn(artifactsById, hit.artifactId)) return false;
+      const unread = isArtifactUnread({
+        epicId,
+        artifactId: hit.artifactId,
+        updatedAt: artifactsById[hit.artifactId].updatedAt,
+        seedAtByEpic: readState.seedAtByEpic,
+        lastSeenByArtifact: readState.lastSeenByArtifact,
+      });
+      return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
+    });
+  }, [
+    response,
+    readFilter,
+    indexSession,
+    hitPins,
+    artifactsById,
+    readState,
+    epicId,
+  ]);
 }
 
 /**

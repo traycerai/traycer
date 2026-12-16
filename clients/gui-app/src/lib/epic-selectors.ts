@@ -135,6 +135,11 @@ import {
   chatTitleKindIn,
   taskChatCensus,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -1225,6 +1230,24 @@ export function epicNodeRefForNodeId(
   };
 }
 
+/**
+ * The tile ref that opens a pinned artifact, as {@link epicNodeRefForNodeId}
+ * builds one from the projection: for a task read through the index lane.
+ * An artifact is served by the task's session, so `hostId` is that session's.
+ */
+export function epicNodeRefForIndexArtifact(
+  artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">,
+  hostId: string,
+): EpicNodeRef {
+  return {
+    id: artifact.id,
+    instanceId: uuidv4(),
+    type: artifact.kind,
+    name: displayTitle(artifact.title, artifact.kind),
+    hostId,
+  };
+}
+
 export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
   const handle = useOpenEpicHandle();
   // Artifacts and legacy / optimistic chats fall back to the host that SERVES
@@ -1892,6 +1915,30 @@ function tabMatchesProjectedHost(
 }
 
 /**
+ * The live title of a tab's record, `null` for none or an empty one. An
+ * artifact tab of a task read through the index lane takes it from its pin,
+ * the last answer heard while the pin waits; a chat tab, and every tab of a
+ * task that is not, from the projection.
+ */
+function useTabLiveRecordTitle(
+  node: EpicTabDisplayTitleNode,
+  matchesProjection: boolean,
+): string | null {
+  const indexSession = useArtifactIndexSession();
+  const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
+  const pinnedArtifact = drawableIndexArtifact(
+    useArtifactPin(pinsArtifact ? node.id : null, "row"),
+  );
+  const projectedTitle = useEpicLiveArtifactTitle(
+    matchesProjection && !pinsArtifact ? node.id : null,
+  );
+  if (!pinsArtifact) return projectedTitle;
+  return pinnedArtifact !== null && pinnedArtifact.title.length > 0
+    ? pinnedArtifact.title
+    : null;
+}
+
+/**
  * The cloud-list title for a chat tab the projection holds NO record of, else
  * `null`. "No record at all" is distinct from "a record with an empty title":
  * the latter is the projection's own answer (untitled) and is never overridden
@@ -2052,9 +2099,7 @@ export function useEpicTabDisplayTitle(
 ): EpicTabTitle {
   const projectedHostId = useEpicNodeHostId(node.id);
   const matchesProjection = tabMatchesProjectedHost(node, projectedHostId);
-  const liveArtifactTitle = useEpicLiveArtifactTitle(
-    matchesProjection ? node.id : null,
-  );
+  const liveArtifactTitle = useTabLiveRecordTitle(node, matchesProjection);
   const liveChatOwner = useEpicLiveChatTitleOwner(
     matchesProjection && node.type === "chat" ? node.id : null,
   );
@@ -2766,15 +2811,22 @@ export function useArtifactById(id: string | null): ArtifactProjection | null {
 /**
  * Whether an artifact is one loose file and not a folder. A loose HTML page
  * carries the same kind as an HTML folder, so its change is that one file's
- * own and never a folder of files. False outside an open epic.
+ * own and never a folder of files. From its pin where the task is read
+ * through the index lane, else the projection; false outside an open epic.
  */
 export function useIsLooseFileArtifact(id: string): boolean {
-  return useMaybeEpicStore(
+  const indexSession = useArtifactIndexSession();
+  const pinned = drawableIndexArtifact(
+    useArtifactPin(indexSession === null ? null : id, "row"),
+  );
+  const projected = useMaybeEpicStore(
     (s) =>
+      indexSession === null &&
       Object.hasOwn(s.artifacts.byId, id) &&
       s.artifacts.byId[id].layout === "file",
     false,
   );
+  return indexSession === null ? projected : pinned?.layout === "file";
 }
 
 /**

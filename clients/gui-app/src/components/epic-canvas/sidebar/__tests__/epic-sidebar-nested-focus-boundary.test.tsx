@@ -495,6 +495,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
     return null;
   },
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
@@ -586,6 +590,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIds: (parentId: string) =>
     testState.tree.childrenByParent[parentId] ?? [],
   useEpicActiveAgentIds: () => new Set<string>(),
+  useChatById: () => null,
   useEpicArtifact: (artifactId: string | null) => {
     if (artifactId === null) return null;
     const node = testState.tree.nodeById[artifactId];

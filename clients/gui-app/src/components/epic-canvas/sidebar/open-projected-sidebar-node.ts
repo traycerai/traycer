@@ -20,6 +20,11 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { liveIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 
 const PROJECTED_NODE_OPEN_WAIT_MS = 30_000;
 
@@ -40,8 +45,9 @@ export interface ProjectedSidebarNodeOpenArgs {
 
 /**
  * Returns a cancel function. If the node is already projected, it opens
- * synchronously and the returned cancel is a no-op; otherwise the store is
- * watched until the node appears or the wait times out.
+ * synchronously and the returned cancel is a no-op; otherwise the store (and,
+ * where the task is read through the index lane, the node's pin) is watched
+ * until the node appears or the wait times out.
  *
  * Caller-cancel vs timeout are distinct give-ups: the returned cancel is
  * SILENT (tears the wait down, notifies `onCleanup`, but never fires
@@ -60,6 +66,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     if (cancelled) return;
     cancelled = true;
     unsubscribe?.();
+    releasePin?.();
     if (timeoutId !== null) {
       window.clearTimeout(timeoutId);
       timeoutId = null;
@@ -75,9 +82,17 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   // record reaches, so the wait reads whichever is mounted for the epic.
   const registry = getOpenEpicRegistry();
   const epicId = args.epicHandle.epicId;
+  // Where the task is read through the index lane, an artifact arrives as its
+  // pin's live answer. A node just created can be answered `unknownId` until
+  // its create lands, so only `live` opens it; anything else keeps waiting.
+  const indexSession =
+    getEpicSessionController().readArtifactIndexSession(epicId);
+  const releasePin =
+    indexSession === null ? null : indexSession.acquirePin(args.nodeId, "row");
   const openIfProjected = () => {
     const node = resolveProjectedSidebarNode(
       (registry.peek(epicId) ?? args.epicHandle).store.getState(),
+      indexSession,
       args.nodeId,
       args.fallbackHostId,
     );
@@ -93,6 +108,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   };
   if (openIfProjected()) {
     cancelled = true;
+    releasePin?.();
     return () => undefined;
   }
 
@@ -108,9 +124,11 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     [epicId],
     wake,
   );
+  const unsubscribePin = indexSession?.store.subscribe(wake) ?? null;
   unsubscribe = () => {
     unsubscribeCaller();
     unsubscribeMounted();
+    unsubscribePin?.();
   };
   // The genuine give-up: fire `onUnavailable` so the caller can fall back.
   timeoutId = window.setTimeout(
@@ -122,6 +140,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
 
 function resolveProjectedSidebarNode(
   state: OpenEpicState,
+  indexSession: ArtifactIndexSession | null,
   nodeId: string,
   fallbackHostId: string,
 ): {
@@ -141,9 +160,15 @@ function resolveProjectedSidebarNode(
       hostId: chat.hostId ?? fallbackHostId,
     };
   }
-  if (!Object.hasOwn(state.artifacts.byId, nodeId)) return null;
-  const artifact = state.artifacts.byId[nodeId];
-  if (!isOpenableEpicNodeKind(artifact.kind)) return null;
+  let artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title"> | null;
+  if (indexSession === null) {
+    artifact = Object.hasOwn(state.artifacts.byId, nodeId)
+      ? state.artifacts.byId[nodeId]
+      : null;
+  } else {
+    artifact = liveIndexArtifact(readArtifactPin(indexSession, nodeId, "row"));
+  }
+  if (artifact === null || !isOpenableEpicNodeKind(artifact.kind)) return null;
   return {
     id: artifact.id,
     type: artifact.kind,

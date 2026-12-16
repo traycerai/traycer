@@ -278,7 +278,7 @@ export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
 /** Opens an artifact beside the chat, in the task's side pane. */
 export function openTaskArtifact(
   epicId: string,
-  artifact: ArtifactProjection,
+  artifact: Pick<ArtifactProjection, "id" | "kind" | "title">,
   sessionHostId: string,
 ): void {
   if (!isOpenableEpicNodeKind(artifact.kind)) return;

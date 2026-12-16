@@ -4,11 +4,8 @@ import type { CheckpointFileOperation } from "@traycer/protocol/persistence/epic
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
-import {
-  useArtifactById,
-  useEpicFileArtifactViewer,
-  useOpenEpicId,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
+import { useArtifactCardFacts } from "./use-artifact-card-facts";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
@@ -30,8 +27,8 @@ export interface ArtifactRowDisplay {
 
 /**
  * Shared resolution for an artifact change row (per-turn group + accumulated
- * panel): live title/kind from the open-epic projection by id, with the
- * captured tag as fallback, plus an opener that adds the artifact tile to the
+ * panel): live title/kind by id (`useArtifactCardFacts`), with the captured
+ * tag as fallback, plus an opener that adds the artifact tile to the
  * canvas. A deleted artifact (or one whose id has not resolved) is not openable.
  */
 export function useArtifactRowDisplay(input: {
@@ -40,8 +37,7 @@ export function useArtifactRowDisplay(input: {
   readonly fallbackTitle: string | null;
   readonly operation: CheckpointFileOperation;
 }): ArtifactRowDisplay {
-  const live = useArtifactById(input.artifactId);
-  const fileViewer = useEpicFileArtifactViewer(input.artifactId);
+  const { live, fileViewer } = useArtifactCardFacts(input.artifactId);
   const epicId = useOpenEpicId();
   const activeHostId = useTabHostId();
   const { openTile } = useEpicTileNavigation();
