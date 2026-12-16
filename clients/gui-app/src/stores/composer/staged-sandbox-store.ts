@@ -157,6 +157,8 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox {
+  /** Preparation before Send only places the draft and its workspace. */
+  readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
   readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
@@ -348,6 +350,7 @@ interface StagedSandboxStoreState {
         | "rateLimit"
         | "chatLaunch"
         | "openTerminal"
+        | "draftStart"
         | "sendTaken"
         | "handedOffSandboxId"
         | "retryHandledId"
@@ -1166,6 +1169,12 @@ export function holdHandoffOwner(
     owner.stopWatching?.();
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
+    if (stage !== null && stage.ownerId === ownerId && preparingDraft(stage)) {
+      if (stage.phase === "handoff")
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      else if (stage.phase === "creating")
+        useStagedSandboxStore.getState().cancel(surfaceKey);
+    }
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
       if (stage.phase === "creating" || stage.phase === "staged") {
         useStagedSandboxStore.getState().report(surfaceKey, {
@@ -1193,6 +1202,11 @@ export function holdHandoffOwner(
       }
     });
   };
+}
+
+/** A later explicit terminal or send takes over the existing create. */
+export function preparingDraft(stage: StagedSandbox): boolean {
+  return stage.draftStart === true && !stage.sendTaken && !stage.openTerminal;
 }
 
 /** The stage a surface holds, or `null`. */

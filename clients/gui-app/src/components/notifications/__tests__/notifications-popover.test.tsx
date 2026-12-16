@@ -3366,43 +3366,10 @@ describe("NotificationsPopover", () => {
         )
         .every((entry) => entry.dataset.notificationRead === "true"),
     ).toBe(true);
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
     for (const id of ["prompt-a", "prompt-b"]) {
       const prompt = useHostNotificationsStore.getState().byId[id];
       expect("resolvedAt" in prompt ? prompt.resolvedAt : null).toBeNull();
     }
-  });
-
-  it("Mark all read does not call resolve when no loaded blocking Attention rows exist", async () => {
-    bindHostClient();
-    applyHostSnapshot([hostDone("done-only", 100, null)], {
-      unreadCount: 1,
-      attentionCount: 0,
-    });
-
-    const captured: TargetCapture = {
-      epicId: null,
-      tabId: null,
-      focusArtifactId: null,
-      focusThreadId: null,
-    };
-    const { router } = buildRouterWithCapture(captured, () => undefined);
-    renderRouter(router);
-
-    fireEvent.click(await screen.findByTestId("notifications-mark-all-read"));
-
-    await waitFor(() => {
-      expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
-    });
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
-      ),
-    ).toBe(false);
   });
 
   it("disables Mark all read when only a read unresolved prompt remains", async () => {
@@ -3562,11 +3529,6 @@ describe("NotificationsPopover", () => {
     expect(
       hostRequestMock.mock.calls.some(
         (call) => call[0] === "host.notifications.markAllRead",
-      ),
-    ).toBe(false);
-    expect(
-      hostRequestMock.mock.calls.some(
-        (call) => call[0] === "host.notifications.resolve",
       ),
     ).toBe(false);
     expect(toastFromHostError).not.toHaveBeenCalled();

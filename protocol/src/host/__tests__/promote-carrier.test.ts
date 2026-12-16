@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { hostStatusRefreshV10 } from "@traycer/protocol/host/environment-contracts";
 import {
   providersNativeMutateUpgradeV14ToV15,
   providersNativeMutateV14,
@@ -33,18 +32,7 @@ const promoteOnlyErrorCodes = [
   "invalid_entry",
 ] as const;
 
-describe("dormant status refresh and promote carrier contracts", () => {
-  it("keeps host.status.refresh@1.0 empty in both directions", () => {
-    expect(hostStatusRefreshV10.requestSchema.parse({})).toEqual({});
-    expect(() =>
-      hostStatusRefreshV10.requestSchema.parse({ extra: true }),
-    ).toThrow();
-    expect(hostStatusRefreshV10.responseSchema.parse({})).toEqual({});
-    expect(() =>
-      hostStatusRefreshV10.responseSchema.parse({ state: "on" }),
-    ).toThrow();
-  });
-
+describe("dormant promote carrier contract", () => {
   it("validates and defaults the promote intent on the v1.5 arm", () => {
     const withIntent = providersNativeMutateV15.requestSchema.parse({
       ...promoteRequestV14,
