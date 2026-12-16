@@ -12,15 +12,30 @@ import type {
  * on it, which the page says once.
  */
 export type OpenOverList =
-  | { readonly kind: "built-in"; readonly name: string }
-  | { readonly kind: "built-in-waiting"; readonly skillId: string }
-  | { readonly kind: "skill"; readonly skillId: string }
   | {
-      readonly kind: "review";
+      readonly kind: "built-in";
+      readonly name: string;
+      readonly fallbackReview?: ReviewSelection;
+    }
+  | {
+      readonly kind: "built-in-waiting";
       readonly skillId: string;
       readonly version: string;
     }
+  | {
+      readonly kind: "built-in-waiting-review";
+      readonly skillId: string;
+      readonly version: string;
+    }
+  | { readonly kind: "skill"; readonly skillId: string }
+  | ReviewSelection
   | { readonly kind: "gone" };
+
+type ReviewSelection = {
+  readonly kind: "review";
+  readonly skillId: string;
+  readonly version: string;
+};
 
 export type ShownOverList =
   | { readonly kind: "following"; readonly name: string }
@@ -104,16 +119,23 @@ export function resolveWaitingSelection(
   )
     return null;
   const skill = list.skills.find((entry) => entry.skillId === open.skillId);
-  const waiting = skill?.waiting.at(0);
   if (
-    skill?.builtIn === null ||
-    skill?.builtIn === undefined ||
-    waiting === undefined
+    skill === undefined ||
+    skill.builtIn === null ||
+    skill.waiting.length === 0
   )
     return { kind: "gone" };
-  if (deleted.some((entry) => entry.skillId === skill.skillId))
-    return { kind: "review", skillId: skill.skillId, version: waiting.version };
-  return { kind: "built-in", name: skill.builtIn.name };
+  const review: ReviewSelection = {
+    kind: "review",
+    skillId: skill.skillId,
+    version: open.version,
+  };
+  if (deleted.some((entry) => entry.skillId === skill.skillId)) return review;
+  return {
+    kind: "built-in",
+    name: skill.builtIn.name,
+    fallbackReview: review,
+  };
 }
 
 /** A following detail becomes store-backed when its in-use copy changes. */
@@ -127,4 +149,28 @@ export function resolveChangedSelection(
     (entry) => entry.builtIn?.name === open.name && entry.inUse !== null,
   );
   return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
+}
+
+/**
+ * A comparison opened from `built-in-waiting` while Deleted had not answered
+ * returns to `built-in-waiting` on an access refusal, or settles to a regular
+ * review once Deleted answers with rows.
+ */
+export function resolveProvisionalReview(
+  open: OpenOverList | null,
+  deleted: readonly DeletedSkill[] | null | undefined,
+): OpenOverList | null {
+  if (open?.kind !== "built-in-waiting-review" || deleted === undefined)
+    return null;
+  return deleted === null
+    ? {
+        kind: "built-in-waiting",
+        skillId: open.skillId,
+        version: open.version,
+      }
+    : {
+        kind: "review",
+        skillId: open.skillId,
+        version: open.version,
+      };
 }

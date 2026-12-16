@@ -56,7 +56,7 @@ export function SkillListTab(props: {
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { list } = props;
@@ -93,7 +93,7 @@ function SkillList(props: {
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
@@ -195,7 +195,7 @@ function LevelPills(props: {
 export function NeedsApproval(props: {
   readonly skills: readonly ListedSkill[];
   readonly personal: boolean;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
   const lines = waitingLines(props.skills);
@@ -224,7 +224,7 @@ export function NeedsApproval(props: {
           key={`${line.skill.skillId}:${line.change.version}`}
           skill={line.skill}
           change={line.change}
-          onOpenSkill={() => props.onOpenSkill(line.skill)}
+          onOpenSkill={() => props.onOpenSkill(line.skill, line.change.version)}
           onOpenReview={() =>
             props.onOpenReview(line.skill.skillId, line.change.version)
           }

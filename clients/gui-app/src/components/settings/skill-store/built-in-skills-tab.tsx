@@ -37,7 +37,7 @@ type BuiltInTabProps = {
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onSelectionChange: (selection: OpenOverList | null) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onRemoved: () => void;
 };
 
@@ -96,6 +96,25 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     cacheKeyIdentity: undefined,
     options: { enabled: scope.client !== null },
   });
+  const hostUnavailable =
+    scope.viewingHost === null
+      ? scope.hosts.isSuccess
+      : shipped.data?.outcome === "not_served";
+  const { open, onSelectionChange } = props;
+  const deletedData = props.deleted.data;
+  useLayoutEffect(() => {
+    if (!hostUnavailable || deletedData === null) return;
+    if (open?.kind === "built-in-waiting") {
+      onSelectionChange({
+        kind: deletedData === undefined ? "built-in-waiting-review" : "review",
+        skillId: open.skillId,
+        version: open.version,
+      });
+    } else if (open?.kind === "built-in" && open.fallbackReview !== undefined) {
+      onSelectionChange(open.fallbackReview);
+    }
+  }, [hostUnavailable, deletedData, open, onSelectionChange]);
+
   const failure = (
     <TeamReadFailed
       message={skillsReadFailed(configuration)}
@@ -173,7 +192,7 @@ function BuiltInList(props: {
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onSelectionChange: (selection: OpenOverList | null) => void;
-  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
   readonly onRemoved: () => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
@@ -241,7 +260,7 @@ function BuiltInList(props: {
         )}
         onOpen={(row) => {
           if (row.skill !== null && row.skill.inUse !== null)
-            props.onOpenSkill(row.skill);
+            props.onOpen({ kind: "skill", skillId: row.skill.skillId });
           else props.onOpen({ kind: "built-in", name: row.name });
         }}
       />
