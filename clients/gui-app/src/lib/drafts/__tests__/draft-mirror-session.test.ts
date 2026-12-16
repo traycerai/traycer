@@ -1298,6 +1298,56 @@ describe("DraftMirrorSession", () => {
     },
   );
 
+  it.each(["before", "after"])(
+    "uses the last retirement verdict when a lost reply arrives %s that check",
+    async (when) => {
+      const stream = createStreamHarness();
+      const dirty = new Set<string>();
+      const writes: DraftDirtyWrite[] = [];
+      const started = Promise.withResolvers<void>();
+      const uploaded = Promise.withResolvers<void>();
+      const sink = createSink({ dirty, writes });
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () =>
+            Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+          upsert: async (write) => {
+            started.resolve();
+            await uploaded.promise;
+            return {
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            };
+          },
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: stream.client,
+        sink,
+        timing: undefined,
+        now: undefined,
+      });
+      session.start();
+      await session.refresh();
+      try {
+        dirty.add("d1");
+        writes.push({ write: landingWrite("d1", 0), generation: 1 });
+        session.noteComposerEdit("d1", "admitted");
+        const pass = session.flush(null);
+        await started.promise;
+        const edit = () => session.noteComposerEdit("d1", "unconfirmed");
+        if (when === "before") edit();
+        else vi.spyOn(sink, "rememberSynced").mockImplementationOnce(edit);
+        uploaded.resolve();
+        await pass;
+        expect(stream.sent.filter((frame) => frame.kind === "flush")).toEqual(
+          when === "before" ? [{ kind: "flush", draftIds: ["d1"] }] : [],
+        );
+      } finally {
+        session.close();
+      }
+    },
+  );
+
   it("flushes a lost-reply edit acknowledged by the debounce during collection", async () => {
     const stream = createStreamHarness();
     const dirty = new Set<string>();

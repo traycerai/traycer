@@ -797,6 +797,29 @@ it.each([true, false])(
   },
 );
 
+function addAnnotation(composer: Renderer["composer"]) {
+  const { payload } = createStubBrowserAnnotationPayloadFor({
+    annotationId: "recovered-browser-annotation",
+    tabId: "browser-tab",
+    sessionId: "browser-session",
+    comment: "Check the marked region",
+  });
+  composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
+    ...payload,
+    kind: "browser-annotation",
+    source: {
+      kind: "browser",
+      tabId: payload.tabId,
+      sessionId: payload.sessionId,
+      origin: payload.origin,
+      pageUrl: payload.pageUrl,
+      pageTitle: payload.pageTitle,
+    },
+    imageHash: "a".repeat(64),
+    imageFileName: "annotation.png",
+  });
+}
+
 it.each(["add", "caret", "carry"])(
   "keeps the sibling annotation on a pending write (%s)",
   async (change) => {
@@ -808,26 +831,7 @@ it.each(["add", "caret", "carry"])(
       false,
     );
     const { composer } = await harness.openRenderer(main, ledger, "w3");
-    const { payload } = createStubBrowserAnnotationPayloadFor({
-      annotationId: "recovered-browser-annotation",
-      tabId: "browser-tab",
-      sessionId: "browser-session",
-      comment: "Check the marked region",
-    });
-    composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
-      ...payload,
-      kind: "browser-annotation",
-      source: {
-        kind: "browser",
-        tabId: payload.tabId,
-        sessionId: payload.sessionId,
-        origin: payload.origin,
-        pageUrl: payload.pageUrl,
-        pageTitle: payload.pageTitle,
-      },
-      imageHash: "a".repeat(64),
-      imageFileName: "annotation.png",
-    });
+    addAnnotation(composer);
     const { browserAnnotations, revision } =
       composer.readComposerDraftSnapshot(address);
     expect(browserAnnotations).toHaveLength(1);
@@ -1630,6 +1634,12 @@ it("distinguishes a stale sibling title from a newer draft with the same saved t
   });
   expect(first.composer.composerDraftIsDirty(old.draftId)).toBe(false);
 
+  // An unrelated annotation in this window advances the revision
+  // independently of the paste. The two counters can tie.
+  const resume = parkComposerProjection(main, "w2");
+  addAnnotation(first.composer);
+  await main.flush();
+  const annotated = first.composer.readComposerDraftSnapshot(address);
   // A new edit can retain the stamp during sign-in. Its pending image is
   // stripped on disk, so neither the stamp nor the text reveals the edit.
   main.setSigningIn();
@@ -1651,7 +1661,9 @@ it("distinguishes a stale sibling title from a newer draft with the same saved t
   expect(first.composer.readComposerDraftSnapshot(address)).toMatchObject({
     content,
     draftEditId: row.draftEditId,
+    revision: annotated.revision,
   });
+  resume();
   expect(first.composer.composerDraftIsDirty(old.draftId)).toBe(true);
   first.composer.applyComposerHostDocument({ ...old, revision: 3 });
   expect(first.composer.readComposerDraftSnapshot(address).content).toEqual(

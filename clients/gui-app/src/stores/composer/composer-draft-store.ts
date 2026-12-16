@@ -3,6 +3,7 @@ import {
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
   staleOwnDraftProjection,
+  type StaleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
@@ -1006,11 +1007,27 @@ function sameRevisionLine(left: string | null, right: string | null): boolean {
   return left === null || right === null || left === right;
 }
 
+function hasNewerProjectedEdit(
+  retained: DraftState,
+  incoming: DraftState,
+  submitted: string,
+): boolean {
+  // A declined paste can keep our stamp and save identical text. Compare
+  // with the original stamped revision, since a local annotation can
+  // independently advance our current revision to the same number.
+  return (
+    incoming.generation > incoming.syncedGeneration &&
+    (incoming.revision > retained.revision ||
+      (retained.generation === retained.syncedGeneration &&
+        incoming.revision !== parseMirroredDraftRow(submitted)?.revision))
+  );
+}
+
 function withProjectedMetadata(
   retained: DraftState,
   incoming: DraftState,
   complete: boolean,
-  remapped: boolean,
+  authored: NonNullable<StaleOwnDraftProjection["authored"]>,
 ): DraftState {
   // Remapping drops the caret. A later saved selection on the full
   // document can still move it, even under the same authorship stamp.
@@ -1019,17 +1036,18 @@ function withProjectedMetadata(
     !jsonValuesEqual(incoming.selection, retained.selection);
   const editor =
     complete &&
-    (moved || (!remapped && retained[pendingComposerStamp] === undefined))
+    (moved ||
+      (!authored.remapped && retained[pendingComposerStamp] === undefined))
       ? incoming
       : retained;
   // A sibling can save a title from before our host acknowledgement.
   // Keep that revision with the generation it acknowledged.
   const sameLine = sameRevisionLine(retained.ownerHostId, incoming.ownerHostId);
-  // A declined paste can keep our stamp and save identical text after
-  // stripping its image. Unlike a title or caret, it advances revision.
-  const newerEdit =
-    incoming.revision > retained.revision &&
-    incoming.generation > incoming.syncedGeneration;
+  const newerEdit = hasNewerProjectedEdit(
+    retained,
+    incoming,
+    authored.submitted,
+  );
   const previousSync = sameLine ? retained.syncedGeneration : 0;
   const hostRevision = sameLine
     ? Math.max(retained.hostRevision, incoming.hostRevision)
@@ -1087,7 +1105,7 @@ function rowsPreservedOverStaleOwnProjection(
           retained,
           incoming,
           stripped === current.content,
-          remapped,
+          stale.authored,
         );
       }
       readRows.set(key, { raw, draft: retained });

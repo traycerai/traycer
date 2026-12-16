@@ -193,9 +193,12 @@ type PendingFlush = {
   retryCount: number;
 };
 
+type ComposerProposal = { acknowledged: boolean };
+type FlushAdmission = { readonly proposal: ComposerProposal | undefined };
+
 /** One active write and at most one latest, not-yet-started snapshot. */
 type PendingSend = {
-  canFlush: boolean;
+  admission: FlushAdmission | null;
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
@@ -264,10 +267,7 @@ export class DraftMirrorSession {
   private readonly pending = new Map<string, PendingFlush>();
   // Admission belongs to an edit, not the debounce timer. A flush removes
   // timers even when a failed write or newer content will need another.
-  private readonly unconfirmedComposerIds = new Map<
-    string,
-    { acknowledged: boolean }
-  >();
+  private readonly unconfirmedComposerIds = new Map<string, ComposerProposal>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
   /** See `start()`: the account this session was established for. */
@@ -406,7 +406,7 @@ export class DraftMirrorSession {
     // Each missing reply needs its own admission. A newer edit may
     // schedule another timer while this flush is collecting or sending.
     const unconfirmed = new Map(this.unconfirmedComposerIds);
-    const checked = new Set<string>();
+    const checked = new Map<string, FlushAdmission>();
     for (const draftId of requested) this.clearTimer(draftId);
     await this.upsertDirty(requested, signal, checked);
     if (!draftMirrorWriteIsCurrent(signal)) return;
@@ -414,7 +414,9 @@ export class DraftMirrorSession {
       if (this.retiredDraftIds.has(id)) return false;
       const latest = this.unconfirmedComposerIds.get(id);
       const captured = unconfirmed.get(id);
-      if (latest !== undefined && latest !== captured) return false;
+      // An edit that lost its reply during an upload is covered only
+      // when the final check for that upload saw the same proposal.
+      if (latest !== undefined) return checked.get(id)?.proposal === latest;
       return captured === undefined || captured.acknowledged || checked.has(id);
     });
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
@@ -910,7 +912,7 @@ export class DraftMirrorSession {
   private async upsertDirty(
     draftIds: ReadonlyArray<string> | null,
     signal: AbortSignal,
-    checked: Set<string> | null,
+    checked: Map<string, FlushAdmission> | null,
   ): Promise<void> {
     if (!this.isCurrentWrite(signal)) return;
     const wanted = draftIds === null ? null : new Set(draftIds);
@@ -925,7 +927,8 @@ export class DraftMirrorSession {
       await pending.promise;
       // Reuse the last retirement check in this write, including the
       // failed-write retry guard. Never carry admission into another flush.
-      if (pending.canFlush) checked?.add(entry.write.draftId);
+      if (pending.admission !== null)
+        checked?.set(entry.write.draftId, pending.admission);
     }
   }
 
@@ -957,7 +960,7 @@ export class DraftMirrorSession {
     }
     const pending: PendingSend = {
       promise: Promise.resolve(),
-      canFlush: false,
+      admission: null,
       highestGeneration: entry.generation,
       signal,
       next: { entry, signal },
@@ -967,7 +970,7 @@ export class DraftMirrorSession {
         while (pending.next !== null) {
           const next = pending.next;
           pending.next = null;
-          pending.canFlush = await this.runUpsert(next.entry, next.signal);
+          pending.admission = await this.runUpsert(next.entry, next.signal);
         }
         // Retire the worker before its promise settles: a collector resumed
         // in the following microtask must start a new worker, not append to
@@ -988,10 +991,10 @@ export class DraftMirrorSession {
   private async runUpsert(
     entry: DraftDirtyWrite,
     signal: AbortSignal,
-  ): Promise<boolean> {
-    if (!this.isCurrentWrite(signal)) return false;
+  ): Promise<FlushAdmission | null> {
+    if (!this.isCurrentWrite(signal)) return null;
     const draftId = entry.write.draftId;
-    if (this.writeIsRetired(draftId)) return false;
+    if (this.writeIsRetired(draftId)) return null;
     try {
       const prepared = await this.sink.prepareWrite(
         this.hostId,
@@ -1001,10 +1004,10 @@ export class DraftMirrorSession {
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
-        return false;
+        return null;
       const proposal = this.unconfirmedComposerIds.get(draftId);
       const response = await this.rpc.upsert(prepared, signal);
-      if (!this.isCurrentWrite(signal)) return false;
+      if (!this.isCurrentWrite(signal)) return null;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1014,7 +1017,8 @@ export class DraftMirrorSession {
           revision: response.draft.revision,
         });
       }
-      if (this.writeIsRetired(draftId)) return false;
+      if (this.writeIsRetired(draftId)) return null;
+      const checkedProposal = this.unconfirmedComposerIds.get(draftId);
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
@@ -1037,21 +1041,22 @@ export class DraftMirrorSession {
         proposal.acknowledged = true;
         this.unconfirmedComposerIds.delete(draftId);
       }
-      return true;
+      return { proposal: checkedProposal };
     } catch (error: unknown) {
-      if (!draftMirrorWriteIsCurrent(signal)) return false;
+      if (!draftMirrorWriteIsCurrent(signal)) return null;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
-        return false;
+        return null;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
         error: describeLogError(error),
       });
       // Dirty gate is correct (keep suppressing host frames) but it must
       // have a live retry behind it — re-arm with bounded backoff.
-      if (this.writeIsRetired(draftId)) return false;
+      if (this.writeIsRetired(draftId)) return null;
+      const checkedProposal = this.unconfirmedComposerIds.get(draftId);
       if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
-      return true;
+      return { proposal: checkedProposal };
     }
   }
 
