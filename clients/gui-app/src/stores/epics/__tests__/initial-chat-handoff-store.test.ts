@@ -431,9 +431,7 @@ describe("selectOpeningHandoff", () => {
   });
 
   it("returns the handoff of a new task for the chat it was sent to", () => {
-    useInitialChatHandoffStore
-      .getState()
-      .register(registration({ opensNewTask: true }));
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
 
     expect(openingOf(CHAT)?.messageId).toBe("msg-1");
   });
@@ -445,18 +443,14 @@ describe("selectOpeningHandoff", () => {
   });
 
   it("is null once the handoff failed", () => {
-    useInitialChatHandoffStore
-      .getState()
-      .register(registration({ opensNewTask: true }));
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
     useInitialChatHandoffStore.getState().markFailed(SCOPE, "boom");
 
     expect(openingOf(CHAT)).toBeNull();
   });
 
   it("is null for another host, chat, or account, and for a signed-out one", () => {
-    useInitialChatHandoffStore
-      .getState()
-      .register(registration({ opensNewTask: true }));
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
 
     expect(openingOf({ ...CHAT, hostId: "host-2" })).toBeNull();
     expect(openingOf({ ...CHAT, chatId: "chat-2" })).toBeNull();

@@ -56,7 +56,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -434,7 +437,7 @@ function acknowledgeCreate(): void {
 // the view Send started the chat in.
 if (HANDOFF) {
   startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
-  useInitialChatHandoffStore.getState().register({
+  registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
     content: docOf(PROMPT_TEXT),

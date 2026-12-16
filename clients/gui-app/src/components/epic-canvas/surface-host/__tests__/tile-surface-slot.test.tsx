@@ -32,6 +32,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  registerInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -527,7 +528,7 @@ describe("TileSurfaceSlot for a new task's first chat before its session handle"
   };
 
   function registerHandoff(chatId: string): void {
-    useInitialChatHandoffStore.getState().register({
+    registerInitialChatHandoff({
       ...SCOPE,
       chatId,
       content: { type: "doc", content: [] },

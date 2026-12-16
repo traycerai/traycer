@@ -3,6 +3,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import {
+  registerInitialChatHandoff,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -44,7 +45,7 @@ function doc(text: string): JsonContent {
 }
 
 function registerOpening(opensNewTask: boolean): void {
-  useInitialChatHandoffStore.getState().register({
+  registerInitialChatHandoff({
     ...SCOPE,
     chatId: CHAT.chatId,
     content: doc("Fix the build"),

@@ -822,13 +822,13 @@ export function selectHasActiveInitialChatHandoffForEpic(
 }
 
 /**
- * A new task's first message, still on its way to its chat: the handoff the
- * signed-in account saved at Send for this chat on this host, not failed.
- * Its chat draws it as a running turn until the chat's own records arrive.
+ * A new task's first message, still on its way to its chat: the new task
+ * this window sent (`selectNewTaskHandoff`), for this chat on this host. Its
+ * chat draws it as a running turn until the chat's own records arrive.
  * Presentation only: nothing reads it as the host's confirmation.
  */
 export function selectOpeningHandoff(
-  state: Pick<InitialChatHandoffStore, "handoffs">,
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
   chat: {
     readonly userId: string | null;
     readonly hostId: string;
@@ -836,17 +836,9 @@ export function selectOpeningHandoff(
     readonly chatId: string;
   },
 ): InitialChatHandoff | null {
-  if (chat.userId === null) return null;
-  const handoff = selectInitialChatHandoff(state, {
-    userId: chat.userId,
-    hostId: chat.hostId,
-    epicId: chat.epicId,
-  });
+  const handoff = selectNewTaskHandoff(state, chat.epicId, chat.userId);
   if (
     handoff === null ||
-    !handoff.opensNewTask ||
-    handoff.status === "failed" ||
-    handoff.userId !== chat.userId ||
     handoff.hostId !== chat.hostId ||
     handoff.chatId !== chat.chatId ||
     handoff.messageId === null
