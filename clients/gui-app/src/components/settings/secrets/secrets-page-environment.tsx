@@ -1,51 +1,56 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { KeyRound, Plus } from "lucide-react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Plus } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
-import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
-import { SecretRow } from "@/components/settings/secrets/secret-row";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useHideSecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details-visibility";
 import {
   SecretInlineEditor,
   type ExistingSecretLookupEntry,
   type SecretEditorProblem,
   type SecretInlineEditorMode,
 } from "@/components/settings/secrets/secret-inline-editor";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  SecretsListFrame,
+  SecretsListRow,
+} from "@/components/settings/secrets/secrets-list-layout";
+import { SecretsRemovedRows } from "@/components/settings/secrets/secrets-removed-rows";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   useEnvironmentSecretValueCreateMutation,
-  type EnvironmentSecretsNetworkPolicyView,
   type SecretAccessFields,
   type SecretValueCreateOutcome,
 } from "@/hooks/environment/team/use-environment-secret-access";
-import { useInlineSecretReplace } from "@/components/settings/secrets/use-inline-secret-replace";
+import {
+  useInlineSecretReplace,
+  type InlineReplaceAnswer,
+} from "@/components/settings/secrets/use-inline-secret-replace";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-editor-model";
 import {
-  REMOVED_SECRETS_NOTE,
   SECRETS_INLINE_ADD_LABEL,
-  SECRET_APPLYING_LABEL,
-  removedSecretsSummary,
+  SECRETS_READ_ONLY_LABEL,
   secretCreateUnconfirmedMessage,
   secretNameTakenByRowMessage,
   secretNameTakenMessage,
-  secretReplacedNotice,
-  secretSavedNotice,
 } from "@/lib/sandboxes/secrets-page-copy";
 
 type SecretsList = ResponseOfMethod<
   HostRpcRegistry,
   "environment.secrets.list"
 >;
-
-/** A write's success line on its row, until the next write on the page starts. */
-interface RowNotice {
-  readonly secretId: string;
-  readonly text: string;
-}
 
 const SUBMITTED_VALUE_GONE = "The value was cleared before it was sent.";
 
@@ -62,106 +67,130 @@ function withMember(
   return next;
 }
 
+/** A name another key holds, worded from the rows drawn when it is shown. */
+type AddProblem =
+  | SecretEditorProblem
+  | { readonly kind: "taken"; readonly name: string };
+
+/**
+ * Add's one current result: a problem, an environment key the latest answer
+ * offers to replace, or that key's Replace once chosen, with its own answer.
+ * The key's version is the one Replace compares against.
+ */
+type AddResult =
+  | { readonly kind: "problem"; readonly problem: AddProblem }
+  | { readonly kind: "offer"; readonly entry: ExistingSecretLookupEntry }
+  | {
+      readonly kind: "replace";
+      readonly entry: ExistingSecretLookupEntry;
+      readonly problem: string | null;
+    };
+
 /**
  * Only a taken environment key is offered for Replace here, pinned to the
  * version the answer named. A fixed key is changed from its own row; any
  * other taken name is not identified.
  */
-function createProblem(
+function createResult(
   outcome: Exclude<SecretValueCreateOutcome, { readonly kind: "created" }>,
   name: string,
-  listed: boolean,
-): SecretEditorProblem {
+): AddResult {
   if (outcome.kind === "refused") {
-    return { kind: "validation", field: null, message: outcome.message };
-  }
-  if (outcome.environmentKey !== null) {
     return {
-      kind: "duplicate",
-      message: SECRET_DUPLICATE_NAME_MESSAGE,
-      existing: {
-        secretId: outcome.environmentKey.secretId,
-        name,
-        currentVersionId: outcome.environmentKey.versionId,
-      },
+      kind: "problem",
+      problem: { kind: "validation", field: null, message: outcome.message },
     };
   }
+  if (outcome.environmentKey === null) {
+    return { kind: "problem", problem: { kind: "taken", name } };
+  }
   return {
-    kind: "validation",
-    field: "name",
-    message: listed
-      ? secretNameTakenByRowMessage(name)
-      : secretNameTakenMessage(name),
+    kind: "offer",
+    entry: {
+      secretId: outcome.environmentKey.secretId,
+      name,
+      currentVersionId: outcome.environmentKey.versionId,
+    },
   };
 }
 
-/** A key being saved: its name only, never its value, until the list has it. */
-function ProvisionalSecretRow(props: { readonly name: string }): ReactNode {
-  return (
-    <li
-      className="flex flex-col gap-1.5 border-b border-border/60 py-3 last:border-b-0"
-      data-testid="secret-provisional-row"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <KeyRound
-          className="size-4 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
-        <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground">
-          {props.name}
-        </span>
-        <span className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground">
-          {SECRET_APPLYING_LABEL}
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-            tone="muted"
-          />
-        </span>
-      </div>
-    </li>
-  );
+/** The form Add shows for its result; a taken name is worded by whether its row is drawn. */
+function addEditorFace(
+  result: AddResult | null,
+  secrets: SecretsList["secrets"],
+): {
+  readonly mode: SecretInlineEditorMode;
+  readonly problem: SecretEditorProblem | null;
+} {
+  const adding = { kind: "add" } as const;
+  if (result === null) return { mode: adding, problem: null };
+  switch (result.kind) {
+    case "offer":
+      return {
+        mode: adding,
+        problem: {
+          kind: "duplicate",
+          message: SECRET_DUPLICATE_NAME_MESSAGE,
+          existing: result.entry,
+        },
+      };
+    case "replace":
+      return {
+        mode: {
+          kind: "replace",
+          secretId: result.entry.secretId,
+          secretName: result.entry.name,
+          expectedVersionId: result.entry.currentVersionId,
+        },
+        problem:
+          result.problem === null
+            ? null
+            : { kind: "validation", field: null, message: result.problem },
+      };
+    case "problem": {
+      const { problem } = result;
+      if (problem.kind !== "taken") return { mode: adding, problem };
+      return {
+        mode: adding,
+        problem: {
+          kind: "validation",
+          field: "name",
+          message: secrets.some((secret) => secret.name === problem.name)
+            ? secretNameTakenByRowMessage(problem.name)
+            : secretNameTakenMessage(problem.name),
+        },
+      };
+    }
+  }
 }
 
-function RemovedSecretsDisclosure(props: {
-  readonly removing: SecretsList["removed"];
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly hostId: string | null;
-  readonly hostName: (hostId: string) => string;
-  readonly onChanged: () => void;
+/** A refused Replace from Add keeps its target, now compared against what the answer named. */
+function refusedReplace(
+  prior: AddResult | null,
+  answer: Extract<InlineReplaceAnswer, { readonly kind: "refused" }>,
+): AddResult | null {
+  if (prior?.kind !== "replace") return prior;
+  const { entry } = prior;
+  return {
+    kind: "replace",
+    entry: {
+      ...entry,
+      currentVersionId: answer.currentVersionId ?? entry.currentVersionId,
+    },
+    problem: answer.message,
+  };
+}
+
+function AddSecretButton({
+  ref,
+  ...props
+}: {
+  readonly onClick: () => void;
+  readonly ref: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
   return (
-    <details
-      className="rounded-lg border border-border/60 bg-card/30 px-3 py-2"
-      data-testid="secrets-removed-disclosure"
-    >
-      <summary className="cursor-pointer text-ui-sm text-foreground">
-        {removedSecretsSummary(props.removing.length)}
-      </summary>
-      <p className="mt-1 max-w-[72ch] text-ui-xs text-muted-foreground">
-        {REMOVED_SECRETS_NOTE}
-      </p>
-      <ul className="mt-2 flex flex-col">
-        {props.removing.map((entry) => (
-          <RemovedSecretRow
-            key={entry.id}
-            removed={entry}
-            client={props.client}
-            hostId={props.hostId}
-            hostName={props.hostName}
-            automaticCleanup
-            onChanged={props.onChanged}
-          />
-        ))}
-      </ul>
-    </details>
-  );
-}
-
-function AddSecretButton(props: { readonly onClick: () => void }): ReactNode {
-  return (
     <Button
+      ref={ref}
       type="button"
       size="sm"
       variant="default"
@@ -175,55 +204,51 @@ function AddSecretButton(props: { readonly onClick: () => void }): ReactNode {
   );
 }
 
-function SavedSecretsList(props: {
-  readonly secretCount: number;
-  readonly pendingName: string | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  if (props.secretCount === 0 && props.pendingName === null) return null;
+/** An answered list with nothing in it, for a viewer who cannot add. */
+function NoSecretsLine(): ReactNode {
   return (
-    <section className="flex flex-col" aria-label="Saved secrets">
-      <div
-        className="hidden pb-1 text-ui-xs text-muted-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_auto_minmax(7ch,max-content)_auto] sm:gap-x-4"
-        aria-hidden
-        data-testid="secrets-list-header"
-      >
-        <span>Secret name</span>
-        <span />
-        <span className="justify-self-end">Updated</span>
-        <span className="w-8" />
-      </div>
-      <ul className="flex flex-col" data-testid="secrets-list">
-        {props.pendingName === null ? null : (
-          <ProvisionalSecretRow name={props.pendingName} />
-        )}
-        {props.children}
-      </ul>
-    </section>
+    <p className="text-ui-sm text-muted-foreground" data-testid="secrets-none">
+      No secrets.
+    </p>
+  );
+}
+
+/** Where Add secret sits, for a viewer who cannot change the list. */
+function ReadOnlyMark(): ReactNode {
+  return (
+    <Badge variant="outline" data-testid="secrets-read-only">
+      {SECRETS_READ_ONLY_LABEL}
+    </Badge>
   );
 }
 
 /**
  * Settings › Secrets where the environment takes keys by name and value:
- * every current and future sandbox in it can use each one. Rows and removals
- * come from the page's released list read, whose failure the page draws above
- * this form; each row's mode and limits come from the `include=access` read.
- * A key that read confirms as fixed keeps the released row; a key it does not
- * cover yet is neutral.
+ * every current and future sandbox in it can use each one. One bordered list
+ * holds Add secret as its first row while it is open, every key, and the
+ * removed keys as its last row. Rows and removals come from the page's
+ * released list read, whose failure the page draws above this form; each
+ * row's mode and limits come from the `include=access` read. A key it does
+ * not cover yet is neutral. A viewer who cannot change the list reads the
+ * same rows with no menu and no Add.
+ *
+ * A saved key has no row of its own: Add closes on the accepted answer and
+ * the key appears when the list's next answer names it. Add takes focus only
+ * when the person opened it, never when an emptied list did.
  */
 export function EnvironmentSecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
-  readonly hostId: string | null;
   readonly hostName: (hostId: string) => string;
   readonly configurationName: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
+  readonly readOnly: boolean;
   readonly secrets: SecretsList["secrets"] | null;
   readonly removing: SecretsList["removed"];
   readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
   readonly accessStale: boolean;
   readonly onRefreshAccess: () => void;
-  readonly onChanged: () => void;
   readonly onHeaderActionChange: (action: ReactNode) => void;
+  /** "Add secret" in the header, where the page's focus goes last. */
+  readonly addSecret: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
   const secrets = props.secrets ?? [];
   const listed = props.secrets !== null;
@@ -231,47 +256,60 @@ export function EnvironmentSecretsPage(props: {
     listed && secrets.length === 0 && props.removing.length === 0;
   // An empty list opens Add. The form then stays until Cancel or a save, so a
   // list refresh never takes a draft or a conflict away.
-  const [inlineAdding, setInlineAdding] = useState(emptyList);
+  const [inlineAdding, setInlineAdding] = useState<"pressed" | "empty" | null>(
+    emptyList ? "empty" : null,
+  );
   const [listWasEmpty, setListWasEmpty] = useState(emptyList);
   if (listWasEmpty !== emptyList) {
     setListWasEmpty(emptyList);
-    if (emptyList) setInlineAdding(true);
+    setInlineAdding((prior) => (emptyList && prior === null ? "empty" : prior));
   }
-  const [editorKey, setEditorKey] = useState(0);
-  const [editorMode, setEditorMode] = useState<SecretInlineEditorMode>({
-    kind: "add",
-  });
-  const [editorProblem, setEditorProblem] =
-    useState<SecretEditorProblem | null>(null);
-  const [notice, setNotice] = useState<RowNotice | null>(null);
+  const [result, setResult] = useState<AddResult | null>(null);
+  // Losing edit rights unmounts Add, and the person's opening and its answer
+  // go with it: rights that come back reopen nothing and move no focus.
+  if (props.readOnly) {
+    if (inlineAdding === "pressed") setInlineAdding(null);
+    if (result !== null) setResult(null);
+  }
   const [failedDeliveries, setFailedDeliveries] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [rowPanelsOpen, setRowPanelsOpen] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Replaces accepted from Add, by key: that key's row reports them.
+  const [addReplacements, setAddReplacements] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
+  const mayWriteNow = useLiveFlag(!props.readOnly);
+  const write = useWriteSlot<"create" | "replace">();
+  // Add's life: it ends when edit rights are lost. An answer changes the form
+  // only within the life that sent its write; its delivery and the list's
+  // refresh never depend on it.
+  const addLife = useRef(0);
+  useLayoutEffect(() => {
+    if (props.readOnly) return;
+    return () => {
+      addLife.current += 1;
+    };
+  }, [props.readOnly]);
+
   const submittedValue = useSubmittedSecretInput<string>(SUBMITTED_VALUE_GONE);
   const valueCreate = useEnvironmentSecretValueCreateMutation(
     props.client,
     submittedValue.read,
   );
-  const inlineReplace = useInlineSecretReplace(props.client, props.onChanged);
+  const replace = useInlineSecretReplace(props.client);
+  useHideSecretsHeaderDetails();
 
-  const showHeaderAdd = listed && !inlineAdding && rowPanelsOpen.size === 0;
-  const pendingName = valueCreate.isPending ? valueCreate.variables.name : null;
-  // Only a key known to be an environment key can be replaced from Add.
-  const existingSecrets = secrets.flatMap(
-    (secret): ExistingSecretLookupEntry[] =>
-      props.accessById?.get(secret.secretId)?.accessMode === "environment"
-        ? [
-            {
-              secretId: secret.secretId,
-              name: secret.name,
-              currentVersionId: secret.currentVersionId,
-            },
-          ]
-        : [],
-  );
+  const adding = inlineAdding !== null && !props.readOnly;
+  const showHeaderAdd = [
+    listed,
+    !props.readOnly,
+    inlineAdding === null,
+    rowPanelsOpen.size === 0,
+  ].every(Boolean);
+  const face = addEditorFace(result, secrets);
 
   const recordDelivery = useCallback(
     (secretId: string, delivery: SandboxSecretDelivery): void => {
@@ -290,41 +328,41 @@ export function EnvironmentSecretsPage(props: {
     },
     [],
   );
-  const showNotice = useCallback((secretId: string, text: string): void => {
-    setNotice({ secretId, text });
-  }, []);
-  const dismissNotice = useCallback((): void => setNotice(null), []);
 
-  const { clearProblem: clearReplaceProblem } = inlineReplace;
   const openInlineAdd = useCallback((): void => {
-    setEditorProblem(null);
-    clearReplaceProblem();
-    setEditorMode({ kind: "add" });
-    setInlineAdding(true);
-  }, [clearReplaceProblem]);
+    setResult(null);
+    setInlineAdding("pressed");
+  }, []);
 
   const closeInlineAdd = (): void => {
-    setInlineAdding(false);
-    setEditorMode({ kind: "add" });
-    setEditorProblem(null);
-    clearReplaceProblem();
-    setEditorKey((key) => key + 1);
+    setInlineAdding(null);
+    setResult(null);
   };
 
-  const { onHeaderActionChange } = props;
-  useEffect(() => {
-    onHeaderActionChange(
-      showHeaderAdd ? <AddSecretButton onClick={openInlineAdd} /> : null,
-    );
+  // Drawn in the commit that hides a row's panel, so focus the list hands to
+  // "Add secret" finds it there.
+  const { onHeaderActionChange, readOnly, addSecret } = props;
+  useLayoutEffect(() => {
+    if (readOnly) onHeaderActionChange(<ReadOnlyMark />);
+    else
+      onHeaderActionChange(
+        showHeaderAdd ? (
+          <AddSecretButton onClick={openInlineAdd} ref={addSecret} />
+        ) : null,
+      );
     return () => onHeaderActionChange(null);
-  }, [onHeaderActionChange, openInlineAdd, showHeaderAdd]);
+  }, [onHeaderActionChange, openInlineAdd, showHeaderAdd, readOnly, addSecret]);
 
   const createValue = async (input: {
     readonly name: string;
     readonly value: string;
     readonly destinationPatterns: readonly string[];
   }): Promise<void> => {
-    setNotice(null);
+    const release = mayWriteNow() ? write.take("create") : null;
+    if (release === null) return;
+    // The next answer is the form's only result.
+    setResult(null);
+    const life = addLife.current;
     submittedValue.set(input.value);
     let outcome: SecretValueCreateOutcome;
     try {
@@ -335,115 +373,105 @@ export function EnvironmentSecretsPage(props: {
     } catch {
       // The create may have landed. A retry then answers that the name is
       // taken, and the form offers Replace instead of saving a second copy.
-      setEditorProblem({
-        kind: "validation",
-        field: null,
-        message: secretCreateUnconfirmedMessage(input.name),
-      });
+      if (addLife.current === life) {
+        setResult({
+          kind: "problem",
+          problem: {
+            kind: "validation",
+            field: null,
+            message: secretCreateUnconfirmedMessage(input.name),
+          },
+        });
+      }
+      release();
       return;
     } finally {
       submittedValue.clear();
     }
-    if (outcome.kind !== "created") {
-      const listedName = secrets.some((secret) => secret.name === input.name);
-      setEditorProblem(createProblem(outcome, input.name, listedName));
-      return;
-    }
-    closeInlineAdd();
-    recordDelivery(outcome.secretId, outcome.delivery);
-    showNotice(
-      outcome.secretId,
-      secretSavedNotice(input.name, props.configurationName),
-    );
+    release();
+    if (outcome.kind === "created")
+      recordDelivery(outcome.secretId, outcome.delivery);
+    if (addLife.current !== life) return;
+    if (outcome.kind === "created") closeInlineAdd();
+    else setResult(createResult(outcome, input.name));
   };
 
+  if (!adding && secrets.length + props.removing.length === 0) {
+    return listed && props.readOnly ? <NoSecretsLine /> : null;
+  }
   return (
-    <>
-      {inlineAdding ? (
-        <div data-testid="secrets-inline-add">
+    <SecretsListFrame label="Saved secrets" testId="secrets-list">
+      {adding ? (
+        <SecretsListRow
+          tinted={false}
+          className={undefined}
+          attributes={{
+            "data-testid": "secrets-inline-add",
+            "data-row-panel": "",
+          }}
+        >
           <SecretInlineEditor
-            key={editorKey}
-            mode={editorMode}
-            configurationName={props.configurationName}
-            networkPolicy={props.networkPolicy}
-            existingSecrets={existingSecrets}
-            isPending={valueCreate.isPending || inlineReplace.isPending}
-            externalProblem={editorProblem ?? inlineReplace.problem}
+            mode={face.mode}
+            isPending={write.holder !== null}
+            focusOnOpen={inlineAdding === "pressed"}
+            externalProblem={face.problem}
             onClearExternalProblem={() => {
-              setEditorProblem(null);
-              clearReplaceProblem();
+              setResult((prior) =>
+                prior?.kind === "replace" ? { ...prior, problem: null } : null,
+              );
             }}
             onCreateValue={(input) => void createValue(input)}
             onReplaceValue={(input) => {
-              setNotice(null);
-              inlineReplace.replace(input, () => {
-                closeInlineAdd();
-                showNotice(
-                  input.secretId,
-                  secretReplacedNotice(
-                    input.secretName,
-                    props.configurationName,
-                  ),
-                );
-              });
+              const release = mayWriteNow() ? write.take("replace") : null;
+              if (release === null) return;
+              const life = addLife.current;
+              void replace(input)
+                .then((answer) => {
+                  if (answer.kind === "accepted") {
+                    setAddReplacements((prior) =>
+                      new Map(prior).set(
+                        input.secretId,
+                        (prior.get(input.secretId) ?? 0) + 1,
+                      ),
+                    );
+                  }
+                  if (addLife.current !== life) return;
+                  if (answer.kind === "accepted") closeInlineAdd();
+                  else setResult((prior) => refusedReplace(prior, answer));
+                })
+                .finally(release);
             }}
             onSwitchToReplace={(entry) => {
-              setEditorProblem(null);
-              setEditorMode({
-                kind: "replace",
-                secretId: entry.secretId,
-                secretName: entry.name,
-                expectedVersionId: entry.currentVersionId,
-              });
+              setResult({ kind: "replace", entry, problem: null });
             }}
             onCancel={closeInlineAdd}
             pageEmptyList={emptyList}
           />
-        </div>
+        </SecretsListRow>
       ) : null}
-      <SavedSecretsList secretCount={secrets.length} pendingName={pendingName}>
-        {secrets.map((secret) => {
-          const access = props.accessById?.get(secret.secretId) ?? null;
-          return access?.accessMode === "fixed" ? (
-            <SecretRow
-              key={secret.secretId}
-              secret={secret}
-              client={props.client}
-              hostId={props.hostId}
-              hostName={props.hostName}
-              onChanged={props.onChanged}
-            />
-          ) : (
-            <SecretEnvironmentRow
-              key={secret.secretId}
-              secret={secret}
-              access={access}
-              accessStale={props.accessStale}
-              onRefreshAccess={props.onRefreshAccess}
-              client={props.client}
-              configurationName={props.configurationName}
-              networkPolicy={props.networkPolicy}
-              notice={notice?.secretId === secret.secretId ? notice.text : null}
-              deliveryFailed={failedDeliveries.has(secret.secretId)}
-              onNotice={showNotice}
-              onDismissNotice={dismissNotice}
-              onDelivery={recordDelivery}
-              onDeliverySuperseded={clearDeliveryFailed}
-              onChanged={props.onChanged}
-              onRowPanelOpenChange={onRowPanelOpenChange}
-            />
-          );
-        })}
-      </SavedSecretsList>
-      {props.removing.length > 0 ? (
-        <RemovedSecretsDisclosure
-          removing={props.removing}
+      {secrets.map((secret) => (
+        <SecretEnvironmentRow
+          key={secret.secretId}
+          secret={secret}
+          access={props.accessById?.get(secret.secretId) ?? null}
+          accessStale={props.accessStale}
+          onRefreshAccess={props.onRefreshAccess}
+          readOnly={props.readOnly}
           client={props.client}
-          hostId={props.hostId}
-          hostName={props.hostName}
-          onChanged={props.onChanged}
+          configurationName={props.configurationName}
+          deliveryFailed={failedDeliveries.has(secret.secretId)}
+          onDelivery={recordDelivery}
+          onDeliverySuperseded={clearDeliveryFailed}
+          replacedFromAdd={addReplacements.get(secret.secretId) ?? 0}
+          onRowPanelOpenChange={onRowPanelOpenChange}
         />
-      ) : null}
-    </>
+      ))}
+      <SecretsRemovedRows
+        removing={props.removing}
+        client={props.client}
+        hostName={props.hostName}
+        readOnly={props.readOnly}
+      />
+    </SecretsListFrame>
   );
 }

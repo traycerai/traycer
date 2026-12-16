@@ -52,19 +52,49 @@ const STALE = {
 
 describe("configuration-secrets-broker environment wire", () => {
   it.each([404, 501])(
-    "reads capabilities as null on %i, with no version query",
+    "reads capabilities as null on %i, asking only for include=enabled",
     async (status) => {
       const fetchMock = respond(status, {});
       expect(await readSecretsCapabilities(cloud, "env-a")).toBeNull();
       const url = String(fetchMock.mock.calls[0]?.[0]);
-      expect(url).toMatch(/\/secrets\/capabilities$/);
+      expect(url).toMatch(/\/secrets\/capabilities\?include=enabled$/);
     },
   );
 
-  it("parses capabilities", async () => {
+  it("parses an old server's two-key capabilities answer, with the field absent", async () => {
     const caps = { environmentSecretsWrite: true, networkPolicy: null };
     respond(200, caps);
-    expect(await readSecretsCapabilities(cloud, "env-a")).toEqual(caps);
+    const read = await readSecretsCapabilities(cloud, "env-a");
+    expect(read).toStrictEqual(caps);
+    expect(read?.environmentSecretsEnabled).toBeUndefined();
+  });
+
+  it.each([
+    { write: false, enabled: true },
+    { write: false, enabled: false },
+    { write: true, enabled: true },
+  ])(
+    "parses a capabilities answer carrying environmentSecretsEnabled for write $write, enabled $enabled",
+    async ({ write, enabled }) => {
+      const caps = {
+        environmentSecretsWrite: write,
+        environmentSecretsEnabled: enabled,
+        networkPolicy: null,
+      };
+      respond(200, caps);
+      expect(await readSecretsCapabilities(cloud, "env-a")).toStrictEqual(caps);
+    },
+  );
+
+  it("requests capabilities with include=enabled on a successful read too", async () => {
+    const fetchMock = respond(200, {
+      environmentSecretsWrite: false,
+      networkPolicy: null,
+    });
+    await readSecretsCapabilities(cloud, "env-a");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toMatch(
+      /\/secrets\/capabilities\?include=enabled$/,
+    );
   });
 
   it("lists with ?include=access and ignores keys beyond the access fields", async () => {

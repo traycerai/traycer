@@ -76,6 +76,47 @@ describe("environment secret refusal mapping", () => {
     });
   });
 
+  it("returns the removed-key refusal for authn's 404 secret_not_found, and rejects another 404", async () => {
+    const request = {
+      environmentId: "team-a",
+      secretId: "secret-a",
+      value: "secret-value",
+      expectedVersionId: "version-1",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ code: "secret_not_found", error: "No such secret." }),
+        { status: 404, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await expect(
+      replaceSecretValue(
+        createEnvironmentCloud("test-bearer"),
+        "team-a",
+        request,
+      ),
+    ).resolves.toEqual({
+      outcome: "refused",
+      code: "secret_not_found",
+      message: "No such secret.",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "environment_not_found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(
+      replaceSecretValue(
+        createEnvironmentCloud("test-bearer"),
+        "team-a",
+        request,
+      ),
+    ).rejects.toBeDefined();
+  });
+
   it("returns the destination refusal arm for authn's 422", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ code: "destination_unresolvable" }), {
