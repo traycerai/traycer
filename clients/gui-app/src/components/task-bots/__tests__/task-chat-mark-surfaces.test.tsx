@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
-import { chatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
+import { taskChatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import {
   chatProjection,
   coolAllEpics,
@@ -15,7 +15,11 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 
 /**
  * The chat marks in the lists that name a chat of the open task, through the
@@ -85,15 +89,28 @@ function marks(root: HTMLElement): {
   };
 }
 
+// The menu offers a row for a chat the open task does not hold only because a
+// task it was built from did: `stranger` is such a chat.
+const MENU_CHATS = [...CHATS, chatProjection("stranger", {})];
+const MENU_STATE = {
+  ...EMPTY_PROJECTED_SLICES,
+  chats: {
+    allIds: MENU_CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(MENU_CHATS.map((chat) => [chat.id, chat])),
+  },
+  chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+};
+
 function entryIcon(chatId: string): ReactNode {
-  return iconForSuggestion(
-    chatMentionEntry(chatProjection(chatId, {}), {
-      epicId: EPIC_ID,
-      epicTitle: "Task",
-      label: chatId,
-      description: "",
-    }),
-  );
+  const entry = taskChatMentionEntry({
+    state: MENU_STATE,
+    epicId: EPIC_ID,
+    epicTitle: "Task",
+    chatId,
+    currentChatId: null,
+  });
+  if (entry === null) throw new Error(`the menu offers no row for ${chatId}`);
+  return iconForSuggestion(entry);
 }
 
 function chip(chatId: string, epicId: string): ReactNode {

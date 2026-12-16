@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   useSecretsEnvironment,
@@ -14,6 +15,7 @@ export function useSecretVersionActions(props: {
 }) {
   const { environmentId } = useSecretsEnvironment(props.client);
   const queryClient = useQueryClient();
+  const mayWriteNow = useSecretsMayWriteNow();
   const reread = async (): Promise<void> => {
     await invalidateEnvironmentReads(queryClient, [
       "environment.secrets.versions",
@@ -25,6 +27,7 @@ export function useSecretVersionActions(props: {
     method: "environment.secrets.undo",
     mutationKey: settingsDetailsMutationKeys.secretUndo(),
     failedText: "That didn't go through.",
+    mayWrite: (request) => mayWriteNow(request.environmentId),
     onSuccess: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },
@@ -33,6 +36,7 @@ export function useSecretVersionActions(props: {
     method: "environment.secrets.destroy",
     mutationKey: settingsDetailsMutationKeys.secretDestroy(),
     failedText: "That didn't go through.",
+    mayWrite: (request) => mayWriteNow(request.environmentId),
     onSuccess: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },

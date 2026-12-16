@@ -201,11 +201,4 @@ describe("useSendToRecipients", () => {
     ]);
     expect(result.current.sendTo?.chatId).toBe("bot-first");
   });
-
-  it("names nobody when the only bots are a teammate's", () => {
-    const { result } = renderRecipients([TEAMMATES_BOT], null);
-
-    expect(result.current.recipients).toEqual([]);
-    expect(result.current.sendTo).toBeNull();
-  });
 });

@@ -1580,6 +1580,34 @@ describe("runStagedSandbox settling", () => {
     );
   });
 
+  it("hands a draft-started boot to the new host with nothing sent and no terminal, while its draft holds the stage", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
+    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
+    const { deps } = harness({}, true);
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      createdHostId: NEW_HOST_ID,
+      ownerId: "draft-1",
+      sendTaken: false,
+      openTerminal: false,
+    });
+    expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      NEW_HOST_ID,
+    );
+  });
+
   it("keeps polling until the host is dialable, then hands off", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { directory, deps, clock } = harness(

@@ -183,7 +183,7 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
     case "epic":
       return epicIcon();
     // A node row draws its node the way the sidebar does, tinted by kind. The
-    // category icons (`agentCategoryIcon` and its siblings) stay muted, since
+    // category icons (`workerCategoryIcon` and its siblings) stay muted, since
     // a category is not a node.
     case "epic-artifact":
       return (
@@ -214,8 +214,8 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
   }
 }
 
-/** Icon for the **Agents** mention category: the task panel's Agents tab icon. */
-export function agentCategoryIcon(): ReactElement {
+/** Icon for the **Workers** mention category: the mark a worker wears. */
+export function workerCategoryIcon(): ReactElement {
   return <BotMessageSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
 

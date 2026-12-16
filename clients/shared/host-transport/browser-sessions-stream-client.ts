@@ -25,15 +25,7 @@ import {
   type BrowserTabInfo,
   type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
-import { browserSessionsServerFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
-import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON,
-  liftBrowserSessionsServerFrameFromV10,
-  projectBrowserSessionsClientFrameToV10,
-  subscribeAtScopeAddressedBrowserVersion,
-} from "./browser-contracts-v1-bridge";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -47,10 +39,9 @@ export interface BrowserSessionsStreamCallbacks {
    * than as a per-kind callback set: the stream's 15 kinds are consumed by a
    * single coordinator reducer, not by 15 independent listeners.
    *
-   * Always in the LIVE frame shape, whichever major was negotiated - a `@1`
-   * frame is lifted before it gets here (see `browser-contracts-v1-bridge`),
-   * and the one frame this client answers by itself arrives through the same
-   * callback so a consumer has a single place to correlate against.
+   * Always in the LIVE frame shape, whichever minor was negotiated, and a
+   * frame this client answers by itself arrives through the same callback so
+   * a consumer has a single place to correlate against.
    */
   readonly onServerFrame: (frame: BrowserSessionsServerFrame) => void;
   readonly onConnectionStatus: StatusChangeHandler;
@@ -74,14 +65,11 @@ export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
  * correlation on each side of the process boundary the desktop draws through
  * this client.
  *
- * ## Two majors, one caller-facing shape
+ * ## Many minors, one caller-facing shape
  *
- * `browser.sessions` is served on `@1.0` (what the v1.3.0 release shipped,
- * addressed by `epicId`) and `@2.x` (the live line, addressed by a scope). This
- * client speaks both and hides the difference completely: callers pass the live
- * `scope` options and receive live frames, and everything version-dependent -
- * which open request goes on the wire, which schema parses a server frame, what
- * happens to a client frame `@1` has no spelling for - is decided HERE, per
+ * Callers pass the live `scope` options and receive live frames. Everything
+ * minor-dependent - which schema parses a server frame, what happens to a
+ * client frame an older minor has no spelling for - is decided HERE, per
  * session, off `session.getNegotiatedSchemaVersion()`.
  *
  * Per session rather than per client, and that is the whole reason the
@@ -90,9 +78,6 @@ export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
  * renegotiate one of them against a different host incarnation while its
  * siblings keep the version they had. Parsing at a sibling session's version is
  * exactly the skew this placement prevents.
- *
- * The independent scope uses the newest compatible minor. A @1 host refuses
- * its strict scope-shaped request, so it cannot open an unrelated inventory.
  */
 export class BrowserSessionsStreamClient {
   private readonly session: IStreamSession;
@@ -103,7 +88,9 @@ export class BrowserSessionsStreamClient {
     const { wsStreamClient, callbacks, ...openRequest } = options;
     this.callbacks = callbacks;
     this.closed = false;
-    this.session = openSessionsSubscription(wsStreamClient, openRequest.scope);
+    this.session = wsStreamClient.subscribe("browser.sessions", {
+      scope: openRequest.scope,
+    });
     this.session.onServerFrame((envelope) => {
       this.handleServerFrame(envelope);
     });
@@ -331,44 +318,22 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
-    if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(9)
-        ? frame
-        : this.servesV2Minor(8)
-          ? projectBrowserSessionsClientFrameToV28(frame)
-          : this.servesV2Minor(7)
-            ? projectBrowserSessionsClientFrameToV27(frame)
-            : this.servesV2Minor(6)
-              ? projectBrowserSessionsClientFrameToV26(frame)
-              : this.servesV2Minor(5)
-                ? projectBrowserSessionsClientFrameToV25(frame)
-                : this.servesV2Minor(4)
-                  ? projectBrowserSessionsClientFrameToV24(frame)
-                  : this.servesV2Minor(3)
-                    ? projectBrowserSessionsClientFrameToV23(frame)
-                    : projectBrowserSessionsClientFrameToV22(frame);
-      if (wire !== null) this.session.sendClientFrame(wire, null);
-      return;
-    }
-    const projected = projectBrowserSessionsClientFrameToV10(frame);
-    if (projected.kind === "frame") {
-      this.session.sendClientFrame(projected.frame, null);
-      return;
-    }
-    if (projected.kind === "ignored") return;
-    // `attachTab` / `moveTab` reach a host that has no such frame. Sending one
-    // is worse than useless - the frozen schema is `.strict()`, so a v1.3.0
-    // host drops it at the parse and the coordinator's pending request waits
-    // out its timeout with no answer at all. Answering here instead keeps the
-    // one guarantee every request frame on this stream has: exactly one
-    // `actionAck`, and a refusal carries the reason a user is shown.
-    this.callbacks.onServerFrame({
-      kind: "actionAck",
-      hasBinaryPayload: false,
-      requestId: projected.requestId,
-      ok: false,
-      reason: BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON,
-    });
+    const wire = this.servesV2Minor(9)
+      ? frame
+      : this.servesV2Minor(8)
+        ? projectBrowserSessionsClientFrameToV28(frame)
+        : this.servesV2Minor(7)
+          ? projectBrowserSessionsClientFrameToV27(frame)
+          : this.servesV2Minor(6)
+            ? projectBrowserSessionsClientFrameToV26(frame)
+            : this.servesV2Minor(5)
+              ? projectBrowserSessionsClientFrameToV25(frame)
+              : this.servesV2Minor(4)
+                ? projectBrowserSessionsClientFrameToV24(frame)
+                : this.servesV2Minor(3)
+                  ? projectBrowserSessionsClientFrameToV23(frame)
+                  : projectBrowserSessionsClientFrameToV22(frame);
+    if (wire !== null) this.session.sendClientFrame(wire, null);
   }
 
   close(): void {
@@ -378,21 +343,13 @@ export class BrowserSessionsStreamClient {
   }
 
   /**
-   * Whether this session negotiated the frozen `@1` line.
+   * Whether this session may carry additions from `browser.sessions@2.<minMinor>`.
    *
    * `null` - the handshake has not settled, or a drop cleared it - reads as the
-   * LIVE line, and nothing is lost by that: the transport drops an outbound
+   * live line, and nothing is lost by that: the transport drops an outbound
    * frame unless the session is subscribed, which is a state it only reaches
    * after recording the negotiated version, and no server frame can arrive
    * before it either.
-   */
-  private servingFrozenLine(): boolean {
-    return this.session.getNegotiatedSchemaVersion()?.major === 1;
-  }
-
-  /**
-   * Whether this session may carry additions from `browser.sessions@2.<minMinor>`.
-   * `null` reads as the live line, for the reason {@link servingFrozenLine} gives.
    */
   private servesV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
@@ -404,17 +361,6 @@ export class BrowserSessionsStreamClient {
   }
 
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
-    if (this.servingFrozenLine()) {
-      const parsedV10 = browserSessionsServerFrameSchemaV10.safeParse(envelope);
-      if (!parsedV10.success) {
-        this.warnMalformedFrame(envelope, parsedV10.error.issues);
-        return;
-      }
-      this.callbacks.onServerFrame(
-        liftBrowserSessionsServerFrameFromV10(parsedV10.data),
-      );
-      return;
-    }
     if (this.servesV2Minor(5)) {
       const parsed = (
         this.servesV2Minor(9)
@@ -472,28 +418,6 @@ export class BrowserSessionsStreamClient {
       `[stream] browser.sessions frame failed schema validation (kind=${envelope.kind}, issues=[${issuePaths}]); dropping frame`,
     );
   }
-}
-
-function openSessionsSubscription(
-  wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,
-  scope: HostResourceScope,
-): IStreamSession {
-  if (scope.kind === "independent") {
-    return subscribeAtScopeAddressedBrowserVersion(
-      wsStreamClient,
-      "browser.sessions",
-      { scope },
-    );
-  }
-  // Read at each wire subscribe, including the re-declare after a reconnect,
-  // because the major is a property of the CONNECTION: a reconnect can land on
-  // a different host incarnation, and the request has to be re-shaped for
-  // whatever that one serves rather than for whatever the first one did.
-  const epicId = scope.epicId;
-  return wsStreamClient.subscribeWithParamsProvider(
-    "browser.sessions",
-    (onWireVersion) => (onWireVersion?.major === 1 ? { epicId } : { scope }),
-  );
 }
 
 function liftTabInfoFromV24(tab: BrowserTabInfoV24): BrowserTabInfo {
