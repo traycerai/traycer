@@ -18,6 +18,7 @@ import {
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { AddSkillButton } from "./add-skill-button";
 import { InfoTip } from "./info-tip";
@@ -35,10 +36,14 @@ import { SkillsPicker } from "./skills-picker";
 export function SkillsSettingsPage(): ReactNode {
   const stored = useSkillsPickStore((state) => state.pick);
   const personal = usePersonalEnvironment(stored === null);
-  if (stored !== null) return <PickedSkillsPage pick={stored} />;
+  // Keyed by the account: what the page and the sidebar last settled on
+  // belongs to the person who settled it.
+  const userId = useAuthStore(signedInUserId);
+  if (stored !== null) return <PickedSkillsPage key={userId} pick={stored} />;
   if (personal.environmentId !== null)
     return (
       <PickedSkillsPage
+        key={userId}
         pick={environmentPick({
           environmentId: personal.environmentId,
           name: "Personal",
@@ -127,8 +132,9 @@ function SkillsPageShell(props: {
  * the page, or a pick restored for the account, moves the sidebar to the
  * pick's environment; the person's own picks on the page move both at once
  * (`chooseSkillsPick`). A choice in the sidebar moves the page to that
- * environment once the environment is known; a Local row there, a computer
- * whose settings have not moved, shows Personal and is left as chosen.
+ * environment, itself rather than a task or bot in it, once the environment
+ * is known; a Local row there, a computer whose settings have not moved,
+ * shows Personal and is left as chosen.
  */
 function useSidebarFollowsPick(pick: SkillsPick): void {
   const sidebarPick = useEnvironmentPick();
@@ -155,7 +161,7 @@ function useSidebarFollowsPick(pick: SkillsPick): void {
     ) {
       if (shown === null) return;
       settledSidebar.current = sidebarValue;
-      if (shown.environmentId !== pickedId)
+      if (pick.kind !== "environment" || shown.environmentId !== pickedId)
         useSkillsPickStore.getState().setPick(environmentPick(shown));
       return;
     }

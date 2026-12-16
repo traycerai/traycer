@@ -25,24 +25,24 @@ export function BotSkillsField(props: {
     mutationKey: skillStoreMutationKeys.browseBot(props.taskId, props.chatId),
     mutationFn: async () => {
       if (auth === null || userId === null) throw new Error();
-      const page = await readSkillPlaces(
-        auth,
-        userId,
-        "",
-        "bots",
-        null,
-        props.taskId,
-        null,
-      );
-      const row = page.rows.find(
-        (pick) => pick.kind === "bot" && pick.chatId === props.chatId,
-      );
-      if (row === undefined) throw new Error();
-      return row;
-    },
-    onSuccess: openSkillsPage,
-    onError: () => {
-      toast.error("Couldn't open this bot's skills.");
+      let cursor: string | null = null;
+      do {
+        const page = await readSkillPlaces(
+          auth,
+          userId,
+          "",
+          "bots",
+          null,
+          props.taskId,
+          cursor,
+        );
+        const row = page.rows.find(
+          (pick) => pick.kind === "bot" && pick.chatId === props.chatId,
+        );
+        if (row !== undefined) return row;
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+      throw new Error();
     },
   });
   return (
@@ -56,7 +56,16 @@ export function BotSkillsField(props: {
         size="sm"
         aria-describedby={labelId}
         disabled={browse.isPending}
-        onClick={() => browse.mutate()}
+        // Per press, so a read that answers after this dialog has closed
+        // opens nothing.
+        onClick={() =>
+          browse.mutate(undefined, {
+            onSuccess: openSkillsPage,
+            onError: () => {
+              toast.error("Couldn't open this bot's skills.");
+            },
+          })
+        }
       >
         Browse
         {browse.isPending ? (

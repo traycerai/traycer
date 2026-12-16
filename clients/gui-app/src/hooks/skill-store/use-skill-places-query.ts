@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import {
   infiniteQueryOptions,
   useInfiniteQuery,
+  useQueryClient,
   type InfiniteData,
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
@@ -31,6 +33,23 @@ export function useSkillPlacesQuery(
   taskId: string | null,
 ): UseInfiniteQueryResult<SkillPlacesPages> {
   const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  // A read still on its way when its list goes would otherwise keep the
+  // entry past `gcTime`, and the next opening would show its old rows.
+  useEffect(
+    () => () => {
+      const queryKey = skillStoreQueryKeys.places(
+        userId,
+        query,
+        kind,
+        environmentId,
+        taskId,
+      );
+      void queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.removeQueries({ queryKey, exact: true });
+    },
+    [queryClient, userId, query, kind, environmentId, taskId],
+  );
   return useInfiniteQuery(
     // `auth` only sends as the person the key already names. The user id goes
     // with the call so a retry cannot leave as whoever is signed in now.
