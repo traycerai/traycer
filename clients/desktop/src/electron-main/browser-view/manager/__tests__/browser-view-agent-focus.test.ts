@@ -67,6 +67,23 @@ const POINTER_PRESS = {
   deltaY: null,
   frameDocument: null,
 } as const satisfies BrowserCdpInputCommand;
+const POINTER_WHEEL = {
+  ...POINTER_PRESS,
+  type: "mouseWheel",
+  button: "none",
+  buttons: 0,
+  clickCount: 0,
+  deltaX: 40,
+  deltaY: -120,
+} as const satisfies BrowserCdpInputCommand;
+const MOUSE_WHEEL = {
+  ...PRESS,
+  type: "mouseWheel",
+  button: "none",
+  clickCount: 0,
+  deltaX: 40,
+  deltaY: -120,
+} as const satisfies BrowserCdpInputCommand;
 const POINTER_BUTTONLESS_PRESS = {
   ...POINTER_PRESS,
   button: "none",
@@ -669,6 +686,8 @@ class FocusHarness {
   /** While set, the tab's focus emulation answers only once it resolves. */
   focusEmulationGate: Promise<void> | null = null;
   holdBeginAcks = false;
+  /** The scale the guard's next `bracketOpened` carries; absent while undefined. */
+  guestScale: number | undefined = undefined;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
   isRemoteDebuggingOn = false;
@@ -736,11 +755,13 @@ class FocusHarness {
         this.signals.push(payload);
         if (payload.kind === "begin") {
           const bracketId = payload.bracketId;
+          const guestScale = this.guestScale;
           if (!this.holdBeginAcks) {
             queueMicrotask(() => {
               this.focus.report(WINDOW_ID, {
                 kind: "bracketOpened",
                 bracketId,
+                ...(guestScale === undefined ? {} : { guestScale }),
               });
             });
           }
@@ -1558,6 +1579,58 @@ describe("BrowserViewAgentFocus", () => {
       error: { kind: "cdp_error", message: "the page changed", code: null },
     });
     expect(h.agentPress()).toBeNull();
+  });
+
+  it("scales a remote wheel's deltas by each input's own guestScale", async () => {
+    const h = new FocusHarness();
+    h.guestScale = 217 / 402;
+    await h.dispatch(POINTER_WHEEL);
+    h.guestScale = 335 / 402;
+    await h.dispatch(POINTER_WHEEL);
+
+    expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
+      {
+        type: "mouseWheel",
+        deltaX: 40 * (217 / 402),
+        deltaY: -120 * (217 / 402),
+      },
+      {
+        type: "mouseWheel",
+        deltaX: 40 * (335 / 402),
+        deltaY: -120 * (335 / 402),
+      },
+    ]);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["zero", 0],
+    ["negative", -0.5],
+    ["NaN", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+  ])(
+    "sends a remote wheel unscaled when guestScale is %s",
+    async (_name, scale) => {
+      const h = new FocusHarness();
+      h.guestScale = scale;
+      await h.dispatch(POINTER_WHEEL);
+
+      expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
+        { type: "mouseWheel", deltaX: 40, deltaY: -120 },
+      ]);
+    },
+  );
+
+  it("leaves a remote click and an agent's wheel unscaled under a guestScale", async () => {
+    const h = new FocusHarness();
+    h.guestScale = 217 / 402;
+    await h.dispatch(POINTER_PRESS);
+    await h.dispatch(MOUSE_WHEEL);
+
+    expect(h.matching("agent", "Input.dispatchMouseEvent")).toMatchObject([
+      { type: "mousePressed", x: 4, y: 5, button: "left" },
+      { type: "mouseWheel", x: 4, y: 5, deltaX: 40, deltaY: -120 },
+    ]);
   });
 
   it("treats touchStart as a document-gated press", async () => {

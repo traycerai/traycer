@@ -270,7 +270,6 @@ function appliedTouchSessions(
     supportsNativeBrowserShape: true,
     viewports: { [PEEK_NODE.tabId]: viewport },
     takeOverTab: () => undefined,
-    releaseTab: () => undefined,
     setViewport: options.setViewport ?? (() => Promise.resolve()),
     reportViewport: options.reportViewport ?? (() => undefined),
     hostId: PEEK_NODE.hostId,

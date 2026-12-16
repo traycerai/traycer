@@ -3,10 +3,7 @@ import {
   type BrowserViewportPresentation,
 } from "./use-browser-viewport";
 import { useBrowserViewerId } from "./use-browser-viewer-id";
-import {
-  BrowserReleaseButton,
-  BrowserViewportFrame,
-} from "./browser-viewport-frame";
+import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
   useCallback,
   useEffect,
@@ -381,7 +378,6 @@ function viewportSnapshotKey(viewport: BrowserViewportPresentation): string {
     viewport.guestViewport,
     viewport.nativeShape,
     viewport.watchOnly,
-    viewport.canRelease,
     viewport.takeoverRequired,
     control?.state,
     control?.size,
@@ -434,7 +430,7 @@ function disabledViewport(
 ): BrowserViewportPresentation {
   if (!disabled || viewport.controller === null) return viewport;
   // A watcher can magnify the local picture without changing the host page.
-  const canPinch =
+  const canPreview =
     viewport.takeoverRequired &&
     sessions?.lifecycle === "live" &&
     session.presentation === "live" &&
@@ -445,9 +441,9 @@ function disabledViewport(
     controller: {
       ...viewport.controller,
       disabled: true,
-      open: noop,
+      open: canPreview ? viewport.controller.open : null,
       claim: noop,
-      setPreviewScale: canPinch ? viewport.controller.setPreviewScale : noop,
+      setPreviewScale: canPreview ? viewport.controller.setPreviewScale : noop,
       setRatio: noop,
       setRatioLocked: noop,
       reset: () => Promise.resolve(),
@@ -679,10 +675,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
-  const release = (): void => {
-    viewport.release();
-    session.disarm();
-  };
   // Taking Fit re-lays the page out. A press still on its way to the host
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
@@ -741,11 +733,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               }
             />
           </div>
-          <BrowserReleaseButton
-            shown={visibleViewport.canRelease}
-            disabled={inputDisabled}
-            onRelease={release}
-          />
           <CompactReconnectingMarker visible={showReconnecting} />
         </div>
       ) : (
@@ -759,10 +746,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             convert: () => props.onConvertToPip?.(),
           }}
           loading={navState.loading}
-          canRelease={visibleViewport.canRelease}
-          releaseDisabled={inputDisabled}
           status={status}
-          onRelease={release}
           continueHere={
             <HeadlessContinueHere
               sessionId={node.sessionId}
@@ -772,7 +756,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         />
       )}
       <BrowserViewportFrame
-        controlsDisabled={inputDisabled}
+        controlsDisabled={session.inputAccess !== "all"}
         notice={props.notice}
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
@@ -1219,10 +1203,7 @@ function ScreencastPeekChromeBar(props: {
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
-  readonly canRelease: boolean;
-  readonly releaseDisabled: boolean;
   readonly status: BrowserPeekStatus;
-  readonly onRelease: () => void;
   readonly continueHere: ReactNode;
 }) {
   return (
@@ -1237,12 +1218,6 @@ function ScreencastPeekChromeBar(props: {
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
           {props.continueHere}
-          <BrowserReleaseButton
-            shown={props.canRelease}
-            disabled={props.releaseDisabled}
-            label="Release control"
-            onRelease={props.onRelease}
-          />
           {props.status.label === "" ? null : (
             <div
               className={cn(

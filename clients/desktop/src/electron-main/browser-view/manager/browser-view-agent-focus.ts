@@ -314,13 +314,8 @@ interface WindowFocus {
   readonly removeListeners: () => void;
 }
 
-/**
- * How a `begin` ended. `opened`: the page holds the bracket open. `unguarded`:
- * the page runs no guard, so nothing is waited for. `abandoned`: the page will
- * not open it (it is going, stalled, or the tab closed), and the input is not
- * sent, since nothing would hide or undo the focus it moves.
- */
-type BeginOutcome = "opened" | "unguarded" | "abandoned";
+/** Scale for this input (1 without a guard), or no permission to send it. */
+type BeginOutcome = number | "abandoned";
 
 interface PendingBegin {
   readonly entry: BrowserViewEntry;
@@ -526,7 +521,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(),
+        (send) => send(1),
         refusal,
       );
     }
@@ -648,15 +643,17 @@ export class BrowserViewAgentFocus {
           window.pageEnded.signal,
         );
         if (release === null) throw new Error(NOT_SENT_MESSAGE);
-        let opened: boolean;
+        let result: BeginOutcome;
         try {
           const blocked = beforeMove();
           if (blocked !== null) throw new Error(blocked);
-          opened = (await this.begin(window, entry, bracketId)) !== "abandoned";
+          result = await this.begin(window, entry, bracketId);
         } catch (error) {
           release();
           throw error;
         }
+        const scale = result;
+        const opened = scale !== "abandoned";
         void moved.promise.then(release);
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
@@ -680,7 +677,7 @@ export class BrowserViewAgentFocus {
             entry,
             kind,
             moved.resolve,
-            send,
+            () => send(scale),
             releaseField,
             markFieldHandBack,
             beforeMove,
@@ -745,7 +742,9 @@ export class BrowserViewAgentFocus {
         window?.pendingBegins.get(report.bracketId)?.hold();
         return;
       case "bracketOpened":
-        window?.pendingBegins.get(report.bracketId)?.finish("opened");
+        window?.pendingBegins
+          .get(report.bracketId)
+          ?.finish(report.guestScale ?? 1);
         return;
       case "tileTookFocus":
         if (window !== undefined) {
@@ -1464,7 +1463,7 @@ export class BrowserViewAgentFocus {
       agentRegistrationIds: this.agentRegistrationIds(window),
     });
     const guard = this.guards.get(window.windowId);
-    if (guard === undefined) finish("unguarded");
+    if (guard === undefined) finish(1);
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }

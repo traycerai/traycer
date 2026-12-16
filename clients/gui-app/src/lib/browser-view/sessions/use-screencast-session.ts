@@ -182,7 +182,6 @@ export interface ScreencastSession {
   readonly fieldEditConflict: boolean;
   readonly canPasteToField: boolean;
   readonly preparePaste: ScreencastController["preparePaste"];
-  readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
   /** Defer Fit until the press settles, dropping claims while input is held. */
   readonly afterPressReachesHost: ScreencastController["afterPressReachesHost"];
@@ -1440,7 +1439,6 @@ export function useScreencastSession(
     fieldEditConflict,
     ...textFieldPresentation(textField, fieldInput),
     preparePaste: controller.preparePaste,
-    disarm: controller.disarm,
     requestNav: controller.requestNav,
     afterPressReachesHost: (run) => {
       if (!canClaimFit()) return;

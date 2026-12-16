@@ -320,12 +320,10 @@ export function peekSessions(
 /** A held agent tab between bursts of agent activity. */
 export function agentOpenedHeldHereSessions(
   node: BrowserPeekNode,
-  releaseTab: NonNullable<BrowserSessionsState["releaseTab"]>,
 ): BrowserSessionsState {
   return {
     ...peekSessions(node, null),
     supportsNativeBrowserShape: true,
-    releaseTab,
     viewports: {
       [node.tabId]: {
         sessionId: node.sessionId,

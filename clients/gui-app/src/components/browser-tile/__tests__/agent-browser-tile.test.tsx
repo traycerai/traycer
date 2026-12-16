@@ -767,7 +767,9 @@ describe("ElectronTabSurface", () => {
     },
   );
 
-  it("puts Release on the toolbar beside Responsive viewport, outside the viewport area, for a held agent tab", () => {
+  it("shows no Release or Controlling on a held agent tab", () => {
+    // The real chrome renders the toolbar; the default mock has none.
+    state.realChrome = true;
     state.sessions = {
       ...startPageSessions(JSON.stringify(["window-a", NODE.instanceId])),
       items: [
@@ -781,17 +783,16 @@ describe("ElectronTabSurface", () => {
     };
     renderTile(createRecordingBinding());
 
-    const release = screen.getByRole("button", { name: /^Release/ });
-    const responsive = screen.getByRole("button", {
-      name: "Responsive viewport",
-    });
-    expect(release.closest("[data-browser-viewport-area]")).toBeNull();
-    expect(release.parentElement?.parentElement?.contains(responsive)).toBe(
-      true,
-    );
+    expect(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+    expect(screen.queryByText("Controlling")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
   });
 
-  it("lets a person use Preview scale on a watch-only agent tab at a fixed size while the size fields stay disabled", () => {
+  it("lets a watcher open the size row on a fixed agent tab, then use Preview scale while the size fields stay disabled", () => {
+    state.realChrome = true;
     const sessions = startPageSessions("another-viewer");
     state.sessions = {
       ...sessions,
@@ -818,6 +819,13 @@ describe("ElectronTabSurface", () => {
     renderTile(createRecordingBinding());
 
     expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    // A fixed size never opens the editor by itself.
+    expect(
+      screen.queryByRole("spinbutton", { name: "Viewport width" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Responsive viewport" }),
+    );
     expect(
       screen
         .getByRole("button", { name: "Preview scale" })

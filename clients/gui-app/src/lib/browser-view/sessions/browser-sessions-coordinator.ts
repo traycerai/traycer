@@ -105,11 +105,6 @@ export interface BrowserSessionsState {
     tabId: string,
     viewerId: string,
   ) => void;
-  readonly releaseTab?: (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ) => void;
   readonly viewports: Readonly<Partial<Record<string, BrowserViewportState>>>;
   readonly setViewport: (
     sessionId: string,
@@ -1146,26 +1141,6 @@ function createBrowserSessionsCoordinator(args: {
       viewerId,
     });
   };
-  const releaseTab = (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ): void => {
-    if (
-      session === null ||
-      lifecycle !== "live" ||
-      coordinator.state.supportsNativeBrowserShape !== true
-    )
-      return;
-    session.send({
-      kind: "releaseTab",
-      hasBinaryPayload: false,
-      sessionId,
-      tabId,
-      viewerId,
-    });
-  };
-
   const openTab = (
     sessionId: string | null,
     url: string,
@@ -1475,7 +1450,6 @@ function createBrowserSessionsCoordinator(args: {
       setViewport,
       reportViewport,
       takeOverTab,
-      releaseTab,
       errorMessage: null,
       retry: restart,
       openTab,

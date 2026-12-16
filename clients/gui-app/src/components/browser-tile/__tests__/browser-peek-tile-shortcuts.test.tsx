@@ -15,7 +15,6 @@ import {
   FakeStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
-  agentOpenedHeldHereSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -29,7 +28,6 @@ import {
   BrowserPeekTile,
   type BrowserPeekNode,
 } from "@/components/browser-tile/browser-peek-tile";
-import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
@@ -800,33 +798,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("clears the armed flag when Release control is clicked on an agent's tab", () => {
-    renderPeekTile(
-      <BrowserSessionsContext.Provider
-        value={agentOpenedHeldHereSessions(PEEK_NODE, () => undefined)}
-      >
-        <BrowserPeekTile
-          scope={{ kind: "epic", epicId: "epic-1" }}
-          visible={hookState.visible}
-          onConvertToPip={() => {}}
-          onRequestNewTab={null}
-          onRequestCloseTab={null}
-          node={PEEK_NODE}
-          completeMeans="ended"
-        />
-      </BrowserSessionsContext.Provider>,
-    );
-    const stream = liveStream();
-    armPeekTile(stream);
-    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
-      true,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
-  });
-
   it("keeps control across a blur out of the tile", () => {
     renderPeekTile(
       <BrowserPeekTile
@@ -847,8 +818,8 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
     fireEvent.blur(imeInput(), { relatedTarget: document.body });
 
-    // Focus is not ownership: release is explicit (the Release button above),
-    // or a steal, a hidden tile, or a dead transport - never a click away.
+    // Focus is not ownership: it ends on a steal, a hidden tile, or a dead
+    // transport - never a click away.
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );

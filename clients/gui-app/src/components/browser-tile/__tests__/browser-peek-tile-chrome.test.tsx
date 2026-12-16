@@ -318,17 +318,15 @@ describe("BrowserPeekTile toolbar chrome", () => {
   });
 
   it.each([
-    { shellName: "desktop", coarse: false, release: "Release control" },
-    { shellName: "compact", coarse: true, release: "Release" },
+    { shellName: "desktop", coarse: false },
+    { shellName: "compact", coarse: true },
   ])(
-    "shows Controlling and Release on an agent-opened tab this viewer holds on a $shellName bar, and Release hands it back",
-    ({ coarse, release: releaseName }) => {
+    "shows no Controlling or Release on an agent-opened tab this viewer holds on a $shellName bar",
+    ({ coarse }) => {
       shell.coarse = coarse;
-      const releaseTab =
-        vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
       renderPeekTile(
         <BrowserSessionsContext.Provider
-          value={agentOpenedHeldHereSessions(PEEK_NODE, releaseTab)}
+          value={agentOpenedHeldHereSessions(PEEK_NODE)}
         >
           <BrowserPeekTile
             scope={{ kind: "epic", epicId: "epic-1" }}
@@ -343,17 +341,9 @@ describe("BrowserPeekTile toolbar chrome", () => {
       );
       liveStream();
 
-      expect(screen.getByText("Controlling")).not.toBeNull();
-      const release = screen.getByRole("button", { name: releaseName });
-      expect(release.textContent).toBe("Release");
-
-      fireEvent.click(release);
-
-      expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-        PEEK_NODE.sessionId,
-        PEEK_NODE.tabId,
-        JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
-      );
+      expect(screen.queryByText("Controlling")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Release/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     },
   );
 

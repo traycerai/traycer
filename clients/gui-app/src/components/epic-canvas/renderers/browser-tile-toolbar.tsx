@@ -14,7 +14,6 @@ import {
   EllipsisVertical,
   ExternalLink,
   Minus,
-  MousePointerBan,
   Search,
   MonitorSmartphone,
   PictureInPicture2,
@@ -71,11 +70,6 @@ export interface BrowserPictureInPictureControl {
   readonly convert: () => void;
 }
 
-interface NativeToolbarFold {
-  readonly address: boolean;
-  readonly release: (() => void) | null;
-}
-
 function hasBrowserMoreMenu({ capabilities }: TileController): boolean {
   return capabilities.zoom || capabilities.devtools || capabilities.siteInfo;
 }
@@ -85,9 +79,9 @@ export function BrowserTileToolbar({
   pictureInPicture,
   loading,
   rowRef,
-  nativeFold: fold,
+  addressFolded,
 }: {
-  readonly nativeFold?: NativeToolbarFold;
+  readonly addressFolded?: boolean;
   readonly rowRef?: RefObject<HTMLDivElement | null>;
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
@@ -100,7 +94,6 @@ export function BrowserTileToolbar({
   const showNav =
     capabilities.back || capabilities.forward || capabilities.reload;
   const showAddress = capabilities.navigate;
-  const nativeFold = fold ?? { address: false, release: null };
   const showTrailing =
     controller.viewport !== null ||
     capabilities.annotate ||
@@ -125,7 +118,7 @@ export function BrowserTileToolbar({
       ) : null}
       {showAddress ? (
         <BrowserTileToolbarAddress
-          foldedTrigger={nativeFold.address ? moreTrigger : null}
+          foldedTrigger={addressFolded ? moreTrigger : null}
           controller={controller}
           external={external}
         />
@@ -136,7 +129,7 @@ export function BrowserTileToolbar({
       {showTrailing ? (
         <BrowserTileToolbarTrailing
           rowRef={rowRef}
-          nativeFold={nativeFold}
+          addressFolded={addressFolded === true}
           moreTrigger={moreTrigger}
           controller={controller}
           external={external}
@@ -454,7 +447,7 @@ function BrowserOpenExternalButton(props: {
 
 function BrowserTileToolbarTrailing(props: {
   readonly moreTrigger: RefObject<HTMLButtonElement | null>;
-  readonly nativeFold: NativeToolbarFold;
+  readonly addressFolded: boolean;
   readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
   readonly navigation: RefObject<HTMLDivElement | null>;
   readonly external: RefObject<HTMLDivElement | null>;
@@ -493,7 +486,7 @@ function BrowserTileToolbarTrailing(props: {
       {hasBrowserMoreMenu(controller) ? (
         <BrowserMoreMenu
           rowRef={props.rowRef}
-          nativeFold={props.nativeFold}
+          addressFolded={props.addressFolded}
           moreTrigger={props.moreTrigger}
           external={props.external}
           navigation={props.navigation}
@@ -593,7 +586,7 @@ function isFolded(group: HTMLDivElement | null): boolean {
 
 function BrowserMoreMenu(props: {
   readonly moreTrigger: RefObject<HTMLButtonElement | null>;
-  readonly nativeFold: NativeToolbarFold;
+  readonly addressFolded: boolean;
   readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
   readonly navigation: RefObject<HTMLDivElement | null>;
   readonly external: RefObject<HTMLDivElement | null>;
@@ -608,7 +601,7 @@ function BrowserMoreMenu(props: {
   const controller = props.controller;
   const capabilities = controller.capabilities;
   const clearSite = props.clearSite;
-  const { moreTrigger, nativeFold } = props;
+  const { moreTrigger, addressFolded } = props;
   const choseAddress = useRef(false);
   const canOpenExternally = useCanOpenExternally(controller.url);
   // The menu portal is outside the tile's container queries. A navigation
@@ -661,7 +654,7 @@ function BrowserMoreMenu(props: {
             data-viewport-action
             ref={moreTrigger}
             aria-label="More browser controls"
-            className="shrink-0 @max-[6rem]/native-browser:w-[min(24px,100cqi)] @max-[6rem]/native-browser:overflow-hidden"
+            className="shrink-0 @max-[2rem]/native-tools:w-[min(24px,100cqi)] @max-[2rem]/native-tools:overflow-hidden"
           >
             <EllipsisVertical aria-hidden />
           </Button>
@@ -679,7 +672,7 @@ function BrowserMoreMenu(props: {
         align="end"
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto"
       >
-        {nativeFold.address && capabilities.navigate ? (
+        {addressFolded && capabilities.navigate ? (
           <DropdownMenuItem
             disabled={controller.disabled}
             onSelect={() => {
@@ -688,12 +681,6 @@ function BrowserMoreMenu(props: {
           >
             <Search />
             Browser address
-          </DropdownMenuItem>
-        ) : null}
-        {nativeFold.release ? (
-          <DropdownMenuItem onSelect={nativeFold.release}>
-            <MousePointerBan />
-            Release
           </DropdownMenuItem>
         ) : null}
         {folded.navigation ? (
@@ -708,8 +695,8 @@ function BrowserMoreMenu(props: {
         {folded.responsive && controller.viewport !== null ? (
           <DropdownMenuItem
             data-viewport-action
-            disabled={controller.viewport.disabled}
-            onSelect={() => controller.viewport?.open(moreTrigger.current)}
+            disabled={controller.viewport.open === null}
+            onSelect={() => controller.viewport?.open?.(moreTrigger.current)}
           >
             <MonitorSmartphone />
             Responsive viewport
@@ -1030,8 +1017,8 @@ function BrowserResponsiveToggle({
         data-viewport-action
         aria-label="Responsive viewport"
         aria-expanded={viewport.expanded}
-        disabled={viewport.disabled}
-        onClick={(event) => viewport.open(event.currentTarget)}
+        disabled={viewport.open === null}
+        onClick={(event) => viewport.open?.(event.currentTarget)}
       >
         <MonitorSmartphone />
       </Button>

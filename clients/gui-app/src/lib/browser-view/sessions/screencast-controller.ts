@@ -406,7 +406,6 @@ export interface ScreencastController {
   readonly afterPressReachesHost: (run: () => void) => void;
   /** Only a single-finger mouse or wheel translation needs cancelling. */
   readonly cancelTouchForPinch: (pointerId: number) => boolean;
-  readonly disarm: () => void;
   readonly clearLocalArm: (notifyHost: boolean) => void;
   /**
    * Refs-and-host half of a disarm, with no React notification: the visibility
@@ -3982,7 +3981,8 @@ export function createScreencastController(options: {
     } finally {
       restartingImeFocus = false;
     }
-    input.focus();
+    // The input held the keyboard until the blur just above.
+    focusTextKeyboard(input);
   };
 
   const handoffRetiredMirroredInput = (
@@ -6231,9 +6231,6 @@ export function createScreencastController(options: {
       lastMuxInputSeq = null;
       adoptPendingTransport();
       settlePressWaiters();
-    },
-    disarm: () => {
-      clearLocalArm(true);
     },
     clearLocalArm,
     detachLocalArm,

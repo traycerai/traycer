@@ -3711,7 +3711,7 @@ describe("BrowserFieldObserver", () => {
           operation: composingEdit("target-1", "private composing text"),
         },
         h.session.inputResetCount(),
-        (send) => send(),
+        (send) => send(1),
         () => refusal,
       );
       await h.webContents.debugger.until(() =>

@@ -6,7 +6,6 @@ import {
   CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   PEEK_NODE,
-  agentOpenedHeldHereSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -19,9 +18,7 @@ import {
   pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
-import { browserTabId } from "@/lib/browser-tab-identity";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type {
   BrowserScreencastMetadata,
   BrowserScreencastServerFrame,
@@ -927,55 +924,6 @@ describe("BrowserPeekTile input capture", () => {
     });
 
     expect(releasePointerCapture).toHaveBeenCalledWith(1);
-  });
-
-  it("releases pointer capture on an explicit Release of an agent's tab", () => {
-    const releaseTab = vi.fn();
-    renderPeekTile(
-      <BrowserSessionsContext.Provider
-        value={agentOpenedHeldHereSessions(inputCaptureNode, releaseTab)}
-      >
-        <BrowserPeekTile
-          scope={{ kind: "epic", epicId: "epic-1" }}
-          visible={hookState.visible}
-          onConvertToPip={() => {}}
-          onRequestNewTab={null}
-          onRequestCloseTab={null}
-          node={inputCaptureNode}
-          completeMeans="ended"
-        />
-      </BrowserSessionsContext.Provider>,
-    );
-    const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
-    armPeekTile(stream);
-    const button = overlayButton();
-    const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
-
-    fireEvent.pointerDown(
-      button,
-      pointerEventInit({
-        clientX: 400,
-        clientY: 300,
-        button: 0,
-        buttons: 1,
-        detail: 0,
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
-      inputCaptureNode.sessionId,
-      inputCaptureNode.tabId,
-      JSON.stringify([browserTabId(), inputCaptureNode.instanceId]),
-    );
-    expect(releasePointerCapture).toHaveBeenCalledWith(1);
-    expect(framesOfKind(stream, "disarm")).toContainEqual({
-      kind: "disarm",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-    });
-    expect(peekTile().querySelector(".ring-primary")).toBeNull();
   });
 
   it("releases pointer capture when the stream leaves open", () => {

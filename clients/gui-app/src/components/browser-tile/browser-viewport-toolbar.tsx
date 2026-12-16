@@ -147,9 +147,7 @@ function ExpandedViewportToolbar({
       controller.setRatio(width / height);
   };
   const message = controller.error;
-  const closeLabel = controller.resetsToFit
-    ? "Reset to Fit"
-    : "Close size controls";
+  const closeLabel = "Close size controls";
   return (
     <div
       className="@container/viewport shrink-0 border-b border-border bg-canvas"
@@ -163,8 +161,7 @@ function ExpandedViewportToolbar({
           controller={controller}
           onSelect={(width, height) => action(() => selectSize(width, height))}
           onReset={() => {
-            // Choosing Fit explicitly can take another viewer's Fit. The
-            // close button below merely dismisses an already fitted preview.
+            // Choosing Fit explicitly can take another viewer's Fit.
             if (!controller.resetsToFit) controller.claim();
             action(controller.reset);
           }}
@@ -314,9 +311,8 @@ function ExpandedViewportToolbar({
             size="icon-sm"
             data-viewport-action
             aria-label={closeLabel}
-            disabled={controller.disabled}
             onPointerDown={(event) => event.preventDefault()}
-            onClick={() => action(controller.reset)}
+            onClick={controller.close}
           >
             <X />
           </Button>
