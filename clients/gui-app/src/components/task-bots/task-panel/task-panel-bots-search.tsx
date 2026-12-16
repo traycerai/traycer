@@ -233,7 +233,7 @@ export function TaskBotsSearchList(props: {
   const total = inBots.length + other.length;
   const groups = [
     { label: "Results", results: inBots },
-    { label: "Other chats in this task", results: other },
+    { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
   const waiting = messages.kind === "loading";
   const rows: PanelVirtualRow[] = [];
@@ -482,7 +482,7 @@ function opensFromList(
   }
 }
 
-const NO_MATCHES = "No agents match your search.";
+const NO_MATCHES = "No bots or threads match your search.";
 
 function searchStatusLine(total: number, waiting: boolean): string {
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;

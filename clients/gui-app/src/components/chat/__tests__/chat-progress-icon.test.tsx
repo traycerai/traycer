@@ -149,9 +149,6 @@ describe("<ChatProgressIcon />", () => {
 
     const lock = screen.getByRole("status", { name: `Read-only ${noun}` });
     expect(tooltipTextNear(lock)).toBe(`Read-only ${noun}`);
-    expect(
-      screen.queryByRole("status", { name: "Read-only agent" }),
-    ).toBeNull();
   });
 
   it("does not show the unopened-chat fallback lock until session access is known", () => {

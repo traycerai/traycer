@@ -341,12 +341,14 @@ describe("<ChatForkDialog /> names the chat it forks", () => {
     coolAllEpics();
   });
 
-  function forkInTask(sourceChatId: string): void {
+  // An untitled source is the case where its kind names the title field's
+  // placeholder as well as the dialog.
+  function forkUntitledInTask(sourceChatId: string): void {
     render(
       <MarkTask handle={warmMarkTask("epic-test", MARK_HOST_ID)}>
         <ChatForkDialog
           open
-          target={{ ...forkTarget(), sourceChatId }}
+          target={{ ...forkTarget(), sourceChatId, sourceChatTitle: "" }}
           epicId="epic-test"
           tabId="tab-test"
           onOpenChange={() => undefined}
@@ -357,16 +359,23 @@ describe("<ChatForkDialog /> names the chat it forks", () => {
   }
 
   it.each([
-    [BOT_ID, "bot"],
-    [THREAD_ID, "thread"],
-    [WORKER_ID, "worker"],
-    ["chat-the-task-does-not-hold", "agent"],
-  ])("by its kind for %s: a %s", (sourceChatId, noun) => {
-    forkInTask(sourceChatId);
+    [BOT_ID, "bot", "New bot"],
+    [THREAD_ID, "thread", "New thread"],
+    [WORKER_ID, "worker", "Untitled worker"],
+    ["chat-the-task-does-not-hold", "agent", "Untitled agent"],
+  ])(
+    "by its kind for %s: a %s, whose untitled name is %s",
+    (sourceChatId, noun, untitledName) => {
+      forkUntitledInTask(sourceChatId);
 
-    expect(screen.getByRole("dialog", { name: `Fork ${noun}` })).toBeDefined();
-    expect(
-      screen.getByRole("textbox", { name: `Fork ${noun} title` }),
-    ).toBeDefined();
-  });
+      expect(
+        screen.getByRole("dialog", { name: `Fork ${noun}` }),
+      ).toBeDefined();
+      expect(
+        screen
+          .getByRole("textbox", { name: `Fork ${noun} title` })
+          .getAttribute("placeholder"),
+      ).toBe(untitledName);
+    },
+  );
 });

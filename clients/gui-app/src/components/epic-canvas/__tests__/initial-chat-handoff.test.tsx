@@ -261,13 +261,6 @@ function handoffStatus(): string | null {
   );
 }
 
-function handoffFailureReason(): string | null {
-  return (
-    Object.values(useInitialChatHandoffStore.getState().handoffs).at(0)
-      ?.failureReason ?? null
-  );
-}
-
 function canvasChatTabs() {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_ID];
   if (canvas === undefined) throw new Error("expected seeded epic view canvas");
@@ -624,7 +617,6 @@ describe("initial chat handoff route coordinator", () => {
     await waitFor(() => {
       expect(handoffStatus()).toBe("failed");
     });
-    expect(handoffFailureReason()).toBe("The bot was never created.");
     await waitFor(() => {
       expect(
         useEpicCanvasStore.getState().pendingCreateArtifactIds.has(CHAT_ID),

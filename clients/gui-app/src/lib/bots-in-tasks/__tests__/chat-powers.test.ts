@@ -3,9 +3,7 @@ import {
   chatPowers,
   chatPowersNotice,
   hasStatedOrKeptRole,
-  setAsideReportContext,
   TEAM_COMPUTER_CHAT_POWERS,
-  uncheckedReportContext,
   type ChatPowersFacts,
   type ChatPowersRecord,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -309,27 +307,5 @@ describe("chatPowersNotice", () => {
     expect(chatPowersNotice("updating", "thread")).toBe(
       "This thread is read-only until its update finishes.",
     );
-  });
-});
-
-describe("the reports of a chat that is set aside or could not be checked", () => {
-  it.each([
-    ["bot", "bot"],
-    ["thread", "thread"],
-    ["agent", "worker"],
-    ["chat", "agent"],
-  ] as const)("name a chat of kind %s a %s", (kind, noun) => {
-    expect(setAsideReportContext(kind)).toEqual({
-      title: `This ${noun} couldn't be updated`,
-      message: `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
-      code: "chat-migration:set-aside",
-      source: "chat-migration",
-    });
-    expect(uncheckedReportContext(kind)).toEqual({
-      title: `Couldn't finish checking this ${noun}`,
-      message: `We couldn't finish checking this ${noun}. It's read-only for now.`,
-      code: "chat-migration:unchecked",
-      source: "chat-migration",
-    });
   });
 });

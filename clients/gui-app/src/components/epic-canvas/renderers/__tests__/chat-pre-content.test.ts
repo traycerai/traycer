@@ -765,6 +765,16 @@ describe("arm 3: the host is gone", () => {
       `Open Traycer on "${LABEL}", or continue here as a new agent.`,
     ],
     [
+      "a remote host the directory still calls reachable, for a bot",
+      {
+        lease: DEAD_OFFLINE,
+        reachabilityStatus: "reachable",
+        hostKind: "remote",
+        chatKind: "bot",
+      },
+      `Open Traycer on "${LABEL}", or continue here as a new bot.`,
+    ],
+    [
       // The session proves the machine is on and running Traycer.
       "a remote host with a ready live session, whatever the directory says",
       {

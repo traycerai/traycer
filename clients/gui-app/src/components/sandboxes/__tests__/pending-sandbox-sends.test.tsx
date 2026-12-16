@@ -1705,7 +1705,7 @@ describe("a send that survives a reload", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain("Couldn't confirm the bot was created.");
     });
     const firstCalls = createChatCalls();
     if (!Object.hasOwn(firstCalls, 0)) {
@@ -1747,7 +1747,7 @@ describe("a send that survives a reload", () => {
 
     const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
     expect(dispatch.textContent).toContain(
-      "Couldn't confirm the agent was created.",
+      "Couldn't confirm the bot was created.",
     );
     expect(createChatCalls()).toHaveLength(1);
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
@@ -4836,6 +4836,36 @@ describe("a fork waiting on its sandbox", () => {
       });
     }
   });
+
+  // A new chat has no parent, so it is a bot; a fork is its source's kind,
+  // which the line does not know.
+  it.each([
+    ["chat", SEND_BY_KIND.chat, "Creating bot…"],
+    ["fork", SEND_BY_KIND.fork, "Creating agent…"],
+  ] as const)(
+    "names what a %s send is creating while its create is in flight",
+    async (_kind, send, line) => {
+      seed({ ...SEEDED, send });
+      const create = Promise.withResolvers<CreateChatResponseV12>();
+      mocks.createChatDeferred = create.promise;
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      try {
+        await waitForCreateChats(1);
+        useStagedSandboxStore.getState().clear(SURFACE);
+
+        const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
+        expect(dispatch.textContent).toContain(line);
+      } finally {
+        await act(async () => {
+          create.resolve({
+            chatId: createChatCalls()[0]?.input.chatId ?? "cleanup-chat",
+          });
+          await create.promise.catch(() => undefined);
+        });
+      }
+    },
+  );
 });
 
 describe("a terminal request handed to a staged sandbox", () => {

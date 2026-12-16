@@ -146,7 +146,7 @@ import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
-import { chatNoun } from "@/lib/display-title";
+import { chatNoun, displayTitle } from "@/lib/display-title";
 
 const activeChatForkWorkspaceOwnerByKey = new Map<string, symbol>();
 
@@ -1405,7 +1405,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
               aria-label={`Fork ${chatNoun(sourceChatKind)} title`}
-              placeholder={sourceUntitled ? "Untitled agent" : ""}
+              placeholder={
+                sourceUntitled ? displayTitle("", sourceChatKind) : ""
+              }
             />
           </label>
           <section className="flex min-w-0 flex-col gap-2">

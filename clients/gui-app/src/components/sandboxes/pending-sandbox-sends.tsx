@@ -336,7 +336,11 @@ import {
   rehydratePendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  CHAT_TITLE_KIND_LABELS,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 import {
   pendingSendState,
@@ -3679,20 +3683,25 @@ function pendingDispatchLineCopy(
   line: Exclude<PendingSendView["line"], "settings">,
 ): string {
   const message = kind === "message";
+  // A new chat sent here has no parent, so it is a bot; a fork is its
+  // source's kind, which this line does not know.
+  const created: ChatTitleKind = kind === "chat" ? "bot" : "chat";
   const copy: Readonly<
     Record<Exclude<PendingSendView["line"], "settings">, string>
   > = {
     hidden: "",
     waiting: "Waiting for the sandbox…",
-    creating: message ? "Sending message…" : "Creating agent…",
+    creating: message ? "Sending message…" : `Creating ${chatNoun(created)}…`,
     uncertain: message
       ? "Couldn't confirm the message was sent."
-      : "Couldn't confirm the agent was created.",
+      : `Couldn't confirm the ${chatNoun(created)} was created.`,
     credits: "Add credits to resume this sandbox.",
     "not-sent": "Couldn't resume this sandbox.",
     model: "Waiting for a model…",
     provider: "Waiting for the agent…",
-    delivered: message ? "Message sent." : "Agent ready.",
+    delivered: message
+      ? "Message sent."
+      : `${CHAT_TITLE_KIND_LABELS[created]} ready.`,
   };
   return copy[line];
 }
