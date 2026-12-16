@@ -957,7 +957,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
 vi.mock("@/hooks/epic/use-chat-archive-support", () => ({
   SET_CHAT_ARCHIVED_METHOD: "epic.setChatArchived",
   useChatArchiveSupported: () => testState.archiveSupport === true,
-  useChatArchiveSupportState: () => testState.archiveSupport,
 }));
 
 vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({

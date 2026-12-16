@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState } from "react";
+import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import type {
@@ -15,20 +16,37 @@ import {
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   chatMascot,
   drawMascotMark,
   MASCOT_AT_REST,
 } from "@/lib/task-bots/mascot-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_CHATS_SLICE,
+  EMPTY_PROJECTED_SLICES,
+} from "@/stores/epics/open-epic/types";
 
 export type AnnotationRoute = Omit<
   BrowserAnnotationSetTargetChatLabelInput,
   keyof BrowserViewTileKey
 >;
 
-const NO_ROUTE: AnnotationRoute = { targets: [], defaultChatId: null };
+/**
+ * The task's store where no task is open: a Start Page browser tab belongs to
+ * none, and the tile reads its route there too. With no session nobody can
+ * receive, so it holds nothing.
+ */
+const noTask = create<RecipientsState>()(() => ({
+  epicId: "",
+  chats: EMPTY_CHATS_SLICE,
+  artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+  deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+}));
 
 /**
  * Where a note on this browser's page can go: the task's recipients on the
@@ -44,14 +62,22 @@ export function useAnnotationRoute(input: {
   readonly driverChatId: string | null;
 }): AnnotationRoute {
   const sessionHostId = useEpicSessionHostId();
-  const task = useMaybeTaskChats();
+  const task = useStore(
+    useMaybeOpenEpicHandle()?.store ?? noTask,
+    useShallow((state: RecipientsState): RecipientsState => ({
+      epicId: state.epicId,
+      chats: state.chats,
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+      chatMigration: state.chatMigration,
+    })),
+  );
   const lastUsedChatId = useLastUsedChatId(input.epicId);
   const lastDriverChatId = useLastDriverChatId(
     input.tileInstanceId,
     input.driverChatId,
   );
-  return useMemo(() => {
-    if (task === null) return NO_ROUTE;
+  const route = useMemo((): AnnotationRoute => {
     const recipients = taskRecipients(
       task,
       sessionHostId,
@@ -75,31 +101,10 @@ export function useAnnotationRoute(input: {
     sessionHostId,
     task,
   ]);
-}
-
-/**
- * The open task's chats, or `null` outside a task: a Start Page browser tab
- * belongs to none, and the tile reads its route there too.
- */
-function useMaybeTaskChats(): RecipientsState | null {
-  const handle = useMaybeOpenEpicHandle();
-  const select = useShallow((state: OpenEpicState): RecipientsState => ({
-    epicId: state.epicId,
-    chats: state.chats,
-    artifacts: state.artifacts,
-    deletedArtifacts: state.deletedArtifacts,
-    chatMigration: state.chatMigration,
-  }));
-  const subscribe = useCallback(
-    (onChange: () => void) =>
-      handle === null ? () => undefined : handle.store.subscribe(onChange),
-    [handle],
-  );
-  const getSnapshot = useCallback(
-    () => (handle === null ? null : select(handle.store.getState())),
-    [handle, select],
-  );
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // A chat's record is re-made on every streamed reply, and with it the task's
+  // chats and this route. The page rebuilds its list, closing it, on every
+  // route it is sent, so only a route that says something new may reach it.
+  return useStableValue(route, jsonValuesEqual);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { JSDOM } from "jsdom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { BrowserAnnotationTargetOption } from "../../../../ipc-contracts/browser-annotation-types";
 import { ANNOTATION_OVERLAY_GUEST_SOURCE } from "../browser-annotation-overlay-guest.generated";
 import { sanitizeAnnotationBindingPayload } from "../browser-annotation-overlay-script";
@@ -57,6 +57,36 @@ interface Overlay {
 
 const openWindows: Window[] = [];
 
+/**
+ * jsdom has no popover, which the list opens and closes with: this stands in
+ * for the platform's open state and the `toggle` event it fires.
+ */
+function installPopover(window: Window): void {
+  const open = new WeakSet<Element>();
+  window.HTMLElement.prototype.showPopover = function showPopover(
+    this: HTMLElement,
+  ) {
+    open.add(this);
+    this.dispatchEvent(new window.Event("toggle"));
+  };
+  window.HTMLElement.prototype.hidePopover = function hidePopover(
+    this: HTMLElement,
+  ) {
+    open.delete(this);
+    this.dispatchEvent(new window.Event("toggle"));
+  };
+  const nativeMatches = window.Element.prototype.matches;
+  Reflect.set(
+    window.Element.prototype,
+    "matches",
+    function matches(this: Element, selector: string): boolean {
+      return selector === ":popover-open"
+        ? open.has(this)
+        : nativeMatches.call(this, selector);
+    },
+  );
+}
+
 /** The overlay over a page, with one element already marked so the note can be sent. */
 function bootOverlayWithMark(): Overlay {
   const { window } = new JSDOM(
@@ -71,6 +101,7 @@ function bootOverlayWithMark(): Overlay {
     configurable: true,
     value: { escape: (value: string) => value },
   });
+  installPopover(window);
   const nativeAttachShadow = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function attachOpenShadow(init) {
     return nativeAttachShadow.call(this, { ...init, mode: "open" });
@@ -142,6 +173,21 @@ function arrowButton(overlay: Overlay): HTMLButtonElement {
   return query(overlay, ".target-trigger", overlay.window.HTMLButtonElement);
 }
 
+function pressKey(overlay: Overlay, on: Element, key: string): void {
+  on.dispatchEvent(
+    new overlay.window.KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+/** The chat whose list row holds focus. */
+function focusedChatId(overlay: Overlay): string | null {
+  return overlay.shadow.activeElement?.getAttribute("data-chat-id") ?? null;
+}
+
 function listRows(overlay: Overlay): HTMLElement[] {
   return Array.from(
     overlay.shadow.querySelectorAll<HTMLElement>(".target-option"),
@@ -209,26 +255,36 @@ describe("the Send to button in the annotate layer", () => {
   it("labels the arrow, ties it to the list and opens the list on a key press with the default's row in focus", () => {
     const overlay = bootOverlayWithMark();
     overlay.setTargets(TARGETS, "bot-beta");
+
     const arrow = arrowButton(overlay);
     const menu = query(overlay, ".target-menu", overlay.window.HTMLElement);
-    // jsdom has no popover; the page's own open call is what is observed.
-    const showPopover = vi.fn<() => void>();
-    Reflect.set(menu, "showPopover", showPopover);
-
-    arrow.dispatchEvent(
-      new overlay.window.KeyboardEvent("keydown", {
-        key: "ArrowDown",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-
     expect(arrow.getAttribute("aria-label")).toBe("Choose who to send to");
     expect(arrow.getAttribute("aria-controls")).toBe(menu.id);
-    expect(showPopover).toHaveBeenCalledTimes(1);
-    expect(overlay.shadow.activeElement?.getAttribute("data-chat-id")).toBe(
-      "bot-beta",
-    );
+
+    pressKey(overlay, arrow, "ArrowDown");
+
+    expect(menu.matches(":popover-open")).toBe(true);
+    expect(arrow.getAttribute("aria-expanded")).toBe("true");
+    expect(focusedChatId(overlay)).toBe("bot-beta");
+  });
+
+  it("moves focus down and up the open list's rows with the arrow keys", () => {
+    const overlay = bootOverlayWithMark();
+    overlay.setTargets(TARGETS, "bot-alpha");
+    pressKey(overlay, arrowButton(overlay), "ArrowDown");
+    const focusedAfter = (key: string): string | null => {
+      pressKey(
+        overlay,
+        overlay.shadow.activeElement ?? arrowButton(overlay),
+        key,
+      );
+      return focusedChatId(overlay);
+    };
+
+    expect(focusedChatId(overlay)).toBe("bot-alpha");
+    expect(focusedAfter("ArrowDown")).toBe("thread-alpha");
+    expect(focusedAfter("ArrowDown")).toBe("bot-beta");
+    expect(focusedAfter("ArrowUp")).toBe("thread-alpha");
   });
 
   it.each([

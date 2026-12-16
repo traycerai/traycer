@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -8,8 +8,11 @@ import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browse
 import {
   chatProjection,
   coolAllEpics,
-  warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  SESSION_HOST_ID,
+  warmSendToTask,
+} from "@/components/task-bots/__tests__/send-to-task";
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
 import {
   chatMascot,
@@ -21,6 +24,8 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { createAnnotationBridge } from "./annotation-bridge-fixture";
 
 /*
@@ -30,7 +35,7 @@ import { createAnnotationBridge } from "./annotation-bridge-fixture";
  */
 
 const EPIC_ID = "task-annotation-route";
-const BROWSER_HOST_ID = "host-browser";
+const BROWSER_HOST_ID = SESSION_HOST_ID;
 const OTHER_HOST_ID = "host-elsewhere";
 
 const ALPHA_APPEARANCE: ChatAppearance = {
@@ -54,7 +59,7 @@ function tileKey(tileInstanceId: string): BrowserViewTileKey {
  * records but was added after it.
  */
 function openTask(): void {
-  warmEpic(EPIC_ID, [
+  warmSendToTask(EPIC_ID, [
     chatProjection("bot-beta", {
       title: "Beta",
       chatKind: "bot",
@@ -114,11 +119,15 @@ function openTask(): void {
   ]);
 }
 
+function openedTask(): OpenEpicStoreHandle {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error(`${EPIC_ID} is not open`);
+  return task;
+}
+
 function InOpenTask({ children }: { readonly children: ReactNode }) {
   return (
-    <EpicSessionContext value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}>
-      {children}
-    </EpicSessionContext>
+    <EpicSessionContext value={openedTask()}>{children}</EpicSessionContext>
   );
 }
 
@@ -140,15 +149,21 @@ async function startAnnotation(
 ) {
   const bridge = createAnnotationBridge();
   const rendered = renderHook(
-    (props: SessionProps) =>
-      useBrowserAnnotationSession({
+    (props: SessionProps) => {
+      // The tile keeps its key until its instance changes.
+      const key = useMemo(
+        () => tileKey(props.tileInstanceId),
+        [props.tileInstanceId],
+      );
+      return useBrowserAnnotationSession({
         browserView: bridge.browserView,
-        tileKey: tileKey(props.tileInstanceId),
+        tileKey: key,
         status: "ready",
         epicId: EPIC_ID,
         browserHostId: BROWSER_HOST_ID,
         driverChatId: props.driverChatId,
-      }),
+      });
+    },
     { initialProps, wrapper },
   );
   act(() => {
@@ -316,7 +331,54 @@ describe("the route pushed to the annotate layer", () => {
     });
   });
 
-  it("offers nothing outside a task, as a Start Page browser does", async () => {
+  describe("while the task's chats change", () => {
+    function updateChat(chatId: string, change: Partial<ChatProjection>): void {
+      act(() => {
+        openedTask().store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [chatId]: { ...state.chats.byId[chatId], ...change },
+            },
+          },
+        }));
+      });
+    }
+
+    it("pushes nothing new when a chat is re-made with the same content, as a streamed reply does", async () => {
+      const { bridge } = await startAnnotation(
+        { tileInstanceId: "tile-1", driverChatId: null },
+        InOpenTask,
+      );
+      const pushes = bridge.setTargets.mock.calls.length;
+
+      updateChat("bot-alpha", {
+        updatedAt:
+          openedTask().store.getState().chats.byId["bot-alpha"].updatedAt + 1,
+      });
+
+      expect(bridge.setTargets).toHaveBeenCalledTimes(pushes);
+    });
+
+    it("pushes once when a bot is renamed", async () => {
+      const { bridge, pushedRoute } = await startAnnotation(
+        { tileInstanceId: "tile-1", driverChatId: null },
+        InOpenTask,
+      );
+      const pushes = bridge.setTargets.mock.calls.length;
+
+      updateChat("bot-alpha", { title: "Alpha renamed" });
+
+      expect(bridge.setTargets).toHaveBeenCalledTimes(pushes + 1);
+      expect(pushedRoute().targets[0]).toMatchObject({
+        chatId: "bot-alpha",
+        label: "Alpha renamed",
+      });
+    });
+  });
+
+  it("does not throw with no task open, and offers nothing", async () => {
     const { pushedRoute } = await startAnnotation(
       { tileInstanceId: "tile-1", driverChatId: null },
       ({ children }) => children,

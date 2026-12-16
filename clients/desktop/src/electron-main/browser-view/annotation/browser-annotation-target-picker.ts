@@ -249,7 +249,12 @@ export function createAnnotationTargetPicker(input: {
       const options = Array.from(
         menu.querySelectorAll<HTMLButtonElement>("button"),
       );
-      const current = options.indexOf(D.activeElement as HTMLButtonElement);
+      // The list sits in the overlay's shadow root, where the document's
+      // focused element is the shadow host, never the row.
+      const root = menu.getRootNode();
+      const focused =
+        root instanceof ShadowRoot ? root.activeElement : D.activeElement;
+      const current = options.findIndex((option) => option === focused);
       let next = current;
       if (event.key === "ArrowDown") next = (current + 1) % options.length;
       else if (event.key === "ArrowUp") {
