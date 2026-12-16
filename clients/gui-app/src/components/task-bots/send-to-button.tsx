@@ -108,10 +108,9 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
             "New bot"
           ) : (
             <>
-              {/* The name gives way first: it shrinks a hundred times faster,
-                  so the words shorten only once it is gone. The icon and the
-                  mark never shrink, and are the last to be clipped. */}
-              <span className="min-w-0 truncate">{props.verb}</span>
+              {/* Only the name shrinks; the words, icon and mark stay whole
+                  and are clipped by the button at the narrowest widths. */}
+              <span className="shrink-0">{props.verb}</span>
               {/* Not drawn between flex items, but read: the button's name is
                   "Send to <name>", not one run-on word. */}{" "}
               <RecipientMark recipient={sendTo} />

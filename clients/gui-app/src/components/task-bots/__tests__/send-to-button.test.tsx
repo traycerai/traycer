@@ -338,18 +338,17 @@ describe("in a narrow place", () => {
     );
   });
 
-  it("gives the name up before the words: the name shrinks far faster, and both can be cut", () => {
+  it("keeps the words whole while the name shortens", () => {
     renderButton({});
 
     const main = mainPart("Kickoff");
     const verb = within(main).getByText("Send to");
     const name = within(main).getByText("Kickoff");
-    expect(name.classList.contains("shrink-100")).toBe(true);
-    expect(verb.classList.contains("shrink-100")).toBe(false);
-    for (const part of [verb, name]) {
-      expect(part.classList.contains("truncate")).toBe(true);
-      expect(part.classList.contains("min-w-0")).toBe(true);
-    }
+    expect(verb.classList.contains("shrink-0")).toBe(true);
+    expect(verb.classList.contains("truncate")).toBe(false);
+    expect(name.classList.contains("shrink-0")).toBe(false);
+    expect(name.classList.contains("min-w-0")).toBe(true);
+    expect(name.classList.contains("truncate")).toBe(true);
   });
 
   it("reads the full name in a tooltip when the main part is hovered", async () => {

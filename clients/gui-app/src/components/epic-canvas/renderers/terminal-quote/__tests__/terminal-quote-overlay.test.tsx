@@ -242,4 +242,46 @@ describe("the Send to button over a terminal selection", () => {
     await userEvent.keyboard("{Escape}");
     expect(control()).toBeNull();
   });
+
+  describe("after a pick from the list, which takes the control away with the list still open", () => {
+    // The pick unmounts the control in the same step that closes its list, so
+    // the list can never report itself closed. The next selection in the same
+    // terminal must still be dismissed at the first attempt.
+    async function selectAgainAfterAPick() {
+      const handle = warmSendToTask(EPIC_ID, [
+        bot("bot-first", { createdAt: 1 }),
+      ]);
+      const term = terminalWithSelection();
+      renderOverlay(handle, term);
+      dragSelection(term);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Choose who to send to" }),
+      );
+      await userEvent.click(
+        screen.getByRole("menuitem", { name: "bot-first" }),
+      );
+      expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
+
+      dragSelection(term);
+      expect(
+        await screen.findByRole("button", { name: /^Send to\s*bot-first$/ }),
+      ).toBeTruthy();
+    }
+
+    it("is dismissed by Escape on the first press", async () => {
+      await selectAgainAfterAPick();
+
+      await userEvent.keyboard("{Escape}");
+
+      expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
+    });
+
+    it("is dismissed by a click elsewhere on the first try", async () => {
+      await selectAgainAfterAPick();
+
+      await userEvent.click(document.body);
+
+      expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
+    });
+  });
 });

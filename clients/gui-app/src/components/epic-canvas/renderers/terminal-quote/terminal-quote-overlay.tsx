@@ -72,6 +72,13 @@ function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
     terminalCwd: props.terminalCwd,
   });
 
+  // Dismissing unmounts the button before Radix reports the list closing, so
+  // clear the open flag here rather than waiting on onMenuOpenChange(false).
+  const done = useCallback(() => {
+    setMenuOpen(false);
+    dismiss();
+  }, [dismiss]);
+
   if (selection === null) return null;
 
   return (
@@ -83,7 +90,7 @@ function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
       selectedText={selection.text}
       anchor={selection.anchor}
       onMenuOpenChange={setMenuOpen}
-      onDone={dismiss}
+      onDone={done}
     />
   );
 }
