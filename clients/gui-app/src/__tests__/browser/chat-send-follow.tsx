@@ -29,7 +29,6 @@ import type {
   ChatEvent,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type {
   ChatActiveTurn,
   ChatQueuedItem,
@@ -740,70 +739,88 @@ const driver: SendDriver = {
       incomingAgentMessageCount += 1;
       const messageId = `incoming-agent-${String(incomingAgentMessageCount)}`;
       const timestamp = Date.now() + incomingAgentMessageCount;
-      const message = messageSchema.parse({
-        role: "assistant",
-        messageId,
-        sender: {
-          type: "agent",
-          harnessId: "claude",
-          agentId: "claude",
-          displayName: "Claude",
-          reply: { expectsReply: false },
-          inReplyTo: null,
-        },
-        blocks: [
-          {
-            type: "tool_call",
-            blockId: `${messageId}-send`,
-            status: "completed",
-            timestamp,
-            toolName: "mcp__traycer_a2a__traycer_send_message",
-            agentMessageSend: {
-              receiverAgentId: COURIER_PERSON_RECIPIENT,
-              message: text,
-              responseId: null,
-              expectReply: false,
-            },
-            agentMessageReceipt: null,
-            error: null,
-          },
-        ],
+      const turnId = `turn-${messageId}`;
+      const blockId = `${messageId}-send`;
+      const toolName = "mcp__traycer_a2a__traycer_send_message";
+      const agentMessageSend = {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: text,
+        responseId: null,
+        expectReply: false,
+      };
+      const activeTurn: ChatActiveTurn = {
+        ...earlierTurn("running"),
+        turnId,
+        userMessageId: `seed-user-${String(SEED_TURNS - 1)}`,
         startedAt: timestamp,
-        timestamp,
-        turnId: `turn-${messageId}`,
-        usage: null,
-        reasoningEffort: null,
-        serviceTier: null,
-        envCredentialVar: null,
-        imageResolutions: [],
-      });
-      const baseChat = chatRecord(false);
-      const snapshotFrame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0] = {
-        kind: "snapshot",
+        updatedAt: timestamp,
+      };
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
         hasBinaryPayload: false,
         epicId: EPIC_ID,
         chatId: CHAT_ID,
-        snapshot: {
-          chat: { ...baseChat, messages: [...baseChat.messages, message] },
-          access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-          queue: { status: "idle", items: [] },
-          runStatus: "idle",
-          turnInProgress: false,
-          sendWouldQueue: false,
-          activeTurn: null,
-          pendingApprovals: [],
-          pendingInterviews: [],
-          pendingRequests: [],
-          worktreeBinding: null,
-          missingWorktreePaths: [],
-          pendingFileEditApprovals: [],
-          accumulatedFileChanges: [],
-          managedCommands: [],
-          heldUpdates: [],
-          portForwards: [],
-        },
-      };
-      liveCallbacks().onSnapshot(snapshotFrame);
+        runStatus: "running",
+        activeTurn,
+        turnInProgress: true,
+        sendWouldQueue: false,
+      });
+      if (COURIER) {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.started",
+            blockId,
+            timestamp,
+            toolName,
+            input: {
+              receiverAgentId: COURIER_PERSON_RECIPIENT,
+              message: text,
+            },
+            agentMessageSend,
+          },
+        });
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "tool_call.completed",
+            blockId,
+            timestamp: timestamp + 1,
+            toolName,
+            agentMessageSend,
+            imageResults: [],
+          },
+        });
+      } else {
+        deliverDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "text.delta",
+            blockId: `${messageId}-text`,
+            timestamp: timestamp + 2,
+            delta: text,
+          },
+        });
+      }
+      liveCallbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "idle",
+        activeTurn: null,
+        turnInProgress: false,
+        sendWouldQueue: false,
+      });
       return `assistant:turn-${messageId}`;
     },
     turnStarted: (messageId) => {
