@@ -17,6 +17,7 @@ import {
   type EpicSessionControllerEnvironment,
 } from "@/lib/registries/epic-session-controller";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { SESSION_ARTIFACT_INDEX_LANE } from "@/lib/registries/artifact-index-seam";
 // For its side effect: membership is live from the moment the controller has
 // an environment to acquire with, whether or not a tab host has rendered.
 import "@/lib/epics/epic-parking-open-tabs";
@@ -64,6 +65,7 @@ export function EpicSessionControllerBridge(): ReactNode {
       },
       queryClient,
       attemptSharedSession,
+      artifactIndexLane: SESSION_ARTIFACT_INDEX_LANE,
     };
   }, [
     attemptSharedSession,

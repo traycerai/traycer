@@ -181,6 +181,11 @@ import {
   type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  openArtifactIndexSession,
+  type ArtifactIndexLaneSource,
+} from "@/lib/registries/artifact-index-seam";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   createEpicSessionHandle,
@@ -268,6 +273,11 @@ export interface EpicSessionControllerEnvironment {
         signal: AbortSignal,
       ) => Promise<"settled" | "not-shared">)
     | null;
+  /**
+   * Where a session's artifact index lane comes from, and whether it is used
+   * (`artifact-index-seam.ts`). `null`: no session opens the lane.
+   */
+  readonly artifactIndexLane: ArtifactIndexLaneSource | null;
 }
 
 /**
@@ -288,6 +298,12 @@ export interface EpicSessionTabSnapshot {
    * so no consumer addresses a host the session is not on.
    */
   readonly sessionHostClient: HostClient<HostRpcRegistry> | null;
+  /**
+   * The session's artifact index lane session, or `null`: no `handle`, or
+   * the session does not read its artifacts through the lane
+   * (`artifact-index-seam.ts`).
+   */
+  readonly artifactIndexSession: ArtifactIndexSession | null;
   readonly presentation: EpicSessionPresentationState;
 }
 
@@ -590,6 +606,19 @@ interface ControllerEntry {
    * were attached for. One set per live session; see `syncWriteThroughs`.
    */
   writeThroughs: AttachedWriteThroughs | null;
+  /**
+   * The index lane attached to the handle this entry HOLDS. One per live
+   * session; see `syncArtifactIndex`.
+   */
+  artifactIndex: AttachedArtifactIndex | null;
+}
+
+interface AttachedArtifactIndex {
+  readonly handle: OpenEpicStoreHandle;
+  /** Open once the lane is decided served; `null` before, and for good if not. */
+  session: ArtifactIndexSession | null;
+  /** Stops waiting for the decision; a no-op once it is made. */
+  stopDeciding: () => void;
 }
 
 interface AttachedWriteThroughs {
@@ -625,11 +654,26 @@ const NO_SESSION_PRESENTATION: EpicSessionPresentationState = {
 };
 
 /** What a provider reads for a tab this controller has no entry for. */
+function sameTabSnapshot(
+  a: EpicSessionTabSnapshot,
+  b: EpicSessionTabSnapshot,
+): boolean {
+  return (
+    a.desktopOwnershipClaimed === b.desktopOwnershipClaimed &&
+    a.handle === b.handle &&
+    a.sessionHostId === b.sessionHostId &&
+    a.sessionHostClient === b.sessionHostClient &&
+    a.artifactIndexSession === b.artifactIndexSession &&
+    a.presentation === b.presentation
+  );
+}
+
 const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
   desktopOwnershipClaimed: false,
   handle: null,
   sessionHostId: null,
   sessionHostClient: null,
+  artifactIndexSession: null,
   presentation: NO_SESSION_PRESENTATION,
 };
 
@@ -771,8 +815,72 @@ function createEpicSessionController(): EpicSessionController {
     if (entry.session !== null && entry.unsubscribeSessionReplacement === null)
       watchSessionReplacement(entry, entry.session);
     syncWriteThroughs(entry);
+    syncArtifactIndex(entry);
     entry.tabSnapshots = new Map();
     emit();
+  }
+
+  // ── Artifact index lane ───────────────────────────────────────────────────
+
+  function detachArtifactIndex(entry: ControllerEntry): void {
+    const attached = entry.artifactIndex;
+    if (attached === null) return;
+    entry.artifactIndex = null;
+    attached.stopDeciding();
+    attached.session?.dispose();
+  }
+
+  /**
+   * ONE index lane per live session, kept with the handle the entry HOLDS
+   * under the write-throughs' identity fences, so every path that drops or
+   * replaces the handle closes the lane, and a re-point opens the
+   * replacement's own.
+   *
+   * It starts only once that handle is published: a handle no consumer ever
+   * saw opens no lane and touches none of the device's read marks. Whether
+   * the session uses the lane is decided once, as soon as its transport can
+   * say, and the decision and the lane are held for the handle's life, a gap
+   * in the environment included.
+   */
+  function syncArtifactIndex(entry: ControllerEntry): void {
+    const held = writeThroughHandleFor(entry);
+    const attached = entry.artifactIndex;
+    if (attached !== null) {
+      if (attached.handle === held) return;
+      detachArtifactIndex(entry);
+    }
+    if (held === null || entry.published !== held) return;
+    const source = environment?.artifactIndexLane ?? null;
+    if (source === null) return;
+    const client = handleStreamClients.get(held);
+    if (client === undefined) return;
+    const next: AttachedArtifactIndex = {
+      handle: held,
+      session: null,
+      stopDeciding: () => undefined,
+    };
+    entry.artifactIndex = next;
+    const decided = (): boolean => {
+      const served = source.serves(client);
+      if (served === null) return false;
+      if (served) {
+        next.session = openArtifactIndexSession(
+          entry.epicId,
+          source.streamClientFor(client),
+        );
+      }
+      return true;
+    };
+    if (decided()) return;
+    const stop = client.subscribeMethodSupport(() => {
+      if (entry.artifactIndex !== next || !decided()) return;
+      stop();
+      next.stopDeciding = () => undefined;
+      if (next.session === null) return;
+      entry.tabSnapshots = new Map();
+      emit();
+    });
+    next.stopDeciding = stop;
   }
 
   // ── Write-throughs ────────────────────────────────────────────────────────
@@ -879,6 +987,12 @@ function createEpicSessionController(): EpicSessionController {
       sessionHostId:
         entry.published === null ? null : (entry.session?.hostId ?? null),
       sessionHostClient: handle === null ? null : entry.sessionHostClient,
+      // Follows the PUBLISHED handle: the lane is attached to the held one,
+      // which leads it by a microtask.
+      artifactIndexSession:
+        handle !== null && entry.artifactIndex?.handle === handle
+          ? entry.artifactIndex.session
+          : null,
       presentation: entry.presentation,
     };
     // Stable BY VALUE across invalidations: every reconcile pass invalidates
@@ -886,12 +1000,7 @@ function createEpicSessionController(): EpicSessionController {
     // of this epic on each selection or host-row notification.
     const previous = entry.lastTabSnapshots.get(tabId);
     const snapshot =
-      previous !== undefined &&
-      previous.desktopOwnershipClaimed === next.desktopOwnershipClaimed &&
-      previous.handle === next.handle &&
-      previous.sessionHostId === next.sessionHostId &&
-      previous.sessionHostClient === next.sessionHostClient &&
-      previous.presentation === next.presentation
+      previous !== undefined && sameTabSnapshot(previous, next)
         ? previous
         : next;
     entry.tabSnapshots.set(tabId, snapshot);
@@ -1362,6 +1471,7 @@ function createEpicSessionController(): EpicSessionController {
       // Nothing writes after the identity ends - the Query-cache subscription
       // above all, which would otherwise outlive the sign-out.
       detachWriteThroughs(entry);
+      detachArtifactIndex(entry);
       entry.backoff.cancel();
       clearAutomaticReturn(entry);
       entry.requestedHostId = null;
@@ -1424,6 +1534,7 @@ function createEpicSessionController(): EpicSessionController {
       suspendedInputKey: null,
       metadataDemandSpent: false,
       writeThroughs: null,
+      artifactIndex: null,
     };
   }
 
@@ -1575,6 +1686,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     entries.delete(entry.epicId);
     detachWriteThroughs(entry);
+    detachArtifactIndex(entry);
     stopUnservedLifts(entry);
     // Decided from the tabs that are leaving NOW, not remembered on the entry:
     // a denial of one tab must not turn a later, confirmed close of another
@@ -2066,6 +2178,7 @@ function createEpicSessionController(): EpicSessionController {
     cancelMetadataHold(entry);
     // At once, not at the next publish: the handle is no longer this entry's.
     detachWriteThroughs(entry);
+    detachArtifactIndex(entry);
   }
 
   /**
@@ -4002,6 +4115,7 @@ function createEpicSessionController(): EpicSessionController {
         cancelGapDeadline(entry);
         cancelMetadataHold(entry);
         detachWriteThroughs(entry);
+        detachArtifactIndex(entry);
         entry.backoff.cancel();
         clearAutomaticReturn(entry);
       }

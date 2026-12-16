@@ -35,6 +35,8 @@ import {
   installEpicSessionControllerEnvironment,
 } from "@/lib/registries/epic-session-controller";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -60,6 +62,7 @@ export interface TestEpicSessionEnvironment {
         signal: AbortSignal,
       ) => Promise<"settled" | "not-shared">)
     | null;
+  readonly artifactIndexLane: ArtifactIndexLaneSource | null;
 }
 
 export interface ControlledTestEpicStream {
@@ -126,6 +129,7 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
     revalidateAuth: () => undefined,
     queryClient: null,
     attemptSharedSession: null,
+    artifactIndexLane: TEST_ARTIFACT_INDEX_LANE,
   };
 }
 
@@ -237,4 +241,45 @@ export function readTestEpicSessionHostClientResolver():
 
 afterEach(() => {
   hostClientResolverOverride = null;
+});
+
+let artifactIndexLaneOverride: ArtifactIndexLaneSource | null = null;
+
+/**
+ * Turn the artifact index lane on for every session a suite opens from here
+ * on, from `source` (see `fakeArtifactIndexLaneSource`); `null` turns it off,
+ * as it is for every suite that names none. Reset after each test.
+ */
+export function setTestArtifactIndexLane(
+  source: ArtifactIndexLaneSource | null,
+): void {
+  artifactIndexLaneOverride = source;
+}
+
+/**
+ * The test environments' index lane: the suite's source, read when a session
+ * is decided, or no lane for any session when the suite set none.
+ */
+export const TEST_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
+  serves: (client) =>
+    artifactIndexLaneOverride === null
+      ? false
+      : artifactIndexLaneOverride.serves(client),
+  streamClientFor: (client) => {
+    if (artifactIndexLaneOverride === null) {
+      throw new Error("No artifact index lane is set for this test.");
+    }
+    return artifactIndexLaneOverride.streamClientFor(client);
+  },
+};
+
+/** Every session reads its artifacts through `lane`. */
+export function fakeArtifactIndexLaneSource(
+  lane: FakeEpicIndexLane,
+): ArtifactIndexLaneSource {
+  return { serves: () => true, streamClientFor: () => lane };
+}
+
+afterEach(() => {
+  artifactIndexLaneOverride = null;
 });
