@@ -268,7 +268,7 @@ export function WorktreesSettingsPanel(): ReactNode {
   const showCleanupHistory = useCallback(() => {
     openCleanupHistory(null);
   }, [openCleanupHistory]);
-  // One-shot `worktree.deleteByPath` stream transport: it survives the panel
+  // One-shot `worktree.deleteBatchByPath` stream transport: it survives the panel
   // unmounting (a backgrounded delete keeps its socket) but wires no proactive
   // reconnect and no auth revalidation, so an OS wake / host respawn does not
   // silently re-subscribe and re-run the delete pipeline. A dropped socket
