@@ -179,7 +179,6 @@ import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-s
 import {
   useInTaskSandboxStagingSurface,
   useSandboxStaging,
-  type NewStagedSandboxTarget,
   type SandboxStaging,
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
@@ -188,13 +187,7 @@ import { useHostReadinessController } from "@/components/layout/host-readiness-c
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
- * `home` swaps the bound directory; `chat` forks the chat on switch (chats
- * are host-bound for life, so "switching" means forking onto the picked
- * machine — the owning tile opens the fork dialog via `onForkOnHost`).
- *
- * For the file-tree panel see `FileTreeWorkspacePicker` (display-only
- * picker keyed by `[epicId, hostId]`); it does not share this surface
- * union because it has no owner binding to coordinate.
+ * A chat selects a destination for a transfer without rebinding the tab.
  */
 type BoundOwnerSurface = {
   readonly kind: "chat";
@@ -252,21 +245,7 @@ type BoundOwnerSurface = {
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
-  /**
-   * The owning tile's handler for the host picker's "switch host"
-   * gesture. Chats are host-bound for life (clone-not-migrate), so switching
-   * means forking — the tile opens its fork dialog anchored at the chat's
-   * latest completed turn, preselected on `targetHostId`, or explains why it
-   * can't yet (turn still running / no reply to fork).
-   */
-  readonly onForkOnHost: ((targetHostId: string) => void) | null;
-  /**
-   * The tile's handler for a New sandbox picked in the host chip, which forks
-   * the chat onto that new sandbox. `null` where a pick cannot fork.
-   */
-  readonly onForkOnNewSandbox:
-    | ((target: NewStagedSandboxTarget) => void)
-    | null;
+  readonly onMoveToHost: ((targetHostId: string) => void) | null;
 };
 
 /** The bound surface is always a chat's. */
@@ -552,7 +531,6 @@ export function ActiveHostWorkspaceControls(
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: null,
   });
   const sandboxStaged = sandboxIsStaged(staging);
   const visibleHostOptions = hostPickerOptionsForScope(
@@ -943,14 +921,6 @@ function wrapWorkspaceHostSwitcher(
       <span className="inline-flex max-w-full min-w-0">{switcher}</span>
     </TooltipWrapper>
   );
-}
-
-/**
- * A chat chip's staging key: it never stages (its picks fork), so the key
- * only keeps its shape sheet apart from every composer's.
- */
-function chatForkSurfaceKey(ownerId: string): string {
-  return `chat-fork:${ownerId}`;
 }
 
 function stagingComposer(
@@ -2166,20 +2136,17 @@ interface InEpicSurfaceProps {
 function InEpicSurface(props: InEpicSurfaceProps) {
   const { surface } = props;
   const hostOptions = useHostOptions();
-  // A chat's chip lists as the composer does (In this task first, Yours,
-  // Sandboxes you started, New), and every pick forks: a host row onto that
-  // host, a New row onto the sandbox it describes.
   const chatStagingSurface = useInTaskSandboxStagingSurface(
     surface.epicId,
-    chatForkSurfaceKey(surface.ownerId),
+    `chat-transfer:${surface.ownerId}`,
     null,
     null,
   );
   const chatStaging = useSandboxStaging({
-    surface: surface.onForkOnNewSandbox !== null ? chatStagingSurface : null,
+    surface: surface.onMoveToHost !== null ? chatStagingSurface : null,
     memoryHostId: props.activeHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: surface.onForkOnNewSandbox,
+    transfer: true,
   });
   const pickerHosts =
     props.activeHostId === null ||
@@ -2686,16 +2653,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     queueEditItemId,
   ]);
 
-  // `fork-on-switch` mode (and therefore this handler) is only offered for a
-  // chat surface - see the `HostWorkspaceSelector` render below. Chats are
-  // host-bound for life (clone-not-migrate), so picking another host here
-  // means forking onto it: the owning tile opens its fork dialog anchored at
-  // the chat's latest completed turn, preselected on the picked host, or says
-  // why it can't yet (turn still running / nothing to fork).
   const handleSelectHostForChat = (hostId: string): void => {
-    if (hostId === props.activeHostId) return;
-    if (surface.onForkOnHost === null) return;
-    surface.onForkOnHost(hostId);
+    if (hostId !== props.activeHostId) surface.onMoveToHost?.(hostId);
   };
 
   const activeRunNotice = activeRunNoticeFor(surface.hasActiveTurn);
@@ -3314,7 +3273,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       intent="pin"
       refusalByHostId={NO_HOST_OPTION_REFUSALS}
       inertExceptHostId={null}
-      disabled={false}
+      disabled={surface.onMoveToHost === null}
       isLoading={hostOptions.isLoading}
       listsFailed={hostOptions.listsFailed}
       onRetryLists={hostOptions.retryLists}

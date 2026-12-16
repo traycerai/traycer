@@ -177,7 +177,7 @@ function actionHint(choice: HostChoice): string | null {
   )
     return choice.info.stageWakeHint ?? choice.consequence;
   if (!choice.wakeLabel || !choice.info) return choice.consequence;
-  return choice.info.mode === "wake" || choice.info.mode === "fork"
+  return choice.info.mode === "wake" || choice.info.mode === "transfer"
     ? "Selecting this sandbox wakes it."
     : "Switching to this sandbox wakes it.";
 }

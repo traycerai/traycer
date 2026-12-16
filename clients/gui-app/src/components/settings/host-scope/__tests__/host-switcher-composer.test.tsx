@@ -309,7 +309,7 @@ describe("<HostSwitcher /> composer destination", () => {
     };
     open({
       hosts: [LAPTOP, unknownPayer],
-      composer: composerMode({ pickMode: "fork" }),
+      composer: composerMode({ pickMode: "transfer" }),
       refusalByHostId: new Map([[unknownPayer.hostId, "Payer unknown"]]),
     });
     const browse = screen.queryByRole("button", { name: /Browse all hosts/ });

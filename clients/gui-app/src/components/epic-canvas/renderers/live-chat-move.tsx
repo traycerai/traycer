@@ -1,86 +1,73 @@
-import { getClientAppVersion } from "@/lib/app-version";
-import { useState } from "react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useLiveChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 
-interface ChatMoveProps {
+interface MoveProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
   readonly name: string;
+  readonly onClose: () => void;
 }
 
 export function LiveChatMove(
-  props: ChatMoveProps & {
-    readonly live: boolean;
-    readonly visible: boolean;
-    readonly canAct: boolean;
+  props: MoveProps & {
+    readonly enabled: boolean;
+    readonly targetHostId: string | null;
   },
 ) {
-  if (
-    !props.live ||
-    !props.visible ||
-    !props.canAct ||
-    !getClientAppVersion()?.includes("-staging.")
-  )
-    return null;
-  return <MoveAction key={props.chatId} {...props} />;
+  if (!props.enabled || props.targetHostId === null) return null;
+  return (
+    <MoveDialog
+      key={props.targetHostId}
+      {...props}
+      targetHostId={props.targetHostId}
+    />
+  );
 }
 
-function MoveAction(props: ChatMoveProps) {
+function MoveDialog(props: MoveProps & { readonly targetHostId: string }) {
   const { targetHostId, targetLabel, continueHere, continuing } =
     useLiveChatContinueHere(props);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [submittedLabel, setSubmittedLabel] = useState("");
-  if (continuing) {
-    return (
-      <div className="flex justify-end px-3 py-1">
-        <Button size="sm" variant="outline" disabled aria-busy="true">
-          <AgentSpinningDots
-            className="shrink-0"
-            testId="chat-move-spinner"
-            variant={undefined}
-            tone="muted"
-          />
-          {submittedLabel}
-        </Button>
-      </div>
-    );
-  }
-  if (!targetHostId || !targetLabel) return null;
-  const confirm = confirming === targetHostId;
-  const label = confirm
-    ? `Move to ${targetLabel}`
-    : `Continue on ${targetLabel}`;
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-1 text-xs text-muted-foreground">
-      {confirm ? (
-        <>
-          <span>
-            If the current computer doesn’t respond, only saved messages will
-            move.
-          </span>
-          <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !continuing) props.onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Move to {targetLabel ?? "this computer"}?</DialogTitle>
+          <DialogDescription>
+            {targetHostId === null && !continuing
+              ? "This chat can’t move to that computer right now."
+              : "If the current computer doesn’t respond, only saved messages will move."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={continuing}
+            onClick={props.onClose}
+          >
             Cancel
           </Button>
-        </>
-      ) : null}
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => {
-          if (!confirm) {
-            setConfirming(targetHostId);
-            return;
-          }
-          setConfirming(null);
-          setSubmittedLabel(label);
-          continueHere();
-        }}
-      >
-        {label}
-      </Button>
-    </div>
+          <Button
+            disabled={targetHostId === null || continuing}
+            onClick={continueHere}
+          >
+            {continuing ? "Moving…" : "Move"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
