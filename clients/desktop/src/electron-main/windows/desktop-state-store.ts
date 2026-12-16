@@ -1905,11 +1905,17 @@ export class DesktopStateStore {
 
   // Another window may need a settled file for a move or staged removal.
   // Starting its batch early could split the edits that establish that proof.
-  requestWrite(windowId: string): void {
+  async requestWrite(windowId: string): Promise<void> {
     if (this.queuedWindows.size !== 1 || !this.queuedWindows.has(windowId))
       return;
+    const batch = this.queued.at(0);
+    if (batch === undefined) return;
     if (this.inFlight === null) this.startWrite();
     else this.writeAfterCurrent = true;
+    // Send awaits its update. A move joining the same projection also
+    // needs to let an edit queued during this write settle on its timer.
+    await batch.promise;
+    await this.settleLandingWrite();
   }
 
   /** Write every change now. Rejects when the last of them is not on disk. */

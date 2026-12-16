@@ -12,7 +12,7 @@ export interface DesktopPerWindowProjectionBridge {
 
 interface DesktopPerWindowProjectionTarget {
   /** Optional on older shells. The original update still supplies the receipt. */
-  requestWrite?(): void;
+  requestWrite?(): Promise<void>;
   /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
 }
@@ -56,6 +56,7 @@ export function createDesktopPerWindowProjectionBridge(
   let disposed = false;
   let sendCount = 0;
   let ordinaryDrains = 0;
+  const settling = new Set<Promise<void>>();
   let landingAdmission: number | null = null;
   let accountScoped = false;
   let refusalVersion = 0;
@@ -172,12 +173,22 @@ export function createDesktopPerWindowProjectionBridge(
     pendingPatch === null;
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
-  const flush = async (reason: "send" | "batch"): Promise<void> => {
+  type Drain = "send" | "batch" | "join";
+  const receipts = (reason: Drain) =>
+    reason === "batch" ? [...inFlight, ...settling] : inFlight;
+
+  const flush = async (reason: Drain): Promise<void> => {
     // Moves and staged removals need a settled file across windows. Only a
     // direct Send can proceed on this window's durable update alone.
     const requestPendingWrite = (): void => {
-      if (reason === "send" && ordinaryDrains === 0 && inFlight.size > 0)
-        target.requestWrite?.();
+      if (reason !== "send" || ordinaryDrains > 0 || inFlight.size === 0)
+        return;
+      // Only an ordinary drain joining Send needs the settled-file signal.
+      // A lost hint still leaves the original update and its receipt intact.
+      const ready = target.requestWrite?.().catch(() => undefined);
+      if (ready === undefined) return;
+      settling.add(ready);
+      void ready.then(() => settling.delete(ready));
     };
     const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
       const saved = send(patch);
@@ -190,7 +201,7 @@ export function createDesktopPerWindowProjectionBridge(
     sendPending();
     const through = sendCount;
     requestPendingWrite();
-    await Promise.all(inFlight);
+    await Promise.all(receipts(reason));
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||
@@ -201,10 +212,12 @@ export function createDesktopPerWindowProjectionBridge(
     // A later edit can already be in main, still awaiting its receipt.
     // Join the ordinary batch instead of replaying that edit as a Send retry.
     if (reason === "send" && sendCount !== through) {
-      await bridge.flush();
+      await flush("join");
     } else if (owed.size > 0) {
       const entries = [...owed.entries()].filter(
-        ([, entry]) => !entry.landing || entry.admission === admission,
+        ([, entry]) =>
+          (reason !== "join" || entry.send <= through) &&
+          (!entry.landing || entry.admission === admission),
       );
       for (const [key] of entries) owed.delete(key);
       if (entries.length > 0)

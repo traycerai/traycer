@@ -528,9 +528,13 @@ describe("a window's projection through main to disk", () => {
     await first;
     await vi.advanceTimersByTimeAsync(0);
     const timers = vi.getTimerCount();
-    await afterBatch(Promise.all([sent, later]));
+    // Start the later write. A third edit is still in flight at its receipt.
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const third = projection.update({ landingDrafts: [draft("c")] });
+    await later;
+    await afterBatch(Promise.all([sent, third]));
     projection.dispose();
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(3);
     expect(timers).toBe(1);
   });
 

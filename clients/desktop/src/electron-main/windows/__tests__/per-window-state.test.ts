@@ -354,6 +354,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "second busy save",
     "marked move after projection",
     "staged removal after projection",
+    "marked move joining Send",
+    "staged removal joining Send",
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
@@ -436,7 +438,8 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
 
       if (
         lane === "marked move after projection" ||
-        lane === "staged removal after projection"
+        lane === "staged removal after projection" ||
+        lane.endsWith("joining Send")
       ) {
         const projection = createDesktopPerWindowProjectionBridge({
           update: (patch) =>
@@ -447,23 +450,24 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           requestWrite: () => windows.requestWrite(owner),
         });
         const edit = projection.update({ activeRoute: "/" });
-        const drain = projection.flush();
-        const concurrentSend =
-          projection.flushForSend?.() ?? projection.flush();
+        const send = () => projection.flushForSend?.() ?? projection.flush();
+        const joins = lane.endsWith("joining Send");
+        const first = joins ? send() : projection.flush();
+        const second = joins ? projection.flush() : send();
         // Another window sends while the move or staged proof is draining.
         // Its write request must not split this batch before the last edit.
         const sending = windows.update("destination", {
           landingAdmissionId: admissionId,
           activeRoute: "/",
         });
-        windows.requestWrite("destination");
+        if (!joins) void windows.requestWrite("destination");
         const other = windows.update("destination", {
           landingAdmissionId: admissionId,
           activeRoute: "/settings",
         });
-        await Promise.all([edit, drain, concurrentSend]);
+        await Promise.all([edit, first, second]);
         projection.dispose();
-        if (lane === "marked move after projection") {
+        if (lane.startsWith("marked move")) {
           const move = windows.moveLandingDraft(owner, "destination", {
             draftId: draft.id,
             current: () => true,
