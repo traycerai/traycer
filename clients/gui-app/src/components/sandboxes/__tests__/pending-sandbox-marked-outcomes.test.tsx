@@ -97,7 +97,7 @@ async function expectRecordedUncertainty(row: MarkedRow): Promise<void> {
   const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
   await runsSettled();
   expect(
-    within(dispatch).getByText("Couldn't confirm the agent was created."),
+    within(dispatch).getByText("Couldn't confirm the bot was created."),
   ).toBeDefined();
   expect(screen.getByTestId("pending-sandbox-dispatch-retry")).toBeDefined();
   expect(syncCount("uncertain-driver")).toBe(1);
