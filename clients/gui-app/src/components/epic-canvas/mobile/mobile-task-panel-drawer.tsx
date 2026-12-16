@@ -158,7 +158,7 @@ function useCloseOnFrontTileChange(
 
 /**
  * Shows the view asked for before this task's tab existed (a card's "Open the
- * full panel" on a task not yet open), with its Threads filter, and opens the
+ * full panel" on a task not yet open), with its threads filter, and opens the
  * drawer for it, as the desktop's panel does for its column.
  */
 function useApplyPendingView(epicId: string, tabId: string): void {

@@ -46,6 +46,7 @@ import {
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { bindNewChatDraftHost } from "@/lib/drafts/draft-mirror-coordinator";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -139,10 +140,12 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   const handoffs = useInitialChatHandoffStore.getState();
   expect(handoffs.markChatCreated(scope, chatId)).toBe(true);
   expect(handoffs.markWaitingChat(scope)).toBe(true);
+  const draftTarget = plainRestoreTarget(epicId, chatId);
   renderHook(() =>
     useInitialChatHandoffDriver({
       handle: session.handle,
       nodeId: chatId,
+      draftTarget,
       scope,
       profileUserId: userId,
       getDraftBlobBridgeSupported: () => true,

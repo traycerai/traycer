@@ -287,7 +287,6 @@ function stateSnapshot(position: number): EpicStateSnapshotFrame {
     ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: position, claims: [] },
     epicMeta: {
       revision: position,
       meta: { title: "Renderer restart witness", updatedAt: 1 },

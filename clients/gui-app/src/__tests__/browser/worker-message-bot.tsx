@@ -2,6 +2,8 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -27,6 +29,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
@@ -103,6 +106,15 @@ const PARAMS = new URLSearchParams(window.location.search);
 if (PARAMS.get("mobile") === "1") setMobileApp(true);
 
 const SINGLE_TILE = PARAMS.get("single") === "1";
+const RUNNING = PARAMS.get("running") === "1";
+const VIEWER = PARAMS.get("viewer") === "1";
+const REASON = PARAMS.get("reason") === "unchecked" ? "unchecked" : null;
+if (REASON === "unchecked") {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.retryChatMigration": { major: 1, minor: 0 },
+  });
+  useDesktopDialogStore.setState({ reportIssueAvailable: true });
+}
 const NOW = Date.now();
 
 const SETTINGS: ChatRunSettings = {
@@ -297,16 +309,25 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
     chatId: WORKER_ID,
     hostId: HOST_ID,
     runtime: { snapshotLoaded: true },
-    access: {
-      isViewer: false,
-      sandboxesReadOnly: false,
-      isCopy: false,
-      canAct: true,
-      readOnlyNotice: null,
-      messageInput: false,
-    },
+    access: VIEWER
+      ? {
+          isViewer: true,
+          sandboxesReadOnly: false,
+          isCopy: false,
+          canAct: false,
+          readOnlyNotice: null,
+          messageInput: true,
+        }
+      : {
+          isViewer: false,
+          sandboxesReadOnly: false,
+          isCopy: false,
+          canAct: true,
+          readOnlyNotice: null,
+          messageInput: false,
+        },
     turn: {
-      activeTurnStatus: null,
+      activeTurnStatus: RUNNING ? "running" : null,
       steerCapable: true,
       steerProtocolSupported: true,
       autoPermissionModeProtocolSupported: null,
@@ -424,7 +445,13 @@ export function WorkerTile(): ReactNode {
         aria-label="Another input"
         className="mx-4 mb-2 rounded-md border border-canvas-border/70 bg-canvas px-2 py-1 text-ui-sm"
       />
-      <ChatLowerInteractionSurfaces {...surfaceProps()} />
+      {REASON === null ? (
+        <ChatLowerInteractionSurfaces {...surfaceProps()} />
+      ) : (
+        <ChatReadOnlyReasonContext value={REASON}>
+          <ChatLowerInteractionSurfaces {...surfaceProps()} />
+        </ChatReadOnlyReasonContext>
+      )}
     </div>
   );
 }

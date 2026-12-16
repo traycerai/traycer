@@ -16,8 +16,11 @@ const historySurface = lazy(() =>
 );
 
 /**
- * Module for `kind: "history"` tabs. Singleton; no duplication.
- * Route is always `/epics` regardless of last visited sub-path.
+ * Module for `kind: "history"` tabs: the phone's History page. A window wider
+ * than a phone shows History only as the modal and closes this tab
+ * (`showSystemModal` in the tab navigation controller), so it never opens in
+ * a window of its own. Singleton; no duplication. Route is always `/epics`
+ * regardless of last visited sub-path.
  */
 export const historyTabModule: TabKindModule<"history", SystemTab> = {
   kind: "history",
@@ -28,7 +31,7 @@ export const historyTabModule: TabKindModule<"history", SystemTab> = {
     name: source.name.length > 0 ? source.name : HISTORY_TAB_LABEL,
     icon: History,
     canDuplicate: false,
-    canOpenInNewWindow: true,
+    canOpenInNewWindow: false,
     lastPath: source.lastPath,
   }),
   descriptor: {
@@ -39,7 +42,7 @@ export const historyTabModule: TabKindModule<"history", SystemTab> = {
       splitEligibility: TAB_KIND_SPLIT_ELIGIBILITY.history,
       duplication: "forbidden",
       singleton: "per-window",
-      newWindow: "copy",
+      newWindow: "none",
       readinessScope: "default-host",
       durableState: { owner: "tabs-store", eviction: "reconstruct" },
     },
@@ -53,9 +56,7 @@ export const historyTabModule: TabKindModule<"history", SystemTab> = {
       close({ kind: "history", id: "history" });
     },
     requiresCloseConfirm: () => false,
-    openInNewWindow: (tab, deps) => {
-      void deps.bridge.requestNew(tab.route);
-    },
+    openInNewWindow: () => undefined,
     matchesPath: (_tab, pathname) => isHistoryPath(pathname),
   },
 };

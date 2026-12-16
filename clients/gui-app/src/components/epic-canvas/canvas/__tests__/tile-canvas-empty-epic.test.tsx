@@ -1,9 +1,18 @@
 import { StrictMode } from "react";
+import { appLogger, type AppLogFields } from "@/lib/logger";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { installOpenSelection } from "@/lib/perf/open-selection";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  SPEC_A,
+  group,
+  pane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
-import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -13,6 +22,7 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 
+const canvasTestSnapshot = vi.hoisted(() => ({ loaded: true }));
 const HANDOFF_SETTINGS = {
   ultracode: false,
   harnessId: "codex",
@@ -33,6 +43,16 @@ vi.mock("@dnd-kit/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@dnd-kit/core")>()),
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
+
+vi.mock(
+  "@/components/epic-canvas/snapshots/snapshot-loading-context-value",
+  () => ({
+    useSnapshotLoading: () => ({
+      snapshotLoaded: canvasTestSnapshot.loaded,
+      snapshotFetchError: null,
+    }),
+  }),
+);
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-test",
@@ -126,6 +146,7 @@ function resetCanvasStore(): void {
 }
 
 beforeEach(() => {
+  canvasTestSnapshot.loaded = true;
   resetCanvasStore();
   useInitialChatHandoffStore.getState().resetForTests();
   useAuthStore.getState().setSignedOut();
@@ -136,7 +157,139 @@ afterEach(() => {
 });
 
 describe("<TileCanvas /> with no layout", () => {
+  it("times the live opener after the canvas skeleton leaves, without waiting for a chat", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "performance",
+      ],
+    });
+    const shown = Promise.withResolvers<AppLogFields>();
+    const log = vi
+      .spyOn(appLogger, "info")
+      .mockImplementation((message, fields) => {
+        if (message === "[open-timing]") shown.resolve(fields);
+      });
+    const originalTabs = useTabsStore.getState();
+    const stop = installOpenSelection();
+    try {
+      canvasTestSnapshot.loaded = false;
+      const ref = { kind: "epic", id: TAB_ID } as const;
+      const id = tabItemId(ref);
+      act(() => {
+        useTabsStore.setState({
+          items: [{ kind: "tab", ref, id }],
+          activeItemId: id,
+          stripOrder: [ref],
+        });
+      });
+      const view = render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+      expect(screen.getByTestId("canvas-skeleton")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(950);
+      canvasTestSnapshot.loaded = true;
+      view.rerender(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+      expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
+      expect(screen.getByTestId("pane-opener")).not.toBeNull();
+      vi.setTimerTickMode("nextTimerAsync");
+      const fields = await shown.promise;
+      expect(fields).toMatchObject({
+        outcome: "shown",
+        kind: "empty-pane",
+        canvasLiveMs: 950,
+        rowsPaintedMs: null,
+      });
+    } finally {
+      stop();
+      useTabsStore.setState(originalTabs, true);
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes a focused empty split before a later placement takes its own start", async () => {
+    const { PaneOpener } =
+      await import("@/components/epic-canvas/canvas/pane-opener");
+    const originalTabs = useTabsStore.getState();
+    const ref = { kind: "epic", id: TAB_ID } as const;
+    const id = tabItemId(ref);
+    const shown = Promise.withResolvers<AppLogFields>();
+    const switched = Promise.withResolvers<AppLogFields>();
+    const log = vi
+      .spyOn(appLogger, "info")
+      .mockImplementation((message, fields) => {
+        if (message !== "[open-timing]") return;
+        if (fields.kind === "empty-pane") shown.resolve(fields);
+        if (fields.kind === "spec") switched.resolve(fields);
+      });
+    vi.useFakeTimers({
+      toFake: [
+        "performance",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "setTimeout",
+        "clearTimeout",
+      ],
+    });
+    const stop = installOpenSelection();
+    try {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [TAB_ID]: {
+            root: group("split", "horizontal", [
+              pane("left", [SPEC_A.instanceId]),
+              pane("empty", []),
+            ]),
+            tilesByInstanceId: { [SPEC_A.instanceId]: SPEC_A },
+            activePaneId: "empty",
+            sizesByGroupId: {},
+          },
+        },
+      });
+      useTabsStore.setState({
+        items: [{ kind: "tab", ref, id }],
+        activeItemId: id,
+        stripOrder: [ref],
+      });
+      render(
+        <PaneOpener epicId={EPIC_ID} tabId={TAB_ID} groupId="empty" active />,
+      );
+      vi.setTimerTickMode("nextTimerAsync");
+      const first = await shown.promise;
+      expect(first.outcome).toBe("shown");
+      vi.setTimerTickMode("manual");
+      vi.advanceTimersByTime(10_000);
+      act(() => {
+        useEpicCanvasStore.getState().setActiveTilePane(TAB_ID, "left");
+      });
+      render(
+        <TileFindScope
+          node={SPEC_A}
+          epicId={EPIC_ID}
+          viewTabId={TAB_ID}
+          tileId="left"
+          isActive
+        >
+          <div>Spec</div>
+        </TileFindScope>,
+      );
+      vi.setTimerTickMode("nextTimerAsync");
+      const next = await switched.promise;
+      expect(next.openId).not.toBe(first.openId);
+      expect(next.outcome).toBe("shown");
+      expect(next.tileShownMs).toBeLessThan(10_000);
+    } finally {
+      stop();
+      useTabsStore.setState(originalTabs, true);
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("shows B the empty composer after snapshot while A's handoff stays pending", async () => {
+    canvasTestSnapshot.loaded = false;
     useAuthStore.getState().setSignedIn(
       {
         userId: "account-a",
@@ -160,16 +313,11 @@ describe("<TileCanvas /> with no layout", () => {
       clientActionId: "pending-action",
       createdAt: 1,
     });
-    const emptyCanvas = (snapshotLoaded: boolean) => (
+    const view = render(
       <StrictMode>
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded, snapshotFetchError: null }}
-        >
-          <TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />
-        </SnapshotLoadingProvider>
-      </StrictMode>
+        <TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />
+      </StrictMode>,
     );
-    const view = render(emptyCanvas(false));
     expect(screen.getByTestId("canvas-skeleton")).not.toBeNull();
     expect(
       selectHasActiveInitialChatHandoffForEpic(
@@ -180,6 +328,7 @@ describe("<TileCanvas /> with no layout", () => {
     ).toBe(true);
 
     act(() => {
+      canvasTestSnapshot.loaded = true;
       useAuthStore.getState().setSignedIn(
         {
           userId: "account-b",
@@ -189,7 +338,6 @@ describe("<TileCanvas /> with no layout", () => {
         { userId: "account-b", username: "Account B" },
         [],
       );
-      view.rerender(emptyCanvas(true));
     });
 
     await waitFor(() => {
@@ -204,9 +352,7 @@ describe("<TileCanvas /> with no layout", () => {
       expect(root.tabInstanceIds).toHaveLength(0);
       expect(root.activeTabId).toBeNull();
     });
-    expect(
-      (await screen.findByTestId("pane-opener")).dataset.confirmedOpener,
-    ).toBe("true");
+    expect(await screen.findByTestId("pane-opener")).not.toBeNull();
     expect(
       screen.getByRole("combobox", { name: "Open into pane" }),
     ).not.toBeNull();

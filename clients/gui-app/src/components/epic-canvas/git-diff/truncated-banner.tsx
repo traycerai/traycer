@@ -17,7 +17,6 @@ export function TruncatedBanner(props: TruncatedBannerProps) {
         </p>
       </div>
       <Button
-        data-pane-read=""
         onClick={props.onLoadFull}
         variant="outline"
         size="sm"

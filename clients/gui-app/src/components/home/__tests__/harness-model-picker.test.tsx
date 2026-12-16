@@ -151,6 +151,7 @@ import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
   type ProviderProfile,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   useState,
@@ -191,7 +192,9 @@ function mockHostClientKey(client: MockHostClient): string {
   return client.id;
 }
 
-function providersListEnvelope(providers: readonly ProviderCliState[]) {
+type ProviderListRow = ProvidersListResponse["providers"][number];
+
+function providersListEnvelope(providers: ReadonlyArray<ProviderListRow>) {
   const removedProfiles = queryMock.removedProfiles;
   if (removedProfiles === undefined) {
     return { providers };
@@ -200,6 +203,8 @@ function providersListEnvelope(providers: readonly ProviderCliState[]) {
 }
 
 const queryMock = vi.hoisted(() => ({
+  harnessesUpdatedAt: 0,
+  providersUpdatedAt: 0,
   /** The cloud catalog's Traycer models, read for a sandbox refusal only. */
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
@@ -213,7 +218,7 @@ const queryMock = vi.hoisted(() => ({
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
   modelsLoading: false,
-  providerStates: [] as ProviderCliState[],
+  providerStates: [] as ProviderListRow[],
   // `undefined` omits the key, as a 10.10 computer does; an array is the 10.11 key.
   removedProfiles: undefined as
     | ReadonlyArray<{
@@ -227,7 +232,7 @@ const queryMock = vi.hoisted(() => ({
   // else the raw host id). A test that never populates this map gets
   // `providerStates` for every target host, matching the pre-fix behavior
   // where the gate always read the default host's list.
-  providerStatesByClient: new Map<string, ProviderCliState[]>(),
+  providerStatesByClient: new Map<string, ProviderListRow[]>(),
   // Per-target-host overrides for the harness-catalog `…ForClient` hooks,
   // keyed by the same `useHostClientForHostId` sentinel as
   // `providerStatesByClient` above. Unpopulated (the common case): every
@@ -373,6 +378,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       queryMock.providerStates;
     return {
       data: activity.enabled ? providersListEnvelope(providers) : undefined,
+      dataUpdatedAt: queryMock.providersUpdatedAt,
       isPending: false,
       isError: false,
       error: null,
@@ -642,6 +648,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       : queryMock.harnesses;
     return {
       data: activity.enabled ? { harnesses } : undefined,
+      dataUpdatedAt: queryMock.harnessesUpdatedAt,
       isPending: activity.enabled && queryMock.harnessesLoading,
       isError: queryMock.harnessesError !== null,
       error: queryMock.harnessesError,
@@ -1430,6 +1437,8 @@ function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
 describe("<HarnessModelPicker />", () => {
   beforeEach(() => {
     installCatalog();
+    queryMock.harnessesUpdatedAt = 0;
+    queryMock.providersUpdatedAt = 0;
     queryMock.harnessesLoading = false;
     queryMock.harnessesError = null;
     queryMock.catalogHarnessesLoading = false;
@@ -3065,7 +3074,7 @@ describe("<HarnessModelPicker />", () => {
     ).toBeNull();
   });
 
-  it("keeps a degraded provider's profile paired with that provider when profile selection commits the browse", async () => {
+  it("keeps an unavailable provider's profile paired with that provider when profile selection commits the browse", async () => {
     const codex = codexModels();
     const signedOutClaude: HarnessOption = {
       ...CLAUDE_HARNESS,
@@ -3081,14 +3090,17 @@ describe("<HarnessModelPicker />", () => {
       ["codex", codex],
       ["claude", []],
     ]);
-    const degradedClaude = providerCliStateWithProfiles({
+    const claudeState = providerCliStateWithProfiles({
       providerId: "claude-code",
-      profiles: claudeProfilesForDropdown(),
+      profiles: claudeProfilesForDropdown().filter(
+        (profile) => profile.kind === "managed",
+      ),
     });
     queryMock.providerStates = [
       {
-        ...degradedClaude,
-        auth: { ...degradedClaude.auth, status: "unauthenticated" },
+        ...claudeState,
+        auth: { ...claudeState.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: false },
       },
     ];
     useComposerHarnessMemoryStore.getState().record(TEST_HOST_ID, {
@@ -3105,11 +3117,11 @@ describe("<HarnessModelPicker />", () => {
 
     await openPicker();
     const claudeTab = screen.getByRole("tab", { name: "Claude" });
-    expect(claudeTab.getAttribute("data-degraded")).toBe("true");
+    expect(claudeTab.getAttribute("data-degraded")).toBeNull();
     fireEvent.click(claudeTab);
 
-    // A degraded rail entry is browse-only, so Codex remains selected until
-    // the user explicitly picks one of Claude's profiles.
+    // An unavailable rail entry is browse-only, so Codex remains selected
+    // until the user explicitly picks one of Claude's profiles.
     expect(store.getState().selection.harnessId).toBe("codex");
     expect(selections).toEqual([]);
 
@@ -3130,6 +3142,88 @@ describe("<HarnessModelPicker />", () => {
       useComposerHarnessMemoryStore.getState().byHost[TEST_HOST_ID]
         .lastProfileByHarness.codex,
     ).not.toBe("work-profile");
+  });
+
+  it.each(["older authenticated report", "current signed-out report"] as const)(
+    "only browses a provider with multiple managed sign-ins after local sign-out with a %s",
+    async (report) => {
+      queryMock.harnessesUpdatedAt = 2000;
+      queryMock.providersUpdatedAt =
+        report === "current signed-out report" ? 3000 : 1000;
+      const signedOutClaude: HarnessOption = {
+        ...CLAUDE_HARNESS,
+        authStatus: "unauthenticated",
+      };
+      queryMock.harnesses = [CODEX_HARNESS, signedOutClaude];
+      queryMock.catalogHarnesses = [
+        catalogHarness(CODEX_HARNESS, codexModels()),
+        catalogHarness(signedOutClaude, claudeModels()),
+      ];
+      const profiles = claudeProfilesForDropdown();
+      const work = profiles.find((profile) => profile.kind === "managed");
+      if (work === undefined) throw new Error("Expected a managed profile");
+      queryMock.providerStates = [
+        {
+          ...providerCliStateWithProfiles({
+            providerId: "claude-code",
+            profiles: [
+              ...(report === "current signed-out report" ? [work] : profiles),
+              { ...work, profileId: "personal-profile", label: "Personal" },
+            ],
+          }),
+          ...(report === "current signed-out report" && {
+            localSignIn: { status: "signed-out" as const, needsSignIn: false },
+          }),
+        },
+      ];
+      const { store, selections } = renderPicker(undefined);
+
+      await openPicker();
+      const claudeTab = screen.getByRole("tab", { name: "Claude" });
+      expect(claudeTab.getAttribute("data-degraded")).toBeNull();
+      fireEvent.click(claudeTab);
+
+      expect(claudeTab.getAttribute("aria-selected")).toBe("true");
+      expect(store.getState().selection.harnessId).toBe("codex");
+      fireEvent.click(screen.getByRole("option", { name: /Claude Opus 4\.7/ }));
+      expect(store.getState().selection.harnessId).toBe("codex");
+      expect(selections).toEqual([]);
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
+      expect(store.getState().selection).toMatchObject({
+        harnessId: "claude",
+        profileId: "personal-profile",
+      });
+    },
+  );
+
+  it("chooses Local from a newer sign-in report despite an older signed-out catalog", async () => {
+    const signedOutClaude: HarnessOption = {
+      ...CLAUDE_HARNESS,
+      authStatus: "unauthenticated",
+    };
+    queryMock.harnessesUpdatedAt = 1000;
+    queryMock.providersUpdatedAt = 2000;
+    queryMock.harnesses = [CODEX_HARNESS, signedOutClaude];
+    queryMock.catalogHarnesses = [
+      catalogHarness(CODEX_HARNESS, codexModels()),
+      catalogHarness(signedOutClaude, claudeModels()),
+    ];
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    const { store } = renderPicker(undefined);
+
+    await openPicker();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+
+    expect(store.getState().selection).toMatchObject({
+      harnessId: "claude",
+      profileId: null,
+    });
   });
 
   it("reflects provider profile rename and recolor in the trigger and dropdown", async () => {

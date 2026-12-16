@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import {
   ChatDockChipArrival,
+  ChatDockChipPulseMemory,
   ChatDockCompactChip,
   type ChatDockChipTooltipLines,
 } from "@/components/chat/chat-dock-compact-chip";
@@ -27,6 +28,7 @@ interface ChipProps {
   readonly expanded: boolean;
   readonly controls: string | null;
   readonly variant: "pill" | "segment";
+  readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -47,6 +49,7 @@ function baseProps(): ChipProps {
     expanded: false,
     controls: null,
     variant: "pill",
+    more: 0,
     testId: "chip",
     onClick: vi.fn(),
   };
@@ -382,6 +385,24 @@ describe("<ChatDockCompactChip />", () => {
     expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
   });
 
+  it("rings the same ordinary token again after its section goes idle", () => {
+    const chip = (pulseToken: string | null): ReactElement => (
+      <TooltipProvider delayDuration={0}>
+        <ChatDockChipPulseMemory>
+          <ChatDockCompactChip {...baseProps()} pulseToken={pulseToken} />
+        </ChatDockChipPulseMemory>
+      </TooltipProvider>
+    );
+    const { rerender } = render(chip("agents:batch-1"));
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
+
+    rerender(chip(null));
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBeNull();
+
+    rerender(chip("agents:batch-1"));
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
+  });
+
   it("does not pulse when pulseToken changes to null", () => {
     const props = { ...baseProps(), pulseToken: "3" };
     const { rerender } = renderChip(props);
@@ -549,8 +570,8 @@ describe("the pill's tooltip", () => {
     // The layout editor draws these chips as PICTURES in its form, with no
     // counts and an `onClick` that does nothing - so "Click to open" under
     // one would be a lie. `tooltipLines={null}` is what those five sites pass.
-    renderChip({ ...baseProps(), label: "Active agents", tooltipLines: null });
+    renderChip({ ...baseProps(), label: "Workers", tooltipLines: null });
 
-    expect((await openTooltip()).textContent).toBe("Active agents");
+    expect((await openTooltip()).textContent).toBe("Workers");
   });
 });

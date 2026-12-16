@@ -145,6 +145,8 @@ interface ProfileDropdownProps {
    *  a row with no home is missing. Team records carry no presence, so the
    *  Team sections pass `false`. */
   readonly offersSignIns: boolean;
+  readonly accountDetails?: ReadonlyMap<string, string>;
+  readonly localSignIns?: ReactNode;
 }
 
 /**
@@ -213,25 +215,21 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
+    localSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
   // A non-row pin never checks a row; Settings may still display its fallback.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
-  const unlistedLabel =
-    pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
   const { identity: triggerIdentity, commitId: activeCommitId } =
-    triggerProfile === null
-      ? { identity: { label: unlistedLabel, badge: null }, commitId: null }
-      : {
-          identity: profileDropdownIdentity(
-            triggerProfile,
-            showTerminalBadge,
-            terminalComputerName,
-          ),
-          commitId: profileCommitId(triggerProfile),
-        };
+    profileDropdownTrigger(
+      pin,
+      triggerProfile,
+      showTerminalBadge,
+      terminalComputerName,
+    );
   const [open, setOpen] = useState(false);
   const [previewProfileId, setPreviewProfileId] = useState<string | null>(
     activeCommitId,
@@ -275,6 +273,7 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
   };
 
   return (
@@ -374,6 +373,7 @@ function ProfileDropdownView({
             />
           </Fragment>
         ))}
+        {localSignIns}
         {onCreateProfile !== null ? (
           <>
             <DropdownMenuSeparator />
@@ -477,6 +477,7 @@ interface ProfileDropdownRowContext {
   readonly onSelectProfile: ProfileDropdownProps["onSelectProfile"];
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly accountDetails: ReadonlyMap<string, string> | undefined;
   readonly offersSignIns: boolean;
 }
 
@@ -492,6 +493,7 @@ interface ProfileDropdownRowState {
   /** Why a pick of this row is refused: its admission's reason, or a disabled account's. */
   readonly refusedPickReason: string | null;
   readonly accessibleLabel: string;
+  readonly terminalLine: string | null;
 }
 
 function ProfileDropdownRow(props: {
@@ -514,6 +516,12 @@ function ProfileDropdownRow(props: {
     admissionByProfileId: props.context.admissionByProfileId,
     showTerminalBadge: props.context.showTerminalBadge,
     terminalComputerName: props.context.terminalComputerName,
+    terminalLine:
+      props.context.accountDetails?.get(props.profile.profileId) ??
+      profileTerminalAccountLine(
+        props.profile,
+        props.context.terminalComputerName,
+      ),
     offersSignIns: props.context.offersSignIns,
     disabledPickRefused:
       !enablementPending &&
@@ -623,7 +631,6 @@ function ProfileSelectionControl(props: {
         profile={profile}
         state={state}
         enablementPending={props.enablementPending}
-        terminalComputerName={context.terminalComputerName}
       />
       {visibleDisabledReason !== null ? (
         <span className="pl-5.5 text-left text-overline leading-tight text-muted-foreground">
@@ -638,13 +645,9 @@ function ProfileSelectionContents(props: {
   readonly profile: ProviderProfile;
   readonly state: ProfileDropdownRowState;
   readonly enablementPending: boolean;
-  readonly terminalComputerName: string | null;
 }): ReactNode {
   const { profile, state } = props;
-  const terminalLine = profileTerminalAccountLine(
-    profile,
-    props.terminalComputerName,
-  );
+  const { terminalLine } = state;
   const otherNames = profileOtherNames(profile);
   // The chips take the name's spare width so they sit beside it.
   const nameGrows = otherNames.length === 0;
@@ -877,6 +880,7 @@ function computeProfileRowState(input: {
   > | null;
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly terminalLine: string | null;
   readonly offersSignIns: boolean;
   /** A pick of the row is refused because its account is disabled and the list offers no switch. */
   readonly disabledPickRefused: boolean;
@@ -902,6 +906,7 @@ function computeProfileRowState(input: {
     rowDisabled ? admission : null,
     input.disabledPickRefused,
   );
+  const { terminalLine } = input;
   const accessibleLabel = profileRowAccessibleLabel({
     identity,
     profile: input.profile,
@@ -910,10 +915,7 @@ function computeProfileRowState(input: {
     usageEntry,
     admissionReason: admission?.reason ?? refusedPickReason,
     enabled: input.profile.enabled,
-    terminalLine: profileTerminalAccountLine(
-      input.profile,
-      input.terminalComputerName,
-    ),
+    terminalLine,
   });
   return {
     statusSuffix,
@@ -926,6 +928,7 @@ function computeProfileRowState(input: {
     rowDisabled,
     refusedPickReason,
     accessibleLabel,
+    terminalLine,
   };
 }
 
@@ -962,6 +965,33 @@ function admissionTooltipRow(
 interface ProfileDropdownIdentity {
   readonly label: string;
   readonly badge: string | null;
+}
+
+function profileDropdownTrigger(
+  pin: ProfileDropdownProps["pin"],
+  profile: ProviderProfile | null,
+  showTerminalBadge: boolean,
+  computerName: string | null,
+): {
+  readonly identity: ProfileDropdownIdentity;
+  readonly commitId: string | null;
+} {
+  if (profile !== null) {
+    return {
+      identity: profileDropdownIdentity(
+        profile,
+        showTerminalBadge,
+        computerName,
+      ),
+      commitId: profileCommitId(profile),
+    };
+  }
+  const label =
+    pin.kind === "row"
+      ? ""
+      : ((pin.kind === "terminal" ? pin.label : undefined) ??
+        unlistedProfilePinText(pin.kind));
+  return { identity: { label, badge: null }, commitId: null };
 }
 
 function profileDropdownIdentity(

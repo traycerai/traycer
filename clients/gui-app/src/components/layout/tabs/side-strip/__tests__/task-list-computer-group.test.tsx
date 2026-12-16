@@ -331,9 +331,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
     },
   };
 });
-vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
-  useRereadEnvironmentListOnFocus: () => undefined,
-}));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<object>()),

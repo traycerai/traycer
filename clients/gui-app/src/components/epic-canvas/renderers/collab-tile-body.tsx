@@ -45,10 +45,6 @@ import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { streamSyncingLabel } from "@/lib/sync/stream-syncing-state";
 import { SyncingSweepBar } from "@/components/sync/syncing-sweep-bar";
-import {
-  RecordOpeningContext,
-  useOpeningBlock,
-} from "./record-opening-position";
 import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import {
   EPIC_NODE_PLACEHOLDER_TEXT,
@@ -102,7 +98,6 @@ import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
-  use,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -644,38 +639,6 @@ function useOwnedDraftForBody(args: {
 }
 
 function useArtifactBodyPermissions(
-  artifactId: string,
-  artifactKind: EpicNodeRef["type"],
-  commentsSupported: boolean,
-  bodyHandle: OpenEpicStoreHandle,
-) {
-  const opening = use(RecordOpeningContext);
-  const permissions = useGrantedBodyPermissions(
-    artifactId,
-    artifactKind,
-    commentsSupported,
-    bodyHandle,
-  );
-  return opening && !opening.live
-    ? {
-        ...permissions,
-        bodyReadOnly: true,
-        editable: false,
-        serverEditable: false,
-        canDraftComment: false,
-      }
-    : permissions;
-}
-
-function useNativeDocumentPosition(instanceId: string, editor: Editor | null) {
-  const opening = use(RecordOpeningContext);
-  return useNativeDivScrollRestoration(
-    instanceId,
-    editor !== null && !opening?.anchor.includes("/block:"),
-  );
-}
-
-function useGrantedBodyPermissions(
   artifactId: string,
   artifactKind: EpicNodeRef["type"],
   commentsSupported: boolean,
@@ -1323,8 +1286,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const {
     scrollContainerRef: scrollRestorationRef,
     onScroll: onScrollRestoration,
-  } = useNativeDocumentPosition(node.instanceId, editor);
-  useOpeningBlock(editor, editorRootRef);
+  } = useNativeDivScrollRestoration(node.instanceId, editor !== null);
   const setScrollContainerRef = useCallback(
     (element: HTMLDivElement | null): void => {
       editorRootRef.current = element;

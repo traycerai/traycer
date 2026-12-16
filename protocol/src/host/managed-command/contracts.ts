@@ -60,7 +60,6 @@ import {
 import {
   managedCommandSubscribeOutputV10,
   managedCommandSubscribeOutputV11,
-  managedCommandSubscribeOutputV12,
 } from "@traycer/protocol/host/managed-command/subscribe";
 
 /**
@@ -293,8 +292,4 @@ export const managedCommandDeliverHeldV10 = defineRpcContract({
   responseSchema: managedCommandDeliverHeldResponseSchema,
 });
 
-export {
-  managedCommandSubscribeOutputV10,
-  managedCommandSubscribeOutputV11,
-  managedCommandSubscribeOutputV12,
-};
+export { managedCommandSubscribeOutputV10, managedCommandSubscribeOutputV11 };

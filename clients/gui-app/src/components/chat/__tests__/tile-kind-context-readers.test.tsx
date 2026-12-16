@@ -86,6 +86,7 @@ describe("<SteerSettingsConflictDialog />", () => {
         onRestart={vi.fn()}
         reasons={["harness", "images"]}
         changed={[]}
+        waiting={null}
       />
     );
     return kind === null ? dialog : inTile(kind, dialog);
@@ -130,12 +131,27 @@ describe("<InterviewForkActions />", () => {
     return tips.map((tip) => tip.textContent).join("\n");
   }
 
-  it.each(KINDS)(
+  it.each([
+    ["agent", "worker"],
+    ["chat", "agent"],
+  ] as const)(
     "names a %s tile's chat as %s in the fork tooltip",
     async (kind, noun) => {
       expect(await tooltip(kind)).toContain(
         `Fork on this ${noun}'s folder from this Q&A checkpoint`,
       );
+    },
+  );
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+  ] as const)(
+    "asks about a question in a %s tile's thread",
+    async (kind, _noun) => {
+      const text = await tooltip(kind);
+      expect(text).toBe("Ask about this question");
+      expect(text).not.toContain("Fork on this");
     },
   );
 

@@ -16,7 +16,6 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import {
   sandboxSummarySchema,
   type SandboxSummary,
@@ -293,20 +292,10 @@ import {
 } from "@/stores/layout/layout-store";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
 
-const CLAIM: RoleClaim = {
-  claimId: "claim-1",
-  role: "Edge owner",
-  scope: "comm-graph edges",
-  agentId: "agent-1",
-  userId: "user-1",
-  claimedAt: 1,
-};
-
 interface HoverOverrides {
   readonly hostId: string | null;
   readonly ownerKind: "chat" | "terminal-agent" | null;
   readonly ownerHostUnreachable: boolean;
-  readonly roleClaims: readonly RoleClaim[];
   readonly side: "top" | "right" | "bottom" | "left";
   readonly extraContent: React.ReactElement | null;
 }
@@ -324,7 +313,6 @@ function hoverTree(overrides: HoverOverrides) {
         hostId={overrides.hostId}
         ownerHostUnreachable={overrides.ownerHostUnreachable}
         ownerKind={overrides.ownerKind}
-        roleClaims={overrides.roleClaims}
         extraContent={overrides.extraContent}
         side={overrides.side}
       />
@@ -380,12 +368,11 @@ afterEach(() => {
  * what either surface shows.
  */
 describe("AgentHoverTooltip", () => {
-  it("prefers owner metadata, carrying role claims as supplemental content", () => {
+  it("prefers owner metadata", () => {
     renderHover({
       hostId: "host-a",
       ownerHostUnreachable: false,
       ownerKind: "chat",
-      roleClaims: [CLAIM],
       side: "top",
       ...NO_EXTRA,
     });
@@ -393,53 +380,13 @@ describe("AgentHoverTooltip", () => {
     expect(
       screen.getByTestId("worktree-owner-tooltip").getAttribute("data-side"),
     ).toBe("top");
-    // The roles ride along rather than replacing the richer card.
-    expect(screen.getByTestId("worktree-supplemental").textContent).toContain(
-      "Edge owner",
-    );
-    // The name is the owner card's own title, not part of the roles section -
-    // the supplemental content must not duplicate it.
-    expect(
-      screen.getByTestId("worktree-supplemental").textContent,
-    ).not.toContain("Reviewer");
     expect(worktreeTooltipSpy).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Reviewer" }),
     );
     expect(screen.getByRole("button", { name: "Reviewer" })).toBeDefined();
   });
 
-  it("degrades to the role tooltip when the owner host is unreachable", async () => {
-    // Outcome 1's content is a live RPC chain against the row's OWN binding
-    // host, and branch and worktree path are filesystem facts of that machine
-    // - so there is nothing to replicate that would let the card render
-    // truthfully while the host is gone. Falling back shows what is still
-    // true. Same inputs as the test above apart from this one flag, so the
-    // flag is what proves to be the gate.
-    renderHover({
-      hostId: "host-a",
-      ownerHostUnreachable: true,
-      ownerKind: "chat",
-      roleClaims: [CLAIM],
-      side: "top",
-      ...NO_EXTRA,
-    });
-
-    expect(screen.queryByTestId("worktree-owner-tooltip")).toBeNull();
-    await userEvent.hover(screen.getByRole("button", { name: "Reviewer" }));
-
-    const content = await screen.findByTestId("agent-role-hover-content");
-    expect(content.textContent).toContain("Edge owner");
-    // The roles card no longer duplicates the name - it is shown once, above
-    // this section, by the fallback tooltip itself.
-    expect(content.textContent).not.toContain("Reviewer");
-
-    await screen.findByRole("tooltip");
-    // One "Reviewer" is the trigger button's own label; the other is the
-    // name shown once above the roles section in the fallback tooltip.
-    expect(screen.getAllByText("Reviewer")).toHaveLength(2);
-  });
-
-  it("still shows the NAME on hover for an unreachable owner with no roles", async () => {
+  it("still shows the NAME on hover for an unreachable owner", async () => {
     // Never a bare trigger: sidebar rows and graph nodes truncate, so the
     // tooltip is the only place a long agent name is readable - and an offline
     // machine does not make its agent's name less true.
@@ -447,7 +394,6 @@ describe("AgentHoverTooltip", () => {
       hostId: "host-a",
       ownerHostUnreachable: true,
       ownerKind: "chat",
-      roleClaims: [],
       side: "top",
       ...NO_EXTRA,
     });
@@ -457,43 +403,11 @@ describe("AgentHoverTooltip", () => {
     expect(await screen.findAllByText("Reviewer")).not.toHaveLength(0);
   });
 
-  it("falls back to a role-only tooltip when there is no owner metadata", async () => {
-    renderHover({
-      hostId: null,
-      ownerHostUnreachable: false,
-      ownerKind: null,
-      roleClaims: [CLAIM],
-      side: "top",
-      ...NO_EXTRA,
-    });
-
-    expect(screen.queryByTestId("worktree-owner-tooltip")).toBeNull();
-    await userEvent.hover(screen.getByRole("button", { name: "Reviewer" }));
-
-    const content = await screen.findByTestId("agent-role-hover-content");
-    expect(content.closest('[data-side="top"]')).not.toBeNull();
-    expect(content.textContent).toContain("Edge owner");
-    expect(content.textContent).toContain("comm-graph edges");
-    // The roles card no longer duplicates the name - it is shown once, above
-    // this section, by the fallback tooltip itself.
-    expect(content.textContent).not.toContain("Reviewer");
-
-    await screen.findByRole("tooltip");
-    // One "Reviewer" is the trigger button's own label; the other is the
-    // name shown once above the roles section in the fallback tooltip.
-    expect(screen.getAllByText("Reviewer")).toHaveLength(2);
-  });
-
-  /**
-   * An agent with nothing to say about itself gets NO hover - a card that opens
-   * onto an empty box is worse than no card.
-   */
   it("renders the bare trigger when there is nothing to show", async () => {
     renderHover({
       hostId: null,
       ownerHostUnreachable: false,
       ownerKind: null,
-      roleClaims: [],
       side: "top",
       ...NO_EXTRA,
     });
@@ -501,18 +415,13 @@ describe("AgentHoverTooltip", () => {
     expect(screen.queryByTestId("worktree-owner-tooltip")).toBeNull();
     const trigger = screen.getByRole("button", { name: "Reviewer" });
     await userEvent.hover(trigger);
-    expect(screen.queryByTestId("agent-role-hover-content")).toBeNull();
   });
 
-  it("puts the caller's own content under the role content", () => {
-    // The office adds a line of its own beneath the shared card. Both have to
-    // survive: the floor's posture line replacing the roles would be a
-    // regression the surfaces could not see in each other.
+  it("puts the caller content under the owner metadata", () => {
     renderHover({
       hostId: "host-a",
       ownerHostUnreachable: false,
       ownerKind: "chat",
-      roleClaims: [CLAIM],
       side: "top",
       extraContent: (
         <span data-testid="caller-extra">Working · large model</span>
@@ -520,12 +429,7 @@ describe("AgentHoverTooltip", () => {
     });
 
     const supplemental = screen.getByTestId("worktree-supplemental");
-    expect(supplemental.textContent).toContain("Edge owner");
     expect(supplemental.textContent).toContain("Working · large model");
-    // Under, not over: the shared card's own content comes first.
-    const roles = supplemental.textContent.indexOf("Edge owner");
-    const own = supplemental.textContent.indexOf("Working");
-    expect(roles).toBeLessThan(own);
   });
 
   it("keeps the trigger's own click working under the tooltip", async () => {
@@ -544,7 +448,6 @@ describe("AgentHoverTooltip", () => {
           hostId={null}
           ownerHostUnreachable={false}
           ownerKind={null}
-          roleClaims={[CLAIM]}
           extraContent={null}
           side="top"
         />
@@ -562,7 +465,6 @@ describe("AgentHoverTooltip", () => {
       hostId: "host-a",
       ownerHostUnreachable: false,
       ownerKind: "chat",
-      roleClaims: [CLAIM],
       side: "right",
       ...NO_EXTRA,
     });
@@ -581,7 +483,6 @@ describe("AgentHoverTooltip", () => {
       hostId: null,
       ownerKind: null,
       ownerHostUnreachable: false,
-      roleClaims: [],
       side: "top",
       extraContent: (
         <span data-testid="caller-extra">Working · large model</span>
@@ -611,7 +512,6 @@ describe("AgentHoverTooltip", () => {
       hostId: "host-a",
       ownerKind: "chat",
       ownerHostUnreachable: true,
-      roleClaims: [],
       side: "top",
       extraContent: (
         <span data-testid="caller-extra">Working · large model</span>
@@ -681,7 +581,6 @@ function renderAgent(
 ) {
   return renderHover({
     ...overrides,
-    roleClaims: [],
     side: "top",
     ...NO_EXTRA,
   });
@@ -1592,7 +1491,6 @@ describe("AgentHoverTooltip host section", () => {
             hostId: "host-sbx",
             ownerKind: "chat",
             ownerHostUnreachable: false,
-            roleClaims: [],
             side: "top",
             ...NO_EXTRA,
           }),

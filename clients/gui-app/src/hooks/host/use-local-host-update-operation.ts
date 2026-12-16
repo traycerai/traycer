@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
@@ -189,17 +190,17 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
 
   useActiveUpdatePollAccelerator({ hostId, view });
 
-  return {
-    hostId,
-    view,
-    refreshStatus: statusQuery.refetch,
-    automaticActivation: canonicalReadIsLive({
-      isError: statusQuery.isError,
-      fetchStatus: statusQuery.fetchStatus,
-      isStale: statusQuery.isStale,
-      hasLiveSource: readiness.isReady,
-    })
-      ? automaticActivationParkOf(statusQuery.data)
-      : null,
-  };
+  const refreshStatus = statusQuery.refetch;
+  const automaticActivation = canonicalReadIsLive({
+    isError: statusQuery.isError,
+    fetchStatus: statusQuery.fetchStatus,
+    isStale: statusQuery.isStale,
+    hasLiveSource: readiness.isReady,
+  })
+    ? automaticActivationParkOf(statusQuery.data)
+    : null;
+  return useMemo(
+    () => ({ hostId, view, refreshStatus, automaticActivation }),
+    [hostId, view, refreshStatus, automaticActivation],
+  );
 }

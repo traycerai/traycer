@@ -182,14 +182,11 @@ import {
   InMemoryHostFleetSource,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
-  type InProcessSelectionAuthority,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import {
   createIncrementingIncarnationIds,
   silentAuthorityLog,
   systemAuthorityClock,
-  type PreferredHostSaveResult,
-  type PreferredHostStore,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type {
   HostFleetEntry,
@@ -197,10 +194,6 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
-import {
-  retiredMobilePreferredHostKeyPrefix,
-  scopedPersistKey,
-} from "@traycer-clients/gui-app/src/lib/persist/keys";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
@@ -251,7 +244,6 @@ import {
   type VoiceTrayAction,
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import {
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
@@ -261,9 +253,7 @@ import {
   type EnvironmentProvidersFetchResult,
   type SandboxGrantsFetchResult,
   type TeamEnvironmentFetchResult,
-  type SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -612,14 +602,8 @@ export class MobileRunnerHost implements IRunnerHost {
     HostListResponse,
     readonly string[]
   >();
-  /**
-   * The in-window selection authority (the "shell with no main process"
-   * binding the contract names): the SAME engine desktop mounts in Electron
-   * main, behind the in-process adapter, fed by the three ports below. The
-   * phone has no local host and cannot provision one, so the ensure port
-   * refuses and the outage signal is inert - derivation only ever lands on a
-   * remote host or on ∅.
-   */
+  // Mobile runs the same selection engine as desktop in this window.
+  // With no local host it can use a remote computer or the configured pool.
   readonly selectionFleet = new InMemoryHostFleetSource({
     revision: 0,
     identityGeneration: 0,
@@ -627,9 +611,6 @@ export class MobileRunnerHost implements IRunnerHost {
     hosts: [],
   });
   readonly selectionIdentity = new InMemoryAuthorityIdentitySource(null);
-  private readonly selectionPreferredStore: PreferredHostStore =
-    new MobilePreferredHostStore();
-  private readonly selectionAuthorityMount: InProcessSelectionAuthority;
   readonly selectionAuthority: SelectionAuthorityClient;
   private readonly fleetHostIds:
     | ((
@@ -753,7 +734,7 @@ export class MobileRunnerHost implements IRunnerHost {
       options.returnScheme,
       options.authSheet,
     );
-    this.selectionAuthorityMount = createInProcessSelectionAuthority({
+    this.selectionAuthority = createInProcessSelectionAuthority({
       fleet: this.selectionFleet,
       identity: this.selectionIdentity,
       // Refusing (rather than deferring) is what makes the engine's ∅
@@ -761,28 +742,11 @@ export class MobileRunnerHost implements IRunnerHost {
       // usable lease AND no ensure available.
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
-      preferredStore: this.selectionPreferredStore,
-      // An account change here is a sign-out and then a sign-in, and each
-      // account's pick is its own (`MobilePreferredHostStore`), so it outlives
-      // the sign-out. Clear local app state deletes it.
-      preferenceRetiredByCredentials: true,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
       poolConfigured: this.poolBaseUrl.length > 0,
-    });
-    this.selectionAuthority = this.selectionAuthorityMount.client;
-    // In a browser, another tab of the app that picks a computer writes the
-    // same key; this tab's engine reads it again. A phone has one web view,
-    // so no such event comes.
-    window.addEventListener("storage", (event) => {
-      const { identityKey } = this.selectionIdentity.current();
-      if (
-        identityKey !== null &&
-        (event.key === null || event.key === preferredHostKey(identityKey))
-      )
-        this.selectionAuthorityMount.engine.reloadPreferredHost();
-    });
+    }).client;
     // The identity port follows the token store: the stored credential IS the
     // phone's signed-in identity (there is no separate auth-session process).
     // The generation advances only when the USER changes - `syncSelectionId`
@@ -1762,21 +1726,6 @@ export class MobileRunnerHost implements IRunnerHost {
       this.authnBaseUrl,
       bearerToken,
       environmentId,
-    );
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return decideSecretRequestViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
     );
   }
 
@@ -3609,79 +3558,5 @@ class MobileNoopTrayState implements ITrayState {
   onEpicSelected(handler: (epicId: string) => void): Disposable {
     void handler;
     return disposable();
-  }
-}
-
-/**
- * Identity-bucketed preferred-host persistence for the in-window authority,
- * durable across launches and sign-outs via `localStorage`, under the app's
- * persisted prefix so Clear local app state removes it. Bucketing by identity
- * keeps the "another account inherits nothing" property the desktop store has.
- * Every pick an older build stored under its own key is moved here when the
- * store is built, before the authority first reads it.
- *
- * A failed READ is genuinely "no preference" (first-run answer); a failed
- * WRITE is reported so the engine can treat the preference as unsaved.
- */
-class MobilePreferredHostStore implements PreferredHostStore {
-  constructor() {
-    moveRetiredPreferredHosts();
-  }
-
-  load(identityKey: string | null): string | null {
-    if (identityKey === null) return null;
-    try {
-      return window.localStorage.getItem(preferredHostKey(identityKey));
-    } catch {
-      return null;
-    }
-  }
-
-  save(
-    identityKey: string | null,
-    hostId: string | null,
-  ): PreferredHostSaveResult {
-    if (identityKey === null) return { ok: true };
-    try {
-      if (hostId === null) {
-        window.localStorage.removeItem(preferredHostKey(identityKey));
-      } else {
-        window.localStorage.setItem(preferredHostKey(identityKey), hostId);
-      }
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: String(error) };
-    }
-  }
-}
-
-function preferredHostKey(identityKey: string): string {
-  return scopedPersistKey("preferred-host", identityKey);
-}
-
-/**
- * Moves every account's pick from an older build's key: copied only where the
- * account has none under the persisted key, and the old key always removed, so
- * no account's old pick waits outside what Clear sweeps.
- */
-function moveRetiredPreferredHosts(): void {
-  const prefix = retiredMobilePreferredHostKeyPrefix();
-  try {
-    const storage = window.localStorage;
-    const retiredKeys: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key !== null && key.startsWith(prefix)) retiredKeys.push(key);
-    }
-    for (const retiredKey of retiredKeys) {
-      const hostId = storage.getItem(retiredKey);
-      const key = preferredHostKey(retiredKey.slice(prefix.length));
-      if (hostId !== null && storage.getItem(key) === null) {
-        storage.setItem(key, hostId);
-      }
-      storage.removeItem(retiredKey);
-    }
-  } catch {
-    // Storage that cannot be read holds nothing to move; the next launch tries.
   }
 }

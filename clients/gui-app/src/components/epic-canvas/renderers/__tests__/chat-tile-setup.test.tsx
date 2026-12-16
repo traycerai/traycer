@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { isValidElement, type ReactNode } from "react";
+import { isValidElement, useMemo, type ReactNode } from "react";
 import type { ExternalToast } from "sonner";
 
 vi.mock(
@@ -73,6 +73,7 @@ import {
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import {
   dismissRetainedDraftToasts,
   resetRetainedDraftToastsForTests,
@@ -188,7 +189,6 @@ function emitWindowedSnapshot(
         claudePendingWakes: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -265,9 +265,13 @@ afterEach(() => {
 
 describe("useChatSetupFailureRestoreDriver", () => {
   function DriverHost(props: { handle: ChatSessionStoreHandle }) {
+    const draftTarget = useMemo(
+      () => plainRestoreTarget(props.handle.epicId, CHAT_ID),
+      [props.handle.epicId],
+    );
     useChatSetupFailureRestoreDriver({
       handle: props.handle,
-      nodeId: CHAT_ID,
+      draftTarget,
     });
     return null;
   }

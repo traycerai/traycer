@@ -76,8 +76,6 @@ export type ArtifactDocFrame = ArtifactServerFrame<"doc"> & {
    * the document's body has become since, and the seed itself cannot say so.
    */
   readonly servedMinor?: number;
-  /** A bound seed can be read before the presentation releases writes. */
-  readonly boundOpening?: true;
 };
 export type ArtifactDocUpdateFrame = ArtifactServerFrame<"docUpdate">;
 export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
@@ -259,15 +257,7 @@ export class ArtifactStreamClient {
         if (binaryPayload === null) return;
         this.writableDocGuid = frame.readOnly === true ? null : frame.docGuid;
         this.callbacks.onDoc(
-          version === null
-            ? frame
-            : {
-                ...frame,
-                servedMinor: version.minor,
-                ...(version.minor >= 7 && envelope.openingCut !== undefined
-                  ? { boundOpening: true as const }
-                  : {}),
-              },
+          version === null ? frame : { ...frame, servedMinor: version.minor },
           binaryPayload,
         );
         return;

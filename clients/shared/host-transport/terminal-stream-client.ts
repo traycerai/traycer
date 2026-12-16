@@ -1,13 +1,4 @@
 import {
-  guardHostDispatch,
-  hostDispatchIsCurrent,
-} from "@traycer/protocol/host-transport/dispatch-lifetime";
-import {
-  openViewConfirmationSchema,
-  type OpenViewConfirmation,
-} from "@traycer/protocol/host/open-view";
-import type { OpenViewClient } from "./open-view-client";
-import {
   terminalSubscribeServerFrameSchema,
   terminalSubscribeServerFrameSchemaV14,
   terminalSubscribeServerFrameSchemaV15,
@@ -47,7 +38,6 @@ type TerminalSubscribeServerFrameOnWire =
   | TerminalSubscribeServerFrameV18;
 
 export interface TerminalStreamCallbacks {
-  readonly onOpeningConfirmed?: (frame: OpenViewConfirmation) => void;
   readonly onSnapshot: (
     frame: Extract<
       TerminalSubscribeServerFrameOnWire,
@@ -102,7 +92,6 @@ export interface TerminalStreamClientOptions {
    */
   readonly viewer?: TerminalSubscribeViewer;
   readonly callbacks: TerminalStreamCallbacks;
-  readonly opening?: OpenViewClient;
 }
 
 type TerminalViewerFrame = Extract<
@@ -119,7 +108,6 @@ type TerminalViewerFrame = Extract<
 export class TerminalStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: TerminalStreamCallbacks;
-  private readonly opening: OpenViewClient | undefined;
   private closed: boolean;
   /**
    * The intent this attachment stands for now. Every wire subscribe reads it,
@@ -137,71 +125,24 @@ export class TerminalStreamClient {
   private pendingViewerFrame: TerminalViewerFrame | null;
 
   constructor(options: TerminalStreamClientOptions) {
-    const { opening } = options;
-    this.opening = opening;
-    const binding = opening?.binding;
-    if (opening && !binding) throw new Error("Missing opening reservation");
     this.callbacks = options.callbacks;
     this.closed = false;
-    this.viewer = opening ? "cache" : (options.viewer ?? "presentation");
+    this.viewer = options.viewer ?? "presentation";
     this.status = "connecting";
     this.pendingViewerFrame = null;
-    const params = () => ({
-      sessionId: options.sessionId,
-      cols: options.cols,
-      rows: options.rows,
-      viewer: this.viewer,
-      ...(binding ? { opening: binding } : {}),
-    });
-    if (opening) {
-      if (!options.wsStreamClient.subscribeWithParamsProviderAtVersion)
-        throw new Error("Cannot pin terminal opening");
-      this.session =
-        options.wsStreamClient.subscribeWithParamsProviderAtVersion(
-          "terminal.subscribe",
-          { major: 1, minor: 9 },
-          params,
-        );
-    } else
-      this.session = options.wsStreamClient.subscribeWithParamsProvider(
-        "terminal.subscribe",
-        params,
-      );
+    this.session = options.wsStreamClient.subscribeWithParamsProvider(
+      "terminal.subscribe",
+      () => ({
+        sessionId: options.sessionId,
+        cols: options.cols,
+        rows: options.rows,
+        viewer: this.viewer,
+      }),
+    );
     this.session.onServerFrame((envelope, binaryPayload) => {
-      if (opening) {
-        const version = this.session.getNegotiatedSchemaVersion();
-        if (this.closed || !opening.permits()) return;
-        if (
-          version?.major !== 1 ||
-          version.minor !== 9 ||
-          envelope.hasBinaryPayload !== (binaryPayload !== null) ||
-          ("sessionId" in envelope && envelope.sessionId !== options.sessionId)
-        )
-          return opening.close();
-        if (envelope.kind === "openViewConfirmed") {
-          const parsed = openViewConfirmationSchema.safeParse(envelope);
-          if (
-            !parsed.success ||
-            binaryPayload !== null ||
-            parsed.data.readId !== null ||
-            parsed.data.binding.attemptId !== binding?.attemptId ||
-            parsed.data.binding.viewId !== binding.viewId
-          )
-            return opening.close();
-          opening.confirmApplied(
-            parsed.data,
-            this.callbacks.onOpeningConfirmed,
-          );
-          return;
-        }
-      }
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (opening && (status === "closed" || status === "reconnecting")) {
-        opening.disconnected(reason, "terminal.subscribe");
-        this.close();
-      }
       this.status = status;
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
       // After the consumer's own open handling, which re-reports its size: a
@@ -218,20 +159,7 @@ export class TerminalStreamClient {
    * host simply keeps the intent its open request carried.
    */
   sendAction(frame: TerminalSubscribeClientFrameV17): void {
-    const opening = this.opening;
     if (this.closed) return;
-    if (opening) {
-      const allowed = () =>
-        !this.closed &&
-        hostDispatchIsCurrent(frame) &&
-        (frame.kind === "ack" ? opening.permits() : opening.canAct());
-      if (this.status === "open" && allowed())
-        this.session.sendClientFrame(
-          guardHostDispatch({ ...frame }, allowed),
-          null,
-        );
-      return;
-    }
     if (frame.kind === "viewer") {
       this.viewer = frame.viewer;
       if (this.status !== "open") {
@@ -287,7 +215,6 @@ export class TerminalStreamClient {
             ? terminalSubscribeServerFrameSchemaV14.safeParse(envelope)
             : terminalSubscribeServerFrameSchema.safeParse(envelope);
     if (!parsed.success) {
-      this.opening?.close();
       // Schema mismatch: a version-skewed host/client or a genuine wire bug.
       // Log the envelope kind and issue paths only - never `parsed.error` or
       // the raw envelope, which may carry user terminal content

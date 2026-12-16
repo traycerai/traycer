@@ -48,6 +48,10 @@ export interface ChatScrollProbe {
   readonly mode: () => string | null;
   readonly pillShown: () => boolean;
   readonly rowTop: (messageId: string) => number | null;
+  /** The height of the mounted row or placeholder on the windowed fixture. */
+  readonly rowHeight?: (
+    messageId: string,
+  ) => { readonly height: number; readonly placeholder: boolean } | null;
   readonly readingRow: () => {
     readonly messageId: string | null;
     readonly offset: number;

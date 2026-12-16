@@ -351,7 +351,6 @@ function emptyChat(): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -380,6 +379,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -430,6 +430,7 @@ function createWindowedHarness(): WindowedHarness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -515,7 +516,6 @@ function windowedSnapshotBase(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,

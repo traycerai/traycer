@@ -1,5 +1,5 @@
 import { localSignInOnComputer } from "@traycer/protocol/host/agent/gui/profile-label";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { AlertTriangle, Eye, EyeOff, LogIn, Plus } from "lucide-react";
 import {
@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
@@ -79,6 +79,7 @@ interface ProviderProfileScopedSectionProps {
   readonly canAddProfile: boolean;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
+  readonly onInitialSignInOpened?: () => void;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
   readonly onDismissFailedAttempt: () => void;
@@ -89,6 +90,8 @@ interface ProviderProfileScopedSectionProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
+  /** Includes profiles shown in Local sign-ins so focus can still resolve them. */
+  readonly profileInventory?: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
@@ -126,6 +129,37 @@ interface ProfileEditSession {
   readonly intent: "manage" | "sign-in";
   readonly open: boolean;
   readonly opened: ProviderProfile;
+}
+
+function useProfileEditSession(input: {
+  readonly startInReauth: boolean;
+  readonly profiles: readonly ProviderProfile[];
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly selectedProfileId: string | null;
+  readonly onInitialSignInOpened: (() => void) | undefined;
+}) {
+  const {
+    startInReauth,
+    profiles,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
+  } = input;
+  const [edit, setEdit] = useState<ProfileEditSession | null>(null);
+  if (startInReauth && edit === null) {
+    const { pin } = settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+    if (pin.kind === "row")
+      setEdit({ id: 0, intent: "sign-in", open: true, opened: pin.profile });
+  }
+  const openedFromFocus = edit?.id === 0;
+  useEffect(() => {
+    if (openedFromFocus) onInitialSignInOpened?.();
+  }, [openedFromFocus, onInitialSignInOpened]);
+  return { edit, setEdit };
 }
 
 /**
@@ -271,6 +305,7 @@ export function ProviderProfileScopedSection(
     canAddProfile,
     onOpenCliSettings,
     startInReauth,
+    onInitialSignInOpened,
     failedAttempt,
     onAddProfile,
     onDismissFailedAttempt,
@@ -289,21 +324,18 @@ export function ProviderProfileScopedSection(
     subscribed: true,
   }).data;
   const profiles = state.profiles;
+  const profileInventory = props.profileInventory ?? profiles;
   const profileRecordsEnvironmentId = props.profileRecordsEnvironmentId;
   const removedProfiles = removedProfilesForProvider(
     providersList,
     state.providerId,
   );
-  const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
-    if (!startInReauth) return null;
-    const { pin } = settingsProfileSelection(
-      profiles,
-      removedProfiles,
-      selectedProfileId,
-    );
-    return pin.kind === "row"
-      ? { id: 0, intent: "sign-in", open: true, opened: pin.profile }
-      : null;
+  const { edit, setEdit } = useProfileEditSession({
+    startInReauth,
+    profiles: profileInventory,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
   });
   const offersSignIns = listOffersSignIns(providersList);
 
@@ -350,7 +382,11 @@ export function ProviderProfileScopedSection(
       ? null
       : {
           session: edit,
-          profile: editedProfile(profiles, removedProfiles, edit.opened),
+          profile: editedProfile(
+            profileInventory,
+            removedProfiles,
+            edit.opened,
+          ),
         };
 
   return (
@@ -417,7 +453,7 @@ export function ProviderProfileScopedSection(
                         state.enabled,
                         providerLabel,
                         profile,
-                        profiles,
+                        profileInventory,
                       ),
                     onSetEnabled: onSetProfileEnabled,
                   }

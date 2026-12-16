@@ -7,6 +7,7 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH,
   CHAT_TURN_MINIMAP_PREVIEW_MAX_CHARS,
+  type ChatTurnMinimapItem,
   chatTurnMinimapItems,
   createChatTurnMinimapItemsCache,
   compactChatTurnMinimapPreview,
@@ -15,51 +16,32 @@ import {
   resolveChatTurnMinimapTopStyle,
   shouldRunChatTurnMinimapRail,
 } from "@/components/chat/chat-turn-minimap-logic";
+import {
+  assistantModel,
+  skeletonEntry,
+  userModel,
+  windowWith,
+} from "@/components/chat/__tests__/chat-turn-minimap-test-fixtures";
 import { MINIMAP_TRACK_END_HIT_PADDING } from "@/components/minimap/minimap-track-geometry";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { ROW_SKELETON_PREVIEW_MAX_CHARS } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
-function skeletonEntry(
-  rowId: string,
-  role: "user" | "assistant",
-  preview: string | null,
-): RowSkeletonEntry {
-  return {
-    rowId,
-    createdAt: 1000,
-    role,
-    byteLength: 32,
-    bodyDigest: `d-${rowId}`,
-    ...(preview === null ? {} : { preview }),
-  };
+function member(
+  id: string,
+  senderLabel: string,
+  content: string,
+): ChatMessageModel {
+  return { ...userModel(id, content), senderLabel };
 }
 
-function userModel(id: string, content: string): ChatMessageModel {
+function hydrated(model: ChatMessageModel): TranscriptListRow {
   return {
-    id,
-    role: "user",
-    content,
-    segments: [],
-    structuredContent: null,
-    attachments: [],
-    settings: null,
-    createdAt: 1000,
-    completedAt: 1000,
-    stopped: null,
-    persistentMessageId: id,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
+    kind: "hydrated",
+    key: model.id,
+    ordinal: null,
+    model,
+    part: null,
   };
-}
-
-function assistantModel(id: string, content: string): ChatMessageModel {
-  return { ...userModel(id, content), role: "assistant" };
 }
 
 /**
@@ -154,7 +136,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 720,
         contentMaxWidth: 48 * 15,
       }),
-    ).toBe(11);
+    ).toBe(22);
     expect(
       resolveChatTurnMinimapHitStripWidth({
         rootFontSize: 15,
@@ -171,7 +153,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 1280,
         contentMaxWidth: 1256,
       }),
-    ).toBe(12);
+    ).toBe(24);
   });
 
   it("keeps endpoint markers inside the hit target", () => {
@@ -200,52 +182,6 @@ describe("chat turn minimap logic", () => {
     );
   });
 });
-
-function windowWith(
-  entries: ReadonlyArray<RowSkeletonEntry>,
-): TranscriptWindow {
-  return {
-    epoch: 1,
-    rowCount: entries.length,
-    indexRevision: 1,
-    indexRevisionRebuilding: false,
-    skeleton: entries,
-    skeletonRevision: 0,
-    skeletonComplete: true,
-    // Fully delivered: the prefix reached the end of the index.
-    skeletonStreamCoveredThrough: entries.length,
-    // The assistant row is hydrated - it is the one taking tokens. It
-    // draws no ledger record in this fixture (the minimap derive reads only
-    // `skeleton`/`spans` shape, never record bodies or byte figures), so
-    // the ledger stays empty and the span references nothing.
-    records: { messages: new Map(), events: new Map(), revision: 0 },
-    spans: [
-      {
-        fromOrdinal: 1,
-        rowIds: ["r-1"],
-        messageIds: [],
-        eventIds: [],
-        rowContext: {},
-        contextBytes: 0,
-      },
-    ],
-    staleSpans: [],
-    carriedSkeleton: [],
-    interruptedSendOrdinals: null,
-    liveMessages: [],
-    liveEvents: [],
-    snapshotProvisionalMessageIds: [],
-    snapshotProvisionalEventIds: [],
-    unavailableRowIds: [],
-    unavailableRowOrdinals: [],
-    hydratedBytes: 0,
-    evictionTerminal: "none",
-    unsettledByteMessageIds: [],
-    invalidated: false,
-    visibleOrdinals: null,
-    clock: 1,
-  };
-}
 
 /**
  * The rail's derive is a whole-transcript scan plus a per-turn allocation and
@@ -391,20 +327,6 @@ describe("chatTurnMinimapItems caching", () => {
  * agent chat lists; only the label differs, and it differs by mode.
  */
 describe("chatTurnMinimapItems labels", () => {
-  function member(id: string, senderLabel: string, content: string) {
-    return { ...userModel(id, content), senderLabel };
-  }
-
-  function hydrated(model: ChatMessageModel): TranscriptListRow {
-    return {
-      kind: "hydrated",
-      key: model.id,
-      ordinal: null,
-      model,
-      part: null,
-    };
-  }
-
   const channelModels: ReadonlyArray<ChatMessageModel> = [
     member("post-ada", "Ada", "Ship the rail"),
     assistantModel("reply-1", "On it"),
@@ -644,5 +566,407 @@ describe("chatTurnMinimapItems and a person's reaction", () => {
     });
 
     expect(items.map((item) => item.messageId)).toEqual(["typed-1", "typed-2"]);
+  });
+});
+
+describe("chatTurnMinimapItems incremental rebuilds", () => {
+  function placeholderRow(
+    rowId: string,
+    ordinal: number,
+    role: "user" | "assistant",
+    preview: string | null,
+  ): TranscriptListRow {
+    return {
+      kind: "placeholder",
+      key: rowId,
+      ordinal,
+      entry: skeletonEntry(rowId, role, preview),
+      provenance: "index",
+    };
+  }
+
+  function freshDerive(
+    rows: ReadonlyArray<TranscriptListRow>,
+    senderFirst: boolean,
+  ): ReadonlyArray<ChatTurnMinimapItem> {
+    return chatTurnMinimapItems({
+      rows,
+      window: null,
+      senderFirst,
+      cache: createChatTurnMinimapItemsCache(),
+    });
+  }
+
+  function turnPairs(turnCount: number): TranscriptListRow[] {
+    const rows: TranscriptListRow[] = [];
+    for (let turn = 0; turn < turnCount; turn += 1) {
+      const userOrdinal = turn * 2;
+      rows.push(
+        placeholderRow(
+          `u-${String(turn)}`,
+          userOrdinal,
+          "user",
+          `question number ${String(turn)}`,
+        ),
+        placeholderRow(`a-${String(turn)}`, userOrdinal + 1, "assistant", null),
+      );
+    }
+    return rows;
+  }
+
+  it("rebuilds only the one changed turn per new window", () => {
+    const turnCount = 200;
+    const windows = 10;
+    const cache = createChatTurnMinimapItemsCache();
+    let rows = turnPairs(turnCount);
+
+    let previous = chatTurnMinimapItems({
+      rows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const seen = new Set<ChatTurnMinimapItem>(previous);
+    const initialCount = seen.size;
+    expect(initialCount).toBe(turnCount);
+
+    for (let step = 0; step < windows; step += 1) {
+      const changedTurn = step * 19;
+      const changedRowIndex = changedTurn * 2;
+      const nextRows = rows.slice();
+      nextRows[changedRowIndex] = placeholderRow(
+        `u-${String(changedTurn)}`,
+        changedRowIndex,
+        "user",
+        `edited question ${String(changedTurn)} step ${String(step)}`,
+      );
+
+      const next = chatTurnMinimapItems({
+        rows: nextRows,
+        window: windowWith([]),
+        senderFirst: false,
+        cache,
+      });
+
+      for (const item of next) {
+        seen.add(item);
+      }
+
+      for (let i = 0; i < turnCount; i += 1) {
+        if (i === changedTurn) {
+          expect(next[i]).not.toBe(previous[i]);
+        } else {
+          expect(next[i]).toBe(previous[i]);
+        }
+      }
+      expect(next).toEqual(freshDerive(nextRows, false));
+
+      previous = next;
+      rows = nextRows;
+    }
+
+    expect(seen.size - initialCount).toBeLessThanOrEqual(windows);
+  });
+
+  it("returns the same array under a new window when no turn changed", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const baseUserRows: ReadonlyArray<TranscriptListRow> = [
+      placeholderRow("u-0", 0, "user", "first question"),
+      placeholderRow("a-0", 1, "assistant", null),
+      placeholderRow("u-1", 2, "user", "second question"),
+    ];
+    const streamingRow = (content: string): TranscriptListRow => ({
+      kind: "hydrated",
+      key: "a-1",
+      ordinal: 3,
+      model: assistantModel("a-1", content),
+      part: null,
+    });
+
+    const first = chatTurnMinimapItems({
+      rows: [...baseUserRows, streamingRow("streaming reply")],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const second = chatTurnMinimapItems({
+      rows: [
+        ...baseUserRows,
+        streamingRow("streaming reply with another chunk appended"),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(second).toBe(first);
+  });
+
+  it("recomputes shifted row spans and keeps the unshifted turn's item", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const baseRows = turnPairs(3);
+    const before = chatTurnMinimapItems({
+      rows: baseRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    // Insert a non-human row inside turn 1's span: turn 0 holds its span,
+    // turn 1's endRowIndex grows, and turn 2 shifts down by one row.
+    const insertedRows: ReadonlyArray<TranscriptListRow> = [
+      baseRows[0],
+      baseRows[1],
+      baseRows[2],
+      baseRows[3],
+      placeholderRow("a-extra", 4, "assistant", null),
+      baseRows[4],
+      baseRows[5],
+    ];
+    const afterInsert = chatTurnMinimapItems({
+      rows: insertedRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(afterInsert).toEqual(freshDerive(insertedRows, false));
+    expect(afterInsert[0]).toBe(before[0]);
+
+    // Removing the extra non-human row shifts turns 1 and 2 back.
+    const afterRemove = chatTurnMinimapItems({
+      rows: baseRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(afterRemove).toEqual(freshDerive(baseRows, false));
+    expect(afterRemove[0]).toBe(before[0]);
+  });
+
+  it("forgets a turn that leaves the rows and rebuilds it when it returns", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const fullRows = turnPairs(3);
+    const initial = chatTurnMinimapItems({
+      rows: fullRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    const withoutLastTurn = fullRows.slice(0, 4);
+    const afterDrop = chatTurnMinimapItems({
+      rows: withoutLastTurn,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(afterDrop).toEqual(freshDerive(withoutLastTurn, false));
+    expect(afterDrop[0]).toBe(initial[0]);
+    expect(afterDrop[1]).toBe(initial[1]);
+
+    const afterRestore = chatTurnMinimapItems({
+      rows: fullRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(afterRestore).toEqual(freshDerive(fullRows, false));
+    expect(afterRestore[0]).toBe(initial[0]);
+    expect(afterRestore[1]).toBe(initial[1]);
+    expect(afterRestore[2]).not.toBe(initial[2]);
+  });
+
+  it("rebuilds only the renamed member under senderFirst and leaves preview mode untouched", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const rowsWithGraceName = (
+      graceName: string,
+    ): ReadonlyArray<TranscriptListRow> => [
+      hydrated(member("post-ada", "Ada", "Ship the rail")),
+      hydrated(assistantModel("reply-1", "On it")),
+      hydrated(member("post-grace", graceName, "Add a test")),
+      hydrated(assistantModel("reply-2", "Done")),
+      hydrated(member("post-alan", "Alan", "Check the cache")),
+    ];
+
+    const initialRows = rowsWithGraceName("Grace");
+    const window1 = windowWith([]);
+    const senderBefore = chatTurnMinimapItems({
+      rows: initialRows,
+      window: window1,
+      senderFirst: true,
+      cache,
+    });
+    const previewBefore = chatTurnMinimapItems({
+      rows: initialRows,
+      window: window1,
+      senderFirst: false,
+      cache,
+    });
+
+    const renamedRows = rowsWithGraceName("Grace Hopper");
+    const window2 = windowWith([]);
+    const senderAfter = chatTurnMinimapItems({
+      rows: renamedRows,
+      window: window2,
+      senderFirst: true,
+      cache,
+    });
+    const previewAfter = chatTurnMinimapItems({
+      rows: renamedRows,
+      window: window2,
+      senderFirst: false,
+      cache,
+    });
+
+    expect(senderAfter).toEqual(freshDerive(renamedRows, true));
+    expect(senderAfter[0]).toBe(senderBefore[0]);
+    expect(senderAfter[1]).not.toBe(senderBefore[1]);
+    expect(senderAfter[1].label).toBe("Grace Hopper: Add a test");
+    expect(senderAfter[2]).toBe(senderBefore[2]);
+    expect(previewAfter).toBe(previewBefore);
+  });
+
+  it("skips scanning placed human rows on a same-window streaming token", () => {
+    function countingEntry(
+      base: RowSkeletonEntry,
+      onRead: () => void,
+    ): RowSkeletonEntry {
+      const entry: RowSkeletonEntry = { ...base };
+      const { preview, role } = base;
+      Object.defineProperty(entry, "role", {
+        enumerable: true,
+        get: () => {
+          onRead();
+          return role;
+        },
+      });
+      Object.defineProperty(entry, "preview", {
+        enumerable: true,
+        get: () => {
+          onRead();
+          return preview;
+        },
+      });
+      return entry;
+    }
+
+    let reads = 0;
+    const placedRows: ReadonlyArray<TranscriptListRow> = [
+      {
+        kind: "placeholder",
+        key: "u-0",
+        ordinal: 0,
+        entry: countingEntry(
+          skeletonEntry("u-0", "user", "first question"),
+          () => {
+            reads += 1;
+          },
+        ),
+        provenance: "index",
+      },
+      placeholderRow("a-0", 1, "assistant", null),
+      {
+        kind: "placeholder",
+        key: "u-1",
+        ordinal: 2,
+        entry: countingEntry(
+          skeletonEntry("u-1", "user", "second question"),
+          () => {
+            reads += 1;
+          },
+        ),
+        provenance: "index",
+      },
+    ];
+    const streamingRow = (content: string): TranscriptListRow => ({
+      kind: "hydrated",
+      key: "a-live",
+      ordinal: null,
+      model: assistantModel("a-live", content),
+      part: null,
+    });
+
+    const cache = createChatTurnMinimapItemsCache();
+    const window = windowWith([]);
+    const first = chatTurnMinimapItems({
+      rows: [...placedRows, streamingRow("partial reply")],
+      window,
+      senderFirst: false,
+      cache,
+    });
+    expect(reads).toBeGreaterThan(0);
+
+    reads = 0;
+    const second = chatTurnMinimapItems({
+      rows: [...placedRows, streamingRow("partial reply with next token")],
+      window,
+      senderFirst: false,
+      cache,
+    });
+
+    expect(reads).toBe(0);
+    expect(second).toBe(first);
+  });
+
+  it("keeps the same array when a new window only changes whitespace in a turn", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const first = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", "first   question\n\n"),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const second = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", "first question"),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(second).toBe(first);
+  });
+
+  it("keeps the same array when a cold row hydrates with a body whose compacted label matches its preview", () => {
+    const fullBody = `${"word ".repeat(50)}trailing body past the skeleton cap`;
+    const skeletonPreview = fullBody.slice(0, ROW_SKELETON_PREVIEW_MAX_CHARS);
+    const cache = createChatTurnMinimapItemsCache();
+
+    const cold = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", skeletonPreview),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const hydratedRows: ReadonlyArray<TranscriptListRow> = [
+      {
+        kind: "hydrated",
+        key: "u-0",
+        ordinal: 0,
+        model: userModel("u-0", fullBody),
+        part: null,
+      },
+      placeholderRow("a-0", 1, "assistant", null),
+    ];
+    const loaded = chatTurnMinimapItems({
+      rows: hydratedRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(loaded).toBe(cold);
   });
 });

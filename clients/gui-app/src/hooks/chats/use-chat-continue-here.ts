@@ -175,11 +175,92 @@ export function useChatContinueHere(args: {
     [directory, targetHostId],
   );
   const sourceEntry = useHostDirectoryEntry(args.sourceHostId);
+  const action = useContinueMutation(args, targetHostId, null);
+  return {
+    eligible: targetHostId !== null && sourceIsRemoved(sourceEntry),
+    targetLabel,
+    ...action,
+  };
+}
+
+function sameTransferOwner(
+  source: HostDirectoryEntry,
+  target: HostDirectoryEntry,
+): boolean {
+  if (
+    !source.owner ||
+    !target.owner ||
+    source.owner.kind !== target.owner.kind ||
+    source.owner.id !== target.owner.id
+  )
+    return false;
+  return (
+    source.owner.kind === "user" ||
+    (isRemoteHostDirectoryEntry(target) &&
+      target.sandbox?.state === "awake" &&
+      !target.sandbox.frozen)
+  );
+}
+
+export function useLiveChatContinueHere(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly name: string;
+  readonly onClose: () => void;
+}) {
+  const source = useHostDirectoryEntry(args.sourceHostId);
+  const target = useHostDirectoryEntry(args.targetHostId);
+  const readTarget = useCallback(() => {
+    if (
+      source === null ||
+      sourceIsRemoved(source) ||
+      !getNegotiatedHostMethods(args.sourceHostId)?.has("chat.give") ||
+      target === null ||
+      target.hostId === args.sourceHostId ||
+      target.transportDialability !== "dialable" ||
+      !sameTransferOwner(source, target)
+    )
+      return null;
+    // A first pick can precede the destination's first handshake.
+    const methods = getNegotiatedHostMethods(target.hostId);
+    return methods === null || methods.has(CONTINUE_METHOD)
+      ? target.hostId
+      : null;
+  }, [args.sourceHostId, source, target]);
+  const targetHostId = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readTarget,
+    readTarget,
+  );
+  const targetLabel = target?.label;
+  const action = useContinueMutation(
+    { ...args, fallback: null },
+    targetHostId,
+    args.onClose,
+  );
+  return { targetHostId, targetLabel, ...action };
+}
+
+function liveMoveUnavailable(): void {
+  toast("This chat can't move to that computer right now.");
+}
+
+function useContinueMutation(
+  args: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly name: string;
+    readonly fallback: (() => void) | null;
+  },
+  targetHostId: string | null,
+  onClose: (() => void) | null,
+) {
   const namedClient = useHostClientForHostId(targetHostId);
   const targetClient = targetHostId === null ? null : namedClient;
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
-  const eligible = targetHostId !== null && sourceIsRemoved(sourceEntry);
   const { epicId, chatId, name, fallback } = args;
   const noun = chatNoun(useChatTitleKind(chatId));
   const mutation = useHostMutation({
@@ -193,9 +274,54 @@ export function useChatContinueHere(args: {
     }),
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
+      // A Give can close the source session before the reply arrives.
+      // Mutation-level callbacks survive the source tile unmounting.
+      onSuccess: (answer) => {
+        if (answer.kind === "refused") {
+          if (answer.reason === "other-environment") {
+            (fallback ?? liveMoveUnavailable)();
+            return;
+          }
+          if (answer.reason === "source-live") {
+            if (fallback === null) liveMoveUnavailable();
+            else
+              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
+            return;
+          }
+          if (answer.reason === "never-published") {
+            toast(`This ${noun} has nothing saved to continue from.`);
+            return;
+          }
+        }
+        // Accepted, ready, or already moved by another press: open the
+        // chat where it now belongs.
+        const ownerHostId = answer.ownerHostId;
+        if (ownerHostId === null) return;
+        invalidateTaskLists(queryClient, epicId);
+        openTile(
+          {
+            node: {
+              id: chatId,
+              instanceId: crypto.randomUUID(),
+              type: "chat",
+              name,
+              hostId: ownerHostId,
+            },
+            target: { epicId },
+            gesture: "explicit",
+            modifiers: null,
+            placement: null,
+            // Dedupe is per host: the dead tab on the old host never matches,
+            // and a second press focuses the tab the first one opened.
+            dedupe: true,
+            source: "direct_ui",
+          },
+          "user",
+        );
+      },
       onError: (error) => {
         if (isUnservedMethodCode(error.code)) {
-          fallback();
+          (fallback ?? liveMoveUnavailable)();
           return;
         }
         // The target refuses before the chat moves when its store cannot keep
@@ -219,60 +345,8 @@ export function useChatContinueHere(args: {
     // it, so the server moves the chat at most once for this press.
     mutate(
       { operationId: crypto.randomUUID() },
-      {
-        onSuccess: (answer) => {
-          if (answer.kind === "refused") {
-            if (answer.reason === "other-environment") {
-              fallback();
-              return;
-            }
-            if (answer.reason === "source-live") {
-              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
-              return;
-            }
-            if (answer.reason === "never-published") {
-              toast(`This ${noun} has nothing saved to continue from.`);
-              return;
-            }
-          }
-          // Accepted, ready, or already moved by another press: open the
-          // chat where it now belongs.
-          const ownerHostId = answer.ownerHostId;
-          if (ownerHostId === null) return;
-          invalidateTaskLists(queryClient, epicId);
-          openTile(
-            {
-              node: {
-                id: chatId,
-                instanceId: crypto.randomUUID(),
-                type: "chat",
-                name,
-                hostId: ownerHostId,
-              },
-              target: { epicId },
-              gesture: "explicit",
-              modifiers: null,
-              placement: null,
-              // Dedupe is per host: the dead tab on the old host never matches,
-              // and a second press focuses the tab the first one opened.
-              dedupe: true,
-              source: "direct_ui",
-            },
-            "user",
-          );
-        },
-      },
+      onClose === null ? undefined : { onSettled: onClose },
     );
-  }, [
-    targetHostId,
-    mutate,
-    fallback,
-    openTile,
-    queryClient,
-    epicId,
-    chatId,
-    name,
-    noun,
-  ]);
-  return { eligible, targetLabel, continueHere, continuing: isPending };
+  }, [targetHostId, mutate, onClose]);
+  return { continueHere, continuing: isPending };
 }

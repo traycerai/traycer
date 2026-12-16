@@ -4,34 +4,14 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { create } from "zustand";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { ChatAccumulatedFileChange } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  ChatAccumulatedFileChangeSummary,
-  ChatReadAccumulatedFileChangeResponse,
-  ChatTranscriptDerived,
-} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
-import type { SnapshotBundleSectionEntry } from "@/lib/chat/snapshot-bundle-section-entries";
 import {
-  makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
 } from "@/lib/chat/snapshot-diff-tile";
-import { createAppQueryClient } from "@/lib/query-client";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  HostDirectoryReadingContext,
-  type HostDirectoryReading,
-} from "@/hooks/host/use-host-directory-reading";
 import {
   DEFAULT_DIFF_VIEWER_PREFERENCES,
   type DiffViewerPreferences,
@@ -48,11 +28,7 @@ import type {
   SnapshotDiffTileRef,
 } from "@/stores/epics/canvas/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  notifyManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TabHostProvider } from "../../tab-host-provider";
 import { documentFileDiffCopy } from "@/lib/chat/file-edit-reason-copy";
 
@@ -61,36 +37,19 @@ interface SnapshotTestStore {
   readonly messages: [];
   readonly liveAssistantMessage: null;
   readonly accumulatedFileChanges: ReadonlyArray<ChatAccumulatedFileChange>;
-  // Default empty with `transcriptDerived: null` for the pre-windowed fixture,
-  // where contents ride `accumulatedFileChanges` above; windowed bundle tests
-  // set `transcriptDerived` non-null and populate summaries below.
-  readonly accumulatedFileChangeSummaries: ReadonlyArray<ChatAccumulatedFileChangeSummary>;
-  readonly accumulatedSummaryGenerationSeated: boolean;
-  readonly accumulatedSummaryAssemblyStarted: boolean;
-  readonly accumulatedFileChangeCount: number;
-  readonly transcriptDerived: ChatTranscriptDerived | null;
+  // Empty, and `transcriptDerived: null` with it: this fixture is the
+  // pre-windowed line, where the contents ride the snapshot above.
+  readonly accumulatedFileChangeSummaries: [];
+  readonly transcriptDerived: null;
 }
 
 interface DiffPrimitiveCall {
   readonly patch: string;
-  readonly cacheScope: string;
   readonly mode: DiffViewerPreferences["mode"];
   readonly wordWrap: boolean;
   readonly backgrounds: boolean;
   readonly lineNumbers: boolean;
   readonly indicatorStyle: DiffViewerPreferences["indicatorStyle"];
-}
-
-interface VirtuosoMockProps {
-  readonly data: ReadonlyArray<SnapshotBundleSectionEntry>;
-  readonly itemContent: (
-    index: number,
-    item: SnapshotBundleSectionEntry,
-  ) => ReactNode;
-  readonly computeItemKey: (
-    index: number,
-    item: SnapshotBundleSectionEntry,
-  ) => string;
 }
 
 interface SnapshotDiffQueryCall {
@@ -146,7 +105,6 @@ const state = vi.hoisted(() => ({
     readonly epicId: string;
     readonly chatId: string;
   } | null,
-  tabClient: null as HostClient<HostRpcRegistry> | null,
   buildPatch: vi.fn(),
   diffPrimitiveCalls: [] as DiffPrimitiveCall[],
   // Tracked (not a static return) so a PDF short-circuit test can assert the
@@ -171,7 +129,6 @@ const SNAPSHOT_PATCH = [
 ].join("\n");
 
 vi.mock("@/lib/registries/chat-session-registry", () => ({
-  noteChatSessionChatHost: () => undefined,
   useChatSessionHandle: () => state.handle,
 }));
 
@@ -180,7 +137,7 @@ vi.mock("@/lib/registries/chat-session-registry", () => ({
 // needs the whole host runtime; the query is mocked just below, so the seam is
 // what matters here, not a live client.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => state.tabClient,
+  useTabHostClient: () => null,
 }));
 
 vi.mock("@/hooks/snapshots/use-snapshot-diff-query", () => ({
@@ -233,63 +190,17 @@ vi.mock(
   },
 );
 
-vi.mock("react-virtuoso", async () => {
-  const React = await vi.importActual<typeof import("react")>("react");
-  return {
-    Virtuoso: React.forwardRef<unknown, VirtuosoMockProps>((props, ref) => {
-      React.useImperativeHandle(ref, () => ({
-        getState: (
-          callback: (snapshot: { readonly scrollTop: number }) => void,
-        ) => {
-          callback({ scrollTop: 0 });
-        },
-      }));
-      return (
-        <div data-testid="virtuoso">
-          {props.data.map((item, index) => (
-            <div key={props.computeItemKey(index, item)}>
-              {props.itemContent(index, item)}
-            </div>
-          ))}
-        </div>
-      );
-    }),
-  };
-});
-
-vi.mock("@/lib/diff/snapshot-diff-patch", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/diff/snapshot-diff-patch")>();
-  return {
-    ...actual,
-    buildSnapshotUnifiedPatchBundle: state.buildPatch,
-  };
-});
+vi.mock("@/lib/diff/snapshot-diff-patch", () => ({
+  buildSnapshotUnifiedPatchBundle: state.buildPatch,
+}));
 
 vi.mock("@/components/diff/diff-content-primitive", () => ({
-  DiffContentFrame: (props: {
-    readonly children: ReactNode;
-    readonly scrollContainerRef:
-      | ((element: HTMLDivElement | null) => void)
-      | null;
-  }) => (
-    <div
-      ref={props.scrollContainerRef ?? undefined}
-      data-testid="snapshot-diff-frame"
-    >
-      {props.children}
-    </div>
+  DiffContentFrame: (props: { readonly children: ReactNode }) => (
+    <div data-testid="snapshot-diff-frame">{props.children}</div>
   ),
   DiffContentPrimitive: (props: DiffPrimitiveCall) => {
     state.diffPrimitiveCalls.push(props);
-    return (
-      <div
-        data-testid="snapshot-diff-primitive"
-        data-cache-scope={props.cacheScope}
-      >
-        {props.patch}
-      </div>
-    );
+    return <div data-testid="snapshot-diff-primitive" />;
   },
 }));
 
@@ -352,29 +263,9 @@ function renderSnapshotTile(node: SnapshotDiffTileRef): void {
   );
 }
 
-function createSnapshotTestStore(
-  overrides: Partial<SnapshotTestStore>,
-): UseBoundStore<StoreApi<SnapshotTestStore>> {
-  return create<SnapshotTestStore>(() => ({
-    snapshotLoaded: true,
-    messages: [],
-    liveAssistantMessage: null,
-    accumulatedFileChanges: [
-      cumulativeChange("src/a.ts", "const a = 1;\n", "const a = 2;\n"),
-    ],
-    accumulatedFileChangeSummaries: [],
-    accumulatedSummaryGenerationSeated: false,
-    accumulatedSummaryAssemblyStarted: false,
-    accumulatedFileChangeCount: 0,
-    transcriptDerived: null,
-    ...overrides,
-  }));
-}
-
 describe("<SnapshotDiffTileBody />", () => {
   beforeEach(() => {
     state.diffPrimitiveCalls = [];
-    state.tabClient = null;
     state.buildPatch.mockReset();
     state.buildPatch.mockImplementation(
       (args: { readonly ignoreWhitespace: boolean }) =>
@@ -390,7 +281,16 @@ describe("<SnapshotDiffTileBody />", () => {
     state.handle = {
       epicId: "epic-1",
       chatId: "chat-1",
-      store: createSnapshotTestStore({}),
+      store: create<SnapshotTestStore>(() => ({
+        snapshotLoaded: true,
+        messages: [],
+        liveAssistantMessage: null,
+        accumulatedFileChanges: [
+          cumulativeChange("src/a.ts", "const a = 1;\n", "const a = 2;\n"),
+        ],
+        accumulatedFileChangeSummaries: [],
+        transcriptDerived: null,
+      })),
     };
     useSettingsStore.setState({
       diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
@@ -469,10 +369,14 @@ describe("<SnapshotDiffTileBody />", () => {
       chatId: "chat-1",
       filePath: "src/a.ts",
     });
-    const handleStore = createSnapshotTestStore({
+    const handleStore = create<SnapshotTestStore>(() => ({
       snapshotLoaded: false,
+      messages: [],
+      liveAssistantMessage: null,
       accumulatedFileChanges: [],
-    });
+      accumulatedFileChangeSummaries: [],
+      transcriptDerived: null,
+    }));
     state.handle = { epicId: "epic-1", chatId: "chat-1", store: handleStore };
     state.buildPatch.mockReturnValue(SNAPSHOT_PATCH);
 
@@ -688,349 +592,7 @@ describe("<SnapshotDiffTileBody />", () => {
       "docs/report.pdf",
     );
   });
-
-  it("withholds old and partial bundle diffs when chat summaries change during an in-flight read, then shows only the complete matching new set", async () => {
-    const { host, store, node } = await setupWindowedBundleCase();
-    expectBundleLoadingWithheld(node);
-
-    // Move summaries into generation 2 (partial first summary) while `src/b.ts`
-    // (digest-b-1) is still held in flight, then resolve `src/a.ts` (digest-a-2).
-    act(() => {
-      store.setState({
-        accumulatedSummaryAssemblyStarted: true,
-        accumulatedFileChangeSummaries: [summary("src/a.ts", "digest-a-2")],
-      });
-    });
-    await host.waitForRead("src/a.ts", "digest-a-2");
-    await host.settleRead("src/a.ts", "digest-a-2", {
-      stale: false,
-      beforeContent: "const a = 'new-a-before';\n",
-      afterContent: "const a = 'new-a-after';\n",
-    });
-    expectBundleLoadingWithheld(node);
-
-    // Complete generation 2 summaries, dispatch `src/b.ts` (digest-b-2), and
-    // release the held old `src/b.ts` (digest-b-1) while `digest-b-2` is pending.
-    act(() => {
-      store.setState({
-        accumulatedSummaryAssemblyStarted: false,
-        accumulatedFileChangeSummaries: [
-          summary("src/a.ts", "digest-a-2"),
-          summary("src/b.ts", "digest-b-2"),
-        ],
-      });
-    });
-    await host.waitForRead("src/b.ts", "digest-b-2");
-    await host.settleRead("src/b.ts", "digest-b-1", {
-      stale: false,
-      beforeContent: "const b = 'old-b-before';\n",
-      afterContent: "const b = 'old-b-after';\n",
-    });
-    expectBundleLoadingWithheld(node);
-
-    await host.settleRead("src/b.ts", "digest-b-2", {
-      stale: false,
-      beforeContent: "const b = 'new-b-before';\n",
-      afterContent: "const b = 'new-b-after';\n",
-    });
-    expectCompleteNewBundleRendered(node);
-  });
-
-  it("withholds partial bundle diffs when an old digest resolves stale until updated summaries complete the matching new set", async () => {
-    const { host, store, node } = await setupWindowedBundleCase();
-
-    await host.settleRead("src/b.ts", "digest-b-1", { stale: true });
-    expect(state.diffPrimitiveCalls).toEqual([]);
-    expect(screen.queryByTestId("virtuoso")).toBeNull();
-    expect(
-      screen.getByTestId(`snapshot-diff-unavailable-${node.id}`),
-    ).toBeTruthy();
-
-    act(() => {
-      store.setState({
-        accumulatedFileChangeSummaries: [
-          summary("src/a.ts", "digest-a-2"),
-          summary("src/b.ts", "digest-b-2"),
-        ],
-      });
-    });
-    await host.waitForRead("src/a.ts", "digest-a-2");
-    await host.waitForRead("src/b.ts", "digest-b-2");
-
-    await host.settleRead("src/a.ts", "digest-a-2", {
-      stale: false,
-      beforeContent: "const a = 'new-a-before';\n",
-      afterContent: "const a = 'new-a-after';\n",
-    });
-    expectBundleLoadingWithheld(node);
-
-    await host.settleRead("src/b.ts", "digest-b-2", {
-      stale: false,
-      beforeContent: "const b = 'new-b-before';\n",
-      afterContent: "const b = 'new-b-after';\n",
-    });
-    expectCompleteNewBundleRendered(node);
-  });
 });
-
-const WINDOWED_HOST: HostDirectoryEntry = {
-  ...mockLocalHostEntry,
-  label: "Studio Mac",
-};
-const WINDOWED_DIRECTORY: HostDirectoryReading = {
-  entries: [WINDOWED_HOST],
-  loading: false,
-};
-const WINDOWED_TRANSCRIPT_DERIVED: ChatTranscriptDerived = {
-  latestAssistantUsage: null,
-  pinnedTodo: null,
-  pinnedTaskTodoItems: [],
-  latestForkableAssistantMessageId: null,
-  restorableSetupInterruption: null,
-  interviewAnswerability: [],
-  latestAssistantAuthFailureTurnKey: null,
-  setupCardWindows: [],
-};
-
-function readKey(filePath: string, digest: string): string {
-  return `${filePath}\u0000${digest}`;
-}
-
-function matchesReadQueryKey(
-  queryKey: readonly unknown[],
-  filePath: string,
-  digest: string,
-): boolean {
-  if (
-    !hostQueryKeys.matchesMethodOnAnyHost(
-      queryKey,
-      "chat.readAccumulatedFileChange",
-    )
-  ) {
-    return false;
-  }
-  const methodIndex = queryKey.indexOf("chat.readAccumulatedFileChange");
-  const params = methodIndex >= 0 ? queryKey[methodIndex + 1] : undefined;
-  if (params === null || typeof params !== "object" || Array.isArray(params)) {
-    return false;
-  }
-  return (
-    "filePath" in params &&
-    params.filePath === filePath &&
-    "digest" in params &&
-    params.digest === digest
-  );
-}
-
-interface WindowedCumulativeReadHost {
-  readonly queryClient: QueryClient;
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly waitForRead: (filePath: string, digest: string) => Promise<void>;
-  readonly settleRead: (
-    filePath: string,
-    digest: string,
-    response: ChatReadAccumulatedFileChangeResponse,
-  ) => Promise<void>;
-}
-
-function createWindowedCumulativeReadHost(): WindowedCumulativeReadHost {
-  const queryClient = createAppQueryClient();
-  const pendingReads = new Map<
-    string,
-    {
-      readonly resolve: (value: ChatReadAccumulatedFileChangeResponse) => void;
-    }
-  >();
-  const arrivalWaiters = new Map<string, () => void>();
-  let requestCount = 0;
-
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === WINDOWED_HOST.hostId ? WINDOWED_HOST : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-bundle-${String((requestCount += 1))}`,
-      handlers: {
-        "chat.readAccumulatedFileChange": (params) =>
-          new Promise<ChatReadAccumulatedFileChangeResponse>((resolve) => {
-            const key = readKey(params.filePath, params.digest);
-            pendingReads.set(key, { resolve });
-            const waiter = arrivalWaiters.get(key);
-            if (waiter !== undefined) {
-              arrivalWaiters.delete(key);
-              waiter();
-            }
-          }),
-      },
-    }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-
-  const waitForRead = (filePath: string, digest: string): Promise<void> => {
-    const key = readKey(filePath, digest);
-    if (pendingReads.has(key)) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      arrivalWaiters.set(key, resolve);
-    });
-  };
-
-  const isReadIdle = (filePath: string, digest: string): boolean => {
-    const queries = queryClient.getQueryCache().findAll({
-      predicate: (candidate) =>
-        matchesReadQueryKey(candidate.queryKey, filePath, digest),
-    });
-    return queries.every((query) => query.state.fetchStatus === "idle");
-  };
-
-  const settleRead = async (
-    filePath: string,
-    digest: string,
-    response: ChatReadAccumulatedFileChangeResponse,
-  ): Promise<void> => {
-    const key = readKey(filePath, digest);
-    const pending = pendingReads.get(key);
-    if (pending === undefined) {
-      throw new Error(`Expected pending read for ${filePath} (${digest})`);
-    }
-    pendingReads.delete(key);
-    const settled = isReadIdle(filePath, digest)
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => {
-          const unsubscribe = queryClient.getQueryCache().subscribe(() => {
-            if (isReadIdle(filePath, digest)) {
-              unsubscribe();
-              resolve();
-            }
-          });
-          if (isReadIdle(filePath, digest)) {
-            unsubscribe();
-            resolve();
-          }
-        });
-    await act(async () => {
-      pending.resolve(response);
-      await settled;
-      await new Promise<void>((resolve) => {
-        notifyManager.schedule(resolve);
-      });
-    });
-  };
-
-  return {
-    queryClient,
-    client: spine.createRequester(WINDOWED_HOST),
-    waitForRead,
-    settleRead,
-  };
-}
-
-function summary(
-  filePath: string,
-  digest: string,
-): ChatAccumulatedFileChangeSummary {
-  return {
-    filePath,
-    operation: "edit",
-    diffSource: "snapshot",
-    reason: "snapshot",
-    undoable: true,
-    hasContents: true,
-    digest,
-    counts: { additions: 1, deletions: 1 },
-  };
-}
-
-async function setupWindowedBundleCase(): Promise<{
-  readonly host: WindowedCumulativeReadHost;
-  readonly store: UseBoundStore<StoreApi<SnapshotTestStore>>;
-  readonly node: SnapshotDiffTileRef;
-}> {
-  const host = createWindowedCumulativeReadHost();
-  const store = createSnapshotTestStore({
-    accumulatedFileChanges: [],
-    accumulatedFileChangeCount: 2,
-    accumulatedSummaryGenerationSeated: true,
-    accumulatedSummaryAssemblyStarted: false,
-    accumulatedFileChangeSummaries: [
-      summary("src/a.ts", "digest-a-1"),
-      summary("src/b.ts", "digest-b-1"),
-    ],
-    transcriptDerived: WINDOWED_TRANSCRIPT_DERIVED,
-  });
-  state.tabClient = host.client;
-  state.handle = { epicId: "epic-1", chatId: "chat-1", store };
-
-  const node = makeSnapshotCumulativeBundleDiffTile({
-    hostId: WINDOWED_HOST.hostId,
-    chatId: "chat-1",
-    filePaths: ["src/a.ts", "src/b.ts"],
-  });
-  render(
-    <QueryClientProvider client={host.queryClient}>
-      <HostDirectoryReadingContext value={WINDOWED_DIRECTORY}>
-        <TabHostProvider hostId={WINDOWED_HOST.hostId}>
-          <TileFindScope
-            node={node}
-            viewTabId="view-1"
-            tileId={node.id}
-            epicId="epic-1"
-            isActive
-          >
-            <TooltipProvider>
-              <SnapshotDiffTileBody node={node} viewTabId="view-1" />
-            </TooltipProvider>
-          </TileFindScope>
-        </TabHostProvider>
-      </HostDirectoryReadingContext>
-    </QueryClientProvider>,
-  );
-
-  await host.waitForRead("src/a.ts", "digest-a-1");
-  await host.waitForRead("src/b.ts", "digest-b-1");
-  await host.settleRead("src/a.ts", "digest-a-1", {
-    stale: false,
-    beforeContent: "const a = 'old-a-before';\n",
-    afterContent: "const a = 'old-a-after';\n",
-  });
-  return { host, store, node };
-}
-
-function expectBundleLoadingWithheld(node: SnapshotDiffTileRef): void {
-  expect(screen.getByLabelText("Loading bundle diff")).toBeTruthy();
-  expect(state.diffPrimitiveCalls).toEqual([]);
-  expect(screen.queryByTestId("virtuoso")).toBeNull();
-  expect(
-    screen.queryByTestId(`snapshot-diff-unavailable-${node.id}`),
-  ).toBeNull();
-}
-
-function expectCompleteNewBundleRendered(node: SnapshotDiffTileRef): void {
-  expect(screen.getByTestId("virtuoso")).toBeTruthy();
-  expect(screen.queryByLabelText("Loading bundle diff")).toBeNull();
-  expect(
-    screen.queryByTestId(`snapshot-diff-unavailable-${node.id}`),
-  ).toBeNull();
-  const primitives = screen.getAllByTestId("snapshot-diff-primitive");
-  expect(primitives).toHaveLength(2);
-  expect(primitives[0]?.getAttribute("data-cache-scope")).toBe(
-    `snapshot-bundle:${node.id}:src/a.ts`,
-  );
-  expect(primitives[0]?.textContent).toContain("new-a-before");
-  expect(primitives[0]?.textContent).toContain("new-a-after");
-  expect(primitives[1]?.getAttribute("data-cache-scope")).toBe(
-    `snapshot-bundle:${node.id}:src/b.ts`,
-  );
-  expect(primitives[1]?.textContent).toContain("new-b-before");
-  expect(primitives[1]?.textContent).toContain("new-b-after");
-  for (const call of state.diffPrimitiveCalls) {
-    expect(call.patch).not.toContain("old-a");
-    expect(call.patch).not.toContain("old-b");
-  }
-}
 
 function tileSnapshot(node: SnapshotDiffTileRef): TileFindStateSnapshot {
   const snapshot =

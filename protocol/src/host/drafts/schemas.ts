@@ -448,12 +448,10 @@ export const DRAFT_BLOB_MAX_BASE64_LENGTH =
   Math.ceil(DRAFT_BLOB_MAX_BYTES / 3) * 4;
 
 /**
- * The decoded ceiling for one non-image file attachment, and its base64 length
- * on the wire. 16 MiB is the cloud's per-blob cap, so a file this accepts can
- * always be published as a chat blob; a larger one would need multipart
- * publication, which does not exist.
+ * The decoded ceiling for one non-image chat file attachment, and its base64
+ * length on the wire. The cloud file-blob path uses the same decoded ceiling.
  */
-export const FILE_ATTACHMENT_MAX_BYTES = 16 * 1024 * 1024;
+export const FILE_ATTACHMENT_MAX_BYTES = 64 * 1024 * 1024;
 export const FILE_ATTACHMENT_MAX_BASE64_LENGTH =
   Math.ceil(FILE_ATTACHMENT_MAX_BYTES / 3) * 4;
 

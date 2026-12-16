@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { USAGE_METRIC_LABELS } from "@/lib/usage-analytics/usage-metric-labels";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { UsageMetric } from "@/lib/usage-analytics/usage-chart-data";
+import {
+  USAGE_METRICS,
+  type UsageMetric,
+} from "@/lib/usage-analytics/usage-chart-data";
 
 export interface UsageMetricToggleProps {
   readonly metric: UsageMetric;
@@ -13,16 +16,21 @@ export function UsageMetricToggle(props: UsageMetricToggleProps): ReactNode {
     <Tabs
       value={props.metric}
       onValueChange={(value) => {
-        if (value === "cost" || value === "tokens") props.onChange(value);
+        const metric = USAGE_METRICS.find((entry) => entry === value);
+        if (metric !== undefined) props.onChange(metric);
       }}
     >
       <TabsList aria-label="Metric">
-        <TabsTrigger value="cost" data-testid="usage-metric-cost">
-          {USAGE_METRIC_LABELS.cost}
-        </TabsTrigger>
-        <TabsTrigger value="tokens" data-testid="usage-metric-tokens">
-          {USAGE_METRIC_LABELS.tokens}
-        </TabsTrigger>
+        {USAGE_METRICS.map((metric) => (
+          <TabsTrigger
+            key={metric}
+            value={metric}
+            data-testid={`usage-metric-${metric}`}
+            className="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5"
+          >
+            {USAGE_METRIC_LABELS[metric]}
+          </TabsTrigger>
+        ))}
       </TabsList>
     </Tabs>
   );

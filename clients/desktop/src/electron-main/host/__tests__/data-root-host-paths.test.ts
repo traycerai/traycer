@@ -23,7 +23,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { config } from "../../../config";
 import { sandboxHome } from "../../__tests__/sandbox-home";
-import { resolvePreferredHostFilePath } from "../../selection/preferred-host-store";
 import { resolveDesktopStateFilePath } from "../../windows/desktop-state-store";
 import {
   cliLockPath,
@@ -143,9 +142,6 @@ function expectHostPaths(root: string): void {
   expect(resolveDesktopStateFilePath()).toBe(
     join(environmentBase(root), "desktop-windows.json"),
   );
-  expect(resolvePreferredHostFilePath()).toBe(
-    join(environmentBase(root), "desktop-preferred-host.json"),
-  );
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -203,7 +199,6 @@ describe.skipIf(process.platform === "win32")(
         ],
         ["cliLockPath", () => cliLockPath("production")],
         ["resolveDesktopStateFilePath", () => resolveDesktopStateFilePath()],
-        ["resolvePreferredHostFilePath", () => resolvePreferredHostFilePath()],
       ];
       for (const [name, run] of calls) {
         let caught: unknown = null;

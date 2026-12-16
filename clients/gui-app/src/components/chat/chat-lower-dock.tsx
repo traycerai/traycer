@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -23,13 +22,18 @@ import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-pa
 import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import { ChatPullRequestsPanel } from "@/components/chat/chat-pull-requests-panel";
+import type { OwnerPrItem } from "@/hooks/pr/use-owner-pr-references";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   useChatDockOpenStore,
-  useChatDockWorkerListOpen,
+  useChatDockLineListOpen,
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -37,16 +41,27 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
+  ChatDockPhoneLineProvider,
+  ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  useChatDockListRoom,
+} from "@/components/chat/chat-dock-overlay-list";
+import { CHAT_DOCK_GROUND_ATTRIBUTE } from "@/components/chat/chat-dock-outside-press";
 import {
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
+import { useOpenRequestsShown } from "@/components/chat/open-requests-shown";
 import {
   ChatDockRowLeadContext,
   useChatDockCompactStrip,
   type ChatDockCompactStripValue,
+  type ChatDockLineSection,
   type ChatDockPillJoin,
+  type ChatDockRequestsLine,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
@@ -149,6 +164,7 @@ export interface ChatLowerDockProps {
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   /** The sandboxes this chat's agent created, oldest first. */
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
+  readonly pullRequests?: readonly OwnerPrItem[];
   /**
    * One sandbox's row in the Sandboxes panel. The surface's own, because a
    * row's Open and Stop act on a real sandbox in a chat and on nothing in the
@@ -227,14 +243,26 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // all and must still draw them (A.4.4).
   const strip = useChatDockCompactStrip();
   const lead = use(ChatDockRowLeadContext);
+  const shownRequests = useOpenRequestsShown();
+  const requests = shownRequests === null ? null : shownRequests.line;
+  // The sections ahead of the dock's own: the requests first, since they are
+  // what waits on the person, then a bot's chat's workers.
+  const lineSections = dockLineSections(requests, lead);
+  const lineList = dockLineList(requests, lead);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
   // The composer below on its one row (a phone on its side keeps the dock
   // visible) takes the narrower gutter, and the frame standing on it takes
   // the same, so the two keep one width.
   const oneRowBelow = use(ComposerFocusLayoutContext);
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
+  const phone = useIsMobileViewport();
+  // State rather than a ref: the phone's line reads the dock's box to tell a
+  // tap outside it and to find its controls.
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  // The room an open list may take, for every list's box to read from its
+  // first frame.
+  useChatDockListRoom(dock);
+  const lineListOpen = useChatDockLineListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must
   // re-render once it exists.
@@ -255,7 +283,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     planDockRow(section, props.hotspots[section], props.folded),
   );
   const anyRowVisible = rows.some((row) => row.showRow);
-  const pillShown = dockPillShown(strip, lead);
+  const pillShown = dockPillShown(strip, lineSections);
   // The Message queue is not a dock member (G1-G2): never a pill, never hidden,
   // never reordered. Whenever it holds anything it is the frame's LAST child,
   // so it sits directly on the composer under every row and attached panel.
@@ -290,12 +318,14 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     if (strip === null || openSection === null) return;
     const closingSection = openSection;
     strip.onToggle(closingSection);
-    dockRef.current
+    // Its own segment, or the phone's one chip, which stands for every
+    // section.
+    dock
       ?.querySelector<HTMLButtonElement>(
-        `[data-testid="chat-dock-chip-${closingSection}"]`,
+        `[data-testid="chat-dock-chip-${closingSection}"], [data-dock-phone-chip] button`,
       )
       ?.focus();
-  }, [strip, openSection]);
+  }, [strip, openSection, dock]);
   // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
   // pills are a switcher over a single box, so replacing what is inside it
   // must ease the box's height from one content's to the other's rather than
@@ -331,30 +361,49 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   return (
     <ChatDockCompactStripProvider value={drawnStrip}>
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
-        <div
-          ref={dockRef}
-          className={cn("pointer-events-none", dockGutter(oneRowBelow))}
-          data-testid="chat-lower-dock"
+        <ChatDockPhoneLineProvider
+          phone={phone}
+          epicId={props.epicId}
+          chatId={props.chatId}
+          workerSections={lineSections}
+          snapshotLoaded={props.snapshotLoaded}
+          dock={dock}
         >
           <div
+            ref={setDock}
             className={cn(
-              // No gap: the pill stands on the frame, or on the composer
-              // under an empty frame, as a tab on its top-right corner.
-              "mx-auto flex w-full flex-col",
-              // In the bots view, no fill and no pointer events of its own:
-              // the conversation shows, and scrolls, through every part of
-              // the dock that is not the line or the frame, each of which
-              // paints itself. Every other chat keeps the dock on its own
-              // ground.
-              courierSkin
-                ? "pointer-events-none"
-                : "pointer-events-auto bg-canvas",
-              readingWidth.className,
-              DOCK_TOP_PADDING[props.topSpacing],
+              "pointer-events-none",
+              // While a list a chip opened lies over the conversation, the
+              // dock is solid and takes the pointer across the pane's whole
+              // width, from its top down to the message box, so no message
+              // shows or answers beside the line or the list. Read from the
+              // list's own mark, so it also holds while the list collapses.
+              "has-[[data-chat-dock-overlay-list]]:pointer-events-auto has-[[data-chat-dock-overlay-list]]:bg-canvas",
+              dockGutter(oneRowBelow),
             )}
-            style={{ maxWidth: readingWidth.maxWidth }}
+            data-testid="chat-lower-dock"
+            {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
           >
-            {/* One stack, two clusters (A.5, L-97): the line with the pill,
+            <div
+              {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
+              className={cn(
+                // No gap: the pill stands on the frame, or on the composer
+                // under an empty frame, as a tab on its top-right corner.
+                "mx-auto flex w-full flex-col",
+                // In the bots view, no fill and no pointer events of its own:
+                // the conversation shows, and scrolls, through every part of
+                // the dock that is not the line or the frame, each of which
+                // paints itself. Every other chat keeps the dock on its own
+                // ground.
+                courierSkin
+                  ? "pointer-events-none"
+                  : "pointer-events-auto bg-canvas",
+                readingWidth.className,
+                DOCK_TOP_PADDING[props.topSpacing],
+              )}
+              style={{ maxWidth: readingWidth.maxWidth }}
+            >
+              {/* One stack, two clusters (A.5, L-97): the line with the pill,
               then the joined frame tucked under the input. The pill stands
               ON the frame rather than between it and the composer, because
               anything between the two would have to break the `-mb-px` tuck
@@ -365,14 +414,15 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               side effect of a move, which is not what L-68..L-71 describe - so
               `normalizeArrangement`'s cross-cluster refusal keeps meaning what
               it says. */}
-            <ChatDockLine
-              lead={lead}
-              passThrough={courierSkin}
-              join={dockPillJoin(attachedSlot, lead, separatedBelow)}
-              snapshotLoaded={props.snapshotLoaded}
-              onSettled={markStripSettled}
-            />
-            {/* The box the dock's rows are laid out in, which is what a canvas
+              <ChatDockLine
+                lead={lead}
+                sections={lineSections}
+                passThrough={courierSkin}
+                join={dockPillJoin(attachedSlot, lineList, separatedBelow)}
+                snapshotLoaded={props.snapshotLoaded}
+                onSettled={markStripSettled}
+              />
+              {/* The box the dock's rows are laid out in, which is what a canvas
               drag reorders inside, under ONE quick-verb menu for the
               whole stack (L-144). A right-click anywhere on a row that does
               not belong to a control with a menu of its own - its header, its
@@ -380,13 +430,16 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               which member from the element under the pointer, exactly as the
               composer's toolbar clusters do, so the dock's members cost one
               Radix root between them. */}
-            <LayoutClusterContextMenu>
-              <div
-                {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
-                data-testid="chat-dock-frame"
-                className={dockFrameClass(pillShown)}
-              >
-                {/* The one pill-opened panel, topmost and replaceable (L-142):
+              <LayoutClusterContextMenu>
+                <div
+                  {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
+                  data-testid="chat-dock-frame"
+                  // A list is open in it: on a phone on its side the dock's
+                  // strip makes room for one (`chat-tile-lower-surfaces.tsx`).
+                  data-dock-list-open={dockListOpenMark(attached, lineList)}
+                  className={dockFrameClass(pillShown)}
+                >
+                  {/* The one pill-opened panel, topmost and replaceable (L-142):
                   clicking another pill puts a different section here, clicking
                   the open pill empties it. The fixed full rows follow, in dock
                   order, so the members the user chose to keep stay next to the
@@ -398,58 +451,95 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                   PANE VISIBILITY, so a conditional root here would reconcile
                   a different element every time the user switched tabs and
                   destroy the open panel's scroll position with it. */}
-                {/* Keyed by whether a worker list took over: within the dock
+                  {/* Keyed by whether a worker list (or the requests' list) took over: within the dock
                   group the key stays `"dock"` (so switching tabs never
                   remounts the open panel, and dock->dock swaps crossfade and
                   dock->closed collapses as before), while a cross-group swap
                   to or from a worker list unmounts/mounts synchronously in the
                   same commit with no exit overlap. */}
-                <AnimatePresence
-                  key={workerListOpen ? "worker" : "dock"}
-                  initial={false}
-                >
-                  {attachedSlot}
-                </AnimatePresence>
-                <DockWorkerList lead={lead} separated={separatedBelow} />
-                {dockRows({
-                  rows,
-                  // `false`: the rule between the panel and the first row is
-                  // the PANEL's own bottom border now (L-150), so it collapses
-                  // with it instead of dropping a frame early. Rows still
-                  // separate from each other.
-                  separatedBefore: false,
-                  dock: props,
-                })}
-                {/* Passive: it is chrome the editor cannot customize, so a
+                  <ChatDockPhoneSwitcher />
+                  <AnimatePresence
+                    key={lineListOpen ? "worker" : "dock"}
+                    initial={false}
+                  >
+                    {attachedSlot}
+                  </AnimatePresence>
+                  <DockLineList list={lineList} separated={separatedBelow} />
+                  {dockRows({
+                    rows,
+                    // `false`: the rule between the panel and the first row is
+                    // the PANEL's own bottom border now (L-150), so it collapses
+                    // with it instead of dropping a frame early. Rows still
+                    // separate from each other.
+                    separatedBefore: false,
+                    dock: props,
+                  })}
+                  {/* Passive: it is chrome the editor cannot customize, so a
                     layout session dims it like the transcript, and the canvas
                     names it with a cue rather than a setting. */}
-                {queueVisible ? (
-                  <div
-                    data-layout-passive
-                    data-layout-cue="Message queue · Always here"
-                  >
-                    <ChatDockQueuePanel
-                      dock={props}
-                      separated={anyRowVisible}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            </LayoutClusterContextMenu>
+                  {queueVisible ? (
+                    <div
+                      data-layout-passive
+                      data-layout-cue="Message queue · Always here"
+                    >
+                      <ChatDockQueuePanel
+                        dock={props}
+                        separated={anyRowVisible}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </LayoutClusterContextMenu>
+            </div>
           </div>
-        </div>
+        </ChatDockPhoneLineProvider>
       </ChatDockPillActionsHostProvider>
     </ChatDockCompactStripProvider>
   );
 }
 
-/** Whether the dock draws its pill: a section's segment or a worker's. */
+/**
+ * Marks the frame while a list is open in it: a section's, a worker's or the
+ * requests'.
+ */
+function dockListOpenMark(
+  attached: ReactNode,
+  lineList: ReactNode,
+): "" | undefined {
+  return attached !== null || lineList !== null ? "" : undefined;
+}
+
+/**
+ * The list open below the line in a list's place: the requests' or a
+ * worker's, at most one at a time; `null` when neither is.
+ */
+function dockLineList(
+  requests: ChatDockRequestsLine | null,
+  lead: ChatDockRowLead | null,
+): ReactNode {
+  if (requests !== null && requests.list !== null) return requests.list;
+  return lead === null ? null : lead.list;
+}
+
+/**
+ * The line's sections ahead of the dock's own: the open requests, then a bot's
+ * chat's worker lists; none when there are neither.
+ */
+function dockLineSections(
+  requests: ChatDockRequestsLine | null,
+  lead: ChatDockRowLead | null,
+): ReadonlyArray<ChatDockLineSection> {
+  const workers = lead === null ? [] : lead.workerSections;
+  return requests === null ? workers : [requests.section, ...workers];
+}
+
+/** Whether the dock draws its pill: any section's segment. */
 function dockPillShown(
   strip: ChatDockCompactStripValue | null,
-  lead: ChatDockRowLead | null,
+  lineSections: ReadonlyArray<ChatDockLineSection>,
 ): boolean {
   if (strip !== null && strip.chips.length > 0) return true;
-  return lead !== null && lead.segments !== null;
+  return lineSections.length > 0;
 }
 
 /**
@@ -458,11 +548,11 @@ function dockPillShown(
  */
 function dockPillJoin(
   attachedSlot: ReactNode,
-  lead: ChatDockRowLead | null,
+  lineList: ReactNode,
   separatedBelow: boolean,
 ): ChatDockPillJoin {
   if (attachedSlot !== null || separatedBelow) return "frame";
-  return lead !== null && lead.list !== null ? "frame" : "composer";
+  return lineList === null ? "composer" : "frame";
 }
 
 /** The frame, square at the corner under the pill. */
@@ -560,7 +650,7 @@ function useLineSwallowsPresses(
 }
 
 /**
- * The line: the bots view's status text on the left, truncating before it
+ * The line: a bot's status text on the left, truncating before it
  * reaches the pill, and the pill at the right end. One line of one height,
  * whether or not the pill is there, so the conversation's inset never moves
  * as segments come and go. Opaque across its whole width, so no message shows
@@ -574,6 +664,7 @@ function useLineSwallowsPresses(
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
   readonly join: ChatDockPillJoin;
   /** The bots view, where the line lets the pointer through. */
   readonly passThrough: boolean;
@@ -598,7 +689,7 @@ function ChatDockLine(props: {
         </div>
       )}
       <ChatDockCompactStrip
-        leadSegments={lead === null ? null : lead.segments}
+        workerSections={props.sections}
         join={props.join}
         snapshotLoaded={props.snapshotLoaded}
         onSettled={props.onSettled}
@@ -608,19 +699,22 @@ function ChatDockLine(props: {
 }
 
 /**
- * The bots view's open worker list, where a section's list opens: one list at
- * a time, so it and the attached slot never draw together. It draws the rule
- * under itself as the slot does, or the pixel the frame's tuck takes.
+ * The open requests' list or a bot's chat's open worker list, where a
+ * section's list opens: one list at a time, so it and the attached slot never
+ * draw together. It draws the rule under itself as the slot does, or the pixel
+ * the frame's tuck takes, and like the slot it lies over the conversation.
  */
-function DockWorkerList(props: {
-  readonly lead: ChatDockRowLead | null;
+function DockLineList(props: {
+  readonly list: ReactNode;
   readonly separated: boolean;
 }): ReactNode {
-  const { lead } = props;
-  if (lead === null || lead.list === null) return null;
+  if (props.list === null) return null;
   return (
-    <div className={props.separated ? "border-b border-border/50" : "pb-px"}>
-      {lead.list}
+    <div
+      {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
+      className={props.separated ? "border-b border-border/50" : "pb-px"}
+    >
+      {props.list}
     </div>
   );
 }
@@ -669,7 +763,7 @@ function dockRows(props: {
  * readers of that one fact cannot disagree.
  */
 function dockPanel(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly attached: boolean;
   readonly separated: boolean;
   readonly editing: boolean;
@@ -696,10 +790,14 @@ function dockPanel(props: {
 }
 
 function dockPanelContent(
-  section: ChatDockSection,
+  section: ChatDockPanel,
   separated: boolean,
   dock: ChatLowerDockProps,
 ): ReactNode {
+  if (section === "pullRequests") {
+    if (!dock.pullRequests?.length) return null;
+    return <ChatPullRequestsPanel items={dock.pullRequests} />;
+  }
   if (section === "filesChanged") {
     return (
       <ChatAccumulatedChangesPanel

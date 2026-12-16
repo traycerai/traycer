@@ -50,9 +50,12 @@ import {
   handlers,
 } from "./team-providers-test-support";
 
-const apiKeyPageHost = vi.hoisted((): { hostId: string | null } => ({
-  hostId: null,
-}));
+const apiKeyPageHost = vi.hoisted(
+  (): { hostId: string | null; viewerId: string } => ({
+    hostId: null,
+    viewerId: "user-me",
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
@@ -66,7 +69,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => apiKeyPageHost.viewerId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
@@ -107,6 +110,7 @@ function seedLegacyProviderRecords(
 
 afterEach(() => {
   cleanup();
+  apiKeyPageHost.viewerId = "user-me";
   resetTeamPageHarness();
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
@@ -345,17 +349,21 @@ describe("TeamProviders items", () => {
   });
 
   it("orders Plans & limits as Profiles, then rate limits", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [cursorProfile("Cursor Work", 1)]),
-      "environment.secrets.list": () => ({
-        secrets: [cursorKey],
-        removed: [],
-      }),
-      "providers.list": () => ({
-        providers: [cursorProviderListRow()],
-        native: null,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [cursorProfile("Cursor Work", 1)]),
+        "environment.secrets.list": () => ({
+          secrets: [cursorKey],
+          removed: [],
+        }),
+        "providers.list": () => ({
+          providers: [cursorProviderListRow()],
+          native: null,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
@@ -506,19 +514,41 @@ describe("TeamProviders items", () => {
   });
 
   it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
-    const editor = mountTeamPage(poolSource("editor"), {
-      ...handlers(() => [pack("1.2.0", 3)]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 4,
+    apiKeyPageHost.viewerId = "team-test-user";
+    const providerHandlers = {
+      ...handlers(() => [
+        pack("1.2.0", 3),
+        { ...pack("9.9.9", 8), key: "unreported-pack" },
+      ]),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "providers.list": () => ({
+        providers: [
+          { ...providerState("claude-code", null), packId: "claude-pack" },
+        ],
+        native: null,
       }),
-    });
+    };
+    const editor = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...providerHandlers,
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 4,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 20 } },
+    );
     const { unmount } = render(<TeamProviders />, { wrapper: editor.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("tab", { name: "Pack version" }),
     );
     const field = await screen.findByLabelText("claude-pack pinned version");
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    expect(
+      screen.queryByLabelText("unreported-pack pinned version"),
+    ).toBeNull();
     await userEvent.clear(field);
     await userEvent.type(field, "1.3.0");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -537,9 +567,10 @@ describe("TeamProviders items", () => {
     unmount();
     cleanup();
     resetTeamPageHarness();
-    const viewer = mountTeamPage(
+    const viewer = mountVerifiedTeamProvidersPage(
       poolSource("viewer"),
-      handlers(() => [pack("1.2.0", 3)]),
+      providerHandlers,
+      { "providers.list": { major: 10, minor: 20 } },
     );
     render(<TeamProviders />, { wrapper: viewer.Wrapper });
     await userEvent.click(
@@ -548,24 +579,30 @@ describe("TeamProviders items", () => {
     expect(
       await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
     ).toBeTruthy();
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
   });
 
   it("starts a newly selected provider on Plans & limits when the previous provider's Pack version tab is gone", async () => {
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "providers.list": () => ({
-        providers: [
-          {
-            ...providerState("claude-code", null),
-            packId: "claude-pack",
-          },
-          providerState("codex", null),
-        ],
-        native: null,
-      }),
-    });
+    apiKeyPageHost.viewerId = "team-test-user";
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              packId: "claude-pack",
+            },
+            providerState("codex", null),
+          ],
+          native: null,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 20 } },
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
@@ -600,16 +637,20 @@ describe("TeamProviders items", () => {
     );
     const unregister = registerDetailsProvider("env_override", provider);
     try {
-      const harness = mountVerifiedTeamProvidersPage(poolSource("viewer"), {
-        ...handlers(() => [
-          profile(true, 4),
-          envOverride("https://old.example", 7),
-        ]),
-        "providers.list": () => ({
-          providers: [providerState("claude-code", null)],
-          native: null,
-        }),
-      });
+      const harness = mountVerifiedTeamProvidersPage(
+        poolSource("viewer"),
+        {
+          ...handlers(() => [
+            profile(true, 4),
+            envOverride("https://old.example", 7),
+          ]),
+          "providers.list": () => ({
+            providers: [providerState("claude-code", null)],
+            native: null,
+          }),
+        },
+        null,
+      );
       render(<TeamProviders />, { wrapper: harness.Wrapper });
 
       expect(

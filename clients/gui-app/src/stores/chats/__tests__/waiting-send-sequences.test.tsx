@@ -133,6 +133,7 @@ describe("an opening the client sends itself, through the handoff's consumption"
         acceptedActions: state.acceptedActions,
         messages: state.messages,
         failedSendRestoration: state.failedSendRestoration,
+        restorationHeld: false,
         deliveryMessageId: null,
       },
     );

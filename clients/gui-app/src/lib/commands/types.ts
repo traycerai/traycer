@@ -114,8 +114,6 @@ export interface CommandItem {
   readonly actionId: ActionId | null;
   readonly run: CommandRun;
   readonly subpage: CommandSubpage | null;
-  /** An opener leaf that navigates without creating or mutating a resource. */
-  readonly openerNavigation?: true;
   /**
    * Trailing badge text for an "open existing" row whose resolved host
    * differs from the active host (e.g. a chat/terminal listed from a
@@ -148,6 +146,8 @@ export interface CommandItem {
   readonly disabled?: boolean;
   /** Recheck dispatch-time availability for an item backed by live evidence. */
   readonly readDisabled?: () => boolean;
+  /** Browser destinations keep the gesture tied to one row and its displayed wake terms. */
+  readonly browserHostGestureKey?: string;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */

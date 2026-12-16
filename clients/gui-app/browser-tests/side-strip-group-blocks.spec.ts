@@ -196,7 +196,6 @@ test("opens the group's editor from a grouped task's menu and keeps it open once
 }) => {
   await openStrip(page, LAYERED, "dark");
   await page.getByTestId("tab-epic-fixture-alpha").click({ button: "right" });
-  await page.getByText("Task appearance").click();
 
   await page.getByRole("menuitem", { name: "Edit group…" }).click();
 
@@ -228,4 +227,117 @@ test("keeps a split pair in a rail column 4px inside it, as its tiles are", asyn
     expect(box.x - columnBox.x).toBe(4);
     expect(columnBox.x + columnBox.width - (box.x + box.width)).toBe(4);
   }
+});
+
+const KEYBOARD_PX = 310;
+const PHONE_STRIP_VIEWPORT = { width: 750, height: 780 } as const;
+
+/**
+ * A browser's keyboard, as the page sees it: a visual viewport 310px shorter
+ * than the window. The page's `visualViewport` is replaced before it loads by
+ * an object with the fields the placement reads (width, height, offsets, scale)
+ * and the resize event, since Chromium on a desktop cannot shrink it for real.
+ */
+const FAKE_VISUAL_VIEWPORT = `
+  const fake = new EventTarget();
+  Object.assign(fake, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    offsetLeft: 0,
+    offsetTop: 0,
+    pageLeft: 0,
+    pageTop: 0,
+    scale: 1,
+  });
+  Object.defineProperty(window, "visualViewport", {
+    value: fake,
+    configurable: true,
+  });
+  window.__setVisualViewportHeight = (height) => {
+    fake.height = height;
+    fake.dispatchEvent(new Event("resize"));
+  };
+`;
+
+test.describe("group editor above the soft keyboard", () => {
+  test.use({ viewport: PHONE_STRIP_VIEWPORT, deviceScaleFactor: 1 });
+
+  test("a group's editor in a browser is not squeezed by a keyboard that shrinks the visual viewport", async ({
+    page,
+  }) => {
+    await page.addInitScript(FAKE_VISUAL_VIEWPORT);
+    await openStrip(page, LAYERED, "dark");
+    await page
+      .getByTestId("side-tab-group-label-fixture-group")
+      .click({ button: "right" });
+    const editor = page.locator('[data-slot="popover-content"]');
+    await expect(editor).toBeVisible();
+    await nextFrames(page, 6);
+    const natural = (await editor.boundingBox())?.height ?? 0;
+
+    const reduced = PHONE_STRIP_VIEWPORT.height - KEYBOARD_PX;
+    await page.evaluate(`window.__setVisualViewportHeight(${String(reduced)})`);
+    await nextFrames(page, 10);
+
+    // Room below the label for the whole editor: it keeps its height, and
+    // nothing in it scrolls.
+    const box = await editor.boundingBox();
+    expect(box).not.toBeNull();
+    if (box === null) return;
+    expect(box.height).toBeGreaterThanOrEqual(natural - 1);
+    expect(
+      await editor.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    ).toBe(true);
+    const buttons = editor.getByRole("button");
+    for (let index = 0; index < (await buttons.count()); index += 1) {
+      const buttonBox = await buttons.nth(index).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      if (buttonBox === null) continue;
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(reduced);
+    }
+  });
+
+  test("a group's editor keeps its buttons above the overlaid soft keyboard", async ({
+    page,
+  }) => {
+    await openStrip(page, LAYERED, "dark");
+    // Put a group on the last row so the editor opens low in the list and must
+    // shift upward when the installed app's keyboard overlays the window.
+    await page.evaluate(`(async () => {
+      const { seedOrganizationGroup } = await import("/src/__tests__/browser/organization-seed.ts");
+      seedOrganizationGroup({
+        groupId: "fixture-low-group",
+        name: "Low",
+        color: "#8ab4f8",
+        collapsed: false,
+        refs: [{ kind: "epic", id: "fixture-zeta" }],
+      });
+    })()`);
+    await page
+      .getByTestId("side-tab-group-label-fixture-low-group")
+      .click({ button: "right" });
+    const editor = page.locator('[data-slot="popover-content"]');
+    await expect(editor).toBeVisible();
+
+    // The installed app writes the keyboard's height first, then its state.
+    await page.evaluate(
+      'document.documentElement.style.setProperty("--keyboard-inset", "310px")',
+    );
+    await page.evaluate(
+      'import("/src/lib/native-keyboard.ts").then((m) => m.setNativeKeyboardState({ open: true, transitioning: false }))',
+    );
+    await nextFrames(page, 10);
+
+    const buttons = editor.getByRole("button");
+    const count = await buttons.count();
+    expect(count).toBeGreaterThan(0);
+    for (let index = 0; index < count; index += 1) {
+      const box = await buttons.nth(index).boundingBox();
+      expect(box).not.toBeNull();
+      if (box === null) continue;
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        PHONE_STRIP_VIEWPORT.height - KEYBOARD_PX,
+      );
+    }
+  });
 });

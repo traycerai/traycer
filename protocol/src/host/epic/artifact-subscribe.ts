@@ -11,7 +11,7 @@
  *
  * Artifact bodies are the one genuinely CRDT-shaped thing in an epic: humans
  * co-edit them, so Yjs earns its cost here and nowhere else. Every other class -
- * the artifact index, chat records, role claims, comment threads - is
+ * the artifact index, chat records, comment threads - is
  * server-arbitrated rows and rides `epic.state.subscribe` as typed text.
  *
  * ## Attach IS the open request
@@ -59,11 +59,6 @@
  * `@1` that no lane inherits.
  */
 import { z } from "zod";
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-  openViewCutSchema,
-} from "../open-view";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   epicLaneAuthorityEpochSchema,
@@ -708,32 +703,5 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
   },
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
-  clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
-});
-
-export const artifactSubscribeV17 = defineStreamRpcContract({
-  method: "artifact.subscribe",
-  schemaVersion: { major: 1, minor: 7 } as const,
-  openRequestSchema: lazySchema(() =>
-    artifactSubscribeOpenRequestSchemaV10.extend({
-      opening: openViewBindingSchema.optional(),
-    }),
-  ),
-  serverFrameSchema: lazySchema(() =>
-    z.discriminatedUnion("kind", [
-      artifactSubscribeDocFrameSchemaV15.extend({
-        openingCut: openViewCutSchema.optional(),
-      }),
-      ...artifactSubscribeServerFrameSchemaV15.options.filter(
-        (
-          option,
-        ): option is Exclude<
-          typeof option,
-          typeof artifactSubscribeDocFrameSchemaV15
-        > => option !== artifactSubscribeDocFrameSchemaV15,
-      ),
-      openViewConfirmationSchema,
-    ]),
-  ),
   clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
 });

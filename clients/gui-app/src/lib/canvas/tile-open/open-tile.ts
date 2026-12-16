@@ -1,4 +1,3 @@
-import { selectPane } from "@/lib/perf/task-open";
 /**
  * `openTile` for callers that are not React components (decision C1).
  *
@@ -204,54 +203,12 @@ export function openTileExistingInstanceId(
     : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
-// Address placement suppresses a second user claim at the nested navigation
-// boundary. The canvas can also mint a new instance in the secondary slot.
-function measurePlacement({
-  plan,
-  epicId,
-  tabId,
-  intent,
-  target,
-  started,
-}: {
-  plan: TileOpenPlan;
-  epicId: string | null;
-  tabId: string;
-  intent: TileOpenIntent;
-  target: NestedFocusTarget | null;
-  started: number | null;
-}): void {
-  if (started === null || epicId === null) return;
-  const secondary = plan.kind === "show-in-mobile-secondary";
-  if (!secondary && !intent.addressAuthority) return;
-  const instance = secondary
-    ? useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId]
-        ?.instanceId
-    : target?.tileInstanceId;
-  if (instance)
-    selectPane(
-      {
-        epicId,
-        tabId,
-        instance,
-        resource: intent.node.id,
-        hostId: intent.node.hostId,
-      },
-      started,
-      secondary ? "touch" : "selection",
-    );
-}
-
 function openTileThrough(
   intent: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
   execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
 ): NestedFocusTarget | null {
-  const started =
-    options.provenance === "user" && navigateNested !== commitWithoutNavigation
-      ? performance.now()
-      : null;
   if (opensPendingMove(intent)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
@@ -295,7 +252,6 @@ function openTileThrough(
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
     addressAuthority: intent.addressAuthority,
   });
-  measurePlacement({ plan, epicId, tabId, intent, target, started });
   // And again on the id it landed under: into a pane, the canvas mints one of
   // its own, because a row's ref outlives one open.
   if (target?.tileInstanceId !== undefined) {

@@ -28,6 +28,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { clearChatForkWorkspacesForEpic } from "@/lib/worktree/chat-fork-workspace-staging";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
+import { crossQuestionInThread } from "@/lib/chats/cross-question-thread";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatSessionState,
@@ -43,7 +44,10 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
-import { withCourierReplyTarget } from "@/components/courier/courier-reply-quote";
+import {
+  editOwnContent,
+  withCourierReplyTarget,
+} from "@/components/courier/courier-reply-quote";
 import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
@@ -66,6 +70,7 @@ import {
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
@@ -532,6 +537,12 @@ export function useChatMessageActions(
   } = input;
   // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
   const chatId = node.id;
+  // The transcript as a click reads it, so the fork callbacks keep their
+  // identity while a turn streams.
+  const storedMessagesRef = useRef(storedMessages);
+  useLayoutEffect(() => {
+    storedMessagesRef.current = storedMessages;
+  }, [storedMessages]);
 
   /**
    * What a revert from the message being edited would touch.
@@ -738,6 +749,15 @@ export function useChatMessageActions(
       revertArtifacts: boolean,
     ) => {
       if (!canModifyMessages) return;
+      // Read again at the send itself: an image removed while its upload was
+      // in flight can empty an edit Send was pressed on. With nothing of the
+      // person's own left, a reply's held quote included, nothing is sent and
+      // the edit stays open.
+      if (
+        !contentIsSubmittable(editOwnContent(edit.initialContent, edit.content))
+      ) {
+        return;
+      }
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
@@ -1146,6 +1166,9 @@ export function useChatMessageActions(
   // worktree-bound folder's base becomes the origin worktree path) and
   // pre-selects a new worktree off that base's working tree; unanswered
   // carried questions re-open as answerable.
+  //
+  // In a bot's or a thread's chat, Cross Question asks in a thread of the bot
+  // instead (`crossQuestionInThread`), routed as `/side` is.
   const forkAtAssistantMessage = useCallback(
     (
       assistantMessageId: string | null,
@@ -1153,6 +1176,19 @@ export function useChatMessageActions(
       interviewBlockId: string | null,
       hosts: ForkDialogOpening,
     ) => {
+      if (
+        mode === "cross-question" &&
+        interviewBlockId !== null &&
+        crossQuestionInThread({
+          taskId: currentEpicId,
+          chatId: node.id,
+          hostId: tabHostId,
+          messages: storedMessagesRef.current,
+          interviewBlockId,
+        })
+      ) {
+        return;
+      }
       const sourceStagingKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: tabHostId,

@@ -138,7 +138,6 @@ function stateSnapshot(
     })),
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: generation, claims: [] },
     epicMeta: {
       revision: generation,
       meta: { title: "Lane arm row churn", updatedAt: 1 },

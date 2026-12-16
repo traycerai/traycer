@@ -1,3 +1,9 @@
-/** Wire boundaries for connector features; keep the registry and projectors together. */
+/** Wire boundaries the registry and the projectors share; keep them together. */
 export const CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR = 57;
 export const CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR = 58;
+/**
+ * A send to the person carries the next steps it offers
+ * (`tool_call.nextSteps`), on rows and on `tool_call.completed`; the host
+ * deletes the key below it.
+ */
+export const CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR = 59;

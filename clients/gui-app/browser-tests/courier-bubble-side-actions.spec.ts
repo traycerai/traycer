@@ -3,19 +3,21 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   SCROLLER,
   boxOf,
+  capsuleOf,
   contentUnder,
   expectActionsShown,
   groupOf,
   layoutOf,
+  rowBoxes,
   settledBubble,
   tabUntilFocused,
   type Box,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// On a computer a message's actions are a transparent strip beside its bubble,
-// on the side away from its sender, and a float on the bubble's bottom edge
-// where the column leaves no room beside it. Showing, hiding or moving them
+// On a computer a message's actions are a raised capsule beside the bubble's
+// top corner (`beside`), folded into two rows beside it (`fold`) when one row
+// does not fit, or the original float on the bubble's bottom edge (`edge`) when neither fits beside it. Showing, hiding or moving them
 // moves nothing, and a click on a message leaves nothing showing. Fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side`: the
 // real list in a pane with a header and a message box. Boxes, hit testing and
@@ -32,13 +34,16 @@ const PANE = '[data-testid="chat-tile"]';
 const HEADER_CONTROL = '[data-testid="fixture-header-control"]';
 const COMPOSER = '[data-testid="fixture-composer"]';
 const CHIP = '[data-testid="courier-thread-chip"]';
+const MINIMAP = '[data-testid="chat-turn-minimap-hit-strip"]';
 const NAMES = ["Reply", "Create thread", "Message details", "Copy text"];
-/** The gap between a bubble and the strip, and the strip's button size. */
+/** The gap between a bubble and its capsule, and the capsule's sizes at 16px rem. */
 const GAP_PX = 8;
-const BUTTON_PX = 28;
-/** What `ease-in` and `ease-out` compute to under Tailwind. */
+const CAPSULE_ROW_HEIGHT_PX = 36;
+const CAPSULE_FOLD_WIDTH_PX = 92;
+const CAPSULE_FOLD_HEIGHT_PX = 64;
+/** What `ease-in` and the capsule's show easing compute to. */
 const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
-const EASE_OUT = "cubic-bezier(0, 0, 0.2, 1)";
+const CAPSULE_SHOW_EASE = "cubic-bezier(0.2, 0.75, 0.25, 1)";
 
 interface Bubble {
   readonly name: string;
@@ -85,11 +90,12 @@ interface Subject {
 
 async function subjectOf(page: Page, text: string): Promise<Subject> {
   const { group, bubble } = await settledBubble(page, text);
+  const line = capsuleOf(group);
   return {
     group,
     bubble,
-    line: group.locator(LINE),
-    actions: group.locator(LINE),
+    line,
+    actions: line,
   };
 }
 
@@ -121,34 +127,50 @@ interface StripReading {
   readonly placement: string | null;
   readonly line: Box;
   readonly bubble: Box;
+  readonly column: Box;
+  readonly scroller: Box;
   readonly textBoxes: number;
   readonly timeBoxes: number;
-  /** What the strip's box meets, for a failure to name. */
+  /** What the capsule's box meets, for a failure to name. */
   readonly hits: string[];
 }
 
-/** The shown strip against its bubble and every text and time box of its row. */
+/** The shown capsule against its bubble, its column, and every text and time box of its row. */
 async function readStrip(subject: Subject): Promise<StripReading> {
-  const { line, bubble, placement } = await subject.group.evaluate((group) => {
-    const strip = group.querySelector('[data-testid="courier-bubble-line"]');
-    const frame =
-      group.querySelector("[data-courier-bubble]") ??
-      group.querySelector(':scope > [tabindex="-1"]');
-    if (strip === null || frame === null) throw new Error("no strip or bubble");
-    const box = (r: DOMRect): Box => ({
-      top: r.top,
-      bottom: r.bottom,
-      left: r.left,
-      right: r.right,
+  const { line, bubble, column, scroller, placement } =
+    await subject.group.evaluate((group) => {
+      const strip = group.querySelector<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      );
+      const frame =
+        group.querySelector<HTMLElement>("[data-courier-bubble]") ??
+        group.querySelector<HTMLElement>(':scope > [tabindex="-1"]');
+      if (strip === null || frame === null)
+        throw new Error("no strip or bubble");
+      let col: Element = group;
+      if (frame.offsetParent instanceof HTMLElement) {
+        col = frame.offsetParent;
+      } else if (!group.matches("[data-user-message-display]")) {
+        col = group.querySelector("[data-user-message-display]") ?? group;
+      }
+      const scrollEl =
+        group.closest('[data-testid="chat-messages-scroll"]') ?? col;
+      const box = (r: DOMRect): Box => ({
+        top: r.top,
+        bottom: r.bottom,
+        left: r.left,
+        right: r.right,
+      });
+      return {
+        placement: strip.getAttribute("data-placement"),
+        line: box(strip.getBoundingClientRect()),
+        bubble: box(frame.getBoundingClientRect()),
+        column: box(col.getBoundingClientRect()),
+        scroller: box(scrollEl.getBoundingClientRect()),
+      };
     });
-    return {
-      placement: strip.getAttribute("data-placement"),
-      line: box(strip.getBoundingClientRect()),
-      bubble: box(frame.getBoundingClientRect()),
-    };
-  });
   const content = await contentUnder(subject.group, line);
-  return { placement, line, bubble, ...content };
+  return { placement, line, bubble, column, scroller, ...content };
 }
 
 function expectClearOfContent(reading: StripReading): void {
@@ -158,18 +180,62 @@ function expectClearOfContent(reading: StripReading): void {
   expect(reading.hits).toEqual([]);
 }
 
-/** The strip stands beside the bubble, 8px off it and centred on it. */
+/** The capsule stands beside the bubble, 8px off it and level with its top. */
 function expectBeside(reading: StripReading, own: boolean): void {
   expect(reading.placement).toBe("beside");
   const gap = own
     ? reading.bubble.left - reading.line.right
     : reading.line.left - reading.bubble.right;
   expect(Math.abs(gap - GAP_PX)).toBeLessThanOrEqual(1);
-  const centreOffset =
-    (reading.line.top + reading.line.bottom) / 2 -
-    (reading.bubble.top + reading.bubble.bottom) / 2;
-  expect(Math.abs(centreOffset)).toBeLessThanOrEqual(1);
-  expect(reading.line.bottom - reading.line.top).toBeCloseTo(BUTTON_PX, 0);
+  expect(Math.abs(reading.line.top - reading.bubble.top)).toBeLessThanOrEqual(
+    1,
+  );
+  expect(reading.line.bottom - reading.line.top).toBeCloseTo(
+    CAPSULE_ROW_HEIGHT_PX,
+    0,
+  );
+}
+
+/** The folded capsule stands beside the bubble, 8px off it and centred on it (clamped to the visible part when taller than view). */
+function expectFold(reading: StripReading, own: boolean): void {
+  expect(reading.placement).toBe("fold");
+  const gap = own
+    ? reading.bubble.left - reading.line.right
+    : reading.line.left - reading.bubble.right;
+  expect(Math.abs(gap - GAP_PX)).toBeLessThanOrEqual(1);
+  const height = reading.line.bottom - reading.line.top;
+  const shownTop = Math.max(reading.bubble.top, reading.scroller.top);
+  const shownBottom = Math.min(reading.bubble.bottom, reading.scroller.bottom);
+  const centredTop = (reading.bubble.top + reading.bubble.bottom - height) / 2;
+  const wantTop =
+    shownBottom - shownTop >= height
+      ? Math.min(Math.max(centredTop, shownTop), shownBottom - height)
+      : centredTop;
+  expect(Math.abs(reading.line.top - wantTop)).toBeLessThanOrEqual(1.5);
+  expect(reading.line.right - reading.line.left).toBeCloseTo(
+    CAPSULE_FOLD_WIDTH_PX,
+    0,
+  );
+  expect(height).toBeCloseTo(CAPSULE_FOLD_HEIGHT_PX, 0);
+}
+
+/** The capsule stays inside the bubble's column and clear of the minimap rail when drawn. */
+async function expectInsideColumnAndClearOfMinimap(
+  targetPage: Page,
+  reading: StripReading,
+): Promise<void> {
+  expect(reading.line.left).toBeGreaterThanOrEqual(reading.column.left - 1);
+  expect(reading.line.right).toBeLessThanOrEqual(reading.column.right + 1);
+  const rail = targetPage.locator(MINIMAP);
+  if ((await rail.count()) > 0 && (await rail.isVisible())) {
+    const r = await boxOf(rail);
+    const apart =
+      reading.line.right <= r.left + 0.5 ||
+      reading.line.left >= r.right - 0.5 ||
+      reading.line.bottom <= r.top + 0.5 ||
+      reading.line.top >= r.bottom - 0.5;
+    expect(apart).toBe(true);
+  }
 }
 
 test.describe("desktop 1280x900", () => {
@@ -230,7 +296,7 @@ test.describe("desktop 1280x900", () => {
     });
   }
 
-  test("tab order is Reply, thread, details, copy, and a rule with 4px clear each side stands between the pairs", async ({
+  test("tab order is Reply, thread, details, copy with no divider, and Escape returns focus to the bubble", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -246,20 +312,15 @@ test.describe("desktop 1280x900", () => {
       );
     }
     expect(order).toEqual(NAMES);
+    await expect(
+      subject.line.locator("[data-courier-action-divider]"),
+    ).toHaveCount(0);
 
-    const divider = subject.line.locator("[data-courier-action-divider]");
-    await expect(divider).toHaveCount(1);
-    const rule = await boxOf(divider);
-    expect(rule.right - rule.left).toBeCloseTo(1, 0);
-    expect(rule.bottom - rule.top).toBeCloseTo(16, 0);
-    const thread = await boxOf(
-      subject.line.getByRole("button", { name: "Create thread" }),
-    );
-    const details = await boxOf(
-      subject.line.getByRole("button", { name: "Message details" }),
-    );
-    expect(Math.abs(rule.left - thread.right - 4)).toBeLessThanOrEqual(1);
-    expect(Math.abs(details.left - rule.right - 4)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    expect(
+      await subject.bubble.evaluate((el) => el === document.activeElement),
+    ).toBe(true);
+    await expectHidden(subject.actions);
   });
 
   test("a click on Reply sets the reply quote", async ({ page }) => {
@@ -312,7 +373,7 @@ test.describe("desktop 1280x900", () => {
     await expect(subject.group.getByRole("status")).toHaveText("Copied");
   });
 
-  test("the bot's bubble is exactly min(C, max(208, C - 129)) wide and the person's min(0.86C, max(208, C - 157)), whatever shows", async ({
+  test("the bot's bubble keeps a 157px reservation, and the person's cap keeps the same room, whatever shows", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -339,7 +400,7 @@ test.describe("desktop 1280x900", () => {
       const d = await ownColumn();
       const now = await widths();
       expect(
-        Math.abs(now.bot - Math.min(c, Math.max(208, c - 129))),
+        Math.abs(now.bot - Math.min(c, Math.max(208, c - 157))),
       ).toBeLessThanOrEqual(1);
       expect(
         Math.abs(now.own - Math.min(0.86 * d, Math.max(208, d - 157))),
@@ -462,7 +523,7 @@ test.describe("desktop 1280x900", () => {
       .toBe("0");
   });
 
-  test("with motion allowed, the strip fades out over 100ms easing in and in over 150ms easing out", async ({
+  test("with motion allowed, the capsule fades out over 100ms easing in and in over 140ms with the capsule curve", async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -484,7 +545,7 @@ test.describe("desktop 1280x900", () => {
 
     await subject.bubble.hover({ position: { x: 30, y: 10 } });
     await expectActionsShown(subject.actions);
-    expect(await motion()).toBe(`opacity|0.15s|${EASE_OUT}|auto`);
+    expect(await motion()).toBe(`opacity|0.14s|${CAPSULE_SHOW_EASE}|auto`);
 
     // It stops taking the pointer the moment the pointer leaves, while the
     // fade is still running.
@@ -505,40 +566,458 @@ test.describe("desktop 1280x900", () => {
   });
 });
 
-for (const width of [239, 340] as const) {
-  test.describe(`a ${String(width)}px pane, desktop 1280x900`, () => {
-    test.use({ viewport: { width: 1280, height: 900 } });
+/** Every drawn row's height, by its key. */
+/**
+ * Text rects of the row immediately before `subject`'s row that intersect `box`.
+ */
+async function previousRowTextHits(
+  subject: Subject,
+  box: Box,
+): Promise<string[]> {
+  return subject.group.evaluate((el, l) => {
+    const row = el.closest("[data-row-key]");
+    if (row === null) return [];
+    const rows = Array.from(document.querySelectorAll("[data-row-key]"));
+    const index = rows.indexOf(row);
+    if (index <= 0) return [];
+    const prev = rows[index - 1];
+    const strips = Array.from(
+      document.querySelectorAll('[data-testid="courier-bubble-line"]'),
+    );
+    const hits: string[] = [];
+    const walker = document.createTreeWalker(prev, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+      if (
+        (t.textContent ?? "").trim() === "" ||
+        strips.some((strip) => strip.contains(t))
+      ) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      for (const r of Array.from(range.getClientRects())) {
+        if (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.right > l.left + 0.5 &&
+          r.left < l.right - 0.5 &&
+          r.bottom > l.top + 0.5 &&
+          r.top < l.bottom - 0.5
+        ) {
+          hits.push((t.textContent ?? "").trim().slice(0, 30));
+        }
+      }
+    }
+    return hits;
+  }, box);
+}
 
-    for (const target of [BOT_TWELVE, OWN_TWELVE]) {
-      test(`${target.name}: the actions float on the bubble's bottom edge, take no room and cover nothing`, async ({
-        page,
-      }) => {
-        await openSide(page, `&width=${String(width)}`);
+/**
+ * Sets the pane width live until `subject` takes the requested placement, or
+ * throws if none in `[minWidth, maxWidth]` produces it.
+ */
+async function setPaneWidthForPlacement(
+  subject: Subject,
+  placement: "beside" | "fold" | "edge",
+  startWidth: number,
+  endWidth: number,
+): Promise<number> {
+  const step = startWidth >= endWidth ? -2 : 2;
+  const width = await subject.group.evaluate(
+    async (group, args) => {
+      const pane = group.closest<HTMLElement>('[data-testid="chat-tile"]');
+      if (pane === null) throw new Error("no pane");
+      const findLine = (): HTMLElement | null =>
+        group.querySelector<HTMLElement>('[data-testid="courier-bubble-line"]');
+      const frames = (): Promise<void> =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+        });
+      for (
+        let w = args.startWidth;
+        args.step < 0 ? w >= args.endWidth : w <= args.endWidth;
+        w += args.step
+      ) {
+        pane.style.width = `${String(w)}px`;
+        await frames();
+        if (findLine()?.getAttribute("data-placement") === args.placement) {
+          return w;
+        }
+      }
+      throw new Error(`never reached placement ${args.placement}`);
+    },
+    { placement, startWidth, endWidth, step },
+  );
+  await nextFrames(page(subject), 6);
+  return width;
+}
+
+test.describe("capsule placement, overlap and selection, desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
+  for (const width of [720, 420, 340] as const) {
+    test(`at ${String(width)}px pane width with React, every form's box matches its rule, stays in the column and clear of the minimap, and moves no row`, async ({
+      page,
+    }) => {
+      await openSide(page, `&react=1&width=${String(width)}`);
+      for (const target of [
+        { text: "Cap bot:", own: false },
+        { text: "Cap own:", own: true },
+        { text: BOT_ONE.text, own: false },
+        { text: OWN_ONE.text, own: true },
+      ]) {
         const subject = await subjectOf(page, target.text);
         await pointAway(page);
-        const before = await layoutOf(page);
+        const scrollerBox = await boxOf(page.locator(SCROLLER));
+        const bubbleBox = await boxOf(subject.bubble);
+        const visibleTop = Math.max(bubbleBox.top, scrollerBox.top);
+        const visibleBottom = Math.min(bubbleBox.bottom, scrollerBox.bottom);
+        const localY = Math.round(
+          (visibleTop + visibleBottom) / 2 - bubbleBox.top,
+        );
+        const layoutBefore = await layoutOf(page);
 
-        await hoverBubble(subject);
+        await subject.bubble.hover({ position: { x: 30, y: localY } });
+        await expectActionsShown(subject.actions);
+        await nextFrames(page, 4);
         const reading = await readStrip(subject);
-        expect(reading.placement).toBe("edge");
-        expect(
-          Math.abs(reading.line.bottom - reading.bubble.bottom - 8),
-        ).toBeLessThanOrEqual(1);
-        expect(reading.line.bottom - reading.line.top).toBeCloseTo(20, 0);
-        expectClearOfContent(reading);
-        expect(await layoutOf(page)).toEqual(before);
+        const expectedPlacement = await subject.group.evaluate((group, own) => {
+          const line = group.querySelector<HTMLElement>(
+            '[data-testid="courier-bubble-line"]',
+          );
+          const bubble =
+            group.querySelector<HTMLElement>("[data-courier-bubble]") ??
+            group.querySelector<HTMLElement>(':scope > [tabindex="-1"]');
+          if (line === null || bubble === null)
+            throw new Error("missing geometry");
+          const column = bubble.offsetParent;
+          if (!(column instanceof HTMLElement))
+            throw new Error("missing column");
+          const b = bubble.getBoundingClientRect();
+          const c = column.getBoundingClientRect();
+          const room = (own ? b.left - c.left : c.right - b.right) + 0.5;
+          const buttons = line.querySelectorAll("button").length;
+          const rowHeight =
+            group
+              .closest<HTMLElement>("[data-row-key]")
+              ?.getBoundingClientRect().height ?? 0;
+          if (room >= 16 + 28 * buttons) return "beside";
+          if (room >= 100 && rowHeight + 0.5 >= 64) return "fold";
+          return "edge";
+        }, target.own);
+        expect(reading.placement).toBe(expectedPlacement);
+        const fillsView =
+          reading.bubble.top - GAP_PX - CAPSULE_ROW_HEIGHT_PX <
+            reading.scroller.top &&
+          reading.bubble.bottom + GAP_PX + CAPSULE_ROW_HEIGHT_PX >
+            reading.scroller.bottom;
+        if (!fillsView) {
+          expectClearOfContent(reading);
+        }
+        await expectInsideColumnAndClearOfMinimap(page, reading);
+        if (reading.placement === "beside") {
+          expectBeside(reading, target.own);
+          expect(await previousRowTextHits(subject, reading.line)).toEqual([]);
+        } else if (reading.placement === "fold") {
+          expectFold(reading, target.own);
+          expect(await previousRowTextHits(subject, reading.line)).toEqual([]);
+        } else {
+          expect(reading.placement).toBe("edge");
+          expect(reading.line.bottom - reading.bubble.bottom).toBeCloseTo(8, 0);
+          expect(reading.line.bottom - reading.line.top).toBeCloseTo(20, 0);
+          if (target.own) {
+            expect(reading.bubble.right - reading.line.right).toBeCloseTo(
+              20,
+              0,
+            );
+          } else {
+            expect(reading.line.left - reading.bubble.left).toBeCloseTo(20, 0);
+          }
+          const buttons = subject.line.getByRole("button");
+          await expect(buttons.first()).toHaveAttribute(
+            "data-size",
+            "icon-2xs",
+          );
+          await expect(
+            subject.line.locator("[data-courier-action-divider]"),
+          ).toHaveCount(1);
+        }
+        expect(await layoutOf(page)).toEqual(layoutBefore);
 
         await pointAway(page);
-        await expect
-          .poll(() =>
-            subject.actions.evaluate((el) => getComputedStyle(el).opacity),
-          )
-          .toBe("0");
-        expect(await layoutOf(page)).toEqual(before);
+        await expectHidden(subject.actions);
+        expect(await layoutOf(page)).toEqual(layoutBefore);
+      }
+    });
+  }
+
+  test("placement follows measured room and row height, and first hover and hide preserve scroll geometry", async ({
+    page,
+  }) => {
+    await openSide(page, "&react=1&width=720");
+    await pointAway(page);
+    const firstPaint = await layoutOf(page);
+    const subject = await subjectOf(page, "Cap own:");
+    expect(await layoutOf(page)).toEqual(firstPaint);
+    const expected = await subject.group.evaluate((group) => {
+      const line = group.querySelector<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      );
+      const bubble =
+        group.querySelector<HTMLElement>("[data-courier-bubble]") ??
+        group.querySelector<HTMLElement>(':scope > [tabindex="-1"]');
+      if (line === null || bubble === null) throw new Error("missing geometry");
+      const column = bubble.offsetParent;
+      if (!(column instanceof HTMLElement)) throw new Error("missing column");
+      const b = bubble.getBoundingClientRect();
+      const c = column.getBoundingClientRect();
+      const room = b.left - c.left;
+      const rowHeight =
+        group.closest<HTMLElement>("[data-row-key]")?.getBoundingClientRect()
+          .height ?? 0;
+      const buttons = line.querySelectorAll("button").length;
+      const rowWidth = 16 + buttons * 28;
+      const foldFits = room + 0.5 >= 100 && rowHeight + 0.5 >= 64;
+      let placement: "beside" | "fold" | "edge" = "edge";
+      if (foldFits) placement = "fold";
+      if (room + 0.5 >= rowWidth) placement = "beside";
+      return {
+        placement,
+        scrollTop:
+          document.querySelector('[data-testid="chat-messages-scroll"]')
+            ?.scrollTop ?? -1,
+        scrollHeight:
+          document.querySelector('[data-testid="chat-messages-scroll"]')
+            ?.scrollHeight ?? -1,
+      };
+    });
+    expect(expected.scrollTop).toBe(firstPaint.scrollTop);
+    expect(expected.scrollHeight).toBe(firstPaint.scrollHeight);
+    await hoverBubble(subject);
+    expect((await readStrip(subject)).placement).toBe(expected.placement);
+    await pointAway(page);
+    await expectHidden(subject.actions);
+    const after = await layoutOf(page);
+    expect(after).toEqual(firstPaint);
+  });
+
+  test("Reply keeps focus when a bot message is appended and the list finishes reordering", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=720`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    const subject = await subjectOf(page, "All green.");
+    await focusByKey(subject);
+    const reply = subject.line.getByRole("button", { name: "Reply" });
+    await expect(reply).toBeFocused();
+    await page.evaluate(() =>
+      window.__courierBubbleLineRoom?.appendBotMessage(),
+    );
+    await expect(page.getByText("Appended after focus.")).toBeVisible();
+    await page.waitForFunction(
+      () =>
+        new Promise<boolean>((resolve) => {
+          const rows = document.querySelector(
+            '[data-testid="chat-messages-scroll"]',
+          );
+          if (rows === null) {
+            resolve(false);
+            return;
+          }
+          let timer = 0;
+          const observer = new MutationObserver(() => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              observer.disconnect();
+              resolve(true);
+            }, 550);
+          });
+          observer.observe(rows, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+          });
+          timer = window.setTimeout(() => {
+            observer.disconnect();
+            resolve(true);
+          }, 550);
+        }),
+    );
+    await expect(reply).toBeFocused();
+  });
+
+  test("a reaction chip under a message stays in its row as the capsule shows and hides", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=720&react=1`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    const subject = await subjectOf(page, "The export now includes reports");
+    const reaction = page.getByTestId("courier-person-reaction");
+    await expect(reaction).toHaveAccessibleName(
+      "You reacted with thumbs up. Remove",
+    );
+    const before = await layoutOf(page);
+    await hoverBubble(subject);
+    expect(await layoutOf(page)).toEqual(before);
+    await pointAway(page);
+    await expectHidden(subject.actions);
+    expect(await layoutOf(page)).toEqual(before);
+  });
+
+  for (const form of ["beside", "fold"] as const) {
+    test(`selection crossing into the previous message reaches both messages in ${form} form`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("courier-bubble-line-room")}?scene=capsule&width=720`,
+      );
+      await page.waitForFunction(
+        () => window.__courierBubbleLineRoom?.ready === true,
+      );
+      const current = await subjectOf(page, "The export now includes reports");
+      if (form === "fold")
+        await setPaneWidthForPlacement(current, "fold", 420, 320);
+      const previousGroup = groupOf(page, "I traced the missing rows");
+      const previousBubble = previousGroup
+        .locator("[data-courier-bubble]")
+        .first();
+      await previousBubble.scrollIntoViewIfNeeded();
+      await current.bubble.scrollIntoViewIfNeeded();
+      await nextFrames(page, 8);
+      await hoverBubble(current);
+      expect((await readStrip(current)).placement).toBe(form);
+      const pointInText = async (
+        bubble: Locator,
+      ): Promise<{ x: number; y: number }> =>
+        bubble.evaluate((element) => {
+          const walker = document.createTreeWalker(
+            element,
+            NodeFilter.SHOW_TEXT,
+          );
+          for (
+            let node = walker.nextNode();
+            node !== null;
+            node = walker.nextNode()
+          ) {
+            if (!(node.textContent ?? "").trim()) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const rect = range.getClientRects().item(0);
+            if (rect !== null && rect.width > 0 && rect.height > 0) {
+              return { x: rect.left + 4, y: rect.top + rect.height / 2 };
+            }
+          }
+          throw new Error("message has no text rect");
+        });
+      const from = await pointInText(current.bubble);
+      const to = await pointInText(previousBubble);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 16 });
+      await page.mouse.up();
+      const endpoints = await page.evaluate(() => {
+        const selection = window.getSelection();
+        const groupFor = (node: Node | null): string =>
+          node?.parentElement?.closest(".group\\/courier-bubble")
+            ?.textContent ?? "";
+        return [
+          groupFor(selection?.anchorNode ?? null),
+          groupFor(selection?.focusNode ?? null),
+        ];
       });
+      expect(endpoints[0]).toContain("The export now includes");
+      expect(endpoints[1]).toContain("I traced the missing rows");
+    });
+  }
+
+  test("fold form fits between wide and split panes: 92x64 centred beside the bubble, clear of own and previous row text, and Reply shows its label", async ({
+    page,
+  }) => {
+    await openSide(page, "&react=1&width=420");
+    for (const target of [
+      { text: "Wide:", own: false },
+      { text: "Cap own:", own: true },
+    ]) {
+      const subject = await subjectOf(page, target.text);
+      await setPaneWidthForPlacement(subject, "fold", 420, 320);
+      await pointAway(page);
+      const rowsBefore = await rowBoxes(page);
+
+      await hoverBubble(subject);
+      const reading = await readStrip(subject);
+      expectFold(reading, target.own);
+      expectClearOfContent(reading);
+      await expectInsideColumnAndClearOfMinimap(page, reading);
+      expect(await previousRowTextHits(subject, reading.line)).toEqual([]);
+      await expect(
+        subject.line.getByRole("button", { name: "Reply" }),
+      ).toContainText("Reply");
+      expect(await rowBoxes(page)).toEqual(rowsBefore);
+
+      await pointAway(page);
+      await expectHidden(subject.actions);
+      expect(await rowBoxes(page)).toEqual(rowsBefore);
     }
   });
-}
+
+  for (const form of ["beside", "fold"] as const) {
+    test(`text selection from each of the bubble's four corners selects text in the ${form} form with the capsule shown`, async ({
+      page,
+    }) => {
+      await openSide(page, "&react=1&width=720");
+      const subject = await subjectOf(page, "Wide:");
+      if (form === "fold") {
+        await setPaneWidthForPlacement(subject, "fold", 420, 320);
+      }
+
+      await subject.bubble.scrollIntoViewIfNeeded();
+      await nextFrames(page, 6);
+      await hoverBubble(subject);
+      expect((await readStrip(subject)).placement).toBe(form);
+
+      const box = await boxOf(subject.bubble);
+      const inset = 14;
+      const centreX = (box.left + box.right) / 2;
+      const centreY = (box.top + box.bottom) / 2;
+      const corners = [
+        { name: "top-left", x: box.left + inset, y: box.top + inset },
+        { name: "top-right", x: box.right - inset, y: box.top + inset },
+        { name: "bottom-left", x: box.left + inset, y: box.bottom - inset },
+        { name: "bottom-right", x: box.right - inset, y: box.bottom - inset },
+      ] as const;
+
+      for (const corner of corners) {
+        await page.evaluate(() => window.getSelection()?.removeAllRanges());
+        await page.mouse.move(corner.x, corner.y);
+        await expectActionsShown(subject.actions);
+        await page.mouse.down();
+        await page.mouse.move(centreX, centreY, { steps: 8 });
+        await page.mouse.up();
+
+        const selected = await page.evaluate(
+          () => window.getSelection()?.toString().trim() ?? "",
+        );
+        expect(selected.length, `${form} ${corner.name}`).toBeGreaterThan(0);
+      }
+    });
+  }
+});
 
 test.describe("group chat, desktop 1280x900", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
@@ -691,13 +1170,13 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
     { name: "bot, beside", target: BOT_ONE, query: "", placement: "beside" },
     { name: "own, beside", target: OWN_ONE, query: "", placement: "beside" },
     {
-      name: "bot, on the edge",
+      name: "bot, edge",
       target: BOT_TWELVE,
       query: "&width=239",
       placement: "edge",
     },
     {
-      name: "own, on the edge",
+      name: "own, edge",
       target: OWN_TWELVE,
       query: "&width=239",
       placement: "edge",
@@ -1293,11 +1772,16 @@ function paintedFrames(
 ): Promise<Frame[]> {
   return group.evaluate(
     (element, sequence) =>
-      new Promise<Frame[]>((resolve) => {
+      new Promise<Frame[]>((resolve, reject) => {
         const pane = element.closest<HTMLElement>('[data-testid="chat-tile"]');
-        if (pane === null) throw new Error("no pane");
+        if (pane === null) {
+          reject(new Error("no pane"));
+          return;
+        }
         const frames: Frame[] = [];
         let current = pane.getBoundingClientRect().width;
+        const observer = new ResizeObserver(() => read());
+        observer.observe(pane);
         const box = (r: DOMRect): Box => ({
           top: r.top,
           bottom: r.bottom,
@@ -1305,36 +1789,35 @@ function paintedFrames(
           right: r.right,
         });
         const read = (): void => {
-          const line = element.querySelector<HTMLElement>(
-            '[data-testid="courier-bubble-line"]',
-          );
-          const bubble =
-            element.querySelector("[data-courier-bubble]") ??
-            element.querySelector(':scope > [tabindex="-1"]');
-          const button = line?.querySelector("button");
-          if (line === null || bubble === null || !button) {
-            throw new Error("no line, bubble or button");
+          try {
+            const findLine = (): HTMLElement | null =>
+              element.querySelector<HTMLElement>(
+                '[data-testid="courier-bubble-line"]',
+              );
+            const line = findLine();
+            const bubble =
+              element.querySelector("[data-courier-bubble]") ??
+              element.querySelector(':scope > [tabindex="-1"]');
+            const button = line?.querySelector("button");
+            if (line === null || bubble === null || !button) {
+              throw new Error("no line, bubble or button");
+            }
+            frames.push({
+              width: current,
+              placement: line.getAttribute("data-placement"),
+              line: box(line.getBoundingClientRect()),
+              bubble: box(bubble.getBoundingClientRect()),
+              button: button.getBoundingClientRect().height,
+            });
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
           }
-          frames.push({
-            width: current,
-            placement: line.getAttribute("data-placement"),
-            line: box(line.getBoundingClientRect()),
-            bubble: box(bubble.getBoundingClientRect()),
-            button: button.getBoundingClientRect().width,
-          });
         };
-        // A probe as deep as the line, observed after the line's own observer.
-        const probe = document.createElement("div");
-        probe.style.cssText = "height:0;width:100%;pointer-events:none";
-        element.append(probe);
-        const observer = new ResizeObserver(read);
-        observer.observe(probe);
         let next = 0;
         const frame = (): void => {
           read();
           if (next >= sequence.length) {
             observer.disconnect();
-            probe.remove();
             resolve(frames);
             return;
           }
@@ -1360,34 +1843,43 @@ function widthSequence(): number[] {
   return widths;
 }
 
-test.describe("a pane resized across the room a strip needs, desktop 1280x900", () => {
+test.describe("a pane resized across the room a capsule needs, desktop 1280x900", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
   for (const text of ["Cap bot:", "Cap own:"]) {
-    test(`${text} no frame draws the strip over the bubble or the float beside it`, async ({
+    test(`${text} no frame draws a form's classes at another form's offsets`, async ({
       page,
     }) => {
-      await openSide(page, "");
+      await openSide(page, "&react=1");
       const subject = await subjectOf(page, text);
       await hoverBubble(subject);
 
       const frames = await paintedFrames(subject.group, widthSequence());
       const seen = new Set(frames.map((frame) => frame.placement));
-      // Both places were drawn, so the crossing happened.
-      expect(seen).toEqual(new Set(["beside", "edge"]));
+      // All three forms were drawn, so every crossing happened.
+      expect(seen).toEqual(new Set(["beside", "fold", "edge"]));
 
       const own = text === "Cap own:";
       // Each sample is held to the place it says it is in.
       const wrong = frames.filter((frame) => {
+        if (frame.placement !== "edge" && Math.abs(frame.button - 28) > 1)
+          return true;
+        const height = frame.line.bottom - frame.line.top;
         if (frame.placement === "edge") {
-          const hang = frame.line.bottom - frame.bubble.bottom;
-          return Math.abs(frame.button - 20) > 1 || Math.abs(hang - 8) > 1;
+          return Math.abs(height - 20) > 1.5;
         }
         const gap = own
           ? frame.bubble.left - frame.line.right
           : frame.line.left - frame.bubble.right;
+        if (frame.placement === "fold") {
+          return (
+            Math.abs(gap - GAP_PX) > 1.5 ||
+            Math.abs(height - CAPSULE_FOLD_HEIGHT_PX) > 1.5
+          );
+        }
         return (
-          Math.abs(frame.button - BUTTON_PX) > 1 || Math.abs(gap - GAP_PX) > 1
+          Math.abs(gap - GAP_PX) > 1.5 ||
+          Math.abs(height - CAPSULE_ROW_HEIGHT_PX) > 1.5
         );
       });
       expect(wrong).toEqual([]);
@@ -1402,7 +1894,7 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     return boxOf(page.locator(SCROLLER));
   }
 
-  /** The strip is inside the list, centred on the bubble as far as the view allows. */
+  /** The capsule is inside the list, level with the bubble's top as far as the view allows. */
   async function expectStripOnVisiblePart(
     page: Page,
     subject: Subject,
@@ -1412,16 +1904,11 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     const line = await boxOf(subject.line);
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
-    const half = (line.bottom - line.top) / 2;
+    const height = line.bottom - line.top;
     const top = Math.max(bubble.top, scroller.top);
     const bottom = Math.min(bubble.bottom, scroller.bottom);
-    const want = Math.min(
-      Math.max((bubble.top + bubble.bottom) / 2, top + half),
-      bottom - half,
-    );
-    expect(Math.abs((line.top + line.bottom) / 2 - want)).toBeLessThanOrEqual(
-      2,
-    );
+    const wantTop = Math.min(Math.max(bubble.top, top), bottom - height);
+    expect(Math.abs(line.top - wantTop)).toBeLessThanOrEqual(2);
   }
 
   /** Scrolls so the bubble's top is `top` px under the list's top. */
@@ -1441,7 +1928,7 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     await nextFrames(page, 10);
   }
 
-  test("the message box over the list's foot grows with no scroll: the strip moves above it", async ({
+  test("the message box over the list's foot grows with no scroll: the strip stays in the visible row", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -1487,29 +1974,33 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     await nextFrames(page, 6);
     await expectStripOnVisiblePart(page, subject);
     const before = await boxOf(subject.line);
+    const beforeBubble = await boxOf(subject.bubble);
 
     // The wheel moves the list, not the pointer.
     await page.mouse.wheel(0, 120);
     await nextFrames(page, 20);
     await expectActionsShown(subject.actions);
     await expectStripOnVisiblePart(page, subject);
+    const after = await boxOf(subject.line);
+    const afterBubble = await boxOf(subject.bubble);
+    // The capsule stays pinned at the list's visible top as the bubble scrolls under it.
     expect(
-      Math.abs((await boxOf(subject.line)).top - before.top),
+      Math.abs(after.top - afterBubble.top - (before.top - beforeBubble.top)),
     ).toBeGreaterThan(20);
   });
 
-  test("only the last 24px of the bubble in view: the strip stays inside the list", async ({
+  test("only the last 32px of the bubble in view: the capsule stays inside the list", async ({
     page,
   }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);
     const before = await boxOf(subject.bubble);
-    await scrollBubbleTo(page, subject, 24 - (before.bottom - before.top));
+    await scrollBubbleTo(page, subject, 32 - (before.bottom - before.top));
     const bubble = await boxOf(subject.bubble);
-    expect(Math.abs(bubble.bottom - scroller.top - 24)).toBeLessThanOrEqual(1);
+    expect(Math.abs(bubble.bottom - scroller.top - 32)).toBeLessThanOrEqual(1);
 
-    await page.mouse.move(bubble.left + 30, scroller.top + 12);
+    await page.mouse.move(bubble.left + 30, scroller.top + 16);
     await expectActionsShown(subject.actions);
     await nextFrames(page, 4);
     const line = await boxOf(subject.line);
@@ -1674,7 +2165,7 @@ test.describe("room kept beside bubbles, a 400px pane, desktop 1280x900", () => 
     await openSide(page, "&width=400");
     const w = await capWidths(page);
     expect(
-      Math.abs(w.bot - Math.min(w.botColumn, Math.max(208, w.botColumn - 129))),
+      Math.abs(w.bot - Math.min(w.botColumn, Math.max(208, w.botColumn - 157))),
     ).toBeLessThanOrEqual(1);
     expect(w.bot).toBeLessThan(w.botColumn - 100);
     expect(
@@ -1683,6 +2174,45 @@ test.describe("room kept beside bubbles, a 400px pane, desktop 1280x900", () => 
       ),
     ).toBeLessThanOrEqual(1);
     expect(w.own).toBeLessThan(0.86 * w.ownColumn - 50);
+  });
+
+  test("the 430px wrap boundary keeps the historical bubble cap and line count", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=430`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    const subject = await subjectOf(page, "I traced the missing rows");
+    const reading = await subject.bubble.evaluate((bubble) => {
+      const column = bubble instanceof HTMLElement ? bubble.offsetParent : null;
+      if (!(column instanceof HTMLElement)) throw new Error("no bubble column");
+      const box = bubble.getBoundingClientRect();
+      const columnWidth = column.getBoundingClientRect().width;
+      const range = document.createRange();
+      range.selectNodeContents(bubble);
+      const lineTops = new Set(
+        Array.from(range.getClientRects())
+          .filter((rect) => rect.width > 0 && rect.height > 0)
+          .map((rect) => Math.round(rect.top * 2) / 2),
+      );
+      return {
+        width: box.width,
+        height: box.height,
+        columnWidth,
+        lines: lineTops.size,
+      };
+    });
+    const expectedWidth = Math.min(
+      reading.columnWidth,
+      Math.max(208, reading.columnWidth - 157),
+    );
+    expect(Math.abs(reading.width - expectedWidth)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(reading.width - 211)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(reading.height - 410)).toBeLessThanOrEqual(0.5);
+    expect(reading.lines).toBe(17);
   });
 
   test("with no conversation scope a long bot message reaches the column's width and a long own message 86% of it", async ({
@@ -1739,9 +2269,9 @@ test.describe("Edit coming and going near the room the strip needs, desktop 1280
       for (let w = 460; w >= 300; w -= 1) {
         pane.style.width = `${String(w)}px`;
         await frames();
-        if (line.getAttribute("data-placement") === "edge") return w + 1;
+        if (line.getAttribute("data-placement") !== "beside") return w + 1;
       }
-      throw new Error("the strip never left the side");
+      throw new Error("the capsule never left one row beside");
     });
     await subject.group.evaluate((group, w) => {
       const pane = group.closest<HTMLElement>('[data-testid="chat-tile"]');
@@ -1756,7 +2286,7 @@ test.describe("Edit coming and going near the room the strip needs, desktop 1280
         window.__courierBubbleLineRoom?.setEditable(true),
       );
       await expect(edit).toHaveCount(1);
-      await expect(subject.line).toHaveAttribute("data-placement", "edge");
+      await expect(subject.line).toHaveAttribute("data-placement", "fold");
       await page.evaluate(() =>
         window.__courierBubbleLineRoom?.setEditable(false),
       );
@@ -1772,4 +2302,68 @@ test.describe("Edit coming and going near the room the strip needs, desktop 1280
       ),
     ).toEqual([]);
   });
+});
+
+test.describe("capped bot bubble with React, desktop 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  for (const width of [1440, 1024]) {
+    test(`at ${String(width)}px pane width, a capped bot bubble keeps its five-button strip with React beside it`, async ({
+      page,
+    }) => {
+      await openSide(page, `&react=1&width=${String(width)}`);
+      const subject = await subjectOf(page, "Cap bot:");
+      await hoverBubble(subject);
+
+      const reading = await readStrip(subject);
+      expectBeside(reading, false);
+      expectClearOfContent(reading);
+      await expect(subject.line.getByRole("button")).toHaveCount(5);
+      await expect(
+        subject.line.getByRole("button", { name: "React" }),
+      ).toHaveCount(1);
+
+      const columnRight = await subject.line.evaluate((el) => {
+        const holder = el instanceof HTMLElement ? el.offsetParent : null;
+        if (holder === null) throw new Error("no bubble column");
+        return holder.getBoundingClientRect().right;
+      });
+      expect(reading.line.right).toBeLessThanOrEqual(columnRight + 1);
+    });
+  }
+
+  for (const width of [1440, 1024]) {
+    test(`at ${String(width)}px pane width, a capped own bubble with Edit keeps its five-button capsule beside it in one row with Edit second`, async ({
+      page,
+    }) => {
+      await openSide(page, `&width=${String(width)}`);
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setEditable(true),
+      );
+      const subject = await subjectOf(page, "Cap own:");
+      await hoverBubble(subject);
+
+      const reading = await readStrip(subject);
+      expectBeside(reading, true);
+      expectClearOfContent(reading);
+      const buttons = subject.line.getByRole("button");
+      await expect(buttons).toHaveCount(5);
+      const labels = await buttons.evaluateAll((els) =>
+        els.map((el) => el.getAttribute("aria-label")),
+      );
+      expect(labels).toEqual([
+        "Reply",
+        "Edit",
+        "Create thread",
+        "Message details",
+        "Copy text",
+      ]);
+      // All five keys sit in one row.
+      const tops = await buttons.evaluateAll((els) =>
+        els.map((el) => Math.round(el.getBoundingClientRect().top)),
+      );
+      expect(new Set(tops).size).toBe(1);
+      expect(reading.line.left).toBeGreaterThanOrEqual(reading.column.left - 1);
+    });
+  }
 });

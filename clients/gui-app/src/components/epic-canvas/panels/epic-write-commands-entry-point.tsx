@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { useEpicWriteCommands } from "@/lib/epic-selectors";
+import { pendingChangesLabel } from "./pending-changes-label";
 
 /**
  * The task's pending changes as a row of its menu, present only while the
@@ -72,8 +73,4 @@ function EpicWriteCommandsLabelledButtonBody(props: {
       {pendingChangesLabel(commands.length)}
     </Button>
   );
-}
-
-function pendingChangesLabel(count: number): string {
-  return count === 1 ? "1 pending change" : `${count} pending changes`;
 }

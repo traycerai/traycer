@@ -1623,15 +1623,6 @@ export function registerBrowserViewIpc(
   );
 
   bridge.handleInvoke(
-    RunnerHostInvoke.browserViewWaitForGuestFrame,
-    (event, payload) =>
-      manager.waitForGuestFrame(
-        readSenderWindowId(bridge, event),
-        browserViewIpcPayload.guestFrame.parse(payload),
-      ),
-  );
-
-  bridge.handleInvoke(
     RunnerHostInvoke.browserViewDetachSurface,
     (event, payload) => {
       manager.detachSurface(

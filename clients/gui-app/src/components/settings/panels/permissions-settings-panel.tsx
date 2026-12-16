@@ -483,7 +483,7 @@ function permissionTabs(
   const tabs = PERMISSIONS_TABS.filter(
     (value) =>
       environmentComputer === null ||
-      ((value !== "activity" || accountRules) &&
+      ((value !== "activity" || accountRules || environmentComputer) &&
         (value !== "rules" || accountRules || teamPolicy) &&
         ((value !== "judge" && value !== "allowed") || environmentComputer)),
   );
@@ -663,13 +663,19 @@ function HostPermissionsSettingsPanel(props: {
           className="pt-5"
           {...contentLabel("activity")}
         >
-          {props.accountRules
+          {/* A team computer lists only the caller's own chats' decisions,
+              and has no account rules for "Allow from now on…" to draft. */}
+          {props.accountRules || props.environmentComputer === true
             ? gated(
                 <ActivityTab
-                  onAllowFromNowOn={(draft) => {
-                    setTab("rules");
-                    enqueueDraft(draft);
-                  }}
+                  onAllowFromNowOn={
+                    props.accountRules
+                      ? (draft) => {
+                          setTab("rules");
+                          enqueueDraft(draft);
+                        }
+                      : null
+                  }
                   onFixInJudge={() => setTab("judge")}
                 />,
               )

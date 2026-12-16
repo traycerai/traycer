@@ -269,6 +269,36 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     expect(observed).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      restored: "settingsOverlay",
+      open: "historyOverlay",
+    },
+    {
+      restored: "historyOverlay",
+      open: "settingsOverlay",
+    },
+  ] as const)(
+    "replays a restored route that carried $restored with only the $open modal opened over the placeholder",
+    async ({ restored, open }) => {
+      seedRestoredRoute(`/epics/e1/tab-1?${restored}=true`);
+      testState.routerLocation = {
+        pathname: "/draft/new",
+        search: { [open]: true },
+        searchStr: `?${open}=true`,
+        state: {},
+      };
+
+      render(<TabNavigationRouteBridge />);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(testState.replaceCalls).toEqual([
+        { path: `/epics/e1/tab-1?${open}=true`, ignoreBlocker: true },
+      ]);
+    },
+  );
+
   it("observes a genuine post-hydration entry with the parsed search shape", async () => {
     // Novelty guard for the assertion above - the subscription has to be live,
     // or "never observed" would hold against a bridge that never subscribed.

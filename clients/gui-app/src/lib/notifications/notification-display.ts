@@ -1,3 +1,4 @@
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   NOTIFICATION_BATCH_REPLACE_KEY,
   NotificationDeliveryReceipts,
@@ -6,7 +7,6 @@ import {
   type NotificationFeedOccurrence,
   type NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
-import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/payloads";
 import { notificationBody } from "@/lib/notifications/reply-body";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -99,7 +99,7 @@ function feedOccurrenceKey(
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
-      ? parseKnownHostNotificationPayloadForKind(entry.kind, entry.payload)
+      ? knownFeedPayload(entry)
       : null;
   const burstAt =
     payload?.kind === "chat" ? payload.personReply?.burstAt : undefined;

@@ -91,7 +91,7 @@ async function scrollToMiddleRow(page: Page): Promise<Locator> {
   return page.locator(`${SCROLLER} [data-message-id="${id}"]`);
 }
 
-const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
+const FOCUS_MENU = '[data-testid="courier-focus-menu"]';
 
 /**
  * Presses the bubble's Edit as a person does: on a wide screen the line shows
@@ -112,9 +112,9 @@ async function pressEdit(page: Page, row: Locator): Promise<void> {
   } else {
     await bubble.hover();
   }
-  // On a phone the strip is drawn over the list, not inside the row.
+  // On a phone the focus menu is drawn over the list, not inside the row.
   const edit = touch
-    ? page.locator(TOUCH_LAYER).getByRole("button", { name: "Edit" })
+    ? page.locator(FOCUS_MENU).getByRole("menuitem", { name: "Edit" })
     : row.getByRole("button", { name: "Edit" });
   await edit.click();
 }

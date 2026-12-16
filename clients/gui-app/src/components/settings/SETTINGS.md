@@ -242,7 +242,7 @@ predicates; it never imports the assembled index or the search consumer.
 - **Availability composes for containment only.** A row's effective
   `availableWhen` is its own AND its group's. The merged groups (General ▸
   Agents, Browser ▸ Agents) are drawn in every shell, so each gated row in
-  them carries its own predicate (Agent roles). Alerts ▸ System is drawn only
+  them carries its own predicate (Agent feedback). Alerts ▸ System is drawn only
   where one of its rows is (`isAlertsSystemGroupAvailable`), and each row
   still carries its own predicate (OS notifications, Push notifications). A
   contribution target is not a container: contributing never changes the
@@ -254,7 +254,7 @@ predicates; it never imports the assembled index or the search consumer.
   description, in the same described-by region (a `div`, since it is arbitrary
   content) with the same muted style, and the `aria-describedby` id follows
   whichever region rendered. The definition's `description` stays the
-  searchable copy. Agent roles keeps its static help and replaces it with the
+  searchable copy. Agent feedback keeps its static help and replaces it with the
   repair copy on a read error; rows whose only sentence is live — the narrow
   viewport notice on Open new tiles, the phone's push state, Import your work
   and Data migration progress, the host-named File edit snapshots and Remove
@@ -423,7 +423,7 @@ different answers:
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
-- **Gated on the SHELL** (Zoom, Agent roles and OS notifications need a
+- **Gated on the SHELL** (Zoom, Agent feedback and OS notifications need a
   desktop bridge; Push notifications needs `pushPermission`; Voice input, Prevent
   sleep and Opening behavior's Links group hide in the mobile app, and Layout's
   "Show the status bar on small screens" row exists only there) - indexed, with
@@ -903,8 +903,7 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Picking it does
-not activate or wake it. The guide reads the team's room through its serving
+relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
 tier without requiring a viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
@@ -923,11 +922,25 @@ under
 **Profiles**; the selected profile's account name stays under it, and Use is a
 switch when the person can edit, otherwise On or Off as text. The executable
 path and version stay inside the rate-limit card. A rail subtitle reads **key**
-only when a live team key is set; a linked plan and "no plan" show no subtitle.
-Only controls with a persisted team store are rendered. MCP rows expose the
+when a live key is set. When the provider has no profiles or linked plan,
+the rail can report **local sign-in** or **not signed in** from the computers'
+answers.
+Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
+
+The profile picker lists environment profiles first, with the names of the
+computers that use each account as their local sign-in. Other local sign-ins
+appear below. A confirmed signed-out computer shows **Sign in on <computer>**
+when it has no enabled profile covering it. The action starts browser or
+terminal sign-in for that computer. On Personal, **Add a profile** and
+**Sign in again** let the person choose a computer for a managed profile.
+A previously read offline
+computer still shows its last report. The app keeps validated reports in
+window memory while Settings observes them and for up to 30 minutes after the
+last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
+an offline computer has no account row or signed-out verdict.
 
 ## Scope: the organising idea
 
@@ -967,11 +980,8 @@ Account; the rest is the app itself.
   setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
-- **Host** - headed by THE host picker (`host-scope/host-switcher.tsx`).
-  Its popup is headed "Look at another host", with the caption "Changes what this
-  window shows. Nothing is created."
-  Everything under it - Overview, Worktrees, Diagnostics - is scoped by that
-  one selection.
+- **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
+  Its open menu names the configuration when known and offers **Add host**.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1032,7 +1042,7 @@ Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
 folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
-staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
+staged, no folder control is shown. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
 the host and folder pick. A fork onto another computer
 shows, at rest under the chooser: **Folder paths don't travel between
@@ -1187,12 +1197,13 @@ that cannot load reads "Couldn't load details." with Retry. **Add a secret**
 offers API key and database login, with "Provider keys are set on each
 provider's page, under Providers." where Providers opens that page
 (`lib/sandboxes/secret-intake-form.ts`: server address, port, login, database,
-variables, mode, "Every sandbox gets it", the database's plaintext lines and
-their disclosure version). The server address's hint is "Where this key is sent,
-e.g. api.stripe.com. Separate several with commas."; the mode is "Agents use it
-without seeing it (recommended)" or "Agents can read it", the second with its
-warning. A kind none of whose protocols is brokered is greyed with the
-catalogue's own line. The form and Save's confirmation carry "Stored encrypted
+variables, mode, the database's plaintext lines and their disclosure
+version; a create always sends `sandboxesByDefault: true`). The server
+address's hint is "Where this key is sent, e.g. api.stripe.com. Separate
+several with commas."; the mode is "Agents use it without seeing it
+(recommended)" or "Agents can read it", the second with its warning. A kind
+none of whose protocols is brokered is greyed with the catalogue's own line.
+The form and Save's confirmation carry "Stored encrypted
 in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
@@ -1313,22 +1324,47 @@ footer adds one, and everything else about a host lives on that host's Overview
 (`host-scope/host-registry-updates.tsx` holds the registry half of Updates,
 beside the local controller's own region in the SAME card).
 
-**Every host picker shares one row anatomy** (`host-scope/host-option-row.tsx`):
-a kind glyph and a one-line name beside its state and environment marks; a
-cut-off name remains available in full. Supplemental composer and in-task facts
-(shape, rate, payer, compatibility, and a computer's platform, status, and
-reach) sit under the name and wrap. Showing them does not pick or wake the host.
-A selectable row's own pick still does, and an unavailable row stays unpicked.
-The rail trigger keeps icon, name, status and chevron on one row. Its name stays
-one line, and the full name is in a tooltip, the same as every other trigger. A
-staged sandbox's shape gear stays beside its trigger. The rail keeps the
-“Viewing — the active host is …” note. The account menu's Host list scrolls
-within the available menu height, keeping account actions visible; a pickable
-row's tooltip explains the activation consequence, and an unavailable row's
-tooltip reveals a cut-off name. Search appears from six hosts up; below that it
-is one more thing to skip past.
+**Viewing a host.** The Settings rail keeps the icon, host name, status and
+chevron on one line. Its tooltip gives the full name. The menu opens with up
+to four destinations. Search and **Browse all hosts** reach the rest of the
+permitted list, including offline computers and agent sandboxes. The check
+marks the host whose settings are shown. A partial list failure keeps known
+hosts available and offers **Try again**.
 
-Environment picker names also wrap in full. An outdated computer's row reads
+The open picker keeps each host on one line. **Local** marks this computer
+when the picker offers more than one computer. The check marks the current
+choice. A short cue shows availability or distinguishes matching names.
+
+To inspect a host without choosing it, hover over its information button
+for half a second or tap it. With the keyboard, highlight a row with ↑ or ↓
+and press → at the end of the search text. This also works on disabled
+hosts. The card shows the full name and available details. Page Up and
+Page Down scroll the card. Escape closes it first. During keyboard
+inspection, ↑ and ↓ move from the inspected host to the previous or next
+row. Enter only chooses a host after a fresh selection.
+
+Viewing a sandbox in Settings leaves it asleep. When choosing a host would
+wake a sandbox, the picker shows the cost and who pays. If those terms do
+not fit on the row, the first choice reveals them. Choose the same host
+again to confirm.
+
+A click or keyboard choice rechecks the host against the current inventory
+and the configuration that supplied the row. Settings reads the existing
+membership and host-status caches for this check. A removal or loss of
+membership before the menu redraws leaves the viewing choice alone.
+
+Usage and Resources share a viewing choice and recent hosts. Their **Manage
+hosts** action opens Settings for the displayed host. Settings remembers
+recent choices separately for each configuration. Each shortlist can use
+the last three explicitly accepted host IDs for that scope in this signed-in
+window. A default, a recovery fallback and a cancelled choice contribute
+nothing to history. The tour keeps its history for the current visit and
+shows the selected host's name alone when it is the sole known choice.
+
+Where Settings is available, **Manage hosts…** in the account menu opens
+Host Overview on Updates. Opening the menu requests no host lists.
+
+Environment picker names wrap in full. An outdated computer's row reads
 “Update to view these settings.” Its disabled state and Move sheet are unchanged.
 
 **Nothing in the host group is local-only any more.** Shell and Diagnostics
@@ -1384,13 +1420,8 @@ directly above a destructive button) and Agent selection (floating above the
 editor). They differed in width, placement and scoping mechanism while doing
 one job.
 
-All four are gone, and nothing replaced them: a panel states NOTHING about which
-host it is scoped to. An interim pass put an inert `HostScopeLine` readout where
-each dropdown had been, on the theory that content owes the reader the host name
-at the point of use. It does not - the sidebar picker already carries the name,
-the health dot and the "Viewing -" note, and the readout was that same fact
-printed a second time in four places, which is the duplication this surface
-exists to remove. So panels carry only the controls they own.
+The sidebar picker shows the scoped host's name and health. Each panel under
+it carries only the controls it owns.
 
 One caveat, stated because an earlier draft of this file got it wrong: the
 picker is NOT permanently on screen. The rail is a single `overflow-y-auto`
@@ -1401,21 +1432,10 @@ are deleted; `useHostScope` is the only host scope in Settings.
 The composer uses the shared `HostSwitcher`; it does not keep a parallel
 Settings label formatter.
 
-**Two host relationships, kept apart by grammar.** Merging them is the defect
-the whole surface guards against:
-
-- **Viewing** (`stores/settings/settings-host-scope-store.ts`) - which host
-  Settings is administering. Free, reversible, no effect outside Settings.
-  Renders as neutral chrome; never accent-coloured.
-- **Active for this window** (`HostDirectoryService.selectById`, read through
-  `useAddressableHostId`) - which host this window talks to for ambient
-  work: notification indicators, the bell, rate limits, the resource monitor,
-  and where newly started work lands. Changed ONLY by a labelled verb that
-  states its consequence ("Use in this window", in the Overview card's action
-  bar, with the tabs-stay-put asymmetry on its tooltip), never as a dropdown
-  side effect. Always wears the accent - on the Overview that is the `Active`
-  tag beside the host name, which replaced a full-width row asserting the same
-  boolean.
+**Viewing a host** scopes inspection, repair and configuration to the
+chosen computer. The selection authority independently determines which
+computer serves the app. The list puts this computer first, then sorts by
+name so failover leaves the order unchanged.
 
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
@@ -1436,7 +1456,7 @@ selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
-the environment pick and its host selection. This never activates a host.
+the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
@@ -1536,13 +1556,13 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
-it the active computer (owner: "Personal only in Settings"). A team's sandbox
-is started only from a message box, the one surface it can be placed on.
-"Back to {name}" is drawn only while there is an active computer. With none,
+Here "Start a sandbox" starts a Personal sandbox and opens its Details
+drawer when ready. In a message box, a Personal or team sandbox is placed
+on the requesting surface instead.
+"Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
-monitor's "Show the active host" follow the same rule.
+monitor's "Show the connected computer" follow the same rule.
 
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
@@ -1666,7 +1686,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       alias would redirect).
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent roles and Archive idle agents automatically. These were four groups of one setting each (Running
+    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -1724,9 +1744,6 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       inside the group's card. The label was "Default branch prefix" under a
       Worktrees heading; with the heading gone the label names worktrees
       itself.
-    - **Agent roles**: gated by `isAgentRolesRowAvailable` (the desktop
-      feature-settings bridge). A regular toggle, off by default; saved
-      preferences are preserved.
     - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
       `panels/chat-auto-archive-settings-row.tsx`, definition
       `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and
@@ -2599,10 +2616,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows follow the Running agents mode**, and fold into
-    the same chip with their own count. That is also why the chip exists
-    whenever those rows do, even with no sub-agent running: without it, folding
-    would put them out of reach.
+  - **Received A2A queue rows stay in the message queue**, which is never a
+    chip: the Workers chip counts workers only.
   - **`model.style`** (`text` / `bars` / `bars-text`) shows the thinking effort
     as its name, as a signal-bars glyph (`pickers/reasoning-bars-glyph.tsx`),
     or both. The picker derives the position (`reasoningStep` in
@@ -3581,9 +3596,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       classifier. It is written through `providers.setAutoJudge` and persisted
       as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
       only (a judge choice cannot change availability).
-      Under it, whatever is selected, one line says what the classifier costs:
-      "Faster and free, but your rules don't apply to it, and it replaces
-      Traycer's judge for this provider's conversations." Only this rendering
+      Under it, one line describes the selected reviewer: "Checks each command
+      against your rules." for Traycer's judge, and "Faster and free, but your
+      rules don't apply to it, and it replaces Traycer's judge for this
+      provider's conversations." for the classifier. Only this rendering
       has it, and only a `nativeAutoJudge` provider reaches this rendering.
       Nothing renders until the catalog and the setter's handshake have
       answered, so a read-only line never flashes at a provider about to get the
@@ -4454,7 +4470,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
+  environment, and so do Allowed and Activity (the host lists a team member
+  only their own chats' decisions, and Activity offers no "Allow from now
+  on…" there: a team has no account rules to draft into). Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -5093,8 +5111,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
   - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
-    on the picked host, newest first as the host returns them, from
-    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    on the picked host, once each on the chat that minted it, and (at
+    `permissionAllows.list@1.1`) every "Always allow" rule the viewer saved
+    there, newest first as the host returns them. Hooks:
     `hooks/auto-mode/use-permission-allows.ts`.
     - **Reads:** on every mount, on window focus, and every few seconds only
       while the response says `complete: false` (the host is still reading
@@ -5109,19 +5128,29 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       Remove.
     - **Action** names the kind (Command, Edit, or the tool's name) over the
       command, the edited paths ("a, b and c", as the card words them), or the
-      tool's input. An `always` row carries the "Always allowed" badge and
-      "Removing it here doesn't change your saved rules."
+      tool's input. Under it, where the host names a place for a command:
+      "In {folder}" (relative to the worktree root, "In the repo root" for
+      the root), "In {path}" outside every worktree, and for an agent that
+      names no folder "Anywhere in this repo" on a rule or "In this
+      conversation only" on a chat row. A rule row, and an `always` chat row from a host
+      that predates rules, carry the "Always allowed" badge; the `always`
+      chat row also says "Removing it here doesn't change your saved rules."
     - **Conversation** is the chat's title ("Untitled conversation" when it
       has none), a link that closes Settings and opens the chat through
       `openChatSearchResult`, with the task's name under it from
       `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
       `taskId` is a bot id) is plain text with no task line. When the allow
-      also covers other chats of its family: "Also covers the agent it
-      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
-      started this agent and its other agents."
-    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      also covers other chats of its family (`alsoCovers` > 0): "Also covers
+      the agents working with it, now and later." or, from an agent's chat, "Also
+      covers the conversation that started this agent and all its agents,
+      now and later." No count: the family takes in agents started after the
+      allow too. A rule row says "Every conversation in {repo}" (the
+      checkout's folder name), with no link.
+    - **Remove** (`permissionAllows.remove`, or `permissionAllows.removeRule`
+      on a rule row) has no confirm. A host without `removeRule` lists no
+      rules; a rule row there has no Remove. It is disabled
       with a spinner until the list has been re-read, then the line above the
-      table (`role="status"`) says "Removed. The agent asks you next time.",
+      table (`role="status"`) says "Removed. The agent may ask you next time.",
       or for an `always` row "Removed from this conversation. A rule you saved
       may still allow it." The line is for the last removal and goes when the
       tab is left. A failed remove keeps the row and toasts through
@@ -6720,8 +6749,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers Update now when due and Active or Activate where the host
-  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
   CLI-floor remedies stay on Updates.
@@ -6794,10 +6822,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
     shape (`HostScopeConnecting`) with no answer card above it: the answer
-    needs the host, and a retained update is the strip's to describe. The
-    header's own states
-    are unchanged: this computer's host down gets Run doctor (and Reinstall
-    Traycer after a removal), an unreachable host gets no Activate or `⋯`.
+    needs the host, and a retained update is the strip's to describe. When
+    this computer's host is down, the header offers Run doctor and, after
+    removal, Reinstall Traycer. An unreachable host has no `⋯` menu.
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
@@ -6848,8 +6875,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
        nothing when the account has no stamp). The auto-update half drops
        for a host the account does not know: the tail is then "Everything
        here needs a connection." It is the strip's ONLY unreachable wording,
-       so the update card is withheld under it. While Settings shows the host
-       from its account row after its read was refused or failed
+       so the update card is withheld under it. A team membership refusal
+       on this computer shows the reason and **Switch account** even when
+       the computer is online. The action requires the same
+       signed-in account's refusal to still be present. Token errors show
+       their specific access message and keep retry available.
+       While Settings shows the host from its account row after another read
+       refusal or failure
        (`useHostScope`'s `shownFromRow`), a "Try again" button sits beside it
        and re-reads that host's `environment.status` (`offlineRetry`); a
        successful read lets the entry place the host as usual. While that
@@ -6900,15 +6932,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
        The create-bot form's "Set one up in Settings" link opens this
-       page. The sidebar's host list shows each host's environment label
-       beside its name (`HostOptionRow`'s `environmentLabel`, resolved by
-       `useHostEnvironmentLabelResolver` in `settings-sidebar.tsx`), read
-       without a connection to the host: from the pool for every row in a
-       build with a pool, and otherwise under the same rule as the update
-       badges, only over a session this client already holds (the local host,
-       the scoped host, a remote host with a borrowable session); any other
-       row says nothing. Every other host
-       picker passes `environmentLabelForHost={null}` and shows no label.
+       page. The sidebar includes each known environment label in the host's
+       row details. `useHostEnvironmentLabelResolver` in `settings-sidebar.tsx`
+       reads the labels from the pool when available. Without a pool it uses
+       only sessions the client already holds, just as it does for update
+       information. Other pickers pass `environmentLabelForHost={null}`.
   - **The destructive rule.** Force update…, Force restart… and Apply now end
     running work, so they are destructive-styled wherever they appear: the
     update card, the drain-gate row, and the busy dialogs
@@ -7217,13 +7245,6 @@ set-state-in-effect` forbids the effect form, and an effect would also
       is correspondingly stricter - `endpointText` is no longer a named
       exception, so the two variants now differ on the "This computer" tag and
       the danger zone's removal plane and nothing else.
-    - **"Active for this window" is no longer a row.** A full-width bar with its
-      own background asserted one boolean about the WINDOW on the page about a
-      HOST. The binding is an `Active` tag beside the name; when this window is
-      pointed elsewhere, `Use in this window` joins the verb bar and carries the
-      asymmetry sentence ("Tabs you already have open stay on the host they
-      started on") as its tooltip, where it is read at the moment of deciding.
-      `ThisWindowCard` survives for the recovery console, which has no verb bar.
   - **Name precedence, in two layers.** Reachable → `host.identity.get`'s
     `effectiveName`; unreachable → the registry `displayName` the scope row
     already carries (`resolveHostName`, whose local-machine special case was

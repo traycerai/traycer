@@ -22,6 +22,11 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
 const EPIC_ID = "epic-working-line";
 const CHAT_ID = "chat-working-line";
 const HOLD_MS = 600;
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => viewport.mobile,
+}));
 
 const openTaskChat = vi.hoisted(() => vi.fn());
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
@@ -40,6 +45,12 @@ function line(input: {
         <CourierWorkingLine
           epicId={EPIC_ID}
           chatId={CHAT_ID}
+          self={{
+            id: CHAT_ID,
+            title: "Bot",
+            activity: input.working ? "turn" : false,
+            hostId: "host-1",
+          }}
           workers={courierWorkerLists({
             working: input.count,
             waiting: 0,
@@ -47,6 +58,7 @@ function line(input: {
           })}
           stopTargets={[]}
           working={input.working}
+          stepShown
         />
       </CourierBotDoingContext>
     </TooltipProvider>
@@ -72,6 +84,7 @@ describe("CourierWorkingLine", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    viewport.mobile = false;
   });
 
   it("names the bot's step, as plain text and not a live region", () => {
@@ -300,8 +313,9 @@ describe("CourierWorkingLine", () => {
     });
 
     it.each([
-      [1, "1 working"],
-      [13, "13 working"],
+      [1, "Workers, 1 working"],
+      [2, "Workers, 2 working"],
+      [13, "Workers, 13 working"],
     ])("name %i working workers %s and show the count", (count, name) => {
       render(line({ doing: "thinking", working: true, count, failed: 0 }));
 
@@ -341,6 +355,66 @@ describe("CourierWorkingLine", () => {
       ]);
     });
 
+    it("shows only the failed chip with the working count folded into its name on a phone", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+
+      const chips = screen.getAllByRole("button");
+      expect(chips).toHaveLength(1);
+      expect(chips[0]?.getAttribute("data-testid")).toBe(
+        "courier-failed-workers-chip",
+      );
+      expect(chips[0]?.querySelector("[data-chip-more]")?.textContent).toBe(
+        "+1",
+      );
+      expect(chips[0]?.getAttribute("aria-label")).toBe(
+        "1 failed; also Workers",
+      );
+    });
+
+    it("opens one worker list with a switcher to the other, and no switcher for one list", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+
+      fireEvent.click(screen.getByTestId("courier-failed-workers-chip"));
+
+      const switcher = screen.getByRole("tablist", { name: "Lists" });
+      const failedTab = screen.getByTestId("chat-dock-switcher-failed");
+      const workingTab = screen.getByTestId("chat-dock-switcher-working");
+      expect(failedTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+        failedTab.id,
+      );
+
+      fireEvent.mouseDown(workingTab, { button: 0 });
+
+      expect(workingTab.getAttribute("aria-selected")).toBe("true");
+      expect(switcher.contains(workingTab)).toBe(true);
+      const panel = screen.getByRole("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(workingTab.id);
+      expect(panel.getAttribute("data-worker-list")).toBe("working");
+
+      cleanup();
+      setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+      render(line({ doing: "thinking", working: true, count: 0, failed: 1 }));
+      fireEvent.click(screen.getByTestId("courier-failed-workers-chip"));
+      expect(screen.queryByRole("tablist", { name: "Lists" })).toBeNull();
+    });
+
+    it("returns Escape from the phone row's list to its chip", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+      const chip = screen.getByTestId("courier-failed-workers-chip");
+      fireEvent.click(chip);
+
+      const list = document.querySelector('[data-worker-list="failed"]');
+      if (list === null) throw new Error("the failed worker list is missing");
+      fireEvent.keyDown(list, { key: "Escape" });
+
+      expect(document.querySelector('[data-worker-list="failed"]')).toBeNull();
+      expect(document.activeElement).toBe(chip);
+    });
+
     it("leave a failed-only row with no line text and no glyph", () => {
       render(line({ doing: "working", working: false, count: 0, failed: 1 }));
 
@@ -350,7 +424,9 @@ describe("CourierWorkingLine", () => {
 
     it("open one list at a time: the same chip closes it, the other switches", () => {
       render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
-      const working = screen.getByRole("button", { name: "2 working" });
+      const working = screen.getByRole("button", {
+        name: "Workers, 2 working",
+      });
       const failed = screen.getByRole("button", { name: "1 failed" });
       expect(working.getAttribute("aria-pressed")).toBe("false");
 
@@ -390,7 +466,7 @@ describe("CourierWorkingLine", () => {
 
     it("close on Escape pressed on the chip itself", () => {
       render(line({ doing: "thinking", working: true, count: 2, failed: 0 }));
-      const chip = screen.getByRole("button", { name: "2 working" });
+      const chip = screen.getByRole("button", { name: "Workers, 2 working" });
       chip.focus();
       fireEvent.click(chip);
 

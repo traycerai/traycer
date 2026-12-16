@@ -17,6 +17,7 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { chordMatchesEvent, type ChordString } from "@/lib/keybindings/chord";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 import {
   Analytics,
@@ -37,6 +38,7 @@ export interface NotificationCenter {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
   readonly bellState: NotificationBellState;
+  /** The chord to show on the bell (`advertisedChord` of its binding). */
   readonly chord: ChordString | null;
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly onTriggerPointerDown: () => void;
@@ -200,7 +202,7 @@ export function useNotificationCenter(): NotificationCenter {
     open,
     setOpen,
     bellState,
-    chord,
+    chord: advertisedChord(chord),
     triggerRef,
     onTriggerPointerDown,
     onTriggerKeyDown,

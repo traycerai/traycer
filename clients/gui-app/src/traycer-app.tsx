@@ -81,10 +81,18 @@ import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
+import {
+  SelectedRestoredChatDraftContext,
+  useClaimedRestoredChatDraft,
+  useSelectedRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
+import { epicPathname } from "@/lib/routes";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -94,11 +102,18 @@ import { appLogger, describeLogError } from "@/lib/logger";
 startMainThreadBlockProbe();
 markStartupFirstPaint();
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import { RouterProvider, useRouterState } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
-import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 const ReactQueryDevtools = import.meta.env.DEV
   ? lazy(() =>
@@ -173,6 +188,7 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
+  useEffect(installOpenSelection, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
     () => createAppRouter(props.initialRoute ?? null, desktopWindowId),
@@ -233,6 +249,11 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         <WindowsBridgeProvider>
           <AppTelemetryBridge />
           <QueryClientProvider client={queryClient}>
+            {/* Lives as long as the cache it writes, above the runtime, the
+              readiness gate, the error boundary and the preferences gate: a
+              status push is stored while any of them holds the app back, for
+              readers that stay mounted there and never read again. */}
+            <HostControllerStatusListener />
             <ThemeProvider>
               <TooltipProvider>
                 <WindowReloadProvider>
@@ -298,15 +319,36 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
+  const restoredDraft = useSelectedRestoredChatDraft();
+  const pathname = useRouterState({
+    router: props.router,
+    select: (state) => state.location.pathname,
+  });
+  const onboardingDone = useOnboardingStore(
+    (state) => state.completedAt !== null,
+  );
+  const matchesRestoredRoute =
+    onboardingDone &&
+    restoredDraft !== null &&
+    pathname ===
+      epicPathname({
+        epicId: restoredDraft.tile.epicId,
+        tabId: restoredDraft.tile.viewTabId,
+      });
+  const claimedRestore = useClaimedRestoredChatDraft(
+    matchesRestoredRoute ? restoredDraft : null,
+  );
   return (
-    <HostReadinessControllerProvider
-      onConfigureShell={props.onConfigureShell}
-      onOpenSettings={props.onOpenSettings}
-      startPageShown={startPageShown}
-      restoredChatShown={false}
-    >
-      {props.children}
-    </HostReadinessControllerProvider>
+    <SelectedRestoredChatDraftContext value={claimedRestore}>
+      <HostReadinessControllerProvider
+        onConfigureShell={props.onConfigureShell}
+        onOpenSettings={props.onOpenSettings}
+        startPageShown={startPageShown}
+        restoredChatShown={claimedRestore !== null}
+      >
+        {props.children}
+      </HostReadinessControllerProvider>
+    </SelectedRestoredChatDraftContext>
   );
 }
 
@@ -399,7 +441,6 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
   return (
     <>
       <RunnerHostBridges />
-      <HostControllerStatusListener />
       <AppUpdateToastController />
       <LoginImportAnnouncementController />
       <SessionImportAnnouncementController />

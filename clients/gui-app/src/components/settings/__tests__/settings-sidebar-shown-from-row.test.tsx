@@ -199,7 +199,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
       }
       return hostOptionsFixture({
         hosts: cached.hosts,
-        activeHostId: harness.activeHostId,
         isLoading: harness.isLoading,
       });
     },
@@ -228,6 +227,8 @@ vi.mock(
         name: hostId === "host-x" ? "Host X" : "Host A",
       })),
       state: harness.membershipState,
+      isMemberAtDispatch: (hostId: string) =>
+        harness.personalMembershipHostIds.includes(hostId),
       thisComputerUnread: false,
       readFailed: harness.membershipState === "failed",
       collisions: [],
@@ -326,9 +327,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     refreshHostFleet: () => undefined,
     hostManagement: harness.management,
   }),
@@ -475,7 +473,7 @@ function mountAuthorityForX() {
       },
     ],
     localHostId: harness.xIsLocalMachine ? X.hostId : null,
-    savedPick: "host-a",
+
     readyComputers: ["host-a", X.hostId],
     pool: "disabled",
   });
@@ -1883,7 +1881,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expectSwitcherWord("offline");
   });
 
-  it("keeps Online for this computer when it is placed and not shown from its row", () => {
+  it("offers Switch account when the placed local computer refuses membership while online", () => {
     harness.xIsLocalMachine = true;
     harness.xService = localService("running");
     const queryClient = newQueryClient();
@@ -1892,6 +1890,13 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
 
     expect(shownFromRow()).toBe("placed");
     expect(healthLabel()).toBe("Online");
+
+    act(() => refuseXForGood());
+    expect(shownFromRow()).toBe("placed");
+    expect(screen.getByRole("button", { name: "Switch account" })).toBeTruthy();
+
+    act(() => clearHostDoorState(X.hostId));
+    expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
   });
 
   it("keeps Restarting… for a demoted computer whose own health is an expected restart", () => {

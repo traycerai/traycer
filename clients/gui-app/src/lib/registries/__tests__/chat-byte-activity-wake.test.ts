@@ -60,6 +60,7 @@ it("evicts an over-budget warm chat when only the activity frame makes it eligib
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

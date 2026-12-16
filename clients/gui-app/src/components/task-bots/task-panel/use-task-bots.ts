@@ -13,6 +13,11 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
+  sameChatIdentity,
+  tileChatIdentity,
+  type ChatIdentity,
+} from "@/components/task-bots/chat-authority";
+import {
   useChatFailures,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
@@ -97,9 +102,11 @@ function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
-  const prompts = useNeedsYouPrompts();
+  const prompts = useNeedsYouPrompts(taskId);
   return useMemo(() => {
-    if (rows.length === 0) return NO_NEEDS_YOU;
+    // Empty prompts are shared for the lifetime of the window. Never
+    // accumulate task ids under that permanent key.
+    if (rows.length === 0 || prompts.length === 0) return NO_NEEDS_YOU;
     let byTask = needsYouByPrompts.get(prompts);
     if (byTask === undefined) {
       byTask = new Map();
@@ -577,6 +584,33 @@ export function useInFrontOnCanvas(
     ).some(({ ref }) => {
       const id = isPublishedChatTileRef(ref) ? ref.chatId : ref.id;
       return "has" in nodeIds ? nodeIds.has(id) : nodeIds.includes(id);
+    });
+  });
+}
+
+/**
+ * Whether a tile on screen in the task canvas shows any of `chats`, as
+ * {@link useInFrontOnCanvas} reads it, but told apart by host and owner too:
+ * a teammate's chat that shares one's id does not light its row.
+ */
+export function useChatInFrontOnCanvas(
+  chats: ReadonlyArray<ChatIdentity>,
+): boolean {
+  const tabId = useEpicViewTabId();
+  const screen = usePanelCanvasScreen();
+  return useEpicCanvasStore((state) => {
+    if (tabId === null || chats.length === 0) return false;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    return tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).some(({ ref }) => {
+      const shown = tileChatIdentity(ref);
+      return (
+        shown !== null && chats.some((chat) => sameChatIdentity(shown, chat))
+      );
     });
   });
 }

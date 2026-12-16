@@ -1,15 +1,6 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   SANDBOX_SECRETS_FETCH_TIMEOUT_MS,
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
@@ -21,7 +12,6 @@ const BASE = "https://auth.example.test";
 const BEARER = "user-jwt";
 const ENV_ID = "env_team-1";
 const HOST_ID = "host_abc-123";
-const REQUEST_ID = "req_01JBZ8K3M4N5P6Q7R8S9T0VWXY";
 
 /** Ids that are not one plain path segment, so no URL is built from them. */
 const UNSAFE_IDS = [
@@ -308,263 +298,6 @@ describe("fetchSandboxGrantsViaHttp", () => {
   });
 });
 
-describe("decideSecretRequestViaHttp", () => {
-  it("POSTs the decision as JSON to the request's decide route with the user bearer", async () => {
-    const fetchMock = stubFetch(() =>
-      jsonResponse(200, { status: "approved" }),
-    );
-
-    await decideSecretRequestViaHttp(
-      BASE,
-      BEARER,
-      ENV_ID,
-      REQUEST_ID,
-      "approve",
-    );
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/api/v3/environments/${ENV_ID}/secrets/requests/${REQUEST_ID}/decide`,
-      expect.objectContaining({
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${BEARER}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ decision: "approve" }),
-        signal: expect.any(AbortSignal),
-      }),
-    );
-  });
-
-  it.each(["approve", "approve_default", "decline"] as const)(
-    "sends the %s decision as the body",
-    async (decision) => {
-      const fetchMock = stubFetch(() =>
-        jsonResponse(200, { status: "approved" }),
-      );
-
-      await decideSecretRequestViaHttp(
-        BASE,
-        BEARER,
-        ENV_ID,
-        REQUEST_ID,
-        decision,
-      );
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/decide"),
-        expect.objectContaining({ body: JSON.stringify({ decision }) }),
-      );
-    },
-  );
-
-  it("returns ok with the status of a 200", async () => {
-    stubFetch(() => jsonResponse(200, { status: "approved_default" }));
-
-    await expect(
-      decideSecretRequestViaHttp(
-        BASE,
-        BEARER,
-        ENV_ID,
-        REQUEST_ID,
-        "approve_default",
-      ),
-    ).resolves.toEqual({
-      kind: "ok",
-      status: "approved_default",
-      decidedBy: null,
-    });
-  });
-
-  it("returns ok when a 200 carries a code too", async () => {
-    stubFetch(() => jsonResponse(200, { status: "declined", code: null }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "decline"),
-    ).resolves.toEqual({ kind: "ok", status: "declined", decidedBy: null });
-  });
-
-  it("fails a 200 whose body does not match the contract", async () => {
-    stubFetch(() => jsonResponse(200, { decided: true }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it("fails a 200 with a body that is not JSON", async () => {
-    stubFetch(() => textResponse(200, "ok"));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it("fails a 200 with an empty status", async () => {
-    stubFetch(() => jsonResponse(200, { status: "" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it("returns a conflict with the standing status and no code on a 409", async () => {
-    stubFetch(() => jsonResponse(409, { status: "declined" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "declined",
-      code: null,
-      decidedBy: null,
-    });
-  });
-
-  it("returns a conflict for an expired request", async () => {
-    stubFetch(() => jsonResponse(409, { status: "expired" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "expired",
-      code: null,
-      decidedBy: null,
-    });
-  });
-
-  it("returns a conflict carrying the secret_required code", async () => {
-    stubFetch(() =>
-      jsonResponse(409, { status: "pending", code: "secret_required" }),
-    );
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "pending",
-      code: "secret_required",
-      decidedBy: null,
-    });
-  });
-
-  it("returns a conflict carrying a code it does not know", async () => {
-    stubFetch(() =>
-      jsonResponse(409, { status: "pending", code: "some_future_code" }),
-    );
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "pending",
-      code: "some_future_code",
-      decidedBy: null,
-    });
-  });
-
-  it("fails a 409 whose body is not JSON", async () => {
-    stubFetch(() => textResponse(409, "<html>conflict</html>"));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it("fails a 409 with an empty body", async () => {
-    stubFetch(() => textResponse(409, ""));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it("fails a 409 whose body has no status", async () => {
-    stubFetch(() => jsonResponse(409, { code: "secret_required" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
-
-  it.each([401, 403])("reads a %i as unauthorized", async (status) => {
-    stubFetch(() => jsonResponse(status, { error: "no" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({ kind: "unauthorized" });
-  });
-
-  it("reads a 404 as not-found, even with an unparsable body", async () => {
-    stubFetch(() => textResponse(404, "<html>not found</html>"));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({ kind: "not-found" });
-  });
-
-  it.each([500, 502, 400, 201])(
-    "reads a %i as a network error naming the status",
-    async (status) => {
-      stubFetch(() => jsonResponse(status, { status: "approved" }));
-
-      await expect(
-        decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-      ).resolves.toEqual({
-        kind: "network-error",
-        detail: `the broker answered HTTP ${status}`,
-      });
-    },
-  );
-
-  it("reads a thrown fetch as a network error that names only the error class", async () => {
-    stubRejectingFetch(new TypeError("connect ECONNREFUSED 10.0.0.1:443"));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the request never completed (TypeError)",
-    });
-  });
-
-  it.each(UNSAFE_IDS)(
-    "refuses the request id %j before any request",
-    async (requestId) => {
-      const fetchMock = stubFetch(() =>
-        jsonResponse(200, { status: "approved" }),
-      );
-
-      await expect(
-        decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, requestId, "approve"),
-      ).resolves.toEqual(INVALID_ID_RESULT);
-
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-});
-
 const ME_URL = `${BASE}/api/v3/environments/me`;
 const PERSONAL_ENV_ID = "env_personal-9";
 
@@ -615,37 +348,6 @@ describe("an environment id of null (Personal)", () => {
     );
   });
 
-  it("reads environments/me first, then roots the decide call there", async () => {
-    const fetchMock = stubFetchSequence([
-      () => jsonResponse(200, { environmentId: PERSONAL_ENV_ID }),
-      () => jsonResponse(200, { status: "approved" }),
-    ]);
-
-    const result = await decideSecretRequestViaHttp(
-      BASE,
-      BEARER,
-      null,
-      REQUEST_ID,
-      "approve",
-    );
-
-    expect(result).toEqual({ kind: "ok", status: "approved", decidedBy: null });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      ME_URL,
-      expect.objectContaining({ method: "GET" }),
-    );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      `${BASE}/api/v3/environments/${PERSONAL_ENV_ID}/secrets/requests/${REQUEST_ID}/decide`,
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ decision: "approve" }),
-      }),
-    );
-  });
-
   it("does not read environments/me when the environment is given", async () => {
     const fetchMock = stubFetch(() => jsonResponse(200, SUMMARY_BODY));
 
@@ -671,7 +373,7 @@ describe("an environment id of null (Personal)", () => {
     const fetchMock = stubFetch(() => textResponse(404, "<html>nope</html>"));
 
     await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, null, REQUEST_ID, "approve"),
+      fetchSandboxGrantsViaHttp(BASE, BEARER, null, HOST_ID),
     ).resolves.toEqual({ kind: "not-found" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -715,7 +417,7 @@ describe("an environment id of null (Personal)", () => {
     const fetchMock = stubRejectingFetch(new TypeError("offline"));
 
     await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, null, REQUEST_ID, "approve"),
+      fetchSandboxGrantsViaHttp(BASE, BEARER, null, HOST_ID),
     ).resolves.toEqual({
       kind: "network-error",
       detail: "the request never completed (TypeError)",
@@ -757,88 +459,6 @@ describe("a bad environment id", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
-
-  it.each(UNSAFE_IDS)(
-    "refuses the environment id %j for the decide call before any request",
-    async (environmentId) => {
-      const fetchMock = stubFetch(() =>
-        jsonResponse(200, { status: "approved" }),
-      );
-
-      await expect(
-        decideSecretRequestViaHttp(
-          BASE,
-          BEARER,
-          environmentId,
-          REQUEST_ID,
-          "approve",
-        ),
-      ).resolves.toEqual(INVALID_ID_RESULT);
-
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-});
-
-describe("decidedBy on the decide answer", () => {
-  it("carries the name of the person whose answer settled a 200", async () => {
-    stubFetch(() =>
-      jsonResponse(200, { status: "approved_default", decidedBy: "Ana" }),
-    );
-
-    await expect(
-      decideSecretRequestViaHttp(
-        BASE,
-        BEARER,
-        ENV_ID,
-        REQUEST_ID,
-        "approve_default",
-      ),
-    ).resolves.toEqual({
-      kind: "ok",
-      status: "approved_default",
-      decidedBy: "Ana",
-    });
-  });
-
-  it("carries the name of the person who got there first on a 409", async () => {
-    stubFetch(() =>
-      jsonResponse(409, { status: "approved", decidedBy: "Ana" }),
-    );
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "decline"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "approved",
-      code: null,
-      decidedBy: "Ana",
-    });
-  });
-
-  it("reads a null decidedBy as null", async () => {
-    stubFetch(() => jsonResponse(409, { status: "expired", decidedBy: null }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "conflict",
-      status: "expired",
-      code: null,
-      decidedBy: null,
-    });
-  });
-
-  it("fails an answer whose decidedBy is an empty string", async () => {
-    stubFetch(() => jsonResponse(200, { status: "approved", decidedBy: "" }));
-
-    await expect(
-      decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    });
-  });
 });
 
 const TEAM_ID = "team-acme";
@@ -1064,6 +684,7 @@ describe("fetchEnvironmentProvidersViaHttp", () => {
   it("returns the failure of the secrets read when only it fails", async () => {
     for (const [status, expected] of [
       [401, { kind: "unauthorized" }],
+      [403, { kind: "unauthorized" }],
       [404, { kind: "not-found" }],
       [500, { kind: "network-error", detail: "the broker answered HTTP 500" }],
     ] as const) {
@@ -1147,79 +768,6 @@ describe("fetchEnvironmentProvidersViaHttp", () => {
       ).resolves.toEqual(INVALID_ID_RESULT);
     }
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("decideSecretRequestViaHttp on a fetch that ignores its signal", () => {
-  const TIMED_OUT = {
-    kind: "network-error",
-    detail: "the request never completed (TimeoutError)",
-  };
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("settles at the deadline as a network error when the request never completes", async () => {
-    // Like CapacitorHttp's patched fetch: the signal is dropped, so only the
-    // deadline can settle the request.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(() => new Promise<Response>(() => undefined)),
-    );
-    let settled = false;
-
-    const pending = decideSecretRequestViaHttp(
-      BASE,
-      BEARER,
-      ENV_ID,
-      REQUEST_ID,
-      "approve",
-    );
-    void pending.then(() => {
-      settled = true;
-    });
-
-    await vi.advanceTimersByTimeAsync(SANDBOX_SECRETS_FETCH_TIMEOUT_MS - 1);
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settled).toBe(true);
-    expect(await pending).toEqual(TIMED_OUT);
-  });
-
-  it("settles at the deadline as a network error when a 200 body never arrives", async () => {
-    const response = new Response(null, { status: 200 });
-    const text = vi
-      .spyOn(response, "text")
-      .mockImplementation(() => new Promise<string>(() => undefined));
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async () => response),
-    );
-    let settled = false;
-
-    const pending = decideSecretRequestViaHttp(
-      BASE,
-      BEARER,
-      ENV_ID,
-      REQUEST_ID,
-      "approve",
-    );
-    void pending.then(() => {
-      settled = true;
-    });
-
-    await vi.advanceTimersByTimeAsync(SANDBOX_SECRETS_FETCH_TIMEOUT_MS - 1);
-    expect(text).toHaveBeenCalledTimes(1);
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(settled).toBe(true);
-    expect(await pending).toEqual(TIMED_OUT);
   });
 });
 
@@ -1443,29 +991,6 @@ describe("a redirect answered to a sandbox secrets request", () => {
       expect(new Headers(init?.headers).get("authorization")).toBe(
         `Bearer ${BEARER}`,
       );
-    },
-  );
-
-  it.each(redirects)(
-    "reads $name on a decision as a network error, with the decision sent once and never followed",
-    async ({ answer }) => {
-      const fetchMock = stubFetch(() => answer({}));
-
-      const result = await decideSecretRequestViaHttp(
-        BASE,
-        BEARER,
-        ENV_ID,
-        REQUEST_ID,
-        "approve",
-      );
-
-      expect(result).toMatchObject({ kind: "network-error" });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [, init] = fetchMock.mock.calls[0];
-      expect(init?.redirect).toBe("manual");
-      expect(JSON.parse(String(init?.body))).toMatchObject({
-        decision: "approve",
-      });
     },
   );
 

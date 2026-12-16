@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
 import {
   OrganizationContext,
   type OrganizationContextValue,
@@ -13,7 +14,11 @@ import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import { flattenStripItemRefs, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
-import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import { recordOrganizationCommand } from "./organization-fixture-commands";
+import {
+  FIXTURE_ORGANIZATION_OWNER_ID,
+  useSeededTaskLabelsByTaskId,
+} from "./organization-seed";
 
 /**
  * The account behind the groups `organization-seed.ts` puts on the strip, for
@@ -37,6 +42,7 @@ export function FixtureOrganizationContext(props: {
   const customizations = useTabsStore((state) => state.customizations);
   const items = useTabsStore((state) => state.items);
   const tabsById = useEpicCanvasStore((state) => state.tabsById);
+  const taskLabels = useSeededTaskLabelsByTaskId();
   const value = useMemo<OrganizationContextValue>(
     () => ({
       client: FIXTURE_CLIENT,
@@ -44,18 +50,26 @@ export function FixtureOrganizationContext(props: {
       hostSupport: true,
       userId: FIXTURE_ORGANIZATION_OWNER_ID,
       ...organizationViewSource(
-        organizationViewOf(groups, customizations, items, tabsById),
+        organizationViewOf({
+          groups,
+          customizations,
+          items,
+          tabsById,
+          taskLabels,
+        }),
       ),
       register: () => () => undefined,
       // The account accepts what the drop sends. The move itself is written
       // to the tabs store by the drop, which is what the drivers read; this
       // is the report the guard insists on being able to make.
-      command: () => Promise.resolve(undefined),
-      editAppearance: () => Promise.resolve(undefined),
+      command: (action) => {
+        recordOrganizationCommand(action);
+        return Promise.resolve(undefined);
+      },
       refresh: () => Promise.resolve(undefined),
       openDialog: () => undefined,
     }),
-    [groups, customizations, items, tabsById],
+    [groups, customizations, items, tabsById, taskLabels],
   );
   return (
     <OrganizationContext value={value}>{props.children}</OrganizationContext>
@@ -76,16 +90,18 @@ const FIXTURE_CLIENT = new HostClient<HostRpcRegistry>({
 type CanvasTabs = Readonly<Record<string, EpicViewTab | undefined>>;
 
 /**
- * The account's projection of what the tabs store holds: every stamped group,
- * its members in the order the strip draws them, and every stamped
- * appearance - each keyed by the task id the drop's own command uses.
+ * The account's projection of what the tabs store holds: every stamped group
+ * and its members in the order the strip draws them, keyed by the task id the
+ * drop's own command uses, and the labels the fixture seeded on each task.
  */
-function organizationViewOf(
-  groups: TabGroups | undefined,
-  customizations: TabCustomizations | undefined,
-  items: ReadonlyArray<StripItem>,
-  tabsById: CanvasTabs,
-): OrganizationView {
+function organizationViewOf(input: {
+  readonly groups: TabGroups | undefined;
+  readonly customizations: TabCustomizations | undefined;
+  readonly items: ReadonlyArray<StripItem>;
+  readonly tabsById: CanvasTabs;
+  readonly taskLabels: Readonly<Record<string, ReadonlyArray<TaskLabel>>>;
+}): OrganizationView {
+  const { groups, customizations, items, tabsById, taskLabels } = input;
   // Equality, not truthiness: the account this context reports is the one
   // the fixtures sign in as and stamp with, so a row owned by anyone else is
   // not this account's to show. Truthiness would quietly adopt it.
@@ -120,27 +136,13 @@ function organizationViewOf(
       })),
       memberships,
     },
-    appearances: Object.entries(customizations ?? {}).flatMap(
-      ([key, customization]) => {
-        if (
-          !key.startsWith("epic:") ||
-          customization.organizationOwnerId !== FIXTURE_ORGANIZATION_OWNER_ID
-        )
-          return [];
-        const taskId = taskIdOf(key.slice("epic:".length));
-        return taskId === undefined
-          ? []
-          : [
-              {
-                taskId,
-                version: "0",
-                color: customization.color,
-                icon: customization.icon,
-              },
-            ];
-      },
+    appearances: [],
+    taskLabels: Object.fromEntries(
+      Object.entries(taskLabels).map(([taskId, labels]) => [
+        taskId,
+        { labels: [...labels], removed: [] },
+      ]),
     ),
-    taskLabels: {},
     ready: true,
     authenticationRequired: false,
     pending: [],

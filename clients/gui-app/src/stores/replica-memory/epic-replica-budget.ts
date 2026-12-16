@@ -19,7 +19,6 @@ export interface EpicReplicaProjectionCounts {
   readonly artifacts: number;
   readonly chats: number;
   readonly deletedArtifacts: number;
-  readonly roleClaims: number;
   readonly treeNodes: number;
 }
 
@@ -322,7 +321,6 @@ export function createEpicReplicaBudgetBook(): EpicReplicaBudgetBook {
         artifacts: 0,
         chats: 0,
         deletedArtifacts: 0,
-        roleClaims: 0,
         treeNodes: 0,
       };
       for (const session of sessions.values()) {
@@ -330,7 +328,6 @@ export function createEpicReplicaBudgetBook(): EpicReplicaBudgetBook {
         totals.artifacts += counts.artifacts;
         totals.chats += counts.chats;
         totals.deletedArtifacts += counts.deletedArtifacts;
-        totals.roleClaims += counts.roleClaims;
         totals.treeNodes += counts.treeNodes;
       }
       return totals;

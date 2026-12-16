@@ -1,3 +1,6 @@
+import { renderHook } from "@testing-library/react";
+import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
+import { compareFeedIdAscending } from "@/lib/notifications/notification-lifecycle";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -37,15 +40,22 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   __resetHostNotificationsStoreForTests,
-  compareHostNotificationEntries,
   HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS,
   openHostNotificationsStream,
-  selectHostNotificationIds,
   useHostNotificationsStore,
   type HostNotificationsCloudLane,
 } from "@/stores/notifications/host-notifications-store";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+
+function listedHostIds(): string[] {
+  const hook = renderHook(() => useMergedNotificationRows());
+  const ids = hook.result.current
+    .filter((row) => row.source === "host")
+    .map((row) => row.sourceId);
+  hook.unmount();
+  return ids;
+}
 
 const reconnectEngine = createHostReconnectEngine();
 type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
@@ -355,7 +365,7 @@ describe("host notifications store", () => {
     });
 
     const state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["target", "older"]);
+    expect(listedHostIds()).toEqual(["target", "older"]);
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
     expect(state.recentCursor).toEqual(chronologicalCursor(10, "older"));
     expect(state.attentionCursor).toBeNull();
@@ -498,7 +508,7 @@ describe("host notifications store", () => {
       });
 
     let state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["target"]);
+    expect(listedHostIds()).toEqual(["target"]);
     expect(state.byId.gone).toBeUndefined();
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
 
@@ -537,7 +547,7 @@ describe("host notifications store", () => {
 
     const state = useHostNotificationsStore.getState();
     expect(state.byId["pruned-self"]).toBeUndefined();
-    expect(selectHostNotificationIds(state)).toEqual(["kept"]);
+    expect(listedHostIds()).toEqual(["kept"]);
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
   });
 
@@ -716,7 +726,7 @@ describe("host notifications store", () => {
       );
 
     const state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["same", "top", "older"]);
+    expect(listedHostIds()).toEqual(["same", "top", "older"]);
     expect(state.byId.same.updatedAt).toBe(130);
     expect(state.recentCursor).toEqual(chronologicalCursor(80, "older"));
     expect(state.attentionCursor).toBeNull();
@@ -1785,28 +1795,11 @@ describe("host notifications store", () => {
       attentionNext: null,
     });
 
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["mid", "Z", "a", "old"]);
+    expect(listedHostIds()).toEqual(["mid", "Z", "a", "old"]);
 
-    expect(
-      compareHostNotificationEntries(
-        entry("Z", 100, null),
-        entry("a", 100, null),
-      ),
-    ).toBeLessThan(0);
-    expect(
-      compareHostNotificationEntries(
-        entry("a", 100, null),
-        entry("Z", 100, null),
-      ),
-    ).toBeGreaterThan(0);
-    expect(
-      compareHostNotificationEntries(
-        entry("same", 100, null),
-        entry("same", 100, null),
-      ),
-    ).toBe(0);
+    expect(compareFeedIdAscending("Z", "a")).toBeLessThan(0);
+    expect(compareFeedIdAscending("a", "Z")).toBeGreaterThan(0);
+    expect(compareFeedIdAscending("same", "same")).toBe(0);
   });
 
   it("reset clears every host replica field except the monotonic lifecycle tokens", () => {
@@ -1920,9 +1913,7 @@ describe("host notifications store", () => {
       summary: { unreadCount: 1, attentionCount: 0 },
     });
 
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["new"]);
+    expect(listedHostIds()).toEqual(["new"]);
     expect(useHostNotificationsStore.getState().summary).toEqual({
       unreadCount: 1,
       attentionCount: 0,
@@ -1996,9 +1987,7 @@ describe("host notifications store", () => {
     });
 
     expect(displayed).toEqual([]);
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["live"]);
+    expect(listedHostIds()).toEqual(["live"]);
 
     client.session.emitServerFrame({
       kind: "channelEmission",
@@ -2094,9 +2083,7 @@ describe("host notifications store", () => {
     });
 
     expect(displayed).toEqual([]);
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual([]);
+    expect(listedHostIds()).toEqual([]);
     close();
   });
 

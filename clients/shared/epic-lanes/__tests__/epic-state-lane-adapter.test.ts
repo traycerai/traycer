@@ -20,7 +20,6 @@ import {
   artifactTombstoneRowId,
   commentThreadRowId,
   EPIC_META_ROW_ID,
-  ROLE_CLAIMS_ROW_ID,
 } from "../epic-state-rows";
 import { EPIC_STATE_LANE_ID, type EpicStateLaneEvent } from "../lane-events";
 import {
@@ -60,7 +59,6 @@ function snapshotFrame(
     epicMeta: { revision: 0, meta: { title: "Epic Title", updatedAt: 1000 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   });
@@ -194,7 +192,6 @@ interface DeltaFrameOverrides {
     revision: number;
     meta: Partial<{ title: string; updatedAt: number }>;
   } | null;
-  readonly roleClaims?: { revision: number; claims: unknown[] } | null;
 }
 
 function deltaFrame(overrides: DeltaFrameOverrides): EpicStateDeltaFrame {
@@ -207,8 +204,6 @@ function deltaFrame(overrides: DeltaFrameOverrides): EpicStateDeltaFrame {
     commentThreadUpserts: overrides.commentThreadUpserts ?? [],
     commentThreadRemovals: overrides.commentThreadRemovals ?? [],
     epicMeta: overrides.epicMeta === undefined ? null : overrides.epicMeta,
-    roleClaims:
-      overrides.roleClaims === undefined ? null : overrides.roleClaims,
     hasBinaryPayload: false,
   });
   if (parsed.kind !== "delta") throw new Error("fixture drift: delta");
@@ -554,7 +549,7 @@ describe("createEpicStateLaneAdapter - resumed frame", () => {
 // ─── Snapshot row decode ────────────────────────────────────────────────────
 
 describe("createEpicStateLaneAdapter - snapshot row decode", () => {
-  it("decodes artifacts, tombstones, comment threads and role claims into the right row keys", () => {
+  it("decodes artifacts, tombstones and comment threads into the right row keys", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStateLaneAdapter(
       createSources(factory, undefined, undefined),
@@ -568,7 +563,6 @@ describe("createEpicStateLaneAdapter - snapshot row decode", () => {
       artifactRecords: [artifactRecordFixture({ id: "a1", revision: 3 })],
       deletedArtifacts: [deletedArtifactRecordFixture("a2", 4)],
       commentThreads: [commentThreadRecordFixture("a1", "t1", 2)],
-      roleClaims: { revision: 1, claims: [] },
     });
     if (withRows.kind !== "snapshot") throw new Error("fixture drift");
     latest().callbacks.onSnapshot(withRows);
@@ -586,7 +580,6 @@ describe("createEpicStateLaneAdapter - snapshot row decode", () => {
     expect(rowIds).toContain(artifactRowId("a1"));
     expect(rowIds).toContain(artifactTombstoneRowId("a2"));
     expect(rowIds).toContain(commentThreadRowId("a1", "t1"));
-    expect(rowIds).toContain(ROLE_CLAIMS_ROW_ID);
   });
 
   it("gives distinct (artifactId, threadId) pairs distinct row ids", () => {
@@ -605,35 +598,6 @@ describe("createEpicStateLaneAdapter - snapshot row decode", () => {
     );
     // ...while the ordinary case still round-trips to one stable id.
     expect(commentThreadRowId("a1", "t1")).toBe(commentThreadRowId("a1", "t1"));
-  });
-
-  it("carries the role-claims row even when claims is empty", () => {
-    const { factory, latest } = createFakeStreamClientFactory();
-    const adapter = createEpicStateLaneAdapter(
-      createSources(factory, undefined, undefined),
-    );
-    const { host, log } = createRecordingHost();
-    adapter.attach(host);
-
-    latest().callbacks.onSnapshot(snapshotFrame({ basis: "cold" }));
-
-    const snapshotEvent = emittedEvents(log).find(
-      (event) => event.kind === "record-snapshot",
-    );
-    if (
-      snapshotEvent === undefined ||
-      snapshotEvent.kind !== "record-snapshot"
-    ) {
-      throw new Error("expected a record-snapshot event");
-    }
-    const roleClaimsRow = snapshotEvent.rows.find(
-      (row) => row.rowId === ROLE_CLAIMS_ROW_ID,
-    );
-    expect(roleClaimsRow).toBeDefined();
-    if (roleClaimsRow?.row.kind !== "role-claims") {
-      throw new Error("expected a role-claims row");
-    }
-    expect(roleClaimsRow.row.claims).toEqual([]);
   });
 });
 

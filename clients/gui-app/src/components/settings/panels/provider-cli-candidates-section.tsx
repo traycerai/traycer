@@ -639,7 +639,7 @@ export function ProviderCliCandidatesSection({
   }, []);
 
   const setSelection = useProvidersSetSelection();
-  const ensurePack = useProvidersEnsurePack();
+  const ensurePack = useProvidersEnsurePack(undefined);
   const addCustom = useProvidersAddCustomPath();
   const removeCustom = useProvidersRemoveCustomPath();
   // Debounce so we don't spawn a `<bin> --version` probe on every keystroke.

@@ -234,61 +234,6 @@ const GIT_PARAMS = {
 };
 
 describe("AssetStreamClient", () => {
-  it("keeps the bound transfer alive through the confirmation and closes on disposal", () => {
-    const { factory, sockets } = makeFactory();
-    const client = makeClient(factory);
-    const { callbacks, recorded } = recordingCallbacks();
-    const onOpeningConfirmed = vi.fn();
-    const binding = { attemptId: "attempt-a", viewId: "view-a" };
-    const asset = new AssetStreamClient({
-      wsStreamClient: client,
-      method: "workspace.streamAsset",
-      params: { ...WORKSPACE_PARAMS, opening: binding },
-      callbacks,
-      onOpeningConfirmed,
-    });
-    const socket = sockets[0];
-    if (!socket) throw new Error("asset stream socket was not created");
-    try {
-      completeHandshake(socket, undefined);
-      expect(socket.textSent).toContainEqual(
-        expect.stringContaining('"opening"'),
-      );
-      fireAssetHeader(socket, 1);
-      socket.fireText({
-        kind: "assetChunk",
-        hasBinaryPayload: true,
-        index: 0,
-        byteLength: 1,
-      });
-      socket.fireBinary(new Uint8Array([42]));
-      socket.fireText({ kind: "assetComplete", hasBinaryPayload: false });
-      expect(recorded.ready[0]?.bytes).toEqual(new Uint8Array([42]));
-      expect(onOpeningConfirmed).not.toHaveBeenCalled();
-      expect(closedCount(socket)).toBe(0);
-      const frame = {
-        kind: "openViewConfirmed",
-        hasBinaryPayload: false,
-        binding,
-        readId: null,
-        subscriberId: "subscriber-a",
-        confirmationId: "confirmation-a",
-        cut: {
-          revision: "blob-test",
-          anchor: "asset",
-          window: 0,
-          empty: false,
-        },
-      };
-      socket.fireText(frame);
-      expect(onOpeningConfirmed).toHaveBeenCalledWith(frame);
-      expect(closedCount(socket)).toBe(0);
-    } finally {
-      asset.close();
-    }
-    expect(closedCount(socket)).toBe(1);
-  });
-
   it("fails fatally on an unparseable server frame", () => {
     const { asset, recorded, socket } = startWorkspaceAsset();
 

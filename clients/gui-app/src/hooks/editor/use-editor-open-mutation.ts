@@ -1,6 +1,3 @@
-import { use } from "react";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import type { UseMutationResult } from "@tanstack/react-query";
 import { isEditorId } from "@traycer/protocol/host/editor/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -45,20 +42,10 @@ export function useEditorOpenForClient(
   client: HostClient<HostRpcRegistry> | null,
   intent: "file" | "workspace",
 ): EditorOpenMutation {
-  const opening = use(ReviewOpeningContext);
   return useHostMutation<HostRpcRegistry, "editor.openPaths">({
     client,
     method: "editor.openPaths",
     mapVariables: (variables) => variables,
-    ...(opening
-      ? {
-          dispatchSignalFor: () =>
-            guardHostDispatch(
-              AbortSignal.any([opening.signal]),
-              opening.canAct,
-            ),
-        }
-      : {}),
     options: {
       mutationKey: editorMutationKeys.openPaths(),
       onSuccess: (_response, variables) => {

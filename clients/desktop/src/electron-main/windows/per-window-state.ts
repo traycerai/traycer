@@ -20,6 +20,7 @@ import type {
   LandingSendStore,
   StagedLandingRetirement,
 } from "../desktop-state/landing-send-store";
+import { reconcileTaskTabLayout } from "./task-tab-layout";
 import { movedTabLayout } from "./moved-tab-layout";
 import { EventEmitter } from "node:events";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -43,6 +44,7 @@ import type {
 import type {
   DesktopStateStore,
   LandingRecoveryReceiptCandidate,
+  LandingReturnFile,
   PendingLandingReturnLookup,
 } from "./desktop-state-store";
 
@@ -1076,12 +1078,10 @@ export class PerWindowState {
               patch.organizationLayoutRevision ?? 0,
             );
     }
+    const { epicTabs, openTabIds } = acceptTaskTabs(current.epicTabs, patch);
     const proposed: PerWindowSnapshot = {
       ...(current.revision === undefined ? {} : { revision: current.revision }),
-      epicTabs:
-        "epicTabs" in patch
-          ? uniquePerWindowTabs(patch.epicTabs ?? [])
-          : uniquePerWindowTabs(current.epicTabs),
+      epicTabs,
       activeTabId:
         "activeTabId" in patch
           ? (patch.activeTabId ?? null)
@@ -1127,9 +1127,13 @@ export class PerWindowState {
     };
     const admitted =
       this.store?.withoutRetiredOrganizations(proposed) ?? proposed;
-    const candidate = clearClosedLandingSelection(
+    const selected = clearClosedLandingSelection(
       this.reconcileLandingSnapshot(admitted, "store"),
     );
+    const candidate =
+      openTabIds === null
+        ? selected
+        : reconcileTaskTabLayout(selected, openTabIds);
     const changed = lineageChanged || !isDeepStrictEqual(candidate, stored);
     const next = changed
       ? {
@@ -1312,6 +1316,7 @@ export class PerWindowState {
       readonly retirement: "live" | "pending" | "retired";
       readonly windowId: string;
       readonly ownershipEpoch: string | null;
+      readonly file: LandingReturnFile;
     } | null,
   ): PendingLandingReturnLookup {
     if (removed === null) this.followClear();
@@ -1334,7 +1339,10 @@ export class PerWindowState {
     )
       return { kind: "held" };
 
-    const row = this.store.lookupPendingLandingReturn(accountId, draftId);
+    const row =
+      removed?.retirement === "retired" && removed.file === "busy-file"
+        ? this.store.lookupRetiredLandingSource(accountId, draftId)
+        : this.store.lookupPendingLandingReturn(accountId, draftId);
     if (row.kind === "absent") {
       // Removal leaves a moved row's epoch in memory to fence stale writers.
       // After restart a missing epoch cannot prove a previously moved source.
@@ -1374,19 +1382,22 @@ export class PerWindowState {
         accountId,
         source.clearRevision,
         source.draftId,
-        { ...source, retirement: "live" },
+        { ...source, retirement: "live", file: "settled-file" },
       ).kind === "absent"
     );
   }
 
   /** A retired source is never evidence that an unissued send may resume.
-   * Only the operation named by the ledger and its saved lineage can finish. */
+   * Only the operation named by the ledger and its saved lineage can finish.
+   * `busy-file` lets an active retirement or confirmation prove it while an
+   * unrelated window write runs; recovery keeps `settled-file`. */
   stagedLandingSourceRetired(
     requesterWindowId: string,
     accountId: string,
     writeAdmissionId: number,
     pendingId: string,
     source: PendingLandingSourceRef,
+    file: LandingReturnFile,
   ): boolean {
     const { draftId, clearRevision } = source;
     return (
@@ -1401,7 +1412,7 @@ export class PerWindowState {
         accountId,
         clearRevision,
         draftId,
-        { ...source, retirement: "retired" },
+        { ...source, retirement: "retired", file },
       ).kind === "absent" &&
       this.store?.getLandingDraftLineage()[draftId]?.status === "retired" &&
       this.store.getDurableLandingDraftLineage(accountId)[draftId]?.status ===
@@ -1476,6 +1487,7 @@ export class PerWindowState {
         writeAdmissionId,
         pendingId,
         source,
+        "busy-file",
       )
     );
   }
@@ -1514,7 +1526,7 @@ export class PerWindowState {
           accountId,
           clearRevision,
           draftId,
-          { ...source, retirement: "pending" },
+          { ...source, retirement: "pending", file: "settled-file" },
         );
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";
@@ -2990,15 +3002,37 @@ export class PerWindowState {
   }
 }
 
-function uniquePerWindowTabs(
-  tabs: PerWindowSnapshot["epicTabs"],
-): PerWindowSnapshot["epicTabs"] {
-  const seen = new Set<string>();
-  return tabs.flatMap((tab) => {
-    if (seen.has(tab.id)) return [];
-    seen.add(tab.id);
-    return [tab];
+function acceptTaskTabs(
+  current: PerWindowSnapshot["epicTabs"],
+  patch: PerWindowStatePatch,
+): {
+  readonly epicTabs: PerWindowSnapshot["epicTabs"];
+  readonly openTabIds: ReadonlySet<string> | null;
+} {
+  const tabs = "epicTabs" in patch ? (patch.epicTabs ?? []) : current;
+  // Canvas changes also project the full tab list. Matching the already
+  // unique ids proves uniqueness without rebuilding the set or the strip.
+  if (
+    !("tabStripLayout" in patch) &&
+    (tabs === current ||
+      (tabs.length === current.length &&
+        tabs.every((tab, i) => tab.id === current[i].id)))
+  )
+    return { epicTabs: tabs, openTabIds: null };
+
+  const openTabIds = new Set<string>();
+  const epicTabs = tabs.filter(({ id }) => {
+    if (openTabIds.has(id)) return false;
+    openTabIds.add(id);
+    return true;
   });
+  const changed =
+    epicTabs.length !== current.length ||
+    current.some(({ id }) => !openTabIds.has(id));
+  return {
+    epicTabs,
+    openTabIds: "tabStripLayout" in patch || changed ? openTabIds : null,
+  };
 }
 
 function uniqueLandingDrafts(

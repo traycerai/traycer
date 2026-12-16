@@ -68,17 +68,14 @@ import {
   MutedAgentSpinner,
 } from "@/components/ui/agent-spinning-dots";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
+import { MonitorHostPicker } from "@/components/settings/host-scope/monitor-host-picker";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useScopedStreamBinding } from "@/components/settings/host-scope/use-scoped-stream-binding";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useWatchHostScope } from "@/hooks/host-scope/use-watch-host-scope";
 import { useDesktopAppResourceUsage } from "@/hooks/resources/use-desktop-app-resource-usage";
-import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStopButton } from "@/components/managed-commands/managed-command-action-buttons";
 import { useManagedCommandStop } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
@@ -106,7 +103,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   useGlobalResourceProjection,
   type GlobalResourceEpicEntry,
@@ -176,10 +173,7 @@ import {
   CpuReading,
   StatusBarMetric,
 } from "@/components/layout/status-bar/status-bar-resource-segment";
-import {
-  isCpuWarning,
-  useStatusBarResourceMetrics,
-} from "@/components/layout/status-bar/use-status-bar-resource-views";
+import { useStatusBarResourceMetrics } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import type { BarReadingForm } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useRegionValues } from "@/lib/layout-overrides";
 import { shownResourceMetrics } from "@/lib/layout/layout-values";
@@ -199,7 +193,6 @@ import type {
   EpicNodeRef,
   EpicViewTab,
 } from "@/stores/epics/canvas/types";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   formatMemoryBytesOrUnavailable,
@@ -654,22 +647,15 @@ function ResourceMonitorHeaderButton(props: {
   readonly hasExplicitPick: boolean;
 }) {
   const placement = useColumnOverlayPlacement("foot");
-  const chord = useBindingForAction("app.resources.open");
+  const chord = useShownChord("app.resources.open");
   const { scope, trigger } = props;
-  // Every source under it is a store or context read, so the icon button pays
-  // nothing for asking.
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
+  const { views, cpuWarning } = useStatusBarResourceMetrics({
     hostId: scope.hostId,
     hostLabel: scope.hostLabel,
     hasExplicitPick: props.hasExplicitPick,
-    // The shell is counted only where a reading is drawn. A bare icon form
-    // (glyph, tile) prints nothing from these views while closed, and the
-    // shell sampler is an IPC round trip a second for the life of the mount,
-    // so those forms must not start it - the same reason `streamWhileClosed`
-    // keeps the host stream shut for them. Open, the panel samples the shell
-    // itself.
-    watchesThisMachine:
-      readingShowsLocalDesktop(scope) && printsReadings(trigger.form),
+    // The open panel owns its own subscription. Bare icon triggers need neither source.
+    watchesThisMachine: readingShowsLocalDesktop(scope),
+    printsReadings: printsReadings(trigger.form),
     compact: isCompactForm(trigger.form),
   });
   const tooltipLabel = resourceTooltipLabel(
@@ -696,7 +682,7 @@ function ResourceMonitorHeaderButton(props: {
         <Button
           type="button"
           data-testid="resource-monitor-header-button"
-          {...readingButtonLook(trigger.form, views, cpuPercent)}
+          {...readingButtonLook(trigger.form, views, cpuWarning)}
         />
       </PopoverTrigger>
     </TooltipWrapper>
@@ -903,13 +889,6 @@ function ResourceMonitorContent(props: {
   const placement = useColumnOverlayPlacement("foot");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const scope = props.scope;
-  // The picker earns its row once there is a choice to make. One host means one
-  // possible answer, and a control whose only outcome is the state you are
-  // already in is chrome. The `vanished` exception is not a choice but a way
-  // OUT: a pick that no longer resolves must never leave someone stranded on a
-  // notice with the only control that could clear it hidden.
-  const showHostPicker =
-    scope.hosts.length > 1 || scope.vanishedHostId !== null;
   // Everything below reads through this subtree's stream binding, and a PICK
   // that is not `ready` did not produce one - so every process, every total and
   // every kill target would describe the AMBIENT host under the name this
@@ -992,9 +971,13 @@ function ResourceMonitorContent(props: {
         }
       }}
     >
-      {showHostPicker ? (
-        <ResourceMonitorHostPickerRow scope={scope} onClose={props.onClose} />
-      ) : null}
+      <MonitorHostPicker
+        scope={scope}
+        selected={scope.host}
+        onClose={props.onClose}
+        testId="resource-monitor-host-picker-row"
+        singleHost={null}
+      />
       <ResourceMonitorBody
         searchQuery={props.searchQuery}
         onSearchQueryChange={props.onSearchQueryChange}
@@ -1050,83 +1033,6 @@ function ResourceMonitorBody(props: {
 }
 
 /**
- * The host row above the panel: which machine's processes this surface is
- * reporting. It heads the whole card rather than sitting inside the list,
- * because it scopes every section in it - the host app, the task trees and the
- * Other roots alike.
- *
- * `HostSwitcher` is Settings' picker, reused rather than re-skinned, on the
- * same terms as the usage popover's row: the two surfaces answer different
- * questions (administer vs. watch) but the rows answer the same one - which
- * machine is this, can I reach it, which one is active - and a second picker
- * over one concept is how two vocabularies for it start.
- */
-function ResourceMonitorHostPickerRow(props: {
-  readonly scope: HostScope;
-  readonly onClose: () => void;
-}) {
-  const { openSettings } = useSystemTabModalActions();
-  // The registry list this picker renders is served by a NON-polling observer;
-  // the Settings sidebar is normally the surface that opts the window into the
-  // liveness poll. When this popover is the only host-list surface mounted, a
-  // row would otherwise keep an Online dot from the last registry DTO until
-  // something else happened to refetch - so this picker carries the same opt-in
-  // for exactly as long as it is on screen.
-  useRegisteredHostsPollLiveness();
-  const scope = props.scope;
-  return (
-    // Full-bleed on purpose: the strip's own edges ARE the card's, so the
-    // picker's list can drop from it at exactly the card's width. Padding here
-    // would inset the trigger, and with it the list anchored to the trigger,
-    // leaving a few pixels of card showing down both sides of the open list.
-    <div
-      className="flex shrink-0 items-center border-b"
-      data-testid="resource-monitor-host-picker-row"
-    >
-      <HostSwitcher
-        hosts={scope.hosts}
-        selected={scope.host}
-        activeHostId={scope.activeHostId}
-        onSelect={scope.setHostId}
-        refusalByHostId={NO_HOST_OPTION_REFUSALS}
-        inertExceptHostId={null}
-        // Managing hosts - adding, renaming, updating, removing - is Settings'
-        // job, with its own dialogs and failure states; this popover watches
-        // processes. So the list ends in one link to where that work already
-        // lives, rather than a second copy of one verb from it.
-        action={{
-          kind: "manage-hosts",
-          onSelect: () => {
-            props.onClose();
-            carryViewedHostIntoSettingsScope(scope.hostId);
-            // Named rather than left null: an Overview already open on
-            // another tab comes back to Updates, as every host link does.
-            openSettings({
-              section: "host",
-              resetToGeneral: false,
-              tab: "updates",
-              draft: null,
-              hostId: null,
-            });
-          },
-        }}
-        surface="panel-header"
-        intent="view"
-        consequence={null}
-        disabled={false}
-        isLoading={scope.isLoading}
-        listsFailed={scope.listsFailed}
-        accountHasHost={false}
-        onRetryLists={scope.retryLists}
-        updateViewForHost={null}
-        composer={null}
-        environmentLabelForHost={null}
-      />
-    </div>
-  );
-}
-
-/**
  * Why this surface is showing nothing rather than showing the active host's
  * processes under another host's name. Each branch names the remedy it has,
  * because the three states differ in exactly that: `vanished` needs the pick
@@ -1178,7 +1084,7 @@ function ShowActiveHost(props: { readonly scope: HostScope }) {
       className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       data-testid="resource-monitor-host-return-to-active"
     >
-      Show the active host
+      Show the connected computer
     </button>
   );
 }
@@ -5418,7 +5324,7 @@ function triggerPrintsReadings(
 function readingButtonLook(
   form: BarReadingForm,
   views: ReadonlyArray<StatusBarResourceMetricView>,
-  cpuPercent: number | null,
+  cpuWarning: boolean,
 ): Pick<
   ComponentProps<typeof Button>,
   "variant" | "size" | "aria-label" | "className" | "children"
@@ -5450,7 +5356,7 @@ function readingButtonLook(
           <Cpu
             className={cn(
               "size-3.5",
-              isCpuWarning(cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
+              cpuWarning && RUNNING_LOW_TEXT_CLASS_NAME,
             )}
           />
         ),
@@ -5461,7 +5367,7 @@ function readingButtonLook(
         size: "sm",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "w-full shadow-xs",
-        children: <CpuReading view={views[0]} cpuPercent={cpuPercent} />,
+        children: <CpuReading view={views[0]} cpuWarning={cpuWarning} />,
       };
     case "inline":
       return {
@@ -5469,7 +5375,7 @@ function readingButtonLook(
         size: "sm",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "min-w-0 shrink",
-        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
+        children: <ResourceReadout views={views} cpuWarning={cpuWarning} />,
       };
     case "rows":
       return {
@@ -5477,7 +5383,7 @@ function readingButtonLook(
         size: "inline",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "w-full",
-        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
+        children: <ResourceReadout views={views} cpuWarning={cpuWarning} />,
       };
   }
 }
@@ -5493,9 +5399,9 @@ function readingButtonLook(
  */
 function ResourceReadout(props: {
   readonly views: ReadonlyArray<StatusBarResourceMetricView>;
-  readonly cpuPercent: number | null;
+  readonly cpuWarning: boolean;
 }): ReactNode {
-  const cpuWarning = isCpuWarning(props.cpuPercent);
+  const { cpuWarning } = props;
   return (
     <ReadingsLine
       align="start"

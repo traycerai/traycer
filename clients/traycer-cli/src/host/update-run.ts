@@ -669,10 +669,21 @@ export async function runHostUpdate(
     // advisory plan failures caused by a moved or discarded park.
     const waitedAfterPlan = await waitOutUpdateLock(args);
     contendedVersionPick ||= isVersionPick && waitedAfterPlan;
+    const requireEligibleOrigin = async (): Promise<void> => {
+      if (origin === null) return;
+      const eligibility = await checkUpdateOrigin(environment, origin);
+      if (eligibility !== "eligible") {
+        await refuseUpdateOrigin(args, eligibility, settlement);
+      }
+    };
     const segment = await runLocalAttemptExecutorSegment(
       {
         platform: currentInstallPlatform(),
         contender: executorContenderOptions(environment),
+        authorizeCorruptAttemptRepair:
+          intent === "install" && args.desktopActivation === undefined
+            ? requireEligibleOrigin
+            : null,
         request: async (current) => {
           if (expectedPark !== null) {
             await assertOriginBoundPark(
@@ -682,12 +693,7 @@ export async function runHostUpdate(
               settlement,
             );
           }
-          if (origin !== null) {
-            const eligibility = await checkUpdateOrigin(environment, origin);
-            if (eligibility !== "eligible") {
-              await refuseUpdateOrigin(args, eligibility, settlement);
-            }
-          }
+          await requireEligibleOrigin();
           if (
             pickBasis !== null &&
             !rebuiltVersionPick &&

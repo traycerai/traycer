@@ -601,7 +601,7 @@ describe("BrowserScreencastStreamClient", () => {
     stream.close();
   });
 
-  it.each([6, 7])("pairs JPEGs for consumer ack at 2.%i", (minor) => {
+  it("pairs a frame envelope with its binary payload and leaves acking to the consumer", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const received: {
@@ -628,12 +628,7 @@ describe("BrowserScreencastStreamClient", () => {
       },
     });
 
-    if (minor === 6) completeHandshakeAtBrowserScreencastMinor(sockets[0], 6);
-    else completeHandshake(sockets[0]);
-    expect(parseSent(sockets[0].textSent[1])).toMatchObject({
-      method: "browser.screencast",
-      schemaVersion: { major: 2, minor },
-    });
+    completeHandshake(sockets[0]);
     const sentBeforeFrames = sockets[0].textSent.length;
     sockets[0].fireText({
       kind: "started",
@@ -642,7 +637,7 @@ describe("BrowserScreencastStreamClient", () => {
       frameHeight: 720,
       deviceScaleFactor: 2,
     });
-    const image = {
+    sockets[0].fireText({
       kind: "frame",
       hasBinaryPayload: true,
       sequence: 1,
@@ -655,16 +650,7 @@ describe("BrowserScreencastStreamClient", () => {
         scrollOffsetY: 0,
         timestamp: 1,
       },
-    };
-    const sourced = {
-      ...image,
-      provenance: { replaySeed: false, reuse: null },
-    };
-    const frame = minor === 6 ? image : sourced;
-    // An envelope from the other minor must be dropped with its own bytes.
-    sockets[0].fireText(minor === 6 ? sourced : image);
-    sockets[0].fireBinary(new Uint8Array([0]));
-    sockets[0].fireText(frame);
+    });
     sockets[0].fireBinary(new Uint8Array([255, 216, 255]));
 
     expect(received.map((entry) => entry.frame.kind)).toEqual([
@@ -672,7 +658,6 @@ describe("BrowserScreencastStreamClient", () => {
       "frame",
     ]);
     expect(received[0].bytes).toBeNull();
-    expect(received[1].frame).toEqual(frame);
     expect(received[1].bytes).toEqual(new Uint8Array([255, 216, 255]));
     // The host gates the next frame on an ack; the client must not send one on
     // the consumer's behalf, which would ack a frame that was never painted.

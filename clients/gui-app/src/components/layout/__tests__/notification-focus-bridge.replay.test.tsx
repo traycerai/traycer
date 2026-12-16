@@ -72,9 +72,7 @@ vi.mock("@/lib/host", async (importActual) => {
   };
 });
 
-// The bridge reads `useEffectiveHostId()` now - the
-// authority's derived effective host, not the directory's active-host
-// hook - so that is the seam this fixture drives.
+// The bridge reads the authority's effective host through useEffectiveHostId.
 //
 // The mock stays for the RENDER-time read, and `setEffectiveHost` below seeds
 // the STORE the same value: the notification activation guard reads the
@@ -88,7 +86,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
+// host that owns the streams), not from the computer serving the app. Projected
 // from this suite's existing host ref so the scenario it was already
 // describing is unchanged.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
@@ -113,21 +111,8 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     >();
   return {
     ...actual,
-    useMergedNotificationsActions: () => ({
+    useNotificationReadActions: () => ({
       markAsRead,
-      markAllAsRead: vi.fn(),
-      loadMoreHost: vi.fn(),
-      canLoadMoreHost: false,
-      isLoadingMoreHost: false,
-      hasHostLoadError: false,
-      loadMoreAttention: vi.fn(),
-      canLoadMoreAttention: false,
-      isLoadingMoreAttention: false,
-      hasAttentionLoadError: false,
-      loadMoreUnreadRecent: vi.fn(),
-      canLoadMoreUnreadRecent: false,
-      isLoadingMoreUnreadRecent: false,
-      hasUnreadRecentLoadError: false,
     }),
   };
 });
@@ -256,7 +241,6 @@ describe("NotificationFocusBridge native-click replay guard (P0-2)", () => {
     // Seeded, not stubbed - see the mock note above.
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: mockLocalHostEntry.hostId,
       targetHostId: mockLocalHostEntry.hostId,
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },

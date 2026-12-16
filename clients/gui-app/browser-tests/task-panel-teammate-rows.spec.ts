@@ -4,11 +4,11 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A teammate's bot and thread in the task panel. The fixture is the real
-// `TaskPanelBotsTab` and `TaskPanelThreadsTab` over one bot of the viewer's
-// own and the rows a task's cloud chat list holds for a teammate: a bot and
-// a thread of it. The claims: their bot is listed in the Bots tab after the
-// viewer's own, with the lock line and no gear or plus; their thread is
-// listed in the Threads tab under All threads, and not under My threads.
+// `TaskPanelBotsTab` over one bot of the viewer's own and the rows a task's
+// cloud chat list holds for a teammate: a bot and a thread of it. The claims:
+// their bot is listed in the Bots tab after the viewer's own, with the lock
+// line and no gear or plus; their thread is listed under their bot once All
+// threads is chosen, and not under My threads.
 //
 // WRITTEN, NOT RUN on the machine it was written on; it runs in CI.
 
@@ -36,10 +36,6 @@ function theirBotRow(page: Page) {
   return page.getByTestId("task-panel-teammate-bot-row");
 }
 
-function theirThreadRow(page: Page) {
-  return page.getByTestId("task-panel-teammate-thread-row");
-}
-
 test("their bot is listed after the viewer's own, with the lock line", async () => {
   const page = getPage();
   const own = page.locator(
@@ -62,39 +58,48 @@ test("their bot is listed after the viewer's own, with the lock line", async () 
   expect(theirBox.y).toBeGreaterThan(ownBox.y);
 });
 
-test("their bot has no gear and no plus, and the viewer's own bot still has both", async () => {
+test('their bot has no "…", and the viewer\'s own bot still has one', async () => {
   const page = getPage();
   const theirs = theirBotRow(page);
 
   await expect(theirs).toBeVisible();
   await expect(
-    theirs.getByRole("button", { name: "Bot settings", exact: true }),
+    theirs.getByRole("button", { name: /^Bot actions for / }),
   ).toHaveCount(0);
-  await expect(
-    theirs.getByRole("button", { name: "New thread", exact: true }),
-  ).toHaveCount(0);
+  await expect(theirs.getByRole("button")).toHaveCount(0);
   const own = page.locator(
     `[data-testid="task-panel-bot-row"][data-chat-id="${OWN_BOT_ID}"]`,
   );
-  await expect(
-    own.getByRole("button", { name: "Bot settings", exact: true }),
-  ).toHaveCount(1);
+  await expect(own.getByTestId(`epic-sidebar-more-${OWN_BOT_ID}`)).toHaveCount(
+    1,
+  );
 });
 
-test("their thread is under All threads, and not under My threads", async () => {
+test("their thread shows under their bot in Bots once All threads is chosen in the Bots filter", async () => {
   const page = getPage();
-  const group = page.getByRole("group", { name: "Which threads" });
+  const bots = page.getByTestId("task-panel-bots");
+  const filter = page.getByTestId("task-panel-bots-filter");
+  const theirBot = bots.getByTestId("task-panel-teammate-bot-row");
+  const theirThread = bots.getByTestId("task-panel-teammate-thread-row");
 
-  await group.getByRole("button", { name: "My threads", exact: true }).click();
-  await expect(theirThreadRow(page)).toHaveCount(0);
+  await filter.click();
+  try {
+    await page.getByRole("menuitemradio", { name: "My threads" }).click();
+    await expect(theirThread).toHaveCount(0);
 
-  await group.getByRole("button", { name: "All threads", exact: true }).click();
-  const row = theirThreadRow(page);
-  await expect(row).toBeVisible();
-  await expect(row).toContainText("Which quarter first?");
-  await expect(row).toContainText(
-    "Opens read-only from the last published copy.",
-  );
+    await page.getByRole("menuitemradio", { name: "All threads" }).click();
+    await expect(theirThread).toBeVisible();
+    await expect(theirThread).toContainText("Which quarter first?");
+    const botBox = await theirBot.boundingBox();
+    const threadBox = await theirThread.boundingBox();
+    if (botBox === null || threadBox === null) {
+      throw new Error("a teammate bot or thread row has no layout box");
+    }
+    expect(threadBox.y).toBeGreaterThan(botBox.y);
+  } finally {
+    await page.getByRole("menuitemradio", { name: "My threads" }).click();
+    await page.keyboard.press("Escape");
+  }
 });
 
 test("the archived-thread summary gutter scales with root font size", async () => {

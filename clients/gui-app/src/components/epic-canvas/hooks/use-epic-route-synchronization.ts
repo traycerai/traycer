@@ -1,4 +1,3 @@
-import { confirmEmptyLanding, confirmRouteLanding } from "@/lib/perf/task-open";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
@@ -419,34 +418,6 @@ export function useEpicRouteSynchronization(
     [canvas.root],
   );
   const landingAwaitsFirstRecords = useCanvasAwaitsLanding(tabId, canvas.root);
-  // A seeded opener is temporary until both record sources have answered.
-  // An error may end the normal wait but never proves an empty task.
-  useEffect(() => {
-    const group = seededOpenerPaneId(canvas.root);
-    if (group === null) return;
-    const empty =
-      snapshotLoaded &&
-      !hasLandingCandidate &&
-      landingChatsAnswered &&
-      !chatRecordListFailed &&
-      !cloudChats.isError &&
-      !agentRequestHoldsLanding &&
-      focusArtifactId === undefined &&
-      focusAgentPublicId === undefined;
-    if (empty) return confirmEmptyLanding(epicId, tabId, group);
-  }, [
-    canvas.root,
-    snapshotLoaded,
-    hasLandingCandidate,
-    landingChatsAnswered,
-    chatRecordListFailed,
-    cloudChats.isError,
-    agentRequestHoldsLanding,
-    focusArtifactId,
-    focusAgentPublicId,
-    epicId,
-    tabId,
-  ]);
   useLegacyTaskPaneRoles({
     tabId,
     root: canvas.root,
@@ -980,17 +951,6 @@ export function useEpicRouteSynchronization(
       spend: (applied) => {
         lastAutoOpenKey.current = key;
         if (applied) setAgentFocusRequestApplied(agentRequest, true);
-      },
-      onPlaced: (placement) => {
-        const instance = landedInstance(tabId, placement);
-        if (instance)
-          confirmRouteLanding({
-            epicId,
-            tabId,
-            publicId: agentRequest?.publicId,
-            node: target,
-            instance,
-          });
       },
       open: (authorizedIntent) =>
         // Route landing uses the same gesture mapping as a link click, but
@@ -2161,23 +2121,12 @@ function routePlacementRefusal({
       );
 }
 
-function landedInstance(
-  tabId: string,
-  placement: PlacedFocusTarget["placement"] | null,
-): string | undefined {
-  if (placement)
-    return "instanceId" in placement ? placement.instanceId : undefined;
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  return canvas && getCurrentNestedFocusTarget(canvas)?.tileInstanceId;
-}
-
 function placeRouteAutoOpen(args: {
   readonly decision: RoutePlacementDecision;
   readonly tabId: string;
   readonly alreadyActive: boolean;
   readonly refusalNoticeId: string | undefined;
   readonly spend: (applied: boolean) => void;
-  readonly onPlaced: (placement: PlacedFocusTarget["placement"] | null) => void;
   readonly open: (intent: TileOpenIntent) => PlacedFocusTarget;
 }): void {
   const { decision, tabId, alreadyActive, refusalNoticeId, spend, open } = args;
@@ -2195,17 +2144,13 @@ function placeRouteAutoOpen(args: {
   const intent = withRoutePlacementAuthority({ ...decision, install });
   if (alreadyActive) {
     const keepFocus = mayKeepRouteFocus(intent, tabId);
-    if (keepFocus) {
-      args.onPlaced(null);
-      spend(decision.answer !== null);
-    }
+    if (keepFocus) spend(decision.answer !== null);
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
 
     return;
   }
   if (decision.answer === null) spend(false);
   const { placement } = placeChatOpenTile(install, () => open(intent));
-  args.onPlaced(placement);
   if (placement.kind !== "authority-refused") {
     spend(
       decision.answer !== null &&

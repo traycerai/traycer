@@ -348,7 +348,7 @@ describe("useMentionItems mounted publication", () => {
     renderMentionItems(pickerStore, null);
     await waitFor(() => {
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
-        "provider:hosts",
+        "host:offline-1",
       ]);
     });
     act(() =>

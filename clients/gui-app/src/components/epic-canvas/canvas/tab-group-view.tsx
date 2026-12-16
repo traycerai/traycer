@@ -1,6 +1,5 @@
-import { OpeningTargets } from "../opening/selected-pane";
-import { OpeningTarget } from "../opening/opening-target";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
@@ -69,7 +68,7 @@ import {
 } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import {
-  useChatServing,
+  useChatServingReading,
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
@@ -183,7 +182,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
-  revealedChatIdOf,
+  revealedPanelRowOf,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -262,7 +261,6 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
-  const openingTargets = use(OpeningTargets);
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
@@ -491,10 +489,10 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
-      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
-      if (chatId !== null) {
+      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      if (chatRow !== null) {
         if (epicHandle !== null) {
-          revealChatInTaskPanel(epicHandle, tabId, chatId);
+          revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }
@@ -625,16 +623,12 @@ export const TabGroupView = memo(function TabGroupView(
             >
               {activeTab === null ? (
                 <div inert={readOnly} className="flex min-h-0 flex-1">
-                  {openingTargets ? (
-                    <OpeningTarget instanceId={`empty:${pane.id}`} />
-                  ) : (
-                    <PaneOpener
-                      epicId={epicId}
-                      tabId={tabId}
-                      groupId={pane.id}
-                      active={globallyActive}
-                    />
-                  )}
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={pane.id}
+                    active={globallyActive}
+                  />
                 </div>
               ) : null}
               {activeTab !== null
@@ -931,6 +925,7 @@ function useChatTabServing(
 ): {
   /** The pool, not the tab's host, serves the chat now. */
   readonly servedByPool: boolean;
+  readonly restingOnComputer: boolean;
   readonly servingUnreachable: boolean;
   readonly catchingUp: ChatCatchingUpReason | null;
 } {
@@ -941,13 +936,17 @@ function useChatTabServing(
     chatId: activeTab.id,
   };
   const servingHostId = useChatServingHostId(servingKey);
-  const serving = useChatServing(servingKey);
+  const { arm, serving } = useChatServingReading(servingKey);
   const servedByPool = isChat && servingHostId !== activeTab.hostId;
   const reachability = useHostReachability(
     isChat ? servingHostId : UNKNOWN_HOST_PLACEHOLDER,
   );
   return {
     servedByPool,
+    restingOnComputer:
+      (arm === "evicted" || arm === "cross-host") &&
+      serving?.ownerHostId === activeTab.hostId &&
+      serving.state !== "live",
     servingUnreachable: reachability.status === "unreachable",
     catchingUp:
       servedByPool && serving?.state === "catching-up"
@@ -1278,13 +1277,32 @@ interface PoolCopyFallbackOptions {
   readonly epicId: string;
   readonly scoped: ScopedPoolChatFallback;
   readonly witnessedPool: boolean;
+  readonly restingOnComputer: boolean;
   readonly copyOwnerUserId: string | null;
   readonly admission: PoolCopyAdmission;
+}
+
+// An untagged machine chat follows the witness even on a ready computer.
+// After a pool refusal the computer may need a subscription to restore the
+// evicted history before the witness can report it live.
+function canRecoverComputerChat(
+  args: PoolCopyFallbackOptions,
+  prior: PoolFallbackState | null,
+  viewer: string | null,
+): boolean {
+  return (
+    !args.scoped.managed &&
+    args.restingOnComputer &&
+    viewer !== null &&
+    args.copyOwnerUserId === viewer &&
+    (hasPoolCopyEpisode(prior) || prior?.live === "owner")
+  );
 }
 
 function poolRecoveryObservation(
   args: PoolCopyFallbackOptions,
   prior: PoolFallbackState | null,
+  viewer: string | null,
 ) {
   const { activeTab, scoped, witnessedPool, admission } = args;
   const heldEpisode = hasPoolCopyEpisode(prior);
@@ -1292,15 +1310,18 @@ function poolRecoveryObservation(
     admission === "open" ||
     admission === "index-closed" ||
     (admission === "unconfirmed" && heldEpisode);
+  const recoverComputer = canRecoverComputerChat(args, prior, viewer);
   const observesPool =
-    admitted && (scoped.managed || witnessedPool || heldEpisode);
+    admitted &&
+    (scoped.managed || witnessedPool || heldEpisode || recoverComputer);
   const hostId = observesPool ? activeTab.hostId : null;
-  const mayProbeOwner = scoped.managed || !witnessedPool;
+  const mayProbeOwner = scoped.managed || !witnessedPool || recoverComputer;
   return {
     observesPool,
     hostId,
     ownerHostId: mayProbeOwner ? hostId : null,
     mayProbeOwner,
+    recoverComputer,
   };
 }
 
@@ -1319,8 +1340,8 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   ]);
   const [saved, setSaved] = useState<PoolFallbackState | null>(null);
   const prior = saved?.scope === scope ? saved : null;
-  const { observesPool, hostId, ownerHostId, mayProbeOwner } =
-    poolRecoveryObservation(args, prior);
+  const { observesPool, hostId, ownerHostId, mayProbeOwner, recoverComputer } =
+    poolRecoveryObservation(args, prior, viewer);
   const ownerProven = useCurrentOwnerProof({
     hostId: ownerHostId,
     epicId,
@@ -1336,12 +1357,20 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
       scoped,
       viewer,
     });
+  // The live tile reads the same witness. Let it see the proven owner before
+  // it remounts, even if the server still reports the chat at rest.
+  const chatId = activeTab.id;
+  useEffect(() => {
+    if (recoverComputer && ownerProven && ownerHostId !== null) {
+      return holdChatOnItsHost({ hostId: ownerHostId, epicId, chatId });
+    }
+  }, [recoverComputer, ownerProven, ownerHostId, epicId, chatId]);
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     witnessedPool,
     prior,
     observesPool,
-    ownerProven,
+    ownerProven: ownerProven && (!recoverComputer || !witnessedPool),
     poolHandle,
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
@@ -1983,6 +2012,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     epicId,
     scoped,
     witnessedPool: tabServing.servedByPool,
+    restingOnComputer: tabServing.restingOnComputer,
     copyOwnerUserId,
     admission,
   });
@@ -2408,14 +2438,6 @@ function useTabRetraction(
  * `role && selected && globallyActive` derivation.
  */
 export function ActiveTabBody(props: ActiveTabBodyProps) {
-  if (use(OpeningTargets) !== null)
-    return props.selected ? (
-      <OpeningTarget instanceId={props.activeTab.instanceId} />
-    ) : null;
-  return <InlineTabBody {...props} />;
-}
-
-function InlineTabBody(props: ActiveTabBodyProps) {
   const { activeTab, epicId, groupId, tabId } = props;
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(

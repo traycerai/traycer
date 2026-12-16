@@ -1,13 +1,60 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type { ChatPublicationStateResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import { useHostQuery, hostQueryEntryKey } from "@/hooks/host/use-host-query";
+import {
+  useHostSupportsMethod,
+  readHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import {
   publicationStateFromResponse,
   type ChatForkPublicationState,
 } from "@/components/chat/chat-fork-target";
 
 const UNKNOWN: ChatForkPublicationState = { kind: "unknown" };
+
+function publicationQuery(
+  epicId: string,
+  chatId: string | null,
+  boundaryMessageId: string | null,
+) {
+  return {
+    method: "epic.chatPublicationState" as const,
+    params: { epicId, chatId: chatId ?? "", boundaryMessageId },
+    cacheKeyIdentity: [chatId, boundaryMessageId],
+  };
+}
+
+/** Read the same source chat and boundary again before a picker gesture acts. */
+export function readChatPublicationState(
+  cache: QueryClient,
+  hostId: string,
+  source: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly boundaryMessageId: string | null;
+  },
+): ChatForkPublicationState {
+  if (readHostMethodSupport(hostId, "epic.chatPublicationState") !== true)
+    return UNKNOWN;
+  const key = hostQueryEntryKey<HostRpcRegistry, "epic.chatPublicationState">({
+    ...publicationQuery(source.epicId, source.chatId, source.boundaryMessageId),
+    hostId,
+    effectiveHostId: readEffectiveHostIdSnapshot(),
+    serving: readAppServingDecision(),
+  });
+  const state = cache.getQueryState<ChatPublicationStateResponse>(key);
+  if (
+    state?.status !== "success" ||
+    state.fetchStatus === "fetching" ||
+    state.data === undefined
+  )
+    return UNKNOWN;
+  return publicationStateFromResponse(state.data);
+}
 
 /**
  * Whether the SOURCE chat's cloud publication covers a chosen fork boundary.
@@ -90,14 +137,8 @@ export function useChatPublicationState(args: {
     args.client !== null &&
     supportsMethod;
   const query = useHostQuery<HostRpcRegistry, "epic.chatPublicationState">({
-    cacheKeyIdentity: [args.chatId, args.boundaryMessageId],
+    ...publicationQuery(args.epicId, args.chatId, args.boundaryMessageId),
     client: args.client,
-    method: "epic.chatPublicationState",
-    params: {
-      epicId: args.epicId,
-      chatId: args.chatId ?? "",
-      boundaryMessageId: args.boundaryMessageId,
-    },
     options: {
       enabled: isEnabled,
       // Short, not zero: a boundary that is merely not-yet-covered clears

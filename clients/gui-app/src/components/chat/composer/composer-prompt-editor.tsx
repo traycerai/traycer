@@ -1,4 +1,3 @@
-import { noteLocalEdit } from "@/lib/perf/task-open";
 import {
   memo,
   use,
@@ -20,11 +19,7 @@ import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
 import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
-import { closeHistory, history, redo, undo } from "@tiptap/pm/history";
-import { keymap } from "@tiptap/pm/keymap";
-import { baseKeymap } from "@tiptap/pm/commands";
-import { Plugin } from "@tiptap/pm/state";
-import { openingDraftText } from "@traycer-clients/shared/opening-chat-draft";
+import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -354,7 +349,6 @@ export interface ComposerPromptEditorHandle {
 }
 
 export interface ComposerPromptEditorProps {
-  readonly plainDraft?: boolean;
   readonly initialContent: JsonContent;
   readonly initialSelection: {
     readonly from: number;
@@ -389,12 +383,11 @@ export interface ComposerPromptEditorProps {
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
    * Never fired for a caret-only move; see `onSelectionChange`.
-   * A draft owner can return false when it refused the edit.
    */
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number },
-  ) => boolean | void;
+  ) => void;
   /**
    * Input in the focused editor, or unfocused dictation; reports whether the
    * document was empty beforehand. Excludes programmatic setContent/syncContent.
@@ -678,14 +671,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        const accepted = onDocumentChange(updatedEditor.getJSON(), {
+        onDocumentChange(updatedEditor.getJSON(), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
-        if (authored) {
-          if (accepted !== false) noteLocalEdit(updatedEditor.view.dom);
-          onAuthoredDocumentChange?.();
-        }
+        if (authored) onAuthoredDocumentChange?.();
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {
         if (projectingContentRef.current) return;
@@ -708,50 +698,6 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   useComposerCompositionReport(editor);
-
-  // Reconfigure the same view so the native selection, keyboard and IME
-  // survive promotion. No suggestion, attachment, paste or Send plugin is
-  // installed while this editor can only accept device text.
-  useLayoutEffect(() => {
-    if (props.plainDraft !== true || editor === null || editor.isDestroyed)
-      return;
-    const plugins = editor.state.plugins;
-    const plain = new Plugin({
-      filterTransaction: (tr) =>
-        !tr.docChanged || openingDraftText(tr.doc.toJSON()) !== null,
-      props: {
-        handlePaste(view, event) {
-          event.preventDefault();
-          const text = event.clipboardData?.getData("text/plain");
-          if (text) {
-            const lines = text.replace(/\r\n?/g, "\n").split("\n");
-            const tr = view.state.tr;
-            for (const [index, line] of lines.entries()) {
-              if (index > 0) tr.split(tr.selection.from);
-              if (line) tr.insertText(line);
-              else if (index === 0) tr.deleteSelection();
-            }
-            view.dispatch(tr.scrollIntoView());
-          }
-          return true;
-        },
-        handleDrop: () => true,
-      },
-    });
-    editor.view.updateState(
-      editor.state.reconfigure({
-        plugins: [
-          plain,
-          history(),
-          keymap({ ...baseKeymap, "Mod-z": undo, "Mod-Shift-z": redo }),
-        ],
-      }),
-    );
-    return () => {
-      if (!editor.isDestroyed)
-        editor.view.updateState(editor.state.reconfigure({ plugins }));
-    };
-  }, [editor, props.plainDraft]);
 
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being

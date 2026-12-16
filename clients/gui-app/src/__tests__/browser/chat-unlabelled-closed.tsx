@@ -151,7 +151,6 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -211,6 +210,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
 });

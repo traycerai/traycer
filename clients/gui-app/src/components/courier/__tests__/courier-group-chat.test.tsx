@@ -28,7 +28,7 @@ import {
   settle,
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   settlement,
@@ -41,10 +41,6 @@ import {
   clearCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 // The message actions' hook reads the tab's host client, which these chats do
 // not have.

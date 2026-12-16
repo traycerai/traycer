@@ -352,10 +352,10 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       {
         tab: historyTabModule.build(HISTORY_SOURCE),
         surface: historyTabModule.descriptor.surface,
-        expectedNewWindow: "copy",
+        expectedNewWindow: "none",
       },
-      // Settings is the phone's page, and a window of its own would open
-      // as the modal over a page, so it answers `none` too.
+      // History and Settings are the phone's pages, and a window of its own
+      // would open as the modal over a page, so they answer `none` too.
       {
         tab: settingsTabModule.build(SETTINGS_SOURCE),
         surface: settingsTabModule.descriptor.surface,

@@ -7,7 +7,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
@@ -21,9 +21,8 @@ import {
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  parseRevisionedSelectionChange,
+  parseSelectionAttachResult,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
-  type HostLeaseSnapshot,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
@@ -56,14 +55,9 @@ import type {
   RemoveTraycerOk,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
-import {
-  DesktopStateService,
-  nodeDesktopStateFs,
-  systemDesktopStateClock,
-} from "../../desktop-state/desktop-state-service";
-import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import {
   createSigningKey,
@@ -78,7 +72,6 @@ import {
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import { PerWindowState } from "../../windows/per-window-state";
-import { initRemotePartitionStore } from "../../browser-view/remote-network/remote-partition-store";
 import type { WindowSummary } from "../../../ipc-contracts/window-types";
 
 /**
@@ -137,32 +130,6 @@ vi.mock(
     return { ...actual, MINIMUM_HOST_VERSION: "2.0.0" };
   },
 );
-
-const preferredHostPath = vi.hoisted(() => ({
-  override: null as string | null,
-}));
-vi.mock("../../selection/preferred-host-store", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("../../selection/preferred-host-store")
-    >();
-  return {
-    ...actual,
-    resolvePreferredHostFilePath: () =>
-      preferredHostPath.override ?? actual.resolvePreferredHostFilePath(),
-  };
-});
-
-const featureSettings = vi.hoisted(() => ({ agentRoles: false }));
-vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: vi.fn(async () => ({
-    agentRoles: featureSettings.agentRoles,
-  })),
-  setAgentRolesEnabled: vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
-}));
 
 type InvokeHandler = (
   event: unknown,
@@ -317,6 +284,9 @@ class FakeHost {
     return this.snapshot;
   }
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(_maxLines: number): Promise<string | null> {
     return null;
   }
@@ -346,6 +316,15 @@ class FakeHostController implements IpcHostController {
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null = null;
   async getStatus(): Promise<HostControllerStatus> {
     return buildControllerStatus();
+  }
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return { status: await this.getStatus(), expiresAtMs: null };
+  }
+  statusInputFiles(): readonly string[] {
+    return [];
+  }
+  onStatusInputsChanged(): () => void {
+    return () => undefined;
   }
   async convergeReady(
     _force: boolean,
@@ -653,50 +632,20 @@ async function settledSeedFetchCount(): Promise<number> {
   return fetchRegisteredHostsMock.mock.calls.length;
 }
 
-interface Snapshot {
-  readonly contractVersion: number;
-  readonly revision: number;
-  readonly preferredHostId: string | null;
-  readonly targetHostId: string | null;
-  readonly effectiveHostId: string | null;
-  readonly leases: readonly HostLeaseSnapshot[];
-}
-
-type AttachResult =
-  | {
-      readonly ok: true;
-      readonly incarnationId: string;
-      readonly snapshot: Snapshot;
-    }
-  | {
-      readonly ok: false;
-      readonly kind: string;
-      readonly [key: string]: unknown;
-    };
-
-function isOkAttach(
-  result: unknown,
-): result is { ok: true; incarnationId: string; snapshot: Snapshot } {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    (result as { ok: unknown }).ok === true
-  );
-}
-
 async function attachOk(
   handler: InvokeHandler,
   webContentsId: number,
   attachSeq: unknown,
   liveSessions: readonly unknown[],
-): Promise<{ incarnationId: string; snapshot: Snapshot }> {
-  const result = await handler(sender(webContentsId), {
+) {
+  const raw = await handler(sender(webContentsId), {
     attachSeq,
     callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
     liveSessions,
   });
-  if (!isOkAttach(result)) {
-    throw new Error(`expected ok attach, got ${JSON.stringify(result)}`);
+  const result = parseSelectionAttachResult(raw);
+  if (!result?.ok) {
+    throw new Error(`expected ok attach, got ${JSON.stringify(raw)}`);
   }
   return result;
 }
@@ -710,7 +659,6 @@ beforeEach(() => {
   sentMessages.length = 0;
   fetchRegisteredHostsMock.mockReset();
   fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
-  featureSettings.agentRoles = false;
 });
 
 afterEach(() => {
@@ -727,7 +675,6 @@ function buildBridge(options: {
   readonly signedIn?: { readonly userId: string; readonly token: string };
   readonly authTokenStore?: IpcAuthTokenStore;
   readonly host?: FakeHost;
-  readonly desktopState?: DesktopStateService;
 }) {
   const mod = runnerIpcModule;
   if (mod === null) throw new Error("runner IPC module was not initialized");
@@ -797,17 +744,8 @@ async function lastMessageOn(
 }
 
 /**
- * Waits until `window` has seen the fleet-membership fan-out naming `hostId`.
- *
- * Fleet membership is published by an async seed pipeline (`void
- * fleet.refresh()` at install: a real fs identity read, then the registry
- * fetch, then the engine publish). Every write the engine directory-validates
- * misbehaves when it runs before that pipeline lands - `activate` refuses
- * with `unknown-host`, and dial evidence is silently DROPPED for hosts
- * outside the fleet - and gating on the fixed `flushIo()` sleep lost exactly
- * that race in CI (`unknown-host` from a fleet that did not hold the host
- * yet). Wait for the observable fact instead: a `selectionLeasesChanged`
- * fan-out carrying the host.
+ * The engine buffers dial evidence until the first fleet answer, then
+ * drops it for hosts outside the fleet. Wait for a lease to confirm membership.
  */
 async function awaitFleetMembership(
   window: CapturingWindow,
@@ -870,13 +808,6 @@ function evidenceHandler(): InvokeHandler {
   if (handler === undefined) throw new Error("reportEvidence handler missing");
   return handler;
 }
-function activateHandler(): InvokeHandler {
-  const handler = ipcMainState.handlers.get(
-    SelectionAuthorityChannels.invoke.activate,
-  );
-  if (handler === undefined) throw new Error("activate handler missing");
-  return handler;
-}
 function refreshFleetHandler(): InvokeHandler {
   const handler = ipcMainState.handlers.get(
     SelectionAuthorityChannels.invoke.refreshFleet,
@@ -916,11 +847,9 @@ async function runningLocalHost(): Promise<{
 }
 
 describe("local auth-session restore", () => {
-  it("restores a matching file identity into an empty main and selects its available local host without cloud access", async () => {
-    const webSocketConstructor = vi.fn(function WebSocketConstructor() {
-      throw new Error("unexpected local inventory connection");
-    });
-    vi.stubGlobal("WebSocket", webSocketConstructor);
+  it("restores a local host without cloud access and shares the verified fleet with both windows", async () => {
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    FakeNativeWebSocket.instances.length = 0;
     const { host, directory } = await runningLocalHost();
     const stored = buildStoredCredentials("user-a", "stored-token");
     const tokenStore = new FakeAuthTokenStore(async () => stored);
@@ -962,6 +891,25 @@ describe("local auth-session restore", () => {
       await awaitSelectionTarget(window, "local-host");
       expect(fetchRegisteredHostsMock).not.toHaveBeenCalled();
 
+      const secondWindow = buildWindow();
+      registry.add("window-b", 202, secondWindow);
+      const secondAttach = await attachOk(
+        attachHandler(),
+        202,
+        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 202),
+        [],
+      );
+      expect(secondAttach.snapshot).toMatchObject({
+        targetHostId: "local-host",
+        effectiveHostId: "local-host",
+        fleetMembership: {
+          accountId: "user-a",
+          complete: false,
+          hostIds: ["local-host"],
+        },
+        leases: [{ hostId: "local-host", status: "connecting", dead: null }],
+      });
+
       const attachSeq = invokeSyncWithSender(
         RunnerHostSync.selectionAttachSeq,
         101,
@@ -976,397 +924,47 @@ describe("local auth-session restore", () => {
       expect(attached.snapshot.effectiveHostId).toBe("local-host");
       expect(authSession.get().verified).toBe(false);
       expect(fetchRegisteredHostsMock).not.toHaveBeenCalled();
-      expect(webSocketConstructor).not.toHaveBeenCalled();
+      expect(FakeNativeWebSocket.instances).toHaveLength(0);
+
+      setVerifiedSession(authSession, signedInSnapshot("user-a", stored.token));
+      for (const { hosts, hostIds } of [
+        {
+          hosts: [buildHostListItem("remote-host")],
+          hostIds: ["local-host", "remote-host"],
+        },
+        { hosts: [], hostIds: ["local-host"] },
+      ]) {
+        window.sentMessages.length = 0;
+        secondWindow.sentMessages.length = 0;
+        fetchRegisteredHostsMock.mockResolvedValue({
+          kind: "ok",
+          response: { hosts },
+        });
+        await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+          kind: "published",
+        });
+        const [first, second] = await Promise.all([
+          lastMessageOn(window, RunnerHostEvent.selectionChanged),
+          lastMessageOn(secondWindow, RunnerHostEvent.selectionChanged),
+        ]);
+        expect(first.payload).toMatchObject({
+          change: {
+            targetHostId: "local-host",
+            effectiveHostId: "local-host",
+            fleetMembership: { accountId: "user-a", complete: true, hostIds },
+          },
+        });
+        expect(second.payload).toEqual(first.payload);
+      }
     } finally {
       bridge.dispose();
+      FakeNativeWebSocket.instances.length = 0;
       await rm(directory, { recursive: true, force: true });
       vi.unstubAllGlobals();
     }
   });
 
-  it("keeps the saved computer pending and routes through the live local computer during a cached-session restart", async () => {
-    const { host, directory } = await runningLocalHost();
-    const remote = "preferred-remote";
-    const stored = buildStoredCredentials("user-a", "stored-token");
-    const tokenStore = new FakeAuthTokenStore(async () => stored);
-    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
-    fetchRegisteredHostsMock.mockResolvedValue({
-      kind: "ok",
-      response: { hosts: [buildHostListItem(remote)] },
-    });
-    const first = buildBridge({
-      signedIn: { userId: "user-a", token: stored.token },
-      host,
-    });
-    const second = buildBridge({ authTokenStore: tokenStore, host });
-    const windowBefore = buildWindow();
-    const windowAfter = buildWindow();
-    const newWindow = buildWindow();
-    first.registry.add("before", 101, windowBefore);
-    second.registry.add("after", 202, windowAfter);
-    const attachWindow = (
-      contentsId: number,
-      liveSessions: readonly unknown[],
-    ) =>
-      attachOk(
-        attachHandler(),
-        contentsId,
-        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, contentsId),
-        liveSessions,
-      );
-    const selectedRemote = {
-      preferredHostId: remote,
-      targetHostId: remote,
-      effectiveHostId: remote,
-    };
-    try {
-      first.bridge.install();
-      try {
-        await awaitFleetMembership(windowBefore, remote);
-        const attached = await attachWindow(101, []);
-        await expect(
-          activateHandler()(sender(101), attached.incarnationId, remote),
-        ).resolves.toEqual({ ok: true });
-      } finally {
-        first.bridge.dispose();
-      }
-
-      second.bridge.install();
-      await expect(
-        restoreLocalHandler()(sender(202), {
-          userId: "user-a",
-          token: stored.token,
-          provisionalAvatar: { userName: "Local User", avatarUrl: null },
-        }),
-      ).resolves.toBe("restored");
-      await awaitFleetMembership(windowAfter, "local-host");
-      second.registry.add("new-window", 303, newWindow);
-      for (const contentsId of [202, 303]) {
-        expect((await attachWindow(contentsId, [])).snapshot).toMatchObject({
-          preferredHostId: remote,
-          targetHostId: remote,
-          effectiveHostId: "local-host",
-          fleetMembership: { complete: false, hostIds: ["local-host"] },
-          leases: expect.arrayContaining([
-            { hostId: "local-host", status: "connecting", dead: null },
-          ]),
-        });
-      }
-      const restoredSelection = windowAfter.sentMessages
-        .filter(
-          (message) => message.channel === RunnerHostEvent.selectionChanged,
-        )
-        .map((message) => parseRevisionedSelectionChange(message.payload))
-        .find((event) => event?.change.preferredHostId === remote);
-      expect(restoredSelection?.change.effectiveHostId).toBeNull();
-
-      setVerifiedSession(
-        second.authSession,
-        signedInSnapshot("user-a", stored.token),
-      );
-      await expect(refreshFleetHandler()(sender(202))).resolves.toEqual({
-        kind: "published",
-      });
-      const resumed = await attachWindow(202, [
-        {
-          hostId: remote,
-          sessionId: "remote-session",
-          transportKind: "remote-relay",
-        },
-      ]);
-      expect(resumed.snapshot).toMatchObject({
-        ...selectedRemote,
-        leases: expect.arrayContaining([
-          { hostId: remote, status: "ready", dead: null },
-        ]),
-      });
-      expect((await attachWindow(303, [])).snapshot).toMatchObject(
-        selectedRemote,
-      );
-
-      fetchRegisteredHostsMock.mockResolvedValue({
-        kind: "ok",
-        response: { hosts: [] },
-      });
-      await refreshFleetHandler()(sender(202));
-      const afterRemoval = await attachWindow(202, []);
-      expect(afterRemoval.snapshot).toMatchObject({
-        preferredHostId: null,
-        targetHostId: "local-host",
-        effectiveHostId: "local-host",
-        fleetMembership: { complete: true, hostIds: ["local-host"] },
-      });
-    } finally {
-      second.bridge.dispose();
-      preferredHostPath.override = null;
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.each([false, true])(
-    "fences legacy host choices after account sign-out and preserves a fresh pick over Clear (%s)",
-    async (saveFresh) => {
-      const directory = await mkdtemp(
-        join(tmpdir(), "traycer-preferred-host-"),
-      );
-      await initRemotePartitionStore(
-        join(directory, "browser-remote-partitions.json"),
-      );
-      const preferredPath = join(directory, "desktop-preferred-host.json");
-      preferredHostPath.override = preferredPath;
-      const remote = "remote-host";
-      const newService = () =>
-        new DesktopStateService({
-          directory: join(directory, "preferences"),
-          routes: [],
-          fs: nodeDesktopStateFs,
-          clock: systemDesktopStateClock,
-          logger: {
-            info: () => undefined,
-            warn: () => undefined,
-            error: () => undefined,
-          },
-        });
-      const open = async () => {
-        const desktopState = newService();
-        await desktopState.load();
-        const { bridge, registry, authSession } = buildBridge({
-          signedIn: { userId: "user-a", token: "stored-token" },
-          desktopState,
-        });
-        const window = buildWindow();
-        registry.add("window-a", 101, window);
-        const admissions = new DesktopStateAdmissions(authSession);
-        bridge.install();
-        bridge.installDesktopState(desktopState, admissions, null);
-        bridge.disposeFns.push(() => admissions.dispose());
-        await awaitFleetMembership(window, remote);
-        return { bridge, desktopState };
-      };
-      const attach = () =>
-        attachOk(
-          attachHandler(),
-          101,
-          invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
-          [],
-        );
-      try {
-        await writeFile(
-          preferredPath,
-          JSON.stringify({ version: 1, byIdentity: { "user-a": remote } }),
-        );
-        fetchRegisteredHostsMock.mockResolvedValue({
-          kind: "ok",
-          response: { hosts: [buildHostListItem(remote)] },
-        });
-        const first = await open();
-        try {
-          await first.desktopState.retireAccount({
-            requestId: "signed-out-a",
-            accountId: "user-a",
-            accepted: () => undefined,
-          });
-          await first.desktopState.flush();
-          const restored = await attach();
-          expect(restored.snapshot.preferredHostId).toBeNull();
-          if (saveFresh) {
-            await first.desktopState.retireAccount({
-              requestId: "signed-out-again",
-              accountId: "user-a",
-              accepted: () => undefined,
-            });
-            await expect(
-              activateHandler()(sender(101), restored.incarnationId, remote),
-            ).resolves.toEqual({ ok: false, reason: "persist-failed" });
-            const fresh = await attach();
-            await expect(
-              activateHandler()(sender(101), fresh.incarnationId, remote),
-            ).resolves.toEqual({ ok: true });
-          }
-          const clear = ipcMainState.handlers.get(
-            RunnerHostInvoke.desktopStateClear,
-          );
-          if (clear === undefined) throw new Error("clear handler missing");
-          await expect(
-            clear(sender(101), { requestId: "clear" }),
-          ).resolves.toStrictEqual({
-            requestId: "clear",
-            revision: expect.any(Number),
-            admission: expect.any(Object),
-          });
-        } finally {
-          first.bridge.dispose();
-        }
-        const reopened = await open();
-        try {
-          expect((await attach()).snapshot.preferredHostId).toBe(
-            saveFresh ? remote : null,
-          );
-        } finally {
-          reopened.bridge.dispose();
-        }
-      } finally {
-        preferredHostPath.override = null;
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it("deletes a signed-out account's host choice from the file, and keeps the choice it makes after", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
-    await initRemotePartitionStore(
-      join(directory, "browser-remote-partitions.json"),
-    );
-    const preferredPath = join(directory, "desktop-preferred-host.json");
-    preferredHostPath.override = preferredPath;
-    const remote = "remote-host";
-    const open = async () => {
-      const desktopState = new DesktopStateService({
-        directory: join(directory, "preferences"),
-        routes: [],
-        fs: nodeDesktopStateFs,
-        clock: systemDesktopStateClock,
-        logger: {
-          info: () => undefined,
-          warn: () => undefined,
-          error: () => undefined,
-        },
-      });
-      await desktopState.load();
-      const { bridge, registry, authSession } = buildBridge({
-        signedIn: { userId: "user-a", token: "stored-token" },
-        desktopState,
-      });
-      const window = buildWindow();
-      registry.add("window-a", 101, window);
-      const admissions = new DesktopStateAdmissions(authSession);
-      bridge.install();
-      bridge.installDesktopState(desktopState, admissions, null);
-      bridge.disposeFns.push(() => admissions.dispose());
-      await awaitFleetMembership(window, remote);
-      return { bridge, desktopState };
-    };
-    const attach = () =>
-      attachOk(
-        attachHandler(),
-        101,
-        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
-        [],
-      );
-    const savedIdentities = async () =>
-      Object.keys(JSON.parse(await readFile(preferredPath, "utf8")).byIdentity);
-    try {
-      await writeFile(
-        preferredPath,
-        JSON.stringify({
-          version: 1,
-          byIdentity: { "user-a": remote, "user-b": "host-of-b" },
-        }),
-      );
-      fetchRegisteredHostsMock.mockResolvedValue({
-        kind: "ok",
-        response: { hosts: [buildHostListItem(remote)] },
-      });
-      const first = await open();
-      try {
-        // The file cannot be replaced during the sign-out; the deletion waits.
-        const blocked = `${preferredPath}.tmp`;
-        await mkdir(blocked);
-        await first.desktopState.retireAccount({
-          requestId: "signed-out-a",
-          accountId: "user-a",
-          accepted: () => undefined,
-        });
-        expect(await savedIdentities()).toEqual(["user-a", "user-b"]);
-        await rm(blocked, { recursive: true });
-        // The first retry is a second out.
-        await vi.waitFor(
-          async () => expect(await savedIdentities()).toEqual(["user-b"]),
-          { timeout: 3_000 },
-        );
-      } finally {
-        first.bridge.dispose();
-      }
-
-      const second = await open();
-      try {
-        expect(await savedIdentities()).toEqual(["user-b"]);
-        const signedInAgain = await attach();
-        expect(signedInAgain.snapshot.preferredHostId).toBeNull();
-        await expect(
-          activateHandler()(sender(101), signedInAgain.incarnationId, remote),
-        ).resolves.toEqual({ ok: true });
-        const clear = ipcMainState.handlers.get(
-          RunnerHostInvoke.desktopStateClear,
-        );
-        if (clear === undefined) throw new Error("clear handler missing");
-        await expect(
-          clear(sender(101), { requestId: "clear" }),
-        ).resolves.toStrictEqual({
-          requestId: "clear",
-          revision: expect.any(Number),
-          admission: expect.any(Object),
-        });
-        expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
-      } finally {
-        second.bridge.dispose();
-      }
-
-      const third = await open();
-      try {
-        expect((await attach()).snapshot.preferredHostId).toBe(remote);
-        expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
-      } finally {
-        third.bridge.dispose();
-      }
-    } finally {
-      preferredHostPath.override = null;
-      await rm(directory, { recursive: true, force: true });
-    }
-  }, 15_000);
-
-  it("restores a saved preferred host after an outside A to B to A switch", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
-    const remote = "remote-host";
-    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
-    fetchRegisteredHostsMock.mockResolvedValue({
-      kind: "ok",
-      response: { hosts: [buildHostListItem(remote)] },
-    });
-    const { bridge, registry, authSession } = buildBridge({
-      signedIn: { userId: "user-a", token: "stored-token" },
-    });
-    const window = buildWindow();
-    registry.add("window-a", 101, window);
-    bridge.install();
-    const attach = () =>
-      attachOk(
-        attachHandler(),
-        101,
-        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
-        [],
-      );
-    try {
-      await awaitFleetMembership(window, remote);
-      const before = await attach();
-      await expect(
-        activateHandler()(sender(101), before.incarnationId, remote),
-      ).resolves.toEqual({ ok: true });
-      setVerifiedSession(authSession, signedInSnapshot("user-b", "token-b"));
-      expect((await attach()).snapshot.preferredHostId).toBeNull();
-      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-a"));
-      await refreshFleetHandler()(sender(101));
-      expect((await attach()).snapshot.preferredHostId).toBe(remote);
-    } finally {
-      bridge.dispose();
-      preferredHostPath.override = null;
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("clears the preferred computer when its removal leaves the verified fleet empty", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
-    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
+  it("clears the effective host when the last remote leaves the verified fleet", async () => {
     const remote = "only-remote";
     fetchRegisteredHostsMock.mockResolvedValue({
       kind: "ok",
@@ -1387,11 +985,10 @@ describe("local auth-session restore", () => {
       );
     try {
       await awaitFleetMembership(window, remote);
-      const first = await attachWindow();
-      await expect(
-        activateHandler()(sender(101), first.incarnationId, remote),
-      ).resolves.toEqual({ ok: true });
-      expect((await attachWindow()).snapshot.preferredHostId).toBe(remote);
+      expect((await attachWindow()).snapshot).toMatchObject({
+        targetHostId: null,
+        effectiveHostId: remote,
+      });
 
       fetchRegisteredHostsMock.mockResolvedValue({
         kind: "ok",
@@ -1401,13 +998,11 @@ describe("local auth-session restore", () => {
         kind: "published",
       });
       expect((await attachWindow()).snapshot).toMatchObject({
-        preferredHostId: null,
         targetHostId: null,
+        effectiveHostId: null,
       });
     } finally {
       bridge.dispose();
-      preferredHostPath.override = null;
-      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2022,7 +1617,7 @@ describe("selection authority IPC binding", () => {
         callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         liveSessions: [],
       });
-      expect(isOkAttach(result)).toBe(true);
+      expect(result).toMatchObject({ ok: true });
 
       bridge.dispose();
     });
@@ -2093,7 +1688,7 @@ describe("selection authority IPC binding", () => {
       bridge.dispose();
     });
 
-    it("(d) a wrong callerContractVersion resolves version-mismatch naming both versions", async () => {
+    it("rejects a v1 renderer and returns both contract versions", async () => {
       const { bridge, registry } = await buildBridge({});
       const windowA = buildWindow();
       registry.add("window-a", 101, windowA);
@@ -2104,14 +1699,14 @@ describe("selection authority IPC binding", () => {
       await expect(
         handler(sender(101), {
           attachSeq: seq,
-          callerContractVersion: 99,
+          callerContractVersion: 1,
           liveSessions: [],
         }),
       ).resolves.toEqual({
         ok: false,
         kind: "version-mismatch",
         authorityVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-        callerVersion: 99,
+        callerVersion: 1,
       });
 
       bridge.dispose();
@@ -2225,88 +1820,60 @@ describe("selection authority IPC binding", () => {
     });
   });
 
-  describe("activate", () => {
-    it("resolves not-attached for a stale incarnation and unknown-host for a live one naming a host outside the fleet (F14)", async () => {
-      const { bridge, registry } = await buildBridge({});
-      const windowA = buildWindow();
-      registry.add("window-a", 101, windowA);
-      bridge.install();
-      const attach = attachHandler();
-
-      const seq1 = invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101);
-      const first = await attachOk(attach, 101, seq1, []);
-      const staleIncarnationId = first.incarnationId;
-
-      const seq2 = invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101);
-      const second = await attachOk(attach, 101, seq2, []);
-
-      const activate = activateHandler();
-      await expect(
-        activate(sender(101), staleIncarnationId, "some-host"),
-      ).resolves.toEqual({ ok: false, reason: "not-attached" });
-
-      // P1.2: the write is directory-validated at the engine, so a live
-      // incarnation naming a host the fleet does not hold is refused with
-      // `unknown-host` - the arm that stops a stale id being re-asserted.
-      await expect(
-        activate(sender(101), second.incarnationId, "some-host"),
-      ).resolves.toEqual({ ok: false, reason: "unknown-host" });
-
-      bridge.dispose();
+  it("reports the same failover to both windows when one observes connection refusals", async () => {
+    fetchRegisteredHostsMock.mockResolvedValue({
+      kind: "ok",
+      response: {
+        hosts: [buildHostListItem("host-a"), buildHostListItem("host-b")],
+      },
     });
-
-    it("P1.2 acceptance seam: ONE Activate from window A re-derives BOTH attached windows to the same effective host", async () => {
-      fetchRegisteredHostsMock.mockResolvedValue({
-        kind: "ok",
-        response: { hosts: [buildHostListItem("shared-host")] },
-      });
-      const { bridge, registry } = await buildBridge({
-        signedIn: { userId: "user-a", token: "token-1" },
-      });
-      const windowA = buildWindow();
-      const windowB = buildWindow();
-      registry.add("window-a", 101, windowA);
-      registry.add("window-b", 202, windowB);
-      bridge.install();
-      await awaitFleetMembership(windowA, "shared-host");
-      await awaitFleetMembership(windowB, "shared-host");
-
+    const { bridge, registry } = buildBridge({
+      signedIn: { userId: "user-a", token: "token-1" },
+    });
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    bridge.install();
+    try {
+      await awaitFleetMembership(windowA, "host-a");
+      await awaitFleetMembership(windowB, "host-b");
       const attach = attachHandler();
       const seqA = invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101);
       const attachA = await attachOk(attach, 101, seqA, []);
       const seqB = invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 202);
       await attachOk(attach, 202, seqB, []);
-
+      expect(attachA.snapshot.effectiveHostId).toBe("host-a");
       windowA.sentMessages.length = 0;
       windowB.sentMessages.length = 0;
 
-      const activate = activateHandler();
-      await expect(
-        activate(sender(101), attachA.incarnationId, "shared-host"),
-      ).resolves.toEqual({ ok: true });
-
-      // Both windows - not just the one that called Activate - see the SAME
-      // re-derived effective host over their own selectionChanged fan-out.
-      // There is exactly one authority; a second window's view is never a
-      // separately-derived answer.
-      for (const window of [windowA, windowB]) {
-        const selectionMessage = await lastMessageOn(
-          window,
-          RunnerHostEvent.selectionChanged,
-        );
-        expect(selectionMessage).toBeDefined();
-        expect(selectionMessage?.payload).toMatchObject({
-          change: {
-            preferredHostId: "shared-host",
-            targetHostId: "shared-host",
-            effectiveHostId: "shared-host",
-            cause: "activate",
-          },
+      const evidence = evidenceHandler();
+      for (let i = 0; i < 3; i += 1) {
+        await evidence(sender(101), attachA.incarnationId, {
+          kind: "dial",
+          hostId: "host-a",
+          attemptId: `failover-${i}`,
+          outcome: "confirmed-refusal",
+          transportKind: "remote-relay",
+          at: i,
         });
       }
 
+      const [first, second] = await Promise.all([
+        lastMessageOn(windowA, RunnerHostEvent.selectionChanged),
+        lastMessageOn(windowB, RunnerHostEvent.selectionChanged),
+      ]);
+      expect(first.payload).toMatchObject({
+        change: {
+          previousEffectiveHostId: "host-a",
+          effectiveHostId: "host-b",
+          cause: "failover",
+        },
+      });
+      expect(second.payload).toEqual(first.payload);
+    } finally {
       bridge.dispose();
-    });
+    }
   });
 
   it("fans selectionChanged, leasesChanged and reattachRequired out to every window", async () => {
@@ -2560,9 +2127,6 @@ describe("selection authority IPC binding", () => {
       ipcMainState.handlers.has(
         SelectionAuthorityChannels.invoke.reportEvidence,
       ),
-    ).toBe(false);
-    expect(
-      ipcMainState.handlers.has(SelectionAuthorityChannels.invoke.activate),
     ).toBe(false);
     expect(
       ipcMainState.syncListeners.get(RunnerHostSync.selectionAttachSeq)?.size ??

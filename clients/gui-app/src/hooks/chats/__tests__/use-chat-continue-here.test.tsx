@@ -1,3 +1,4 @@
+import { LiveChatMove } from "@/components/epic-canvas/renderers/live-chat-move";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -7,6 +8,8 @@ import {
 import {
   act,
   cleanup,
+  render,
+  fireEvent,
   renderHook,
   waitFor,
   type RenderHookResult,
@@ -15,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  localEntry,
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -109,7 +113,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
     harness.directory.find((entry) => entry.hostId === hostId) ?? null,
 }));
 
-import { useChatContinueHere } from "../use-chat-continue-here";
+import {
+  useChatContinueHere,
+  useLiveChatContinueHere,
+} from "../use-chat-continue-here";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -220,8 +227,167 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
   useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
+});
+
+describe("continuing a live chat", () => {
+  const args = {
+    epicId: "epic-1",
+    chatId: "chat-1",
+    name: "Agent",
+    targetHostId: PERSONAL_HOST_ID,
+    onClose: vi.fn(),
+    sourceHostId: SOURCE_HOST_ID,
+  };
+  const owner = { kind: "user", id: VIEWER_ID } as const;
+  const source = { ...remoteEntry(SOURCE_HOST_ID, null), owner };
+  const target = {
+    ...localEntry,
+    hostId: PERSONAL_HOST_ID,
+    label: "This Mac",
+    owner,
+  };
+
+  beforeEach(() => {
+    harness.directory = [source, target];
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["chat.give"]);
+    recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]);
+  });
+
+  it("requires confirmation and opens the destination even if the source closes", async () => {
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    const client = Object.assign({} as HostClient<HostRpcRegistry>, {
+      request: () => reply.promise,
+    });
+    const request = vi.spyOn(client, "request");
+    harness.client.mockReturnValue(client);
+    const ui = render(<LiveChatMove {...args} enabled targetHostId={null} />, {
+      wrapper,
+    });
+    expect(ui.queryByRole("button")).toBeNull();
+    ui.rerender(<LiveChatMove {...args} enabled />);
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(ui.getByRole("button", { name: "Move" }));
+    const pending = await ui.findByRole("button", { name: "Move", busy: true });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.contains(ui.getByTestId("chat-move-spinner"))).toBe(true);
+    ui.unmount();
+    reply.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers an awake sandbox of the same team when the app is served by a personal computer", () => {
+    const team = { kind: "team", id: TEAM_ID, name: "Alpha" } as const;
+    harness.directory = [
+      { ...awakeTeamSandbox(SOURCE_HOST_ID), owner: team },
+      target,
+      { ...awakeTeamSandbox(TARGET_HOST_ID), owner: team },
+    ];
+    recordNegotiatedHostMethods(TARGET_HOST_ID, ["chat.continueHere"]);
+    const { result } = renderHook(
+      () => useLiveChatContinueHere({ ...args, targetHostId: TARGET_HOST_ID }),
+      {
+        wrapper,
+      },
+    );
+    expect(result.current.targetHostId).toBe(TARGET_HOST_ID);
+  });
+
+  it("asks the selected computer for a cooperative move and opens the same chat there", async () => {
+    const client = clientAnswering({
+      kind: "ready",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
+    const request = vi.spyOn(client, "request");
+    harness.client.mockReturnValue(client);
+    const { result } = renderHook(() => useLiveChatContinueHere(args), {
+      wrapper,
+    });
+    expect(result.current.targetHostId).toBe(PERSONAL_HOST_ID);
+    act(() => result.current.continueHere());
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0].slice(0, 2)).toEqual([
+      "chat.continueHere",
+      expect.objectContaining({ chatId: args.chatId, force: false }),
+    ]);
+    expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+      id: args.chatId,
+      hostId: PERSONAL_HOST_ID,
+    });
+  });
+
+  it("sends a refused transfer only to the picked computer and leaves the original open", async () => {
+    harness.directory = [
+      source,
+      target,
+      { ...remoteEntry(TARGET_HOST_ID, null), owner },
+    ];
+    recordNegotiatedHostMethods(TARGET_HOST_ID, ["chat.continueHere"]);
+    const client = clientAnswering({
+      kind: "refused",
+      reason: "other-environment",
+      ownerHostId: null,
+    });
+    harness.client.mockReturnValue(client);
+    const closed = Promise.withResolvers<void>();
+    const { result } = renderHook(
+      () =>
+        useLiveChatContinueHere({
+          ...args,
+          targetHostId: TARGET_HOST_ID,
+          onClose: () => closed.resolve(),
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      result.current.continueHere();
+      await closed.promise;
+    });
+    expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This chat can't move to that computer right now.",
+    );
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("waits for the registry to identify the local computer's owner", () => {
+    harness.directory = [source, { ...target, owner: null }];
+    const { result, rerender } = renderHook(
+      () => useLiveChatContinueHere(args),
+      { wrapper },
+    );
+    expect(result.current.targetHostId).toBeNull();
+    harness.directory = [source, target];
+    rerender();
+    expect(result.current.targetHostId).toBe(PERSONAL_HOST_ID);
+  });
+
+  it("rejects unrelated and incompatible computers", () => {
+    harness.directory = [
+      source,
+      { ...target, owner: { kind: "user", id: "another" } },
+    ];
+    const { result, rerender } = renderHook(
+      () => useLiveChatContinueHere(args),
+      { wrapper },
+    );
+    expect(result.current.targetHostId).toBeNull();
+    recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["host.status"]);
+    harness.directory = [source, target];
+    rerender();
+    expect(result.current.targetHostId).toBeNull();
+    act(() =>
+      recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]),
+    );
+    expect(result.current.targetHostId).toBe(PERSONAL_HOST_ID);
+  });
 });
 
 describe("useChatContinueHere target", () => {
@@ -329,7 +495,6 @@ describe("useChatContinueHere answers", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: SOURCE_HOST_ID,
       readyComputers: [TARGET_HOST_ID],
     });
     await pressContinue({

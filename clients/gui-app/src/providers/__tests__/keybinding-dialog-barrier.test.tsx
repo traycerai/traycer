@@ -257,7 +257,6 @@ describe("the keyboard's dialog barrier", () => {
             contentClassName="h-[80vh] w-[80vw]"
             dataAttributes={{ "data-leader-scope": "" }}
             headerActions={null}
-            promote={null}
             closeTestId="close"
             onClose={() => {}}
             onEscapeKeyDown={() => {}}

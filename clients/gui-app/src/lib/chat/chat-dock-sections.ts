@@ -1,7 +1,7 @@
 import type { DockRegionId } from "@/lib/layout/region-id";
 
 /**
- * The dock's own model of its five members, in `lib` rather than beside the
+ * The dock's model of its customizable members, in `lib` rather than beside the
  * React context that used to own it.
  *
  * This is a MODEL type - which rows the dock has, what the arrangement's
@@ -18,6 +18,9 @@ export type ChatDockSection =
   | "background"
   | "sandboxes"
   | "todo";
+
+/** Pull requests always have a compact control beside Files changed. */
+export type ChatDockPanel = ChatDockSection | "pullRequests";
 
 /**
  * The dock's own name for one of the dock regions.
@@ -51,11 +54,11 @@ export function chatDockSection(regionId: DockRegionId): ChatDockSection {
  * editor's row by the case of one letter is a typo, not a second vocabulary,
  * and a screen-reader user hears the difference.
  */
-export const CHAT_DOCK_SECTION_NAME: Readonly<Record<ChatDockSection, string>> =
-  {
-    filesChanged: "Files changed",
-    activeAgents: "Active agents",
-    background: "Background",
-    sandboxes: "Sandboxes",
-    todo: "Todo",
-  };
+export const CHAT_DOCK_SECTION_NAME: Readonly<Record<ChatDockPanel, string>> = {
+  filesChanged: "Files changed",
+  pullRequests: "Pull requests",
+  activeAgents: "Workers",
+  background: "Background",
+  sandboxes: "Sandboxes",
+  todo: "Todo",
+};

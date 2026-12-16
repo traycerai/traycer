@@ -362,7 +362,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       });
     });
 
-    test("with times hidden the corner draws nothing and keeps no room, in every state, and the bar still shows", async ({
+    test("with times hidden only a waiting row draws Waiting in its own room, and the bar still shows", async ({
       page,
     }) => {
       for (const state of STATES) {
@@ -373,8 +373,20 @@ for (const { name, shot, use } of VIEWPORTS) {
         );
         const bubble = personBubble(page);
         await expect(bar(page)).toHaveCount(1);
-        await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(0);
         await expect(bubble.locator("time")).toHaveCount(0);
+        if (state.name === "waiting") {
+          await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(
+            1,
+          );
+          await expect(bubble.getByTestId("courier-waiting")).toHaveText(
+            "Waiting",
+          );
+          await expect(
+            bubble.locator("[data-courier-stamp-frame]"),
+          ).toHaveCount(1);
+          continue;
+        }
+        await expect(bubble.getByTestId("courier-bubble-stamp")).toHaveCount(0);
         await expect(bubble.locator("[data-courier-stamp-frame]")).toHaveCount(
           0,
         );
@@ -386,6 +398,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       }
       await accept(page);
       await expect(personBubble(page).locator("time")).toHaveCount(0);
+      await expect(
+        personBubble(page).getByTestId("courier-bubble-stamp"),
+      ).toHaveCount(0);
     });
 
     test("with Timestamps shown the person's taken bubble shows its time", async ({

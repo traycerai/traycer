@@ -429,13 +429,7 @@ export function createEpicArtifactBodyLanes(
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
         if (open.get(artifactId) !== lane) return;
-        // A bound snapshot is attached for reading before the pane is
-        // writable. sendUpdate still queues until the transport opens,
-        // when reportStatus publishes live again to flush the tier.
-        if (
-          event.kind === "doc-snapshot" &&
-          (event.boundOpening || hasLiveBody(lane))
-        ) {
+        if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
           statePublishedSeqNeed(artifactId, lane);
         }

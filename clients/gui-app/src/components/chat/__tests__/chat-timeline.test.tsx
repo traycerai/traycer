@@ -8,7 +8,11 @@ import {
 } from "@testing-library/react";
 import {
   createRef,
+  startTransition,
+  Suspense,
+  use,
   useEffect,
+  useLayoutEffect,
   useState,
   type ReactElement,
   type ReactNode,
@@ -1616,7 +1620,6 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
           }
         : row,
     );
-    // One ref for both commits: the committed row shape is cached per ref.
     const listRef = createRef<LegendListRef | null>();
     const timeline = (rows: ReadonlyArray<TranscriptListRow>): ReactElement => (
       <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
@@ -1643,6 +1646,65 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
     expect(legendListPolicyProps.last?.maintainVisibleContentPosition).toEqual({
       data: true,
       size: true,
+    });
+  });
+
+  it("anchors a real insertion even after a render of the same shape was abandoned", async () => {
+    const listRef = createRef<LegendListRef | null>();
+    const original = transcriptListRows({
+      window: null,
+      rendered: makeMessages(6),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const shorter = original.slice(1);
+    const blocker = Promise.withResolvers<void>();
+    const committed: number[] = [];
+    function Witness({ count, suspend }: { count: number; suspend: boolean }) {
+      useLayoutEffect(() => {
+        committed.push(count);
+      }, [count]);
+      if (suspend) use(blocker.promise);
+      return null;
+    }
+    const timeline = (rows: readonly TranscriptListRow[], suspend: boolean) => (
+      <Suspense fallback={null}>
+        <ChatTimeline
+          oldHistory={null}
+          rows={rows}
+          taskTitle="Test transcript"
+          backgroundToolBlockIds={new Set<string>()}
+          getMessageActions={() => null}
+          nextStepActions={null}
+          listRef={listRef}
+          isTranscriptWindowInvalidated={false}
+        />
+        <Witness count={rows.length} suspend={suspend} />
+      </Suspense>
+    );
+    const { rerender } = render(timeline(shorter, false));
+    await settleLegendList();
+    await act(() =>
+      Promise.resolve(
+        startTransition(() => rerender(timeline(original, true))),
+      ),
+    );
+    expect(legendListPolicyProps.last?.maintainVisibleContentPosition).toEqual({
+      data: true,
+      size: true,
+    });
+    expect(committed).toEqual([shorter.length]);
+    const attempted = legendListPolicyProps.last;
+    rerender(timeline(original.slice(), false));
+    expect(legendListPolicyProps.last).not.toBe(attempted);
+    expect(committed).toEqual([shorter.length, original.length]);
+    expect(legendListPolicyProps.last?.maintainVisibleContentPosition).toEqual({
+      data: true,
+      size: true,
+    });
+    await act(() => {
+      blocker.resolve();
+      return blocker.promise;
     });
   });
 
@@ -1755,7 +1817,6 @@ describe("ChatTimeline setup transcript rows", () => {
     binding: null,
     toolSwitches: [{ ...sandboxSetupToolSwitch, createdAt: 15 }],
   };
-  // One ref for every commit: the committed row shape is cached per ref.
   const listRef = createRef<LegendListRef | null>();
   const timeline = (
     rows: ReadonlyArray<TranscriptListRow>,

@@ -1,4 +1,4 @@
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "../host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "../host/agent/system-sender";
 
 /**
  * The name Traycer's own messages are shown under. Only the host itself (its

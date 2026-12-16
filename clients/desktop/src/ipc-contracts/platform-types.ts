@@ -205,7 +205,6 @@ export interface LogLevelsSnapshot {
 }
 
 export interface FeatureSettingsSnapshot {
-  readonly agentRoles: boolean;
   readonly agentFeedback: boolean;
 }
 

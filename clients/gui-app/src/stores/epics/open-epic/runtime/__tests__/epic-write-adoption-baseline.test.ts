@@ -9,7 +9,6 @@ import {
   EPIC_STATE_LANE_ID,
   artifactRowId,
   EPIC_META_ROW_ID,
-  ROLE_CLAIMS_ROW_ID,
 } from "@traycer-clients/shared/epic-lanes";
 import type { RecordRow } from "@traycer-clients/shared/replica-runtime";
 import type { EpicRecordsProjection } from "../epic-runtime-projection";
@@ -49,7 +48,6 @@ function parsedSnapshot(
     artifactRecords: artifacts,
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: { revision: 1, meta: { title, updatedAt: 10 } },
   });
   if (frame.kind !== "snapshot") throw new Error("expected a lane snapshot");
@@ -98,11 +96,6 @@ function stateSlices(
         record: { ...record, layout: "folder" as const },
       },
     })),
-    {
-      rowId: ROLE_CLAIMS_ROW_ID,
-      revision: 1,
-      row: { kind: "role-claims", claims: [] },
-    },
     {
       rowId: EPIC_META_ROW_ID,
       revision: frame.epicMeta.revision,

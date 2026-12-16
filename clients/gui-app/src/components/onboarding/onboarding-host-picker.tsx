@@ -16,10 +16,7 @@ export function OnboardingHostPickerBar(props: {
   readonly className: string;
 }): ReactNode {
   const { scope } = props.picker;
-  const hosts = useMemo(
-    () => scope.hosts.filter((host) => host.entry?.kind !== "pool"),
-    [scope.hosts],
-  );
+  const { hosts } = scope;
   // Every host the tour cannot reach, with the word its row would carry if
   // the status column were silent. The row's own status word ("offline",
   // "stopped") speaks first when it has one; this only makes the row inert.
@@ -49,7 +46,9 @@ export function OnboardingHostPickerBar(props: {
         aria-hidden="true"
         className="pointer-events-none absolute left-2.5 size-3.5 shrink-0 text-muted-foreground"
       />
-      {hosts.length === 1 && hosts[0]?.hostId === scope.hostId ? (
+      {!scope.listsFailed &&
+      hosts.length === 1 &&
+      hosts[0]?.hostId === scope.hostId ? (
         <span
           data-testid="onboarding-host-name"
           className="min-w-0 break-words py-1.5 pl-8 pr-2.5 text-[0.8125rem]"
@@ -60,17 +59,13 @@ export function OnboardingHostPickerBar(props: {
         <div className="flex min-w-0 flex-1">
           <HostSwitcher
             hosts={hosts}
-            selected={scope.host?.entry?.kind === "pool" ? null : scope.host}
-            activeHostId={scope.activeHostId}
+            selected={
+              hosts.find((host) => host.hostId === scope.hostId) ?? null
+            }
+            readHostAtDispatch={scope.readHostAtDispatch}
             onSelect={props.picker.onSelectHost}
-            // The tour WRITES to the picked host - it imports sessions onto
-            // it and configures its providers - so a host with no route is
-            // refused here rather than offered as a click that lands on a
-            // dead stage. A refusal rather than the `pin` intent, which
-            // would gate the same rows: `pin` also drops the ACTIVE tag and
-            // the "currently viewing" mark, and the tour has exactly the
-            // distinction those carry - following this window's host, or
-            // looking at another one - the same way the usage popover does.
+            recentIds={props.picker.recentIds}
+            // Setup configures providers and imports sessions on the chosen host.
             refusalByHostId={refusalByHostId}
             inertExceptHostId={null}
             // No trailing "Manage hosts" row: the tour renders outside the

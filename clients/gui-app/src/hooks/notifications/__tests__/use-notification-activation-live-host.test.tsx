@@ -62,7 +62,6 @@ const HOST_B = "host-b-live";
 function setEffectiveHost(hostId: string): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: { kind: "computer", hostId },

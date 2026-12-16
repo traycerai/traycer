@@ -100,6 +100,7 @@ type MockState = {
     usageReportingConfirmed?: boolean;
     profiles: ReadonlyArray<ProviderProfile> | undefined;
     fetchEligibility?: RateLimitFetchEligibility;
+    localSignIn?: { readonly needsSignIn: boolean };
   }>;
   results: Record<string, QueryResult>;
   providersList: { data: { providers: ProviderCliState[] } | undefined };
@@ -132,6 +133,7 @@ type MockState = {
   // provider's query state, not just the first.
   lastUseHostQueriesProviderIds: ReadonlyArray<string> | null;
   activeProviderUsageRequestIds: ReadonlyArray<string>;
+  rateLimitQueries: Array<{ providerId: string; profileId: string | null }>;
   settingsHost: HostScopeOption | null;
   settingsOverlayActive: boolean;
   routerPathname: string;
@@ -167,6 +169,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   lastUseHostQueriesOptions: null,
   lastUseHostQueriesProviderIds: null,
   activeProviderUsageRequestIds: [],
+  rateLimitQueries: [],
   settingsHost: null,
   settingsOverlayActive: false,
   routerPathname: "/",
@@ -233,7 +236,10 @@ vi.mock("@/hooks/host/use-host-provider-rate-limits-query", () => ({
   useHostProviderRateLimitsQuery: (
     providerId: string,
     profileId: string | null,
-  ) => mocks.results[resultKey(providerId, profileId)] ?? readyResult(null),
+  ) => {
+    mocks.rateLimitQueries.push({ providerId, profileId });
+    return mocks.results[resultKey(providerId, profileId)] ?? readyResult(null);
+  },
 }));
 // `RateLimitRefreshAllButton` reads each configured httpFetch provider's
 // query state directly (to fold its `isFetching` into the button's own
@@ -849,10 +855,8 @@ function renderPopover() {
 }
 
 /**
- * `hasExplicitPick` is required, not defaulted: every caller states outright
- * whether it is testing the "following the active host" world (unaffected by
- * a pick) or the "someone picked a host" world (where an unusable scope earns
- * the unavailable notice instead of the rail/detail panes).
+ * An unavailable notice replaces the panes only for an explicit pick.
+ * Each case specifies whether usage follows the serving computer.
  */
 function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
   const client = new QueryClient();
@@ -1141,6 +1145,7 @@ beforeEach(() => {
   mocks.lastUseHostQueriesOptions = null;
   mocks.lastUseHostQueriesProviderIds = null;
   mocks.activeProviderUsageRequestIds = [];
+  mocks.rateLimitQueries = [];
   mocks.profileSelection = {
     shownProfiles: {},
     lastProfileByHarness: {},
@@ -1181,7 +1186,7 @@ afterEach(() => {
 });
 
 describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
-  it("offers one Connect a computer, names no computer in its header, and never the provider prompt", async () => {
+  it("keeps host selection explicit for an offline computer and never shows the provider prompt", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1210,9 +1215,10 @@ describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
     expect(
       screen.queryByText("Connect a supported provider to see usage here."),
     ).toBeNull();
-    expect(screen.getByTestId("rate-limit-host-identity").textContent).toBe(
-      "No host",
-    );
+    expect(screen.queryByTestId("rate-limit-host-identity")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Settings host: none selected" }),
+    ).not.toBeNull();
     expect(screen.queryByText("Offline laptop")).toBeNull();
   });
 });
@@ -2394,6 +2400,72 @@ describe("<RateLimitPopover /> rail", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
     expect(screen.queryByRole("button", { name: "Refresh Codex" })).toBeNull();
+    expect(mocks.fetchProviderRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("keeps an eligible no-profile ambient reading and refresh on Overview and detail", () => {
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: [],
+        localSignIn: { needsSignIn: false },
+        fetchEligibility: { ambient: true, managedProfiles: true },
+      },
+    ];
+    mocks.results = { codex: readyResult(codexReady()) };
+
+    renderPopover();
+
+    expect(screen.getByText("4% used")).toBeTruthy();
+    expect(mocks.rateLimitQueries).toContainEqual({
+      providerId: "codex",
+      profileId: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+      fetchScope,
+      {
+        providerId: "codex",
+        accountContext: { type: "PERSONAL" },
+        profileId: null,
+      },
+      { force: true },
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(screen.getByText("4% used")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh Codex" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    expect(mocks.fetchProviderRateLimits).toHaveBeenLastCalledWith(
+      fetchScope,
+      {
+        providerId: "codex",
+        accountContext: { type: "PERSONAL" },
+        profileId: null,
+      },
+      { force: true },
+    );
+  });
+
+  it("offers local sign-in without mounting an ambient usage reader when signed out and uncovered", () => {
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        authStatus: "unauthenticated",
+        profiles: [],
+        localSignIn: { needsSignIn: true },
+        fetchEligibility: { ambient: false, managedProfiles: true },
+      },
+    ];
+    mocks.results = { codex: readyResult(codexReady()) };
+    renderPopover();
+
+    expect(screen.getByText("Not signed in on this computer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByText("4% used")).toBeNull();
+    expect(mocks.rateLimitQueries).toEqual([]);
     expect(mocks.fetchProviderRateLimits).not.toHaveBeenCalled();
   });
 
@@ -4593,6 +4665,25 @@ describe("<RateLimitPopover /> Traycer tab", () => {
 });
 
 describe("<RateLimitPopover /> host picker", () => {
+  it("keeps listed hosts available and retries a partially failed directory", () => {
+    const retryLists = vi.fn();
+    renderPopoverWithScope(
+      twoHostScope({ listsFailed: true, retryLists }),
+      false,
+    );
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    expect(
+      screen.getByTestId("settings-host-switcher-option-host-b"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("settings-host-switcher-partial-failure").textContent,
+    ).toContain("Some hosts may be missing");
+    fireEvent.click(screen.getByTestId("settings-host-switcher-retry-lists"));
+    expect(retryLists).toHaveBeenCalledOnce();
+  });
+
   it("shows one host as an identity line, not a picker", () => {
     const host = hostScopeOptionFixture({
       hostId: "host-a",
@@ -4676,7 +4767,7 @@ describe("<RateLimitPopover /> host picker", () => {
     expect(screen.getByTestId("rate-limit-host-picker-row")).toBeTruthy();
   });
 
-  it("names a stale pin, shows active-host usage, and forgets the saved name", () => {
+  it("names a stale pin, shows the serving computer's usage and forgets the saved name", () => {
     const active = hostScopeOptionFixture({ hostId: "host-a", name: "Alpha" });
     const forget = vi.fn();
     const activeProfile = providerProfile({
@@ -4901,16 +4992,14 @@ describe("<RateLimitPopover /> host picker", () => {
     expectUsageMismatchWrap(button);
   });
 
-  it("scopes the view without making the picked host active", () => {
+  it("scopes the view when another host is picked", () => {
     const setHostId = vi.fn();
-    const makeActive = vi.fn();
-    renderPopoverWithScope(twoHostScope({ setHostId, makeActive }), false);
+    renderPopoverWithScope(twoHostScope({ setHostId }), false);
 
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     fireEvent.click(screen.getByTestId("settings-host-switcher-option-host-b"));
 
     expect(setHostId).toHaveBeenCalledWith("host-b");
-    expect(makeActive).not.toHaveBeenCalled();
   });
 
   it("'Manage hosts…' opens the Overview on Updates, not the retired Status tab", () => {
@@ -4981,7 +5070,7 @@ describe("<RateLimitPopover /> host picker", () => {
 });
 
 describe("<RateLimitPopover /> unusable explicit host pick", () => {
-  it("shows the vanished notice and returns to the active host from it", () => {
+  it("returns to the connected computer from the vanished host notice", () => {
     const returnToActive = vi.fn();
     const active = hostScopeOptionFixture({ hostId: "host-a", isActive: true });
     const scope = hostScopeFixture({
@@ -5002,11 +5091,13 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
       screen.getByTestId("rate-limit-host-unavailable").textContent,
     ).toContain("Old Laptop is no longer connected");
 
-    fireEvent.click(screen.getByTestId("rate-limit-host-return-to-active"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show the connected computer" }),
+    );
     expect(returnToActive).toHaveBeenCalledTimes(1);
   });
 
-  it("offers no way back to an active host when the app has none", () => {
+  it("offers no way back when no computer serves the app", () => {
     const scope = hostScopeFixture({
       host: null,
       hosts: [],
@@ -5101,11 +5192,8 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
     ).toContain("Finding Office Linux");
   });
 
-  // The no-regression case: following the active host (no explicit pick),
-  // an `unreachable` status is the routine blip the rate-limit envelope's own
-  // lastGood/degraded retention already rides out - it must not be traded for
-  // a notice that would leave every single-host user worse off.
-  it("keeps rendering the rail and detail panes while following the active host, even when its status looks unreachable", () => {
+  // Without a pick, the last known limits cover a temporary outage.
+  it("keeps the rail and details visible when the serving computer appears unreachable without an explicit pick", () => {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
     ];

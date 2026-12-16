@@ -19,9 +19,7 @@ import type { TimerHandle } from "../timer-handle";
 import type { RequestOfMethod, ResponseOfMethod } from "../host-messenger";
 import type { ReconnectAllOptions } from "../host-stream-client";
 import { REMOTE_SESSION_LINGER_MS } from "./config";
-import { dialPriorityForMethod } from "../dial-priority";
 import {
-  MESSENGER_DIAL_INTEREST,
   RemoteDialDemand,
   type RemoteDialInterest,
 } from "./remote-dial-demand";
@@ -605,9 +603,7 @@ export function acquireRemoteSession<
     // fresh entry has been re-created under the same key, a late release
     // (a discarded render's view, or a holder of an entry the superseded
     // eviction above displaced) must never touch the successor's refCount.
-    const backgroundOnly =
-      policy.dialDemand !== MESSENGER_DIAL_INTEREST &&
-      entry.dialDemand.read() !== "interactive";
+    const backgroundOnly = entry.dialDemand.read() !== "interactive";
     releaseDemand();
     entry.refCount -= 1;
     if (entry.refCount > 0) {
@@ -741,12 +737,6 @@ export function acquireRemoteSession<
       // before its outstanding calls necessarily have an answer. Keep its
       // demand until settlement, even when only a copy feed shares it.
       pendingCalls += 1;
-      const releaseCall =
-        policy.dialDemand === MESSENGER_DIAL_INTEREST &&
-        dialPriorityForMethod(method) === "interactive" &&
-        !abortSignal?.aborted
-          ? entry.dialDemand.retain(undefined)
-          : undefined;
       try {
         const result = await session.sendUnary(
           method,
@@ -771,7 +761,6 @@ export function acquireRemoteSession<
         }
         return result;
       } finally {
-        releaseCall?.();
         pendingCalls -= 1;
         if (released && pendingCalls === 0) dropView();
       }

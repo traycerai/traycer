@@ -1,8 +1,15 @@
 import { ArrowUp, Square } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import {
+  memo,
+  useRef,
+  useSyncExternalStore,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -27,19 +34,65 @@ const BUTTON_CLASS_NAME =
 
 /**
  * Invisible hit slop taking the 32px control to the 44px touch-target
- * guideline, the same `::after` shape `chat-message-user-body` uses. Visual
- * size and layout are untouched - `Button` renders no `::after` of its own, so
- * nothing merges with it.
+ * guideline. Visual size and layout are untouched - `Button` renders no
+ * `::after` of its own, so nothing merges with it. 7px, not 6: the inset is
+ * measured from inside `Button`'s 1px border.
  *
- * Applied ONLY to the side-by-side pair below. A 44px box is wider than the
+ * Applied ONLY to the phone's button while a turn runs, inside
+ * {@link TOUCH_SLOP_CLEARANCE_CLASS_NAME}. A 44px box is wider than the
  * control, so on a toolbar of flush 4px-apart neighbours it would swallow
  * their taps - which is why `home-touch-targets.css` keeps its slop
- * vertical-only. The pair earns horizontal slop by widening its own gap to
- * 12px: 32 + 12 = 44, so the two targets meet exactly and never overlap. Do
- * not lift this onto the rest of the toolbar without doing the same.
+ * vertical-only.
  */
 const TOUCH_SLOP_CLASS_NAME =
-  "relative after:absolute after:-inset-1.5 after:content-['']";
+  "relative after:absolute after:-inset-1.75 after:content-['']";
+
+/**
+ * Widens the toolbar's gap-1 to the mic on the left to 12px, so the slop's
+ * 6px past the border never reaches it. The right needs nothing: the button
+ * is last, inside the row's padding.
+ */
+const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
+
+/**
+ * How long Stop stays disabled after a tap on Send on a phone. The send
+ * empties the draft, so the button under the finger becomes Stop at once; the
+ * second tap of a double tap must not end the turn the first tap fed.
+ *
+ * Module state, not component state: ending a queued-message edit remounts
+ * the composer, and the hold must outlive that. Keyed by the composer's chat
+ * (`useComposerTileId`), so a send in one chat never holds another chat's
+ * Stop, and opening another chat does not inherit the hold.
+ */
+const STOP_HOLD_AFTER_SEND_MS = 500;
+/** Chat id → the timer that ends its hold. */
+const stopHoldTimers = new Map<string, number>();
+const stopHoldListeners = new Set<() => void>();
+
+function notifyStopHold(): void {
+  for (const listener of stopHoldListeners) listener();
+}
+
+/** Starts this chat's hold, or restarts it from now on a second send. */
+function holdStopAfterSend(chatId: string): void {
+  const running = stopHoldTimers.get(chatId);
+  if (running !== undefined) window.clearTimeout(running);
+  stopHoldTimers.set(
+    chatId,
+    window.setTimeout(() => {
+      stopHoldTimers.delete(chatId);
+      notifyStopHold();
+    }, STOP_HOLD_AFTER_SEND_MS),
+  );
+  if (running === undefined) notifyStopHold();
+}
+
+function subscribeStopHold(listener: () => void): () => void {
+  stopHoldListeners.add(listener);
+  return () => {
+    stopHoldListeners.delete(listener);
+  };
+}
 
 function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const {
@@ -52,67 +105,91 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
     disabledHint,
   } = props;
   // On a phone-width viewport Return inserts a newline (`chat-list-keymap`),
-  // so this button is the only way to queue a message mid-turn: Stop renders
-  // beside Send there instead of replacing it. Same VIEWPORT signal as the
-  // keymap, so the two can never disagree.
-  const stopBesideSend = useIsMobileViewport();
+  // so this button is the only way to queue a message mid-turn. Same VIEWPORT
+  // signal as the keymap, so the two can never disagree.
+  const phone = useIsMobileViewport();
+  const chatId = useComposerTileId();
+  // One button in one place: a phone turns Stop into Send while the draft can
+  // be sent, and back into Stop when it is cleared. Whenever nothing can be
+  // sent - the turn is stopping, an approval is pending, an attachment is
+  // still being prepared - Stop shows, as it does on desktop, so Stop is never
+  // out of reach during a turn.
+  const sendsMidTurn = phone && activeTurnStatus !== "stopping" && canSubmit;
+  const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
+  const stopHeldNow = useSyncExternalStore(
+    subscribeStopHold,
+    readStopHeld,
+    readStopHeld,
+  );
+  const touchSlop = phone && activeTurnStatus !== null;
 
-  if (activeTurnStatus === null) {
-    return (
+  const button =
+    activeTurnStatus === null || sendsMidTurn ? (
       <SendButton
         canSubmit={canSubmit}
         attachmentPending={attachmentPending}
-        onSubmit={onSubmit}
+        onPress={() => {
+          onSubmit();
+          if (phone) holdStopAfterSend(chatId);
+        }}
         disabledHint={disabledHint}
-        queueing={false}
-        touchSlop={false}
+        queueing={activeTurnStatus !== null}
+        touchSlop={touchSlop}
+      />
+    ) : (
+      <StopButton
+        activeTurnStatus={activeTurnStatus}
+        disabled={(phone && stopHeldNow) || stopDisabled || onStopTurn === null}
+        onPress={() => {
+          onStopTurn?.();
+        }}
+        touchSlop={touchSlop}
       />
     );
-  }
-
-  const stop = (
-    <StopButton
-      activeTurnStatus={activeTurnStatus}
-      disabled={stopDisabled || onStopTurn === null}
-      onStopTurn={onStopTurn}
-      touchSlop={stopBesideSend}
-    />
-  );
-  if (!stopBesideSend) return stop;
-  // Both spacings exist to hold the 44px targets apart, and both are needed.
-  // `gap-3` separates Stop from Send: 32 + 12 = 44, so their targets meet
-  // exactly. `ml-2` widens the toolbar's own gap-1 to 12px on the left, where
-  // the mic button sits - without it Stop's slop would reach 2px across the
-  // mic and take taps meant for it, which is the very failure being fixed.
-  // Send needs no equivalent on the right; it is last, inside the row's
-  // 10px padding.
-  return (
-    <span className="ml-2 flex items-center gap-3">
-      {stop}
-      <SendButton
-        // The submit hook refuses sends while stopping; show it rather than
-        // swallow the tap.
-        canSubmit={activeTurnStatus === "stopping" ? false : canSubmit}
-        attachmentPending={attachmentPending}
-        onSubmit={onSubmit}
-        disabledHint={disabledHint}
-        queueing
-        touchSlop
-      />
-    </span>
-  );
+  if (!touchSlop) return button;
+  return <span className={TOUCH_SLOP_CLEARANCE_CLASS_NAME}>{button}</span>;
 }
 
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
+/**
+ * A pointer click acts only if its pointer-down landed on THIS mounted button
+ * while it was enabled. Send and Stop are separate buttons, so the button under
+ * a finger can be swapped mid-press (a send empties the draft, a clear lands,
+ * the model resolves), remounted (a queued-message edit starts or ends), or
+ * enabled only after the press began (Stop's hold runs out); each such press
+ * does nothing rather than the action it was not aimed at. A keyboard
+ * activation (`detail` 0) has no press and acts on what is shown.
+ */
+function usePressGuard(
+  enabled: boolean,
+  onPress: () => void,
+): {
+  readonly onPointerDown: () => void;
+  readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+} {
+  const pressedHere = useRef(false);
+  return {
+    onPointerDown: () => {
+      pressedHere.current = enabled;
+    },
+    onClick: (event) => {
+      const pressed = pressedHere.current;
+      pressedHere.current = false;
+      if (event.detail !== 0 && !pressed) return;
+      onPress();
+    },
+  };
+}
+
 interface SendButtonProps {
   canSubmit: boolean;
   attachmentPending: boolean;
-  onSubmit: () => void;
+  onPress: () => void;
   disabledHint: string | null;
   /** True while a turn runs and a press queues rather than sends. */
   queueing: boolean;
-  /** Widen the hit area to 44px - only where the pair has room for it. */
+  /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
 }
 
@@ -120,7 +197,7 @@ function SendButton(props: SendButtonProps) {
   const {
     canSubmit,
     attachmentPending,
-    onSubmit,
+    onPress,
     disabledHint,
     queueing,
     touchSlop,
@@ -132,6 +209,7 @@ function SendButton(props: SendButtonProps) {
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
   const label = queueing ? "Queue" : "Send";
+  const press = usePressGuard(hintActive ? false : canSubmit, onPress);
 
   const button = (
     <TooltipWrapper
@@ -146,8 +224,8 @@ function SendButton(props: SendButtonProps) {
         <Button
           type="button"
           size="icon"
-          data-open-send=""
-          onClick={hintActive ? undefined : onSubmit}
+          onPointerDown={press.onPointerDown}
+          onClick={hintActive ? undefined : press.onClick}
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}
           aria-label={label}
@@ -177,14 +255,15 @@ function SendButton(props: SendButtonProps) {
 interface StopButtonProps {
   activeTurnStatus: ChatActiveTurn["status"];
   disabled: boolean;
-  onStopTurn: (() => void) | null;
-  /** Widen the hit area to 44px - only where the pair has room for it. */
+  onPress: () => void;
+  /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
 }
 
 function StopButton(props: StopButtonProps) {
-  const { activeTurnStatus, disabled, onStopTurn, touchSlop } = props;
+  const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
+  const press = usePressGuard(!disabled, onPress);
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -196,7 +275,8 @@ function StopButton(props: StopButtonProps) {
         <Button
           type="button"
           size="icon"
-          onClick={onStopTurn ?? undefined}
+          onPointerDown={press.onPointerDown}
+          onClick={press.onClick}
           disabled={disabled}
           aria-label={label}
           data-testid="chat-stop-button"

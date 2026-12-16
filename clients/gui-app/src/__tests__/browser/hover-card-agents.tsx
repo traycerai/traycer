@@ -210,7 +210,6 @@ export function Row(props: {
       hostId={props.withOwner ? HOST_ID : null}
       ownerHostUnreachable={false}
       ownerKind={props.withOwner ? "chat" : null}
-      roleClaims={[]}
       extraContent={null}
       side="right"
     />

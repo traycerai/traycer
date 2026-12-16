@@ -38,7 +38,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
@@ -83,7 +82,6 @@ import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings-query";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -174,10 +172,6 @@ const EMPTY_NODES_AS_ARTIFACTS: ReadonlyArray<ArtifactProjection> =
 const EMPTY_NODE_RECENCY: Readonly<Record<string, number>> = Object.freeze({});
 const EMPTY_TREE_ID_ARRAY: readonly string[] = EMPTY_ARRAY;
 const EMPTY_TREE_ID_SET: ReadonlySet<string> = new Set<string>();
-const EMPTY_ROLE_CLAIMS: readonly RoleClaim[] = Object.freeze([]);
-const EMPTY_ROLE_CLAIMS_BY_AGENT_ID: Readonly<
-  Record<string, readonly RoleClaim[]>
-> = Object.freeze({});
 
 export { EMPTY_TREE_ID_ARRAY, EMPTY_TREE_ID_SET };
 
@@ -2573,24 +2567,6 @@ export function useMaybeEpicTreeNodeTitle(id: string): string | null {
       Object.hasOwn(s.tree.nodeById, id) ? s.tree.nodeById[id].title : null,
     null,
   );
-}
-
-export function useEpicAgentRoleClaims(agentId: string): readonly RoleClaim[] {
-  const enabled = useAgentRolesEnabled();
-  const claims = useEpicStore((s) =>
-    Object.hasOwn(s.agentRoles.byAgentId, agentId)
-      ? s.agentRoles.byAgentId[agentId]
-      : EMPTY_ROLE_CLAIMS,
-  );
-  return enabled ? claims : EMPTY_ROLE_CLAIMS;
-}
-
-export function useEpicAgentRoleClaimsByAgentId(): Readonly<
-  Record<string, readonly RoleClaim[]>
-> {
-  const enabled = useAgentRolesEnabled();
-  const claims = useEpicStore((s) => s.agentRoles.byAgentId);
-  return enabled ? claims : EMPTY_ROLE_CLAIMS_BY_AGENT_ID;
 }
 
 /**

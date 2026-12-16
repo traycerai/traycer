@@ -1,26 +1,43 @@
 import "./team-provider-profiles-test-support";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import type {
+  ProviderLocalSignIn,
+  ProviderProfile,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   admitCurrentUserToTeamWindow,
   mountTeamPageThroughBoundary,
+  requireTeamHostBinding,
   teamLoginStartedAnswer,
   teamAwaitLoginSignInRequestAnswer,
+  type TeamStartLoginWireAnswer,
+  configurationItem,
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   teamProfileRecordsBodyWithHistory,
+  hostIdsOf,
+  TEAM_TEST_VIEWER,
   type TeamBoundaryPageHarness,
   type TeamPageRole,
 } from "./team-configuration-test-support";
-import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import {
+  negotiateMethods,
+  negotiateMethodsOn,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import {
   claudeLoginProviderRow,
   handlers,
@@ -85,19 +102,73 @@ const listedHosts: { current: readonly EnvironmentHostRecordV12[] } = {
   current: [],
 };
 
+function seedLocalSignInProfileRecords(harness: TeamBoundaryPageHarness): void {
+  const queryKey = cloudProviderKeyKeys.records(
+    "team-test-user",
+    harness.auth.getIdentityGeneration(),
+    "env-a",
+  );
+  harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
+  harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
+    profileSyncEnabled: true,
+    providers: [
+      {
+        providerId: "antigravity",
+        profiles: [
+          teamProviderProfile({
+            profileId: TEAM_PROFILE_ID,
+            label: "Team Antigravity",
+            authStatus: "authenticated",
+            personNotice: null,
+            apiKeyConfigured: false,
+          }),
+        ],
+      },
+    ],
+    removedProfiles: [],
+    providerKeys: [],
+    accountAliases: [],
+  });
+}
+
+function providerReportForHost(
+  harness: TeamBoundaryPageHarness,
+  hostId: string,
+): ProvidersListResponse | undefined {
+  return harness.queryClient
+    .getQueriesData<ProvidersListResponse>({
+      queryKey: ["host", hostId, "providers.list"],
+    })
+    .map(([, report]) => report)
+    .find((report) => report !== undefined);
+}
+
 async function mountTeamAntigravity(
   role: TeamPageRole,
   hosts: readonly EnvironmentHostRecordV12[],
+  options: {
+    readonly providerStateForComputer?: (
+      hostId: string,
+      state: ProvidersListResponse["providers"][number],
+    ) => ProvidersListResponse["providers"][number];
+    readonly configurationItems?: Parameters<typeof handlers>[0];
+    readonly startLoginAnswer?: () =>
+      | TeamStartLoginWireAnswer
+      | Promise<TeamStartLoginWireAnswer>;
+  },
 ): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
     body: teamProfileRecordsBody([TEAM_RECORD]),
   };
   listedHosts.current = hosts;
+  const harnessRef: { current: TeamBoundaryPageHarness | undefined } = {
+    current: undefined,
+  };
   const harness = mountTeamPageThroughBoundary(
     role,
     {
-      ...handlers(() => []),
+      ...handlers(options.configurationItems ?? (() => [])),
       "environment.host.list": () => ({ hosts: [...listedHosts.current] }),
       "environment.plans.list": () => ({
         plans: [
@@ -109,26 +180,36 @@ async function mountTeamAntigravity(
           },
         ],
       }),
-      "providers.list": () => ({
-        providers: [
-          {
-            ...claudeLoginProviderRow(),
-            providerId: "antigravity" as const,
-            usageReporting: true,
-            profiles: [
-              teamProviderProfile({
-                profileId: hostProfileId.current,
-                label: "Team Antigravity",
-                authStatus: "authenticated",
-                personNotice: hostPersonNotice.current,
-                apiKeyConfigured: false,
-              }),
-            ],
-          },
-        ],
-        native: null,
-        offersSignIns: true,
-      }),
+      "providers.list": () => {
+        const hostId =
+          harnessRef.current === undefined
+            ? undefined
+            : hostIdsOf(harnessRef.current, "providers.list").at(-1);
+        if (hostId === undefined) {
+          throw new Error("providers.list request has no recorded host");
+        }
+        const state: ProvidersListResponse["providers"][number] = {
+          ...claudeLoginProviderRow(),
+          providerId: "antigravity" as const,
+          usageReporting: true,
+          profiles: [
+            teamProviderProfile({
+              profileId: hostProfileId.current,
+              label: "Team Antigravity",
+              authStatus: "authenticated",
+              personNotice: hostPersonNotice.current,
+              apiKeyConfigured: false,
+            }),
+          ],
+        };
+        return {
+          providers: [
+            options.providerStateForComputer?.(hostId, state) ?? state,
+          ],
+          native: null,
+          offersSignIns: true,
+        };
+      },
       "host.getRateLimitUsage": () => ({
         totalTokens: 0,
         remainingTokens: 0,
@@ -138,16 +219,24 @@ async function mountTeamAntigravity(
           reason: "not_signed_in" as const,
         },
       }),
-      "providers.startLogin": () => teamLoginStartedAnswer(),
+      "providers.startLogin":
+        options.startLoginAnswer ?? (() => teamLoginStartedAnswer()),
       "providers.awaitLogin": () => teamAwaitLoginSignInRequestAnswer(),
     },
     "providers",
   );
-  negotiateMethods({
+  const providerMethodVersions = {
+    "providers.list": { major: 10, minor: 20 },
     "host.getRateLimitUsage": { major: 6, minor: 1 },
     "providers.startLogin": { major: 1, minor: 5 },
     "providers.awaitLogin": { major: 2, minor: 5 },
-  });
+    "providers.setProfileEnabled": { major: 1, minor: 1 },
+  } as const;
+  negotiateMethods(providerMethodVersions);
+  for (const host of hosts) {
+    negotiateMethodsOn(host.hostId, providerMethodVersions);
+  }
+  harnessRef.current = harness;
   await waitFor(() => {
     expect(useAuthStore.getState().contextMetadata?.userId).toBe(
       "team-test-user",
@@ -155,6 +244,24 @@ async function mountTeamAntigravity(
   });
   admitCurrentUserToTeamWindow();
   return harness;
+}
+
+function studioLocalProfile(): ProviderProfile {
+  return {
+    ...teamProviderProfile({
+      profileId: "ambient",
+      label: "Local Antigravity",
+      authStatus: "authenticated",
+      personNotice: null,
+      apiKeyConfigured: false,
+    }),
+    kind: "ambient",
+    identity: {
+      email: "local@example.com",
+      tier: null,
+      accountUuid: null,
+    },
+  };
 }
 
 function armUsageSignInFocus(profileId: string): void {
@@ -167,8 +274,676 @@ function armUsageSignInFocus(profileId: string): void {
 }
 
 describe("team Providers usage sign-in", () => {
+  it("folds the same local sign-in into its profile from both computers", async () => {
+    const hosts: EnvironmentHostRecordV12[] = [
+      { ...reachableHost, hostLabel: "traycer" },
+      { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+    ];
+    const harness = await mountTeamAntigravity("editor", hosts, {
+      configurationItems: () => [
+        configurationItem({
+          kind: "managed_profile",
+          key: `antigravity:${TEAM_PROFILE_ID}`,
+          value: {
+            name: "Team Antigravity",
+            color: null,
+            harnessId: "antigravity",
+            accountIdentity: null,
+            needsLink: false,
+            enabled: true,
+          },
+          revision: 1,
+        }),
+      ],
+      providerStateForComputer: (_hostId, state) => ({
+        ...state,
+        profiles: state.profiles.map((profile) => ({
+          ...profile,
+          environmentProfileId: TEAM_PROFILE_ID,
+          terminalOnThisComputer: true,
+        })),
+        localSignIn: {
+          status: "signed-in",
+          needsSignIn: false,
+        },
+      }),
+    });
+    seedLocalSignInProfileRecords(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    const profileTrigger = await screen.findByRole("button", {
+      name: "Antigravity profile: Team Antigravity",
+    });
+    await userEvent.click(profileTrigger);
+    expect(
+      await screen.findByText("Also the local sign-in on Studio and traycer", {
+        selector: "p",
+      }),
+    ).toBeTruthy();
+    const profileMenu = screen.getByRole("menu");
+    expect(
+      within(profileMenu).queryByRole("group", { name: "Local sign-ins" }),
+    ).toBeNull();
+    expect(hostIdsOf(harness, "providers.list")).toEqual(
+      expect.arrayContaining([VIEWING_HOST_ID, "host-b"]),
+    );
+    for (const hostId of [VIEWING_HOST_ID, "host-b"]) {
+      const report = providerReportForHost(harness, hostId);
+      expect(report?.providers[0]?.profiles[0]).toMatchObject({
+        environmentProfileId: TEAM_PROFILE_ID,
+        terminalOnThisComputer: true,
+      });
+      expect(report?.providers[0]?.localSignIn?.status).toBe("signed-in");
+    }
+    expect(harness.paramsOf("providers.list")).toContainEqual({
+      native: null,
+      expectedEnvironmentId: "env-a",
+    });
+
+    await userEvent.click(profileTrigger);
+    const listReadCount = harness.paramsOf("providers.list").length;
+    const hostPicker = screen
+      .getAllByRole("combobox")
+      .find((picker) => picker.textContent === "Use another host");
+    expect(hostPicker).toBeTruthy();
+    if (hostPicker === undefined) throw new Error("host picker is missing");
+    await userEvent.click(hostPicker);
+    const studioChoice = await screen.findByRole("option", {
+      name: /^Studio\b/,
+    });
+    expect(studioChoice.getAttribute("data-testid")).toBe(
+      "settings-host-switcher-option-host-b",
+    );
+    await userEvent.click(studioChoice);
+    expect(await screen.findByText("as reported by Studio")).toBeTruthy();
+    expect(harness.paramsOf("providers.list")).toHaveLength(listReadCount);
+    await userEvent.click(profileTrigger);
+    expect(
+      await screen.findByText("Also the local sign-in on Studio and traycer", {
+        selector: "p",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("lists an unmatched account and targets sign-in to the uncovered computer", async () => {
+    const hosts: EnvironmentHostRecordV12[] = [
+      { ...reachableHost, hostLabel: "traycer" },
+      { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+    ];
+    const hostEnabled = new Map([
+      [reachableHost.hostId, true],
+      ["host-b", true],
+    ]);
+    const harness = await mountTeamAntigravity("editor", hosts, {
+      providerStateForComputer: (hostId, state) => {
+        const reported: ProvidersListResponse["providers"][number] =
+          hostId === "host-b"
+            ? {
+                ...state,
+                loginCapability: {
+                  oauthArgs: [],
+                  token: state.loginCapability?.token ?? null,
+                  codePaste: state.loginCapability?.codePaste ?? null,
+                  terminalLogin: state.loginCapability?.terminalLogin ?? null,
+                  remoteSafe: {},
+                  selfOpensBrowser:
+                    state.loginCapability?.selfOpensBrowser ?? null,
+                },
+                localSignIn: { status: "signed-out", needsSignIn: true },
+              }
+            : {
+                ...state,
+                profiles: [
+                  ...state.profiles,
+                  {
+                    ...teamProviderProfile({
+                      profileId: "ambient-agy",
+                      label: "Local Antigravity",
+                      authStatus: "authenticated",
+                      personNotice: null,
+                      apiKeyConfigured: false,
+                    }),
+                    kind: "ambient",
+                    identity: {
+                      email: "local@example.com",
+                      tier: null,
+                      accountUuid: null,
+                    },
+                  },
+                ],
+                localSignIn: { status: "signed-in", needsSignIn: false },
+              };
+        return { ...reported, enabled: hostEnabled.get(hostId) ?? true };
+      },
+    });
+    seedLocalSignInProfileRecords(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0],
+      ).toMatchObject({
+        loginCapability: { oauthArgs: [], remoteSafe: {} },
+        localSignIn: { status: "signed-out", needsSignIn: true },
+      });
+    });
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Antigravity profile: Team Antigravity",
+      }),
+    );
+    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
+    expect(within(localSignIns).getByText("local@example.com")).toBeTruthy();
+    expect(within(localSignIns).getByText("traycer")).toBeTruthy();
+    expect(within(localSignIns).getByText("Studio")).toBeTruthy();
+    const signInOnStudio = within(localSignIns).getByRole("menuitem", {
+      name: /Not signed in.*Studio/,
+    });
+    await userEvent.click(signInOnStudio);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Sign in on Studio" }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    });
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual(["host-b"]);
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      {
+        providerId: "antigravity",
+        target: null,
+        profileId: null,
+        createProfile: null,
+      },
+    ]);
+
+    hostEnabled.set("host-b", false);
+    await harness.queryClient.refetchQueries({
+      queryKey: ["host", "host-b", "providers.list"],
+    });
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0]?.enabled,
+      ).toBe(false);
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Sign in on Studio" }),
+    ).toBeTruthy();
+
+    hostEnabled.set("host-b", true);
+    await harness.queryClient.refetchQueries({
+      queryKey: ["host", "host-b", "providers.list"],
+    });
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0]?.enabled,
+      ).toBe(true);
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Sign in on Studio" }),
+    ).toBeTruthy();
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual(["host-b"]);
+  });
+
+  it.each(["disabled", "signed-in"] as const)(
+    "does not send a queued first browser sign-in after a newer %s report",
+    async (status) => {
+      const host = { ...reachableHost, hostId: "host-b", hostLabel: "Studio" };
+      let localSignIn: ProviderLocalSignIn = {
+        status: "signed-out",
+        needsSignIn: true,
+      };
+      const blocker = Promise.withResolvers<TeamStartLoginWireAnswer>();
+      const refused: TeamStartLoginWireAnswer = {
+        ...teamLoginStartedAnswer(),
+        url: null,
+        started: false,
+        profileId: null,
+        targetRefusal: "not-available-yet",
+      };
+      const harness = await mountTeamAntigravity("editor", [host], {
+        providerStateForComputer: (_hostId, state) => {
+          const capability = state.loginCapability;
+          if (capability === null)
+            throw new Error(
+              "Antigravity browser sign-in capability is missing",
+            );
+          return {
+            ...state,
+            profiles:
+              localSignIn.status === "signed-in" ? [studioLocalProfile()] : [],
+            localSignIn,
+            loginCapability: { ...capability, oauthArgs: [], remoteSafe: {} },
+          };
+        },
+        startLoginAnswer: () => blocker.promise,
+      });
+      seedLocalSignInProfileRecords(harness);
+      const spine = requireTeamHostBinding().hostClient;
+      const studio = spine.createRequesterForHostId(host.hostId);
+      const dispatches = vi.spyOn(spine, "requestForWithOptions");
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+      const heldStart = studio.request("providers.startLogin", {
+        providerId: "antigravity",
+        profileId: null,
+        holderId: null,
+        createProfile: null,
+        target: null,
+      });
+      try {
+        await waitFor(() =>
+          expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+            host.hostId,
+          ]),
+        );
+        await userEvent.click(
+          await screen.findByRole("button", {
+            name: "Antigravity profile: Team Antigravity",
+          }),
+        );
+        await userEvent.click(
+          await within(
+            screen.getByRole("group", { name: "Local sign-ins" }),
+          ).findByRole("menuitem", { name: /Not signed in.*Studio/ }),
+        );
+        const dialog = await screen.findByRole("dialog", {
+          name: "Sign in on Studio",
+        });
+        await waitFor(() => {
+          expect(
+            dispatches.mock.calls.filter(
+              ([entry, method, , options]) =>
+                entry?.hostId === host.hostId &&
+                method === "providers.startLogin" &&
+                options.dispatchSignal !== undefined,
+            ),
+          ).toHaveLength(1);
+        });
+        expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+          host.hostId,
+        ]);
+
+        localSignIn = {
+          status,
+          needsSignIn: false,
+          ...(status === "disabled"
+            ? { disabledProfile: { ...studioLocalProfile(), enabled: false } }
+            : {}),
+        };
+        await act(async () => {
+          await harness.queryClient.refetchQueries({
+            queryKey: ["host", host.hostId, "providers.list"],
+          });
+        });
+        expect(
+          providerReportForHost(harness, host.hostId)?.providers[0]
+            ?.localSignIn,
+        ).toEqual(localSignIn);
+
+        blocker.resolve(refused);
+        await heldStart;
+        expect(
+          await within(dialog).findByRole("button", { name: "Try again" }),
+        ).toBeTruthy();
+        expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+          host.hostId,
+        ]);
+      } finally {
+        blocker.resolve(refused);
+        await heldStart;
+      }
+    },
+  );
+
+  it("continues an admitted browser start after the report becomes unchecked", async () => {
+    const hosts: EnvironmentHostRecordV12[] = [
+      { ...reachableHost, hostLabel: "traycer" },
+      { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+    ];
+    let needsSignIn = true;
+    let startCalls = 0;
+    const firstStart = Promise.withResolvers<TeamStartLoginWireAnswer>();
+    const pendingStart: TeamStartLoginWireAnswer = {
+      ...teamLoginStartedAnswer(),
+      url: null,
+      started: false,
+      profileId: null,
+      pending: "starting",
+      targetRefusal: null,
+    };
+    const refusedStart: TeamStartLoginWireAnswer = {
+      ...teamLoginStartedAnswer(),
+      url: null,
+      started: false,
+      profileId: null,
+      targetRefusal: "not-available-yet",
+    };
+    const harness = await mountTeamAntigravity("editor", hosts, {
+      providerStateForComputer: (hostId, state) => ({
+        ...state,
+        ...(hostId === "host-b"
+          ? {
+              loginCapability: {
+                oauthArgs: [],
+                token: state.loginCapability?.token ?? null,
+                codePaste: state.loginCapability?.codePaste ?? null,
+                terminalLogin: state.loginCapability?.terminalLogin ?? null,
+                remoteSafe: {},
+                selfOpensBrowser:
+                  state.loginCapability?.selfOpensBrowser ?? null,
+              },
+              localSignIn: needsSignIn
+                ? { status: "signed-out", needsSignIn: true }
+                : { status: "unchecked", needsSignIn: false },
+            }
+          : {}),
+      }),
+      startLoginAnswer: () => {
+        startCalls += 1;
+        return startCalls === 1 ? firstStart.promise : refusedStart;
+      },
+    });
+    seedLocalSignInProfileRecords(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Antigravity profile: Team Antigravity",
+      }),
+    );
+    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
+    await userEvent.click(
+      within(localSignIns).getByRole("menuitem", {
+        name: /Not signed in.*Studio/,
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in on Studio",
+    });
+    try {
+      await waitFor(() =>
+        expect(hostIdsOf(harness, "providers.startLogin")).toEqual(["host-b"]),
+      );
+      needsSignIn = false;
+      await act(async () => {
+        await harness.queryClient.refetchQueries({
+          queryKey: ["host", "host-b", "providers.list"],
+        });
+      });
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0]?.localSignIn,
+      ).toEqual({ status: "unchecked", needsSignIn: false });
+    } finally {
+      firstStart.resolve(pendingStart);
+    }
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        "host-b",
+        "host-b",
+      ]);
+    });
+    expect(needsSignIn).toBe(false);
+    expect(
+      within(dialog).getByRole("button", { name: "Try again" }),
+    ).toBeDefined();
+
+    const readsBeforeRetry = harness.paramsOf("providers.list").length;
+    const retry = within(dialog).getByRole("button", { name: "Try again" });
+    await userEvent.click(retry);
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.list").length).toBeGreaterThan(
+        readsBeforeRetry,
+      );
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).not.toBe(retry);
+    });
+    expect(hostIdsOf(harness, "providers.list").at(-1)).toBe("host-b");
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
+  });
+
+  it("requires a fresh signed-out report before retrying an uncovered computer's browser sign-in", async () => {
+    const hosts: EnvironmentHostRecordV12[] = [
+      { ...reachableHost, hostLabel: "traycer" },
+      { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+    ];
+    let needsSignIn = true;
+    let startCalls = 0;
+    const failedStart: TeamStartLoginWireAnswer = {
+      ...teamLoginStartedAnswer(),
+      url: null,
+      started: false,
+      profileId: null,
+      targetRefusal: "not-available-yet",
+    };
+    const harness = await mountTeamAntigravity("editor", hosts, {
+      providerStateForComputer: (hostId, state) => ({
+        ...state,
+        ...(hostId === "host-b"
+          ? {
+              loginCapability: {
+                oauthArgs: [],
+                token: state.loginCapability?.token ?? null,
+                codePaste: state.loginCapability?.codePaste ?? null,
+                terminalLogin: state.loginCapability?.terminalLogin ?? null,
+                remoteSafe: {},
+                selfOpensBrowser:
+                  state.loginCapability?.selfOpensBrowser ?? null,
+              },
+              localSignIn: needsSignIn
+                ? { status: "signed-out", needsSignIn: true }
+                : { status: "signed-in", needsSignIn: false },
+            }
+          : {}),
+      }),
+      startLoginAnswer: () => {
+        startCalls += 1;
+        return startCalls === 1 ? failedStart : teamLoginStartedAnswer();
+      },
+    });
+    seedLocalSignInProfileRecords(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Antigravity profile: Team Antigravity",
+      }),
+    );
+    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
+    const signInOnStudio = within(localSignIns).getByRole("menuitem", {
+      name: /Not signed in.*Studio/,
+    });
+    await userEvent.click(signInOnStudio);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in on Studio",
+    });
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual(["host-b"]);
+    });
+    expect(
+      within(dialog).getByRole("button", { name: "Try again" }),
+    ).toBeDefined();
+
+    const readsBeforeRetry = harness.paramsOf("providers.list").length;
+    const retry = within(dialog).getByRole("button", { name: "Try again" });
+    needsSignIn = false;
+    await userEvent.click(retry);
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.list").length).toBeGreaterThan(
+        readsBeforeRetry,
+      );
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).not.toBe(retry);
+    });
+    expect(hostIdsOf(harness, "providers.list").at(-1)).toBe("host-b");
+    expect(harness.paramsOf("providers.list").at(-1)).toEqual({
+      native: null,
+      expectedEnvironmentId: "env-a",
+    });
+    expect(needsSignIn).toBe(false);
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    expect(startCalls).toBe(1);
+
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        queryKey: ["host", "host-b", "providers.list"],
+      });
+    });
+    expect(
+      providerReportForHost(harness, "host-b")?.providers[0]?.localSignIn,
+    ).toEqual({ status: "signed-in", needsSignIn: false });
+    needsSignIn = true;
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() =>
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        "host-b",
+        "host-b",
+      ]),
+    );
+  });
+
+  it("keeps a computer's last local account report visible but unavailable after transport loss", async () => {
+    const hosts: EnvironmentHostRecordV12[] = [
+      { ...reachableHost, hostLabel: "traycer" },
+      { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
+    ];
+    let unavailableHostId: string | null = null;
+    const harness = await mountTeamAntigravity("editor", hosts, {
+      providerStateForComputer: (hostId, state) => {
+        if (hostId === unavailableHostId) {
+          throw new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "The relay did not answer.",
+            requestId: "req-provider-offline",
+            method: "providers.list",
+            fatalDetails: null,
+          });
+        }
+        if (hostId !== "host-b") {
+          return {
+            ...state,
+            localSignIn: { status: "signed-out", needsSignIn: true },
+          };
+        }
+        return {
+          ...state,
+          profiles: [
+            ...state.profiles.map((profile) => ({
+              ...profile,
+              recordVersion: 1 as const,
+            })),
+            studioLocalProfile(),
+          ],
+          localSignIn: { status: "signed-in", needsSignIn: false },
+        };
+      },
+    });
+    seedLocalSignInProfileRecords(harness);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Antigravity profile: Team Antigravity",
+      }),
+    );
+    expect(await screen.findByText("local@example.com")).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0],
+      ).toMatchObject({
+        localSignIn: { status: "signed-in", needsSignIn: false },
+      });
+    });
+    unavailableHostId = "host-b";
+    await harness.queryClient.refetchQueries({
+      queryKey: ["host", "host-b", "providers.list"],
+    });
+
+    expect(screen.getByText("local@example.com")).toBeTruthy();
+    expect(
+      providerReportForHost(harness, reachableHost.hostId)?.providers[0]
+        ?.localSignIn,
+    ).toMatchObject({ status: "signed-out", needsSignIn: true });
+    expect(await screen.findByText("Studio · Offline")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("menuitemcheckbox", {
+          name: "Allow agents to use the local sign-in on Studio",
+        })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it.each([
+    { managed: "none", disabled: false, checkbox: null },
+    { managed: "cloud only", disabled: false, checkbox: null },
+    { managed: "on the computer", disabled: false, checkbox: "true" },
+    { managed: "none", disabled: true, checkbox: "false" },
+  ] as const)(
+    "offers the applicable Local control with managed profiles $managed and disabled=$disabled",
+    async ({ managed, disabled, checkbox }) => {
+      const host = { ...reachableHost, hostId: "host-b", hostLabel: "Studio" };
+      const ambient = studioLocalProfile();
+      const harness = await mountTeamAntigravity("editor", [host], {
+        providerStateForComputer: (_hostId, state) => {
+          const profiles: ProviderProfile[] =
+            managed === "none"
+              ? []
+              : state.profiles.map((profile) =>
+                  managed === "cloud only"
+                    ? { ...profile, presence: { kind: "no-home" } }
+                    : { ...profile, recordVersion: 1 },
+                );
+          return {
+            ...state,
+            profiles: disabled ? profiles : [...profiles, ambient],
+            localSignIn: disabled
+              ? {
+                  status: "disabled",
+                  needsSignIn: false,
+                  disabledProfile: { ...ambient, enabled: false },
+                }
+              : { status: "signed-in", needsSignIn: false },
+          };
+        },
+      });
+      seedLocalSignInProfileRecords(harness);
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: "Antigravity profile: Team Antigravity",
+        }),
+      );
+      const localSignIns = screen.getByRole("group", {
+        name: "Local sign-ins",
+      });
+      expect(
+        await within(localSignIns).findByText("local@example.com"),
+      ).toBeTruthy();
+      const control = within(localSignIns).queryByRole("menuitemcheckbox", {
+        name: "Allow agents to use the local sign-in on Studio",
+      });
+      if (checkbox === null) {
+        expect(control).toBeNull();
+      } else {
+        expect(control?.getAttribute("aria-checked")).toBe(checkbox);
+        expect(control?.getAttribute("aria-disabled")).toBeNull();
+      }
+    },
+  );
+
   it("opens the team profile's sign-in from a popover or comparison focus for an editor", async () => {
-    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     armUsageSignInFocus(TEAM_PROFILE_ID);
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
@@ -183,7 +958,7 @@ describe("team Providers usage sign-in", () => {
   });
 
   it("opens the same sign-in from the team quota card's line for an editor", async () => {
-    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
@@ -207,7 +982,7 @@ describe("team Providers usage sign-in", () => {
   /** The page once the records, which alias the host's id to one, have drawn. */
   async function mountWithAliasedHostProfile(sourceScope: string) {
     hostProfileId.current = HOST_LOCAL_PROFILE_ID;
-    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     teamProfileRecordHttpBoundary.list = {
       status: 200,
       body: teamProfileRecordsBodyWithHistory(
@@ -271,7 +1046,7 @@ describe("team Providers usage sign-in", () => {
 
   it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {
     hostPersonNotice.current = "waiting";
-    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
@@ -300,7 +1075,7 @@ describe("team Providers usage sign-in", () => {
           kind: "oauth_code",
         }),
       ]);
-    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
     teamProfileRecordHttpBoundary.list = {
       status: 200,
       body: recordWith("waiting"),
@@ -334,7 +1109,7 @@ describe("team Providers usage sign-in", () => {
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
-    const harness = await mountTeamAntigravity("viewer", [reachableHost]);
+    const harness = await mountTeamAntigravity("viewer", [reachableHost], {});
     armUsageSignInFocus(TEAM_PROFILE_ID);
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
@@ -355,10 +1130,11 @@ describe("team Providers usage sign-in", () => {
       hostId: "host-b",
       hostLabel: "Studio",
     };
-    const harness = await mountTeamAntigravity("editor", [
-      reachableHost,
-      other,
-    ]);
+    const harness = await mountTeamAntigravity(
+      "editor",
+      [reachableHost, other],
+      {},
+    );
     useProvidersFocusStore.getState().setProfileFocus({
       harnessId: "antigravity",
       hostId: other.hostId,
@@ -367,9 +1143,28 @@ describe("team Providers usage sign-in", () => {
     });
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.list")).toEqual(
+        expect.arrayContaining([reachableHost.hostId, "host-b"]),
+      );
+    });
+    expect(
+      providerReportForHost(harness, "host-b")?.providers[0]?.profiles[0]
+        ?.profileId,
+    ).toBe(TEAM_PROFILE_ID);
     expect(
       await screen.findByRole("dialog", { name: "Sign in again" }),
     ).toBeTruthy();
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    });
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([other.hostId]);
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      {
+        providerId: "antigravity",
+        target: { profileId: TEAM_PROFILE_ID },
+      },
+    ]);
     expect(loginHostIds).toContain(other.hostId);
     expect(loginHostIds).not.toContain(reachableHost.hostId);
   });
@@ -381,10 +1176,11 @@ describe("team Providers usage sign-in", () => {
       hostLabel: "Studio",
       reachable: false,
     };
-    const harness = await mountTeamAntigravity("editor", [
-      reachableHost,
-      offline,
-    ]);
+    const harness = await mountTeamAntigravity(
+      "editor",
+      [reachableHost, offline],
+      {},
+    );
     useProvidersFocusStore.getState().setProfileFocus({
       harnessId: "antigravity",
       hostId: offline.hostId,
@@ -405,7 +1201,7 @@ describe("team Providers usage sign-in", () => {
 
   describe("once the sign-in dialog is open", () => {
     async function openAttempt(hosts: readonly EnvironmentHostRecordV12[]) {
-      const harness = await mountTeamAntigravity("editor", hosts);
+      const harness = await mountTeamAntigravity("editor", hosts, {});
       armUsageSignInFocus(TEAM_PROFILE_ID);
       render(<TeamProviders />, { wrapper: harness.Wrapper });
       await waitFor(() => {
@@ -482,11 +1278,15 @@ it("routes the named account after refreshing an older Team host list", async ()
     hostId: "host-b",
     hostLabel: "Studio",
   };
-  const harness = await mountTeamAntigravity("editor", [reachableHost, target]);
+  const harness = await mountTeamAntigravity(
+    "editor",
+    [reachableHost, target],
+    {},
+  );
   const key = environmentCloudQuery(
     "environment.host.list",
     { environmentId: "env-a" },
-    "user-me",
+    TEAM_TEST_VIEWER,
     [],
   ).queryKey;
   // Keep the prior listing available across the settings page's mounting.

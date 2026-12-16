@@ -325,6 +325,49 @@ describe("<EpicSidebarColumn /> side (S-06)", () => {
     );
   });
 
+  it("collapses a right sidebar when dragged rightward past its floor and released", () => {
+    const { handle, panel } = setUpRightDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: 500,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    // Positive clientX delta shrinks a right sidebar: 400 - 320 = 80px, below
+    // the 124px collapse threshold.
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 820,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(panel.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 820,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(panel.dataset.collapsed).toBe("true");
+    expect(panel.style.opacity).toBe("");
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+  });
+
   it("negates the arrow nudge for a right sidebar: ArrowLeft grows it, ArrowRight shrinks it", () => {
     const { handle } = setUpRightDragSurface();
 

@@ -4,7 +4,7 @@ import {
   COURIER_PERSON_RECIPIENT,
   botGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -35,10 +35,6 @@ import {
   scene,
   settle,
 } from "./chat-messages-old-history-helpers";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
   isEpicCanvasTileInstanceLive: () => true,
@@ -261,6 +257,7 @@ function openStore(): Opened {
           requests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -308,7 +305,6 @@ function snapshot(input: {
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,

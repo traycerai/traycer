@@ -99,13 +99,13 @@ export const TOOLBAR_STYLE_EXAMPLES: ReadonlyArray<StyleExample<"model">> = [
 
 export const RUNNING_AGENTS_REGION: LayoutRegion<"runningAgents"> = {
   id: "runningAgents",
-  name: "Running agents",
+  name: "Workers",
   surface: "composer",
   icon: Bot,
   where: "Composer - above the message box",
   whereByHost: null,
   hint: null,
-  keywords: ["agents", "running", "active", "work"],
+  keywords: ["workers", "agents", "running", "active", "work"],
   rows: [DOCK_ORDER_ROW],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

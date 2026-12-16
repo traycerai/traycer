@@ -11,6 +11,7 @@ import {
 import { readFirstName } from "@/components/home/read-first-name";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useSampledNow } from "@/lib/relative-time";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -78,7 +79,8 @@ function ChatGreetingIntro(props: {
     <div
       data-testid="chat-greeting-intro"
       className={cn(
-        "mx-auto box-content flex w-[calc(100%-2rem)] flex-col items-start gap-4.5 px-4 pt-6 pb-4.5",
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex flex-col items-start gap-4.5 pt-6 pb-4.5",
         readingWidth.className,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
@@ -107,6 +109,7 @@ function ChatGreetingBubble(props: {
       focusable={false}
       ref={null}
       besideActions={besideActions}
+      fills={false}
     >
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>

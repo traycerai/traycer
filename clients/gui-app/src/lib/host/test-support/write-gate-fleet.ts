@@ -58,8 +58,12 @@ export function mountWriteGateFleet(args: {
       throw new Error(`The serving computer ${computer} must be ready`);
     }
     const authority = mountTestSelectionAuthority({
-      hosts: [...ids.map(remoteComputer), ...unwatched],
-      savedPick: computer,
+      hosts: [
+        { ...remoteComputer(computer), kind: "local" },
+        ...ids.filter((id) => id !== computer).map(remoteComputer),
+        ...unwatched,
+      ],
+      localHostId: computer,
       readyComputers: [...readyIds, ...unwatchedReady],
     });
     for (const hostId of [...offlineIds, ...unwatchedOffline]) {

@@ -6,9 +6,10 @@ import {
   fireEvent,
   screen,
 } from "@testing-library/react";
-import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
-import type { FrameProvenance } from "@traycer/protocol/host/frame-provenance";
-import { BrowserScreencastStreamClient } from "@traycer-clients/shared/host-transport/browser-screencast-stream-client";
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  type BrowserSessionInfo,
+} from "@traycer/protocol/host/browser/contracts";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -20,7 +21,6 @@ import {
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
   PEEK_NODE,
-  ScreencastLineStreamClient,
   epicNestedFocusNavigationModule,
   hostDirectoryEntryModule,
   liveStream as fixtureLiveStream,
@@ -121,11 +121,7 @@ function liveStream(): FakeStreamSession {
   return fixtureLiveStream(hookState);
 }
 
-function receiveJpeg(
-  stream: FakeStreamSession,
-  sequence: number,
-  provenance: FrameProvenance | undefined,
-): HTMLElement {
+function receivePaintedJpeg(stream: FakeStreamSession, sequence: number): void {
   act(() => {
     stream.emit(
       {
@@ -142,7 +138,6 @@ function receiveJpeg(
         kind: "frame",
         hasBinaryPayload: true,
         sequence,
-        ...(provenance ? { provenance } : {}),
         metadata: {
           offsetTop: 0,
           pageScaleFactor: 1,
@@ -156,26 +151,8 @@ function receiveJpeg(
       new Uint8Array([sequence]),
     );
   });
-  return screen.getByAltText("Browser screencast");
+  fireEvent.load(screen.getByAltText("Browser screencast"));
 }
-
-function receivePaintedJpeg(stream: FakeStreamSession, sequence: number): void {
-  fireEvent.load(receiveJpeg(stream, sequence, undefined));
-}
-
-it("does not put an unclassified task frame in the reusable dormant cache", () => {
-  clearPeekFrameCache();
-  hookState.streamClient = new FakeStreamClient(true);
-  renderPeekTile(peekTileElement());
-  const stream = liveStream();
-  act(() => {
-    stream.emitStatus("open");
-  });
-
-  receivePaintedJpeg(stream, 1);
-
-  expect(getLastBrowserPeekFrame(browserPeekFrameKey(PEEK_NODE))).toBeNull();
-});
 
 let controllableResizeObservers: ControllableResizeObserver[] = [];
 
@@ -333,6 +310,32 @@ function agentWatchSessions(
       {
         ...item,
         tabs: item.tabs.map((tab) => ({ ...tab, agentDriven: true })),
+      },
+    ],
+  };
+}
+
+function heldBy(
+  viewerId: string,
+  session: {
+    readonly openedBy: BrowserSessionInfo["openedBy"];
+    readonly agentDriven: boolean;
+  },
+  actions: Pick<BrowserSessionsState, "takeOverTab" | "releaseTab">,
+): BrowserSessionsState {
+  const sessions = agentWatchSessions(viewerId);
+  const item = sessions.items[0];
+  return {
+    ...sessions,
+    ...actions,
+    items: [
+      {
+        ...item,
+        openedBy: session.openedBy,
+        tabs: item.tabs.map((tab) => ({
+          ...tab,
+          agentDriven: session.agentDriven,
+        })),
       },
     ],
   };
@@ -837,6 +840,86 @@ describe("BrowserPeekTile", () => {
     );
   });
 
+  it("keeps Release on a tab the agent opened after the agent stops acting on it", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
+    const takeOverTab =
+      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
+    const sessions = {
+      ...agentWatchSessions("another-viewer"),
+      takeOverTab,
+      releaseTab,
+    };
+    const view = renderPeekTile(
+      <BrowserSessionsContext.Provider value={sessions}>
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    const viewerId = takeOverTab.mock.calls[0][2];
+
+    view.rerender(
+      <BrowserSessionsContext.Provider
+        value={heldBy(
+          viewerId,
+          { openedBy: "agent", agentDriven: false },
+          {
+            takeOverTab,
+            releaseTab,
+          },
+        )}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
+
+    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      viewerId,
+    );
+  });
+
+  it("offers no Release on a held tab the person opened", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
+    const takeOverTab =
+      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+    const view = renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={{
+          ...agentWatchSessions("another-viewer"),
+          takeOverTab,
+        }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    const viewerId = takeOverTab.mock.calls[0][2];
+
+    view.rerender(
+      <BrowserSessionsContext.Provider
+        value={heldBy(
+          viewerId,
+          { openedBy: "user", agentDriven: true },
+          {
+            takeOverTab,
+            releaseTab: () => undefined,
+          },
+        )}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Release control" }),
+    ).toBeNull();
+  });
+
   it("orders a pending takeover after settled touch geometry and before its claim", async () => {
     vi.useFakeTimers();
     coarsePointerSnapshot.value = true;
@@ -1076,7 +1159,7 @@ describe("BrowserPeekTile", () => {
   it("clears a retained picture and ignores late frames after a cache generation reset", () => {
     renderPeekTile(
       <BrowserPeekTile
-        scope={{ kind: "independent" }}
+        scope={{ kind: "epic", epicId: "epic-1" }}
         visible={hookState.visible}
         onConvertToPip={() => {}}
         onRequestNewTab={null}
@@ -1122,90 +1205,6 @@ describe("BrowserPeekTile", () => {
     expect(screen.queryByAltText("Browser screencast")).toBeNull();
     expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
     expect(getLastBrowserPeekFrame(browserPeekFrameKey(PEEK_NODE))).toBeNull();
-  });
-
-  it("clears a painted bound JPEG on navigation with no replacement pixels", () => {
-    vi.useFakeTimers();
-    const client = new ScreencastLineStreamClient(true, { major: 2, minor: 7 });
-    const scope = { kind: "epic", epicId: "epic-1" } as const;
-    const painted = vi.fn();
-    const reset = vi.fn();
-    const rendered = renderPeekTile(
-      <BrowserPeekTile
-        opening={{
-          client,
-          enabled: true,
-          viewerId: "viewer-1",
-          fail: vi.fn(),
-          viewer: {
-            signal: new AbortController().signal,
-            mediaId: "view-1",
-            attach: (callbacks) =>
-              new BrowserScreencastStreamClient({
-                wsStreamClient: client,
-                opening: {
-                  binding: { attemptId: "attempt-1", viewId: "view-1" },
-                  canAct: () => true,
-                },
-                callbacks,
-                scope,
-                sessionId: PEEK_NODE.sessionId,
-                tabId: PEEK_NODE.tabId,
-                viewerId: "viewer-1",
-                maxWidth: 800,
-                maxHeight: 600,
-                quality: 70,
-                format: "jpeg",
-                role: "tile",
-                handoffToken: null,
-              }),
-            painted,
-            reset,
-          },
-        }}
-        scope={scope}
-        visible
-        onConvertToPip={null}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
-    );
-    const stream = client.sessions.at(-1);
-    if (!stream) throw new Error("The viewer did not subscribe.");
-    const image = receiveJpeg(stream, 7, { replaySeed: false, reuse: null });
-    const src = image.getAttribute("src");
-    Object.defineProperties(image, {
-      complete: { configurable: true, value: true },
-      currentSrc: { configurable: true, value: src },
-      naturalWidth: { configurable: true, value: 800 },
-      naturalHeight: { configurable: true, value: 600 },
-    });
-    vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 800, 600),
-    );
-    fireEvent.load(image);
-    act(() => {
-      vi.advanceTimersToNextFrame();
-      vi.advanceTimersToNextFrame();
-    });
-    expect(painted).toHaveBeenCalledWith(null, 800, 600);
-
-    act(() => {
-      stream.emit(
-        {
-          kind: "frameInvalidated",
-          hasBinaryPayload: false,
-          cause: "navigation",
-        },
-        null,
-      );
-    });
-    expect(reset).toHaveBeenCalledOnce();
-    expect(screen.queryByAltText("Browser screencast")).toBeNull();
-    expect(rendered.container.querySelector("img[src]")).toBeNull();
-    expect(client.subscribesAtVersion).toHaveLength(1);
   });
 
   it("renders JPEG frames and acks on arrival, before the image is presented", () => {

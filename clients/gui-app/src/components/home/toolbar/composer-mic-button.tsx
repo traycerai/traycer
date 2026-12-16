@@ -5,7 +5,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { cn } from "@/lib/utils";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { DICTATION_ACTION_ID } from "@/hooks/composer/use-dictation-hotkey";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
@@ -68,7 +68,7 @@ export function ComposerMicButton({
   // Surface the (live, rebindable) shortcut in the tooltip when idle so it's
   // discoverable; omit it where the action is unbound, or where shortcut hints
   // are suppressed - the tooltip then carries the plain action label.
-  const boundChord = useBindingForAction(DICTATION_ACTION_ID);
+  const boundChord = useShownChord(DICTATION_ACTION_ID);
   const hint =
     boundChord === null || !shortcutHintsVisible()
       ? null

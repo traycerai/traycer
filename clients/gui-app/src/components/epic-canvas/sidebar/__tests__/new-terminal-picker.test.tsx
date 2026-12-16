@@ -128,16 +128,11 @@ const bindingsQuery = vi.hoisted(() => ({
   current: null as BindingsQueryStub | null,
 }));
 
-/** The staged sandbox the picker's staging reads. */
-const staged = vi.hoisted(() => ({
-  staging: null as object | null,
-}));
-
 /** The staged sandbox's host: dialable, with its own folderless cwd. */
 const SANDBOX_HOST = "host-new";
 
-// Sandbox staging has its own suites (`composer/__tests__`): here the picker
-// stages nothing and the send is never intercepted.
+// The task identity stays inert here; useSandboxStaging and its store are real
+// so host choices exercise the terminal's stage-only path.
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
   async (importOriginal) => ({
@@ -155,12 +150,12 @@ vi.mock(
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
     useInTaskSandboxStagingSurface: () => null,
-    useSandboxStagingTask: () => ({
+    useSandboxStagingTask: (epicId: string) => ({
+      epicId,
       hosts: null,
       groups: [],
       collaborators: null,
     }),
-    useSandboxStaging: () => staged.staging,
   }),
 );
 vi.mock(
@@ -263,7 +258,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
     hostOptionsFixture({
       hosts: offeredHostOptions(),
       readHosts: offeredHostOptions,
-      activeHostId: "host-1",
     }),
 }));
 
@@ -313,6 +307,7 @@ vi.mock("@/lib/host", async () => ({
     directory: {
       refresh: refreshDirectory,
       selectById,
+      findById: () => null,
       onChange: () => ({ dispose() {} }),
       getLocalHostId: () => null,
     },
@@ -453,7 +448,6 @@ describe("<NewTerminalPicker />", () => {
     useSurfaceHostSelectionStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
     stubLoadedBindings();
-    staged.staging = null;
     sandboxInputs.catalogue = null;
     hostOptionsInputs.hosts = null;
     sandboxWake.pick.mockReset();
@@ -677,16 +671,21 @@ describe("<NewTerminalPicker />", () => {
     );
 
     fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
-    expect(screen.getByTestId("settings-host-switcher").textContent).toContain(
-      "Alpha terminal",
-    );
+    const hostTrigger = screen.getByTestId("settings-host-switcher");
+    expect(hostTrigger.textContent).toContain("Alpha terminal");
+    fireEvent.click(hostTrigger);
+    expect(
+      screen
+        .getByTestId("settings-host-switcher-option-host-1")
+        .getAttribute("aria-current"),
+    ).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Launch" }));
 
     const launched = tabTiles(tabId).filter((tile) => tile.type === "terminal");
     expect(launched.map((tile) => tile.hostId)).toEqual(["host-1"]);
   });
 
-  it("wakes an offered stopped sandbox from the desktop picker and launches after it is ready", () => {
+  it("stages an offered stopped sandbox without waking it, then launches on that destination", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -714,29 +713,29 @@ describe("<NewTerminalPicker />", () => {
 
     const tabId = openPicker();
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    fireEvent.click(
-      within(screen.getByTestId("settings-host-switcher-sandboxes")).getByRole(
-        "option",
-        { name: /Stopped sandbox/ },
-      ),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    fireEvent.click(screen.getByRole("option", { name: /Stopped sandbox/ }));
 
-    expect(sandboxWake.pick).toHaveBeenCalledWith(stopped, null);
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[
-        tabSurfaceKey("new-terminal", tabId)
-      ],
-    ).toBe(SANDBOX_HOST);
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: { kind: "existing", hostId: SANDBOX_HOST },
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      SANDBOX_HOST,
+    );
     act(() => {
       authority.connectComputer(SANDBOX_HOST);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
 
     const launched = tabTiles(tabId).filter((tile) => tile.type === "terminal");
     expect(launched).toHaveLength(1);
     const terminal = launched[0];
     expect(terminal.hostId).toBe(SANDBOX_HOST);
     expect(launchedTerminalCwd(terminal)).toBe("/home/sandbox");
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
   });
 
   it("does not open from an enabled trigger after the last offered host is removed before render", () => {
@@ -999,7 +998,6 @@ describe("<NewTerminalPicker />", () => {
         },
       ],
       authenticatedSessions: true,
-      savedPick: "host-1",
       readyComputers: ["host-1"],
     });
     openPicker();

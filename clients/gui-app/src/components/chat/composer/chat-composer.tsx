@@ -1,4 +1,3 @@
-import { commitOpeningEditor } from "@/lib/perf/task-open";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -25,8 +24,6 @@ import {
   useRef,
   useState,
   type ComponentProps,
-  type DragEvent,
-  type ClipboardEventHandler,
   type ReactNode,
 } from "react";
 import {
@@ -245,7 +242,6 @@ export interface ChatComposerProps {
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
-  readonly draftAddress?: ChatDraftAddress | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -743,43 +739,6 @@ function queueEditNoteFor(input: {
     : null;
 }
 
-function blockOpeningDrop(event: DragEvent) {
-  event.stopPropagation();
-  event.preventDefault();
-}
-
-// ProseMirror takes just the text while opening. The live clipboard, file
-// drop and attachment controls only belong to the normal draft.
-function composerDraftPresentation(
-  restored: RestoredChatDraft | undefined,
-  resting: boolean,
-  client: HostClient<HostRpcRegistry> | null,
-) {
-  const opening = restored?.opening;
-  const plain = opening !== undefined;
-  return {
-    plain,
-    note: opening?.current,
-    runHostClient: resting || plain ? null : client,
-    paneProps: plain
-      ? { "data-pane-draft": "", onDropCapture: blockOpeningDrop }
-      : {},
-    controls: (content: ReactNode) => (plain ? null : content),
-    paste: (onPaste: ClipboardEventHandler<HTMLElement>) =>
-      plain ? () => undefined : onPaste,
-    pendingContent: (
-      images: {
-        readonly clearCount: number;
-        readonly content: JsonContent;
-      } | null,
-      clears: number,
-    ) =>
-      restored !== undefined && images?.clearCount === clears
-        ? images.content
-        : undefined,
-  };
-}
-
 function ChatComposerImpl(props: ChatComposerProps) {
   const {
     taskId,
@@ -822,8 +781,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Where this composer's draft is kept: its chat in its task. One object per
   // pair, so every hook and callback that names it stays stable.
   const draftAddress = useMemo(
-    () => props.draftAddress ?? { epicId: currentEpicId, chatId: taskId },
-    [currentEpicId, taskId, props.draftAddress],
+    () => ({ epicId: currentEpicId, chatId: taskId }),
+    [currentEpicId, taskId],
   );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
@@ -838,12 +797,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // published copy and whose sandbox answers nothing until it wakes. Its
   // providers, packs, profiles and limits say nothing about that send.
   const resting = restingSandbox !== null;
-  const presentation = composerDraftPresentation(
-    restoredDraft,
-    resting,
-    hostClient,
-  );
-  const { runHostClient } = presentation;
+  const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
   // A file picked in the restored editor keeps its own verdict through the
   // handoff. Refusal or close disposes of the pick without an upload.
@@ -958,8 +912,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // three context signals default to `true` outside Epic surfaces.
   const paneFocused = usePaneFocused();
   const tabSelected = useTabBodySelected();
-  const paneActive = chatComposerFocused(isActive, paneFocused, tabSelected);
-  const focused = !presentation.plain && paneActive;
+  const focused = chatComposerFocused(isActive, paneFocused, tabSelected);
   useEffect(() => {
     if (focused) return;
     editorRef.current?.dismissActiveSuggestion();
@@ -995,7 +948,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     hostId: tabHostId,
     awaitingRestoredChat: restoredDraft !== undefined,
-    openingNote: presentation.note,
     hasPendingEdit,
     editorRef,
     editorReadyTick,
@@ -1007,28 +959,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // tile the window restored. It goes into the draft as it is now: one that
   // arrived while the editor was being built is applied first.
   const startupTile = use(ComposerStartupTileContext);
-  useLayoutEffect(() => {
-    const element = guideRef.current;
-    if (!paneActive || !startupTile || !element) return undefined;
-    return commitOpeningEditor({
-      epicId: startupTile.epicId,
-      tabId: startupTile.viewTabId,
-      hostId: tabHostId,
-      mayEdit: restoredDraft?.mayEdit,
-      element,
-      node: {
-        id: startupTile.chatId,
-        instanceId: startupTile.tileInstanceId,
-        type: "chat",
-      },
-    });
-  }, [paneActive, startupTile, tabHostId, restoredDraft]);
   const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const startupText = useMemo<ComposerStartupText>(
     () => ({
       take: () => {
-        if (startupTile === null || restoredDraft?.opening !== undefined)
-          return null;
+        if (startupTile === null) return null;
         if (restoredDraft?.mayEdit() === false) return null;
         const text = takeStartupKeys(startupTile, signedInUserId);
         if (text !== null) applyPendingDraft();
@@ -1233,14 +1168,15 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
   const tileChatKind = useTileChatTitleKind();
 
-  // The side-chat command is offered exactly where it can be honored: stamped
-  // with the current harness so its chip matches a provider command's.
+  // A snapshot can replace the submit handler without changing which
+  // commands the picker and the raw-text converter should offer.
+  const canStartSideChat = onSideChat !== null;
   const localSlashCommands = useMemo(
     () =>
-      onSideChat === null
-        ? NO_LOCAL_SLASH_COMMANDS
-        : sideChatSlashCommands(harnessId, tileChatKind),
-    [harnessId, onSideChat, tileChatKind],
+      canStartSideChat
+        ? sideChatSlashCommands(harnessId, tileChatKind)
+        : NO_LOCAL_SLASH_COMMANDS,
+    [canStartSideChat, harnessId, tileChatKind],
   );
   useComposerPickerItems({
     pickerStore,
@@ -1350,17 +1286,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
     recordComposerAuthoredEdit(draftAddress);
   }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
-    (
-      content: JsonContent,
-      selection: { from: number; to: number },
-    ): boolean => {
-      if (restoredDraft?.opening !== undefined) {
-        return restoredDraft.opening.change(content, selection);
-      }
-      if (restoredDraft?.mayEdit() === false) return false;
+    (content: JsonContent, selection: { from: number; to: number }): void => {
+      if (restoredDraft?.mayEdit() === false) return;
       if (restoredDraft !== undefined) {
         const editor = editorRef.current;
-        if (editor === null) return false;
+        if (editor === null) return;
         const generation = editor.draftGeneration();
         const edit = pendingEdit.current;
         if (edit === null || edit.draftGeneration !== generation) {
@@ -1391,17 +1321,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
       // through no paste. Edge-triggered in the hook - a node whose job has
       // started is never looked at again this mount - so this costs one scan.
       noteContentImages(content);
-      return true;
     },
     [authority, handleDocumentChange, restoredDraft, noteContentImages, taskId],
   );
   const saveEditorSelection = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
       if (restoredDraft?.mayEdit() === false) return;
-      if (restoredDraft?.opening !== undefined) {
-        if (!documentChanged) restoredDraft.opening.change(null, selection);
-        return;
-      }
       if (restoredDraft !== undefined && pendingEdit.current !== null) {
         pendingEdit.current.selection = selection;
         return;
@@ -1604,8 +1529,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
       <div
         ref={guideRef}
         data-chat-composer=""
-        {...presentation.paneProps}
-        data-open-submit={String(maySubmit)}
         {...KEYBOARD_FOCUS_OWNER_PROPS}
         className={cn("pointer-events-none", frame.gutter)}
       >
@@ -1668,28 +1591,29 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   dragOverlayVariant={frameDrop.overlayVariant}
                   utilityRail={null}
                   expansion={composerExpansion}
-                  attachmentsStrip={presentation.controls(
+                  attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
                       memoryOnly={restoredDraft !== undefined}
-                      pendingContent={presentation.pendingContent(
-                        pendingImages,
-                        clears,
-                      )}
+                      pendingContent={
+                        restoredDraft !== undefined &&
+                        pendingImages?.clearCount === clears
+                          ? pendingImages.content
+                          : undefined
+                      }
                       hostId={tabHostId}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
-                    />,
-                  )}
+                    />
+                  }
                   editor={
                     <ComposerStartupTextContext value={startupText}>
                       <ChatComposerEditorSlot
                         ref={editorRef}
                         chatId={taskId}
                         pickerStore={pickerStore}
-                        plainDraft={presentation.plain}
                         initialContent={initialContent}
                         initialSelection={initialSelection}
                         slashProviderId={harnessId}
@@ -1704,7 +1628,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
                         introPlaceholder={introPlaceholder}
-                        onPaste={presentation.paste(onPaste)}
+                        onPaste={onPaste}
                         onDragOver={onDragOver}
                         onDrop={onDrop}
                         onEditorReady={handleEditorReady}
@@ -1712,7 +1636,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       />
                     </ComposerStartupTextContext>
                   }
-                  toolbar={presentation.controls(
+                  toolbar={
                     <ChatComposerToolbarSlot
                       store={toolbarStore}
                       onAttachImages={attachImageFiles}
@@ -1734,8 +1658,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       autoPermissionModeProtocolSupported={
                         autoPermissionModeProtocolSupported
                       }
-                    />,
-                  )}
+                    />
+                  }
                 />
               </ComposerAttachmentDropZone>
               {workspaceControls !== null ? (
@@ -1769,6 +1693,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         // A plain send runs after the turn; a queued message's edit saved
         // with a steer is its Steer now, which still ends the turn.
         runsNext={editingQueueItemId === null}
+        waiting={null}
       />
     </>
   );

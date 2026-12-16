@@ -49,7 +49,7 @@ export interface RulesEditStoreState {
   readonly edit: RulesEdit;
   /**
    * The phone's Settings page is becoming the modal on a widened window
-   * (`useSettingsPageBecomesModal`). While set, Settings reading as closed is
+   * (`useSystemPageBecomesModal`). While set, Settings reading as closed is
    * the gap between the page going and the modal arriving, not a close.
    */
   readonly handoffPending: boolean;
@@ -185,6 +185,16 @@ export function useRulesEdit(): RulesEditHandle {
  */
 export function beginRulesEditHandoff(): void {
   useRulesEditStore.setState({ handoffPending: true });
+}
+
+/**
+ * Ends a hand-over whose modal never opened (the window narrowed, the gate
+ * closed or the app unmounted while the page was stepping back): the page is
+ * gone, so its edit goes too, as a close would.
+ */
+export function abandonRulesEditHandoff(): void {
+  if (!useRulesEditStore.getState().handoffPending) return;
+  useRulesEditStore.setState({ edit: EMPTY_EDIT, handoffPending: false });
 }
 
 /**

@@ -1348,13 +1348,10 @@ const restyleExemptions = [
     // A badge that floats OVER something rather than sitting in the flow, so
     // it needs an opaque plate the ambient variants deliberately do not have:
     // a shortcut chip over the command list, an edge label over the graph
-    // canvas, an agent role chip over a sidebar row that is itself tinted.
-    // `agent-role-badges` also takes `border-current/30`, which is the row's
-    // colour and not a colour at all.
+    // canvas.
     files: [
       "src/components/command-palette/palette-cmdk.tsx",
       "src/components/epic-canvas/comm-graph/comm-graph-edge.tsx",
-      "src/components/epic-canvas/sidebar/agent-role-badges.tsx",
     ],
     contracts: [{ pattern: "^Badge$", allow: ["color", "effects", "shape"] }],
   },
@@ -2318,8 +2315,7 @@ export default tseslint.config(
     },
   },
   {
-    // D12 write path, upper half: only Settings ▸ Activate and the bridge's
-    // composition root may reach the preferred-write API.
+    // Only the runtime provider binds the window's kernel and selection bridge.
     files: selectionAuthorityWriteAllowlist,
     rules: {
       "no-restricted-syntax": syntaxRestrictions({
@@ -3246,10 +3242,14 @@ export default tseslint.config(
     // and the 44px hit-slop `::after` in `mobile-shell-touch-targets.css`
     // spills out of the list's exact fit. The file says so at the call site
     // and a test asserts the literal. The task panel's tabs in the phone's
-    // drawer scroll the same way, so the same holds for them.
+    // drawer scroll the same way, so the same holds for them. The Bots
+    // list's thread rows and its filter menu's options are touch rows of the
+    // same panel, so they take the same real 44px.
     files: [
       "src/components/epic-canvas/mobile/switcher-category-tabs.tsx",
       "src/components/task-bots/task-panel/task-panel.tsx",
+      "src/components/task-bots/task-panel/task-panel-bots-filter.tsx",
+      "src/components/task-bots/task-panel/task-panel-bots-tab.tsx",
     ],
     rules: {
       "shadcn/no-arbitrary-values": [
@@ -3270,6 +3270,17 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The bots view's jump-back arrow is a REAL 44px circle under a finger:
+    // at the default 15px root a rem-based `size-11` measures 41.25px.
+    files: ["src/components/chat/scroll-to-end-pill.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
       ],
     },
   },

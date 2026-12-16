@@ -899,7 +899,7 @@ describe("task panel Restore through the archive hook", () => {
     screen.getByTestId("task-panel-bots-search-input").focus();
     taskPanelLayout.scrollTo(0);
     expect(row.isConnected).toBe(true);
-    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-threads"), {
+    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-artifacts"), {
       button: 0,
     });
     expect(row.isConnected).toBe(false);

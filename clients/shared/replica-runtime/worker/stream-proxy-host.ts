@@ -18,10 +18,12 @@
  *   3. `dispose()` closes every real session it opened, so a worker that goes
  *      away cannot leave a live subscription behind it.
  */
-import { attachTaskLane } from "./task-opening";
-import { subscribeOpeningArtifact } from "./artifact-opening";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  timeOpenStream,
+  type OpenStreamMark,
+} from "@traycer-clients/shared/host-transport/open-timing";
 import { ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -93,7 +95,6 @@ export function createStreamProxyHost(
   onReject: (reason: string) => void,
 ): StreamProxyHost {
   const sessions = new Map<number, IStreamSession>();
-  const lanes = new Map<number, () => void>();
   /** Last params the worker pushed, per stream, for the provider form. */
   const heldParams = new Map<number, unknown>();
   let disposed = false;
@@ -101,16 +102,22 @@ export function createStreamProxyHost(
   function wire(
     streamId: number,
     session: IStreamSession,
-    taskAttemptId: string | null,
+    method: EpicWorkerStreamMethod,
+    mark: OpenStreamMark | undefined,
   ): void {
     session.onServerFrame((envelope, binaryPayload) => {
-      if (sessions.get(streamId) !== session) return;
+      if (
+        mark &&
+        (envelope.kind === "snapshot" || envelope.kind === "resumed")
+      ) {
+        mark.receive(method === "epic.status.subscribe" ? "status" : "state");
+        mark = undefined;
+      }
       const prepared =
         binaryPayload === null ? null : takeBytesForTransfer(binaryPayload);
       push(
         {
           kind: "stream/frame",
-          ...(taskAttemptId === null ? {} : { taskAttemptId }),
           frame: {
             streamId,
             envelope,
@@ -122,10 +129,11 @@ export function createStreamProxyHost(
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
       if (
-        (taskAttemptId !== null || lanes.has(streamId)) &&
-        sessions.get(streamId) !== session
+        status === "closed" &&
+        reason?.kind === "fatalError" &&
+        reason.details.retryable !== true
       )
-        return;
+        mark?.failed();
       // Version BEFORE status, so a worker reacting to `open` already reads the
       // version negotiated for it. Achievable because the real session sets its
       // version before transitioning and clears it on the first line of
@@ -202,55 +210,38 @@ export function createStreamProxyHost(
           // time, so a pushed params value is validated on the same path as the
           // opening one rather than trusted because it arrived later.
           heldParams.set(streamId, params);
-          const currentParams = () => heldParams.get(streamId) ?? params;
-          // Re-read the worker's last pushed value on every wire subscribe,
-          // including a reconnect and a return to a hidden owed write.
-          const ordinary = () =>
-            withParamsProvider
-              ? streams.subscribeWithParamsProvider(method, () =>
-                  OPEN_PARAMS_PARSERS[method](currentParams()),
-                )
-              : streams.subscribe(
-                  method,
-                  OPEN_PARAMS_PARSERS[method](currentParams()),
-                );
+          const epicId =
+            method !== "artifact.subscribe" &&
+            typeof params === "object" &&
+            params !== null &&
+            "epicId" in params &&
+            typeof params.epicId === "string"
+              ? params.epicId
+              : null;
+          const mark =
+            epicId === null
+              ? undefined
+              : timeOpenStream?.(epicId, null, streams);
+          let session: IStreamSession;
           try {
-            if (method === "artifact.subscribe") {
-              const bound = subscribeOpeningArtifact(streams, currentParams);
-              if (bound !== null) {
-                sessions.set(streamId, bound);
-                wire(streamId, bound, null);
-                return;
-              }
-            } else {
-              const release = attachTaskLane(
-                streams,
-                method,
-                currentParams,
-                ordinary,
-                (session, attemptId) => {
-                  sessions.set(streamId, session);
-                  wire(streamId, session, attemptId);
-                },
-                () => {
-                  const old = sessions.get(streamId);
-                  sessions.delete(streamId);
-                  old?.close();
-                },
-              );
-              if (release !== null) {
-                lanes.set(streamId, release);
-                return;
-              }
-            }
-          } catch {
-            heldParams.delete(streamId);
-            refuseUnknownMethod(streamId, method);
-            return;
+            session = withParamsProvider
+              ? streams.subscribeWithParamsProvider(method, () =>
+                  // Re-read on every wire subscribe, including a reconnect
+                  // re-declare. Answers from the last value the worker pushed:
+                  // the provider itself cannot cross, because `WsStreamClient`
+                  // invokes it synchronously and a bridge round trip is not.
+                  OPEN_PARAMS_PARSERS[method](
+                    heldParams.get(streamId) ?? params,
+                  ),
+                )
+              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params));
+          } catch (error) {
+            mark?.failed();
+            throw error;
           }
-          const session = ordinary();
+          mark?.bind(session);
           sessions.set(streamId, session);
-          wire(streamId, session, null);
+          wire(streamId, session, method, mark);
           return;
         }
         case "stream/params": {
@@ -289,12 +280,10 @@ export function createStreamProxyHost(
           return;
         }
         case "stream/close": {
-          lanes.get(event.stream.streamId)?.();
-          lanes.delete(event.stream.streamId);
-          heldParams.delete(event.stream.streamId);
           const session = sessions.get(event.stream.streamId);
           if (session === undefined) return;
           sessions.delete(event.stream.streamId);
+          heldParams.delete(event.stream.streamId);
           session.close();
           return;
         }
@@ -306,8 +295,6 @@ export function createStreamProxyHost(
       if (disposed) return;
       disposed = true;
       const open = [...sessions.entries()];
-      for (const release of lanes.values()) release();
-      lanes.clear();
       sessions.clear();
       heldParams.clear();
       for (const [streamId, session] of open) {

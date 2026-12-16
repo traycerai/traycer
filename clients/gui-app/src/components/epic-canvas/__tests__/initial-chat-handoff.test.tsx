@@ -136,9 +136,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => HOST_ID,
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_ID,
   useDerivedEffectiveHostId: () => HOST_ID,
@@ -709,7 +707,7 @@ describe("initial chat handoff route coordinator", () => {
 
   it("releases the pending-create mark when the handoff leaves this scope", async () => {
     // The handoff can vanish from {host,user,epic} without ever going
-    // terminal - consumed elsewhere, signed-out user, active-host swap. The
+    // terminal - consumed elsewhere, signed-out user, a change of serving computer. The
     // mark is this hook's to release; nobody else knows the tile is still
     // exempt from the sweep.
     registerPendingHandoff();

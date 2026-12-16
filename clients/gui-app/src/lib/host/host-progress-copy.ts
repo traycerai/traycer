@@ -18,10 +18,7 @@ import type {
  *
  * Keyed on `(kind, stage)` and TOTAL over `MutationKind`: a new lane kind
  * fails to compile here naming its missing arm, rather than falling through to
- * a generic label on both surfaces at once. That is the same shape the
- * activate-refusal copy uses, and for the same reason - a hand-written subset
- * of a union is how a new member arrives as a silent fallback instead of an
- * error.
+ * a generic label on both surfaces at once.
  */
 
 export interface HostProgressView {

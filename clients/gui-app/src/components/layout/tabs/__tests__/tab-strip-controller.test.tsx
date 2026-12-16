@@ -14,6 +14,7 @@
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -63,6 +64,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   recordNegotiatedHostManifest,
@@ -362,7 +364,7 @@ function ComputerContextTaskMenuPresentation(props: {
   );
 }
 
-async function selectPoolMenuPeers(
+function selectPoolMenuPeers(
   windowPeer: "pool" | "personal" | "team",
   taskPeer: "pool" | "personal" | "team" | null,
   includeLocalSelection: boolean,
@@ -402,17 +404,11 @@ async function selectPoolMenuPeers(
     localHostId: selectionLocalHostId,
     readyComputers: [
       ...(windowComputer === null ? [] : [windowComputer.hostId]),
-      ...(includeLocalSelection ? [localEntry.hostId] : []),
     ],
     pool: "ready",
   });
   const windowSelection =
-    windowComputer === null
-      ? selection.openPool()
-      : await selection.activate(windowComputer.hostId).then((result) => {
-          expect(result).toEqual({ ok: true });
-          return selection.snapshot();
-        });
+    windowComputer === null ? selection.openPool() : selection.snapshot();
   expect(windowSelection.servingPeer).toMatchObject(
     windowComputer === null
       ? { kind: "pool" }
@@ -475,7 +471,7 @@ async function mountPoolOnlyTaskMenu(options: {
   } = options;
   const userId = "synthetic-tab-viewer";
   const { selection, localProcessEntry, remoteEntries, taskComputer } =
-    await selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
+    selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
   const plan = routing.createHostRpcTierPlan(poolEntry);
   vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(plan);
   useAuthStore.getState().setSignedIn(
@@ -721,7 +717,6 @@ describe("useTabStripController", () => {
         readyComputers: [localEntry.hostId, personalRemoteEntry.hostId],
         pool: configured ? "ready" : "disabled",
       });
-      expect(await selection.activate(localEntry.hostId)).toEqual({ ok: true });
       expect(selection.snapshot().servingPeer).toEqual({
         kind: "computer",
         hostId: localEntry.hostId,
@@ -1049,7 +1044,7 @@ describe("useTabStripController", () => {
     expect(reopenedPin.textContent).toBe("Unpin Task in History");
   });
 
-  it("re-reads the computer context when the window is re-pointed with the task menu open", async () => {
+  it("re-reads the computer context when the local target becomes the serving peer", async () => {
     const epicId = "personal-window-repointed-pool-task";
     const { messenger, selection } = await mountPoolOnlyTaskMenu({
       epicId,
@@ -1077,7 +1072,14 @@ describe("useTabStripController", () => {
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
 
-    expect(await selection.activate(localEntry.hostId)).toEqual({ ok: true });
+    act(() => {
+      selection.connectComputer(localEntry.hostId);
+      selection.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    expect(selection.snapshot()).toMatchObject({
+      targetHostId: localEntry.hostId,
+      servingPeer: { kind: "computer", hostId: localEntry.hostId },
+    });
     await waitFor(() => {
       expect(
         messenger.calls.some(

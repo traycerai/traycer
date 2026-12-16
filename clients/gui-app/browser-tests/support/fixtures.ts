@@ -20,6 +20,24 @@ export interface Point {
   readonly y: number;
 }
 
+export interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * An element's layout box, throwing with its locator when it has none.
+ */
+export async function boxOf(locator: Locator): Promise<Box> {
+  const box = await locator.boundingBox();
+  if (box === null) {
+    throw new Error(`no layout box for ${locator.toString()}`);
+  }
+  return box;
+}
+
 /**
  * The centre of an element's box, rounded to whole CSS pixels, for a click
  * that must land by COORDINATES: `page.mouse.click(x, y)` dispatches real
@@ -27,10 +45,7 @@ export interface Point {
  * element itself to be the hit target.
  */
 export async function centreOf(locator: Locator): Promise<Point> {
-  const box = await locator.boundingBox();
-  if (box === null) {
-    throw new Error(`no layout box for ${locator.toString()}`);
-  }
+  const box = await boxOf(locator);
   return {
     x: Math.round(box.x + box.width / 2),
     y: Math.round(box.y + box.height / 2),

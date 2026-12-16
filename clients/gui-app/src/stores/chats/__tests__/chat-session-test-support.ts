@@ -63,6 +63,7 @@ export function createLegacyChatSessionHarness(
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -94,7 +95,6 @@ function emptyChat(identity: ChatSessionTestIdentity): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

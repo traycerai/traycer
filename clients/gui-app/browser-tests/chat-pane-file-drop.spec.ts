@@ -31,19 +31,6 @@ import {
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
 
-interface PaneDropProbe {
-  readonly ready: boolean;
-  readonly open: () => void;
-  readonly setPaneHidden: (hidden: boolean) => void;
-  readonly neighbourDrops: () => number;
-}
-
-declare global {
-  interface Window {
-    __paneDrop?: PaneDropProbe;
-  }
-}
-
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",

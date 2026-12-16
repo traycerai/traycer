@@ -29,8 +29,6 @@ export function useSnapshotDiffQuery(args: {
   readonly beforeHash: string | null;
   readonly afterHash: string | null;
   readonly enabled: boolean;
-  readonly attemptId?: string | undefined;
-  readonly preflight?: (() => void) | undefined;
 }): UseQueryResult<
   {
     readonly beforeContent: string | null;
@@ -40,14 +38,13 @@ export function useSnapshotDiffQuery(args: {
   HostRpcError
 > {
   return useHostQuery<HostRpcRegistry, "snapshots.readSnapshotDiff">({
-    cacheKeyIdentity: args.attemptId ? [args.attemptId] : undefined,
+    cacheKeyIdentity: undefined,
     client: args.client,
     method: "snapshots.readSnapshotDiff",
     params: {
       beforeHash: args.beforeHash,
       afterHash: args.afterHash,
     },
-    ...(args.preflight ? { preflight: args.preflight } : {}),
     options: {
       // Nothing to fetch when both sides are absent (would be an empty diff).
       enabled:
@@ -59,7 +56,7 @@ export function useSnapshotDiffQuery(args: {
       // session - a later expand re-resolves once the condition clears.
       staleTime: (query) =>
         query.state.data?.reason === "snapshot" ? Infinity : 30 * 1000,
-      gcTime: args.attemptId ? 0 : 30 * 60 * 1000,
+      gcTime: 30 * 60 * 1000,
       retry: false,
     },
   });

@@ -1,6 +1,15 @@
+import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useEffect,
+  Profiler,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host";
@@ -29,6 +38,7 @@ import {
   cleanup,
   fireEvent,
   render as renderBare,
+  renderHook,
   type RenderResult,
   screen,
   within,
@@ -51,6 +61,7 @@ import {
   type SandboxStagingTask,
   type SandboxStaging,
 } from "@/components/composer/use-sandbox-staging";
+import { useSampledNow } from "@/lib/relative-time";
 import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import {
   SandboxSetupLine,
@@ -327,14 +338,13 @@ function sandboxHost(
     hostId,
     name: hostId,
     isLocalMachine: false,
-    isActive: false,
     connectable: sandbox.state === "awake",
     kind: "sandbox",
     item,
     sandbox: {
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
-      ownerKind: "unknown",
+      ownerKind: item === null ? "user" : "unknown",
       teamOwned: item !== null,
       ...sandbox,
     },
@@ -344,7 +354,11 @@ function sandboxHost(
 const LAPTOP = hostScopeOptionFixture({ hostId: MEMORY_HOST, name: "Laptop" });
 const SUSPENDED = sandboxHost("box-suspended", { state: "suspended" }, null);
 const STOPPED = sandboxHost("box-stopped", { state: "stopped" }, null);
-const AWAKE = sandboxHost("box-awake", { state: "awake" }, null);
+const AWAKE = sandboxHost(
+  "box-awake",
+  { state: "awake", ownerKind: "user" },
+  null,
+);
 const FROZEN = sandboxHost(
   "box-frozen",
   { state: "suspended", frozen: true },
@@ -373,7 +387,6 @@ function Harness(props: {
           },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -396,11 +409,10 @@ function StagingPickerHarness(props: {
     surface: {
       surfaceKey: SURFACE,
       task: null,
-      openTerminalInstead: null,
+      openTerminalInstead: () => undefined,
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -413,7 +425,6 @@ function StagingPickerHarness(props: {
         inertExceptHostId={null}
         hosts={props.hosts}
         selected={LAPTOP}
-        activeHostId={LAPTOP.hostId}
         onSelect={() => undefined}
         action={null}
         surface="field"
@@ -454,7 +465,6 @@ function ConsequencesHarness(props: {
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
-    forkOnNew: null,
   });
   useEffect(() => {
     latest = result;
@@ -513,6 +523,223 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+});
+
+function PoolPicker(props: { readonly hasDraft: boolean }) {
+  const unavailable = usePoolComputerUnavailable(null);
+  usePoolSandboxDefault({
+    hosts: [LAPTOP],
+    surfaceKey: SURFACE,
+    landingDraftId: null,
+    active: true,
+    pinnedHostId: null,
+    unavailable,
+    hasDraft: props.hasDraft,
+  });
+  return <StagingPickerHarness hosts={[]} />;
+}
+
+const returningLaptop = {
+  hostId: MEMORY_HOST,
+  kind: "local",
+  teamOwned: false,
+  route: "relay",
+} as const;
+
+describe("a pool composer", () => {
+  it("waits for the current account's complete fleet even while Cloud serves and respects a subsequent clear", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    authority.publishRegistry(null);
+    const view = render(<PoolPicker hasDraft={false} />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "other", username: "Other" },
+      });
+      authority.publishRegistry([]);
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "u1", username: "ada" },
+      }),
+    );
+    expect(staging().composer.stagedConfigurationKey).toBe("personal");
+    act(() => {
+      void staging().composer.onPickHost(LAPTOP);
+    });
+    mocks.defaults.personal = TEAM_DEFAULTS;
+    view.rerender(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("quotes the personal defaults and keeps Connect a computer reachable before a send", () => {
+    mountTestSelectionAuthority({ hosts: [], accountId: "u1" }).publishRegistry(
+      [],
+    );
+    mocks.defaults.personal = TEAM_DEFAULTS;
+    render(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "staged",
+      clientRequestId: null,
+      target: {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: { cpus: 4, memoryMb: 8192 },
+      },
+    });
+    renderStagedConsequences();
+    expect(screen.getByText(/from \$0.12 an hour while awake/)).toBeDefined();
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByTestId("host-switcher-new-sandbox-personal")
+        .getAttribute("aria-current"),
+    ).toBe("true");
+  });
+
+  it("leaves a typed draft on the returning computer when discovery completes with a ready lease", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "previous",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: ["previous"],
+      accountId: "u1",
+    });
+    authority.goCold("previous");
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    authority.publishRegistry(null);
+    render(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      authority.publishFleet([returningLaptop], MEMORY_HOST);
+      authority.connectComputer(MEMORY_HOST);
+      authority.publishRegistry([MEMORY_HOST]);
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(authority.snapshot().leases).toContainEqual(
+      expect.objectContaining({ hostId: MEMORY_HOST, status: "ready" }),
+    );
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: MEMORY_HOST,
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it.each(["empty", "typed", "confirmed"] as const)(
+    "handles a late computer arrival with the draft %s",
+    (kind) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        accountId: "u1",
+      });
+      authority.publishRegistry([]);
+      const view = render(<PoolPicker hasDraft={false} />);
+      const original = readStagedSandbox(SURFACE);
+      expect(original?.target.kind).toBe("new");
+      if (kind === "typed") view.rerender(<PoolPicker hasDraft />);
+      if (kind === "confirmed")
+        act(() => {
+          staging().composer.onPickNew("personal");
+        });
+      act(() => {
+        authority.publishFleet([returningLaptop], MEMORY_HOST);
+        authority.connectComputer(MEMORY_HOST);
+        authority.succeedDial(MEMORY_HOST);
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("computer");
+      expect(readStagedSandbox(SURFACE)).toBe(
+        kind === "empty" ? null : original,
+      );
+    },
+  );
+
+  it("checks only the sandbox returned by this create and leaves a subsequent manual pick alone", () => {
+    const view = render(<StagingPickerHarness hosts={[LAPTOP, SUSPENDED]} />);
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    const sandboxId = "sbx-box-awake";
+    const store = useStagedSandboxStore.getState();
+    act(() => {
+      store.begin(SURFACE, false, Date.now(), false);
+      store.report(SURFACE, {
+        createdHostId: AWAKE.hostId,
+        createdSandboxId: sandboxId,
+      });
+    });
+    const original = readStagedSandbox(SURFACE);
+    const sameHost = sandboxHost(
+      AWAKE.hostId,
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({
+          hostId: AWAKE.hostId,
+          id: "different",
+        }),
+      },
+      null,
+    );
+    const sameId = sandboxHost(
+      "elsewhere",
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({ hostId: "elsewhere", id: sandboxId }),
+      },
+      null,
+    );
+    view.rerender(
+      <StagingPickerHarness
+        hosts={[
+          LAPTOP,
+          SUSPENDED,
+          sameHost,
+          { ...sameId, name: original?.target.name ?? "" },
+        ]}
+      />,
+    );
+    expect(staging().composer.stagedConfigurationKey).toBe("personal");
+    const hosts = [LAPTOP, SUSPENDED, AWAKE];
+    view.rerender(<StagingPickerHarness hosts={hosts} />);
+    expect(readStagedSandbox(SURFACE)).toBe(original);
+    const trigger = screen.getByTestId("settings-host-switcher");
+    expect(trigger.textContent).toContain(AWAKE.name);
+    fireEvent.click(trigger);
+    expect(
+      screen
+        .getByTestId("settings-host-switcher-option-box-awake")
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByTestId("host-switcher-new-sandbox-personal")
+        .getAttribute("aria-current"),
+    ).toBeNull();
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
+    view.rerender(<StagingPickerHarness hosts={[LAPTOP, SUSPENDED]} />);
+    view.rerender(<StagingPickerHarness hosts={hosts} />);
+    expect(staging().composer.stagedHostId).toBe(SUSPENDED.hostId);
+  });
 });
 
 describe("a staged name at create", () => {
@@ -661,7 +888,9 @@ describe("useSandboxStaging New rows", () => {
     mocks.catalogue = null;
     mocks.catalogueError = true;
     const { composer } = mount([LAPTOP, SUSPENDED]);
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
 
     expect(composer.newRows[0]).toMatchObject({
       subLine: "Sizes and regions couldn't be loaded.",
@@ -685,17 +914,28 @@ describe("useSandboxStaging New rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
   });
 
-  it("keeps the real chooser open and focused after the nested error sheet closes", async () => {
+  it("keeps the chooser open and returns focus to New after the nested error sheet closes", async () => {
     mocks.catalogue = null;
     mocks.catalogueError = true;
     const hosts = [LAPTOP, SUSPENDED];
     mountStagingPicker(hosts);
     act(() => {
-      staging().composer.onPickHost(SUSPENDED);
+      void staging().composer.onPickHost(SUSPENDED);
     });
     const priorStage = readStagedSandbox(SURFACE);
+    expect(staging().composer.stagedHostId).toBe(SUSPENDED.hostId);
+    expect(staging().composer.pickMode).toBe("stage");
 
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const stagedOption = screen.getByTestId(
+      `settings-host-switcher-option-${SUSPENDED.hostId}`,
+    );
+    expect(stagedOption.getAttribute("aria-current")).toBe("true");
+    expect(
+      screen
+        .getByTestId(`settings-host-switcher-option-${LAPTOP.hostId}`)
+        .getAttribute("aria-current"),
+    ).toBeNull();
     const pickerTrigger = screen.getByTestId("settings-host-switcher");
     pickerTrigger.focus();
     expect(document.activeElement).toBe(pickerTrigger);
@@ -722,32 +962,12 @@ describe("useSandboxStaging New rows", () => {
       const newRow = screen.getByTestId("host-switcher-new-sandbox-personal");
       expect(menu).not.toBeNull();
       expect(newRow).toBeDefined();
-      expect(menu?.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(newRow);
     });
     expect(readStagedSandbox(SURFACE)).toEqual(priorStage);
-
-    const command = document.querySelector('[data-slot="command"]');
-    expect(command?.contains(document.activeElement)).toBe(true);
-    try {
-      const arrowTarget = document.activeElement;
-      if (arrowTarget === null) throw new Error("expected focused picker");
-      fireEvent.keyDown(arrowTarget, { key: "ArrowDown" });
-      const listbox = screen.getByRole("listbox");
-      expect(document.activeElement).toBe(listbox);
-      expect(
-        screen
-          .getByTestId("host-switcher-new-sandbox-team-1")
-          .getAttribute("data-selected"),
-      ).toBe("true");
-      const enterTarget = document.activeElement;
-      if (enterTarget === null) throw new Error("expected focused picker");
-      fireEvent.keyDown(enterTarget, { key: "Enter" });
-      await screen.findByRole("heading", { name: "New acme sandbox" });
-    } finally {
-      const close = screen.queryByRole("button", { name: "Close" });
-      if (close !== null) fireEvent.click(close);
-    }
-    expect(readStagedSandbox(SURFACE)).toEqual(priorStage);
+    const listbox = screen.getByRole("listbox", { name: "Hosts" });
+    expect(listbox.contains(stagedOption)).toBe(true);
+    expect(stagedOption.getAttribute("aria-current")).toBe("true");
   });
 
   it("adds the own-settings line only for a known Local computer", () => {
@@ -842,6 +1062,12 @@ describe("useSandboxStaging New rows", () => {
     expect(composer.newRows[1]?.subLine).toContain(
       "$0.14–$1.44 an hour while awake · uses acme's credits",
     );
+    expect(composer.newRows[1]?.terms).toEqual([
+      ["System", "Linux"],
+      ["Size", "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB RAM"],
+      ["While awake", "$0.14–$1.44 / hour"],
+      ["Paid from", "acme's credits"],
+    ]);
     act(() => {
       composer.onPickNew("personal");
     });
@@ -1533,7 +1759,9 @@ describe("useSandboxStaging New rows", () => {
     ({ state }) => {
       const host = sandboxHost("box-prewake", { state: "suspended" }, null);
       const view = render(<ConsequencesHarness hosts={[LAPTOP, host]} />);
-      act(() => staging().composer.onPickHost(host));
+      act(() => {
+        void staging().composer.onPickHost(host);
+      });
       const store = useStagedSandboxStore.getState();
       store.begin(SURFACE, false, Date.now(), false);
       act(() =>
@@ -1664,7 +1892,6 @@ describe("useSandboxStaging In this task", () => {
         surface: { surfaceKey: SURFACE, task, openTerminalInstead: null },
         memoryHostId: MEMORY_HOST,
         hosts: [LAPTOP, AWAKE, burst, automations, teammates],
-        forkOnNew: null,
       });
       useEffect(() => {
         latest = result;
@@ -1797,7 +2024,9 @@ describe("a returned sandbox on the open landing draft", () => {
       sandboxId: "sbx-box-stopped",
     });
 
-    act(() => staging().composer.onPickHost(AWAKE));
+    act(() => {
+      void staging().composer.onPickHost(AWAKE);
+    });
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(
@@ -1845,7 +2074,9 @@ describe("a returned sandbox on the open landing draft", () => {
     );
     expect(readStagedSandbox(SURFACE)?.target).toEqual(RETURNED.target);
 
-    act(() => staging().composer.onPickHost(STOPPED));
+    act(() => {
+      void staging().composer.onPickHost(STOPPED);
+    });
     view.rerender(
       <>
         <Harness surfaceKey={SURFACE} hosts={[AWAKE, SUSPENDED, STOPPED]} />
@@ -1898,7 +2129,9 @@ describe("a returned sandbox on the open landing draft", () => {
     expect(readStagedSandbox(SURFACE)).toBeNull();
 
     // On the plain draft, the person picks the sandbox the first draft had.
-    act(() => staging().composer.onPickHost(SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
     show(DRAFT_ID);
     show("draft-plain");
 
@@ -1912,7 +2145,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a suspended sandbox of the person's to resume, with no create", () => {
     const { composer } = mount([LAPTOP, SUSPENDED]);
 
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       phase: "staged",
@@ -1931,7 +2166,9 @@ describe("useSandboxStaging host picks", () => {
 
   it("reads the suspended label until the wake is ticked, then 'awake' as the stage moves past booting", () => {
     const { composer } = mount([LAPTOP, SUSPENDED]);
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, Date.now(), false);
     store.report(SURFACE, { step: "booting", stepAt: Date.now() });
@@ -1950,7 +2187,9 @@ describe("useSandboxStaging host picks", () => {
 
   it("reads 'awake' for a started sandbox once its stage is at its handoff", () => {
     const { composer } = mount([LAPTOP, STOPPED]);
-    act(() => composer.onPickHost(STOPPED));
+    act(() => {
+      void composer.onPickHost(STOPPED);
+    });
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, Date.now(), false);
 
@@ -2007,7 +2246,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a stopped sandbox to start", () => {
     const { composer } = mount([LAPTOP, STOPPED]);
 
-    act(() => composer.onPickHost(STOPPED));
+    act(() => {
+      void composer.onPickHost(STOPPED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
       kind: "existing",
@@ -2025,7 +2266,9 @@ describe("useSandboxStaging host picks", () => {
       const moving = sandboxHost("box-moving", { state }, null);
       const { composer } = mount([LAPTOP, moving]);
 
-      act(() => composer.onPickHost(moving));
+      act(() => {
+        void composer.onPickHost(moving);
+      });
 
       expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
         kind: "existing",
@@ -2038,7 +2281,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a team's sandbox under its team", () => {
     const { composer } = mount([LAPTOP, TEAM_SUSPENDED]);
 
-    act(() => composer.onPickHost(TEAM_SUSPENDED));
+    act(() => {
+      void composer.onPickHost(TEAM_SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
       kind: "existing",
@@ -2057,7 +2302,9 @@ describe("useSandboxStaging host picks", () => {
     });
     expect(readStagedSandbox(SURFACE)).not.toBeNull();
 
-    act(() => staging().composer.onPickHost(host));
+    act(() => {
+      void staging().composer.onPickHost(host);
+    });
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(staging().composer.stagedLabel).toBeNull();
@@ -2069,7 +2316,9 @@ describe("useSandboxStaging host picks", () => {
       composer.onPickNew("personal");
     });
 
-    act(() => staging().composer.onPickHost(SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target.kind).toBe("existing");
   });
@@ -2111,7 +2360,6 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       },
       memoryHostId: MEMORY_HOST,
       hosts: props.hosts,
-      forkOnNew: null,
     });
     useEffect(() => {
       latest = result;
@@ -2237,7 +2485,9 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
       },
     });
     const { composer } = mount([LAPTOP, distractor, host]);
-    act(() => composer.onPickHost(host));
+    act(() => {
+      void composer.onPickHost(host);
+    });
     const { consequences } = staging();
     if (consequences === null) throw new Error("nothing was staged");
     render(
@@ -2269,10 +2519,10 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
     );
   });
 
-  it("names the team on a team sandbox's price", () => {
+  it("shows the team paying for a wake and the sandbox's hourly rate", () => {
     expect(
       stagedPrice(pricedHost("team-box", "suspended", teamOwnedItem())),
-    ).toBe("Waking team-box uses acme's credits.");
+    ).toBe("Waking team-box uses acme's credits. $0.21 an hour while awake.");
   });
 
   it.each([
@@ -2300,7 +2550,9 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
       );
       const { composer } = mount([LAPTOP, host]);
 
-      act(() => composer.onPickHost(host));
+      act(() => {
+        void composer.onPickHost(host);
+      });
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({
         phase: "staged",
@@ -2389,7 +2641,9 @@ describe("useSandboxStaging surfaces", () => {
 
   it("opens Settings › Sandboxes on the staged configuration", () => {
     mount([LAPTOP, TEAM_SUSPENDED]);
-    act(() => staging().composer.onPickHost(TEAM_SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(TEAM_SUSPENDED);
+    });
     const staged = readStagedSandbox(SURFACE)?.target.configuration;
     if (staged?.kind !== "team") throw new Error("expected a team stage");
 
@@ -2400,5 +2654,83 @@ describe("useSandboxStaging surfaces", () => {
       kind: "team",
       teamId: staged.teamId,
     });
+  });
+});
+
+describe("useSandboxStaging minute-clock reads", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it.each([
+    { name: "computer-only", hosts: [LAPTOP] },
+    {
+      name: "suspended sandbox",
+      hosts: [
+        sandboxHost(
+          "box-resting",
+          {
+            state: "suspended",
+            summary: sandboxSummaryFixture({
+              hostId: "box-resting",
+              state: "suspended",
+              burst: false,
+            }),
+          },
+          null,
+        ),
+      ],
+    },
+  ])(
+    "keeps $name rows quiet while mounting still refreshes a sibling",
+    async ({ hosts }) => {
+      vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
+      const clock = renderHook(useSampledNow);
+      const renders = vi.fn();
+      const before = clock.result.current;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(clock.result.current).toBe(before);
+
+      render(
+        <Profiler id="staging" onRender={renders}>
+          <Harness surfaceKey={SURFACE} hosts={hosts} />
+        </Profiler>,
+      );
+      expect(clock.result.current).toBe(before + 11_000);
+      expect(renders).toHaveBeenCalledTimes(1);
+      renders.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(clock.result.current).toBe(before + 60_000);
+      expect(renders).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refreshes an awake sandbox's today estimate on the shared minute clock", () => {
+    vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
+    const startedAt = Date.now();
+    const awake = sandboxHost(
+      "clock-awake",
+      {
+        state: "awake",
+        ownerKind: "user",
+        summary: sandboxSummaryFixture({
+          id: "sbx-clock-awake",
+          hostId: "clock-awake",
+          state: "awake",
+          lastTransitionAt: startedAt,
+          priceMcPerHour: { awakeMc: 6_000, suspendedMc: 4, stoppedMc: 2 },
+        }),
+      },
+      null,
+    );
+    mount([LAPTOP, awake]);
+    const before = staging().composer.subLinesFor(awake.hostId);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(staging().composer.subLinesFor(awake.hostId)).not.toEqual(before);
   });
 });

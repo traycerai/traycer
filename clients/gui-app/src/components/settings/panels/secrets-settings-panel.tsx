@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostScopeNotice,
@@ -37,6 +37,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
+import { useEnvironmentSecretsWriter } from "@/hooks/environment/team/use-environment-secret-access";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 
@@ -87,9 +88,11 @@ function TeamSecretsSettingsPanel(): ReactNode {
 }
 
 /**
- * The shell over the secrets list. No subtitle while an editor's list is
- * empty: that empty state says the same sentence, and a reader who cannot
- * edit reads "No secrets." instead, so the subtitle stays here for them.
+ * The shell over the secrets list. On the released form, no subtitle while an
+ * editor's list is empty: that empty state says the same sentence, and a
+ * reader who cannot edit reads "No secrets." instead, so the subtitle stays
+ * here for them. The environment form opens Add instead of that sentence, so
+ * its header is the same empty or not.
  */
 function SecretsListPanel(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -101,17 +104,24 @@ function SecretsListPanel(props: {
   // The read pools the client itself, so the header and the page share one key.
   const list = useEnvironmentSecretsQuery(props.client);
   const canEdit = useCanEditConfiguration();
+  const environmentForm = useEnvironmentSecretsWriter(
+    props.client,
+    canEdit,
+  ).enabled;
   // Match the page's retained answer even if a refetch fails: the failure
   // stays beside that content rather than duplicating its empty-state copy.
   const empty =
+    !environmentForm &&
     canEdit &&
     list.data !== undefined &&
     !list.data.secrets.some(isListedSecret) &&
     list.data.removed.every((entry) => entry.removal.outcome === "destroyed");
+  const [headerAction, setHeaderAction] = useState<ReactNode>(null);
   return (
     <SettingsPanelShell
       title={SECRETS.page.label}
       description={empty ? undefined : props.description}
+      headerAction={headerAction}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <SecretsPage
@@ -119,6 +129,7 @@ function SecretsListPanel(props: {
         hostId={props.hostId}
         emptyText={props.emptyText}
         hostName={props.hostName}
+        onHeaderActionChange={setHeaderAction}
       />
     </SettingsPanelShell>
   );

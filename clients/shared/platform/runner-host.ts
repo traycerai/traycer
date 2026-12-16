@@ -87,9 +87,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "../host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -712,8 +710,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<SandboxAutomationOpenFetchResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
-   * sandbox host holds, and the answer to an agent's grant request. See
-   * `host-client/sandbox-secrets.ts`.
+   * sandbox host holds. See `host-client/sandbox-secrets.ts`.
    */
   getSandboxGrants(
     bearerToken: string,
@@ -736,12 +733,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   openExternalLink(url: string): Promise<void>;
 
   /**
@@ -1074,14 +1065,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Tells the selection authority that registered-host MEMBERSHIP changed, so
    * it re-reads the registry (P1.2 cold review F6).
    *
-   * The authority refreshes its fleet on identity change, local-host change
-   * and startup; it deliberately does NOT poll, because duplicated 60s
-   * registry pollers are one of the things this redesign deletes. That leaves
-   * one gap, and it is a real one: remote membership is mutated from the
-   * RENDERER (a deregistration, a fresh registration), which the authority has
-   * no way to observe. Without this edge, deregistering the preferred remote
-   * left it standing as a live candidate, and Activate refused a host
-   * registered a moment earlier with `unknown-host`.
+   * The authority refreshes its fleet on startup, identity change and local
+   * host change. It needs this signal to observe registrations and removals
+   * made by the renderer between those refreshes.
    *
    * Idempotent and unscoped by design: it asserts nothing about membership -
    * only that the authority's copy is stale - so a duplicate or late call

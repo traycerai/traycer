@@ -14,10 +14,14 @@ import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { type HostRpcRegistry } from "@/lib/host";
-import { useHostClient } from "@/lib/host";
+import {
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import {
   hostClientUnavailableError,
+  type HostDispatchAdmission,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -50,7 +54,7 @@ import {
   supportsAntigravityUsage,
 } from "@/lib/rate-limits/antigravity-usage-capability";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import { commitProvidersListPatch } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
   useMutationStateOf,
@@ -218,10 +222,10 @@ const LOST_WAIT_LONGEST_RETRY_MS = 60_000;
  */
 async function askAcrossHostAway(
   client: HostClient<HostRpcRegistry>,
+  hostId: string | null,
   signal: AbortSignal,
   ask: () => Promise<AwaitLoginResponse>,
 ): Promise<AwaitLoginResponse> {
-  const hostId = client.getActiveHostId();
   const context = client.getRequestContext();
   let retryMs = LOST_WAIT_FIRST_RETRY_MS;
   for (;;) {
@@ -362,12 +366,14 @@ async function awaitWithRecording(
     readonly targeted: boolean;
     readonly ambientReconnect: boolean;
     readonly press: WritePress;
+    readonly hostId: string | null;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
 ): Promise<AwaitLoginAnswer> {
   const { targeted, ambientReconnect, press } = call;
   let guardedAnswer = false;
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
-    askAcrossHostAway(client, variables.signal, async () => {
+    askAcrossHostAway(client, call.hostId, variables.signal, async () => {
       const hostId = client.getActiveHostId();
       const guarded =
         ambientReconnect &&
@@ -389,15 +395,31 @@ async function awaitWithRecording(
           };
         return null;
       }
-      const send = (requireCapability: boolean): Promise<AwaitLoginResponse> =>
-        sendOnPress(press, "providers.awaitLogin", null, () =>
-          client.requestWithOptions("providers.awaitLogin", request, {
-            responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-            idempotencyKey: null,
-            requiredHostMethodVersion: requirement(requireCapability),
-            signal: variables.signal,
-          }),
-        );
+      const send = async (
+        requireCapability: boolean,
+      ): Promise<AwaitLoginResponse> => {
+        variables.signal.throwIfAborted();
+        const admission =
+          call.admitDispatch === undefined
+            ? undefined
+            : await call.admitDispatch();
+        try {
+          admission?.signal.throwIfAborted();
+          return await sendOnPress(press, "providers.awaitLogin", null, () =>
+            client.requestWithOptions("providers.awaitLogin", request, {
+              responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+              idempotencyKey: null,
+              requiredHostMethodVersion: requirement(requireCapability),
+              signal: variables.signal,
+              ...(admission === undefined
+                ? {}
+                : { dispatchSignal: admission.signal }),
+            }),
+          );
+        } finally {
+          admission?.release();
+        }
+      };
       try {
         const response = await send(guarded);
         guardedAnswer = guarded;
@@ -504,16 +526,20 @@ export function useProvidersAwaitLogin(): UseMutationResult<
  * Settings-panel variant. It follows the selected host via
  * `HostRuntimeContext`, not a tab-bound host.
  */
-export function useHostScopedProvidersAwaitLogin(): UseMutationResult<
+export function useHostScopedProvidersAwaitLogin(
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
+): UseMutationResult<
   AwaitLoginAnswer,
   HostRpcError,
   AwaitLoginVariables,
   AwaitLoginContext
 > {
   const client = useHostClient();
+  const namedHostId = useHostBinding()?.hostId;
   return useProvidersAwaitLoginForClient({
     client,
-    getCacheHostId: () => client.getActiveHostId(),
+    getCacheHostId: () => namedHostId ?? client.getActiveHostId(),
+    admitDispatch,
   });
 }
 
@@ -521,12 +547,12 @@ export function useHostScopedProvidersAwaitLogin(): UseMutationResult<
  *  caller outside `HostRuntimeContext` (e.g. the picker's tab-scoped
  *  "Add a profile" flow) target an explicit host instead of the
  *  app-wide default. `getCacheHostId` is a separate parameter (not derived
- *  from `client.getActiveHostId()`) so the cache write lands under the
- *  caller's KNOWN host id even while `client` itself is still resolving
- *  (mirrors `useProvidersAwaitLogin`'s tab-scoped `getCacheHostId`). */
+ *  from `client.getActiveHostId()`) so cache writes and reconnect polling use
+ *  the caller's known host even while its directory row is missing. */
 export function useProvidersAwaitLoginForClient(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly getCacheHostId: () => string | null;
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
 }): UseMutationResult<
   AwaitLoginAnswer,
   HostRpcError,
@@ -540,6 +566,7 @@ export function useProvidersDestinationAwaitLoginForClient(
   args: {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly getCacheHostId: () => string | null;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
   targeted: boolean,
 ): UseMutationResult<
@@ -555,6 +582,7 @@ function useProvidersAwaitLoginCore(
   args: {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly getCacheHostId: () => string | null;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
   targeted: boolean,
   ambientReconnect: boolean,
@@ -618,11 +646,10 @@ function useProvidersAwaitLoginCore(
           });
           return;
         }
-        await commitAuthoritativeProvidersList({
+        await commitProvidersListPatch({
           queryClient,
           hostId: context.hostId,
           update: (prev) => {
-            if (prev === undefined) return prev;
             // Every envelope key the echo does not replace is kept as cached.
             return {
               ...prev,
@@ -675,12 +702,8 @@ function useProvidersAwaitLoginCore(
         // user is looking at would keep rendering pre-login values for every
         // field the echo does not model.
         //
-        // `commitAuthoritativeProvidersList` invalidates every
-        // `PROVIDER_INVALIDATIONS` entry EXCEPT `providers.list` (the one it
-        // just wrote), which is right for the force-refresh callers - their
-        // payload IS a full list response. It is wrong here, so this path adds
-        // the one invalidation the helper withholds: without it the stale
-        // fields stand for a full `staleTime` (15 minutes).
+        // The full list read settles fields the echo omits and can recover
+        // an errored list when the echo could not update it.
         //
         // Note what the refetch will NOT do: enable the provider. Signing in
         // never changes enablement - the row comes back with the same sticky
@@ -735,6 +758,8 @@ function useProvidersAwaitLoginCore(
           targeted,
           ambientReconnect,
           press: write,
+          hostId: client.getActiveHostId() ?? args.getCacheHostId(),
+          admitDispatch: args.admitDispatch,
         });
       }),
   });

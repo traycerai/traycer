@@ -172,6 +172,7 @@ test("a collapsed group takes its rows out of the tab order", async ({
 test("the device picker opens from the keyboard, lists every device and returns focus on Escape", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 360, height: 390 });
   await openList(page, { width: 360, mobile: false });
   const add = page.getByTestId("epic-browsers-panel-add");
   await add.focus();
@@ -180,30 +181,56 @@ test("the device picker opens from the keyboard, lists every device and returns 
 
   const picker = page.getByTestId("browser-create-device-picker");
   await expect(picker).toBeVisible();
-  await expect(picker.getByRole("menuitem")).toHaveCount(3);
+  await expect(picker.getByRole("option")).toHaveCount(3);
   await expect(
-    picker.getByRole("menuitem").filter({ hasText: "This Mac" }),
+    picker.getByRole("option").filter({ hasText: "This Mac" }),
   ).toBeVisible();
   await settleAnimations(page);
-  // Every device keeps a readable name beside its status word, and short
-  // names are not cut at all.
-  for (const item of await picker.getByRole("menuitem").all()) {
-    const name = item.locator("span.truncate").first();
-    expect((await boxOf(name)).width).toBeGreaterThanOrEqual(48);
-  }
-  for (const short of ["This Mac", "Lab"]) {
-    const name = picker
-      .getByRole("menuitem")
-      .filter({ hasText: short })
-      .locator("span.truncate")
-      .first();
-    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
-      false,
-    );
-  }
   const pickerBox = await boxOf(picker);
+  for (const expectedName of [
+    "This Mac",
+    "Lab",
+    "Production build runner in the east datacenter",
+  ]) {
+    const option = picker.getByRole("option").filter({ hasText: expectedName });
+    const name = option.locator('[data-slot="host-choice-name"]');
+    await expect(name).toHaveText(expectedName);
+    await expect(
+      page.getByRole("option", { name: expectedName }),
+    ).toBeVisible();
+    const nameBox = await boxOf(name);
+    const optionBox = await boxOf(option);
+    const style = await name.evaluate((element) => {
+      if (!(element instanceof HTMLElement)) {
+        throw new Error("the browser name has no HTML element");
+      }
+      const computed = window.getComputedStyle(element);
+      return {
+        whiteSpace: computed.whiteSpace,
+        overflowX: computed.overflowX,
+        textOverflow: computed.textOverflow,
+      };
+    });
+    expect(style.whiteSpace).toBe("nowrap");
+    expect(style.overflowX).toBe("hidden");
+    expect(style.textOverflow).toBe("ellipsis");
+    expect(nameBox.x).toBeGreaterThanOrEqual(optionBox.x);
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
+      optionBox.x + optionBox.width,
+    );
+    expect(nameBox.y).toBeGreaterThanOrEqual(optionBox.y);
+    expect(nameBox.y + nameBox.height).toBeLessThanOrEqual(
+      optionBox.y + optionBox.height,
+    );
+    expect(optionBox.height).toBeLessThan(44);
+    if (expectedName.startsWith("Production")) {
+      expect(await hasHorizontalOverflow(name)).toBe(true);
+    } else {
+      expect(await hasHorizontalOverflow(name)).toBe(false);
+    }
+  }
   expect(pickerBox.x).toBeGreaterThanOrEqual(0);
-  expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(900);
+  expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(360);
 
   await page.keyboard.press("Escape");
   await expect(picker).toBeHidden();

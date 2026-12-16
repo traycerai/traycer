@@ -85,6 +85,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -118,7 +119,6 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks.onSnapshot({
     kind: "snapshot",

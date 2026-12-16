@@ -170,7 +170,7 @@ function localProcessSnapshot(hostId: string | null): LocalHostSnapshot | null {
   };
 }
 
-async function mountServingPeer(
+function mountServingPeer(
   peer:
     | { readonly kind: "pool" }
     | { readonly kind: "computer"; readonly hostId: string },
@@ -188,21 +188,9 @@ async function mountServingPeer(
     })),
     localHostId,
     readyComputers,
-    savedPick:
-      peer.kind === "computer" && peer.hostId !== localHostId
-        ? peer.hostId
-        : null,
   });
-  if (peer.kind === "computer") {
-    authority.connectComputer(peer.hostId);
-    expect(await authority.activate(peer.hostId)).toEqual({ ok: true });
-  }
-  const expected =
-    peer.kind === "pool"
-      ? { kind: "pool" as const }
-      : { kind: "computer" as const, hostId: peer.hostId };
-  expect(authority.snapshot().servingPeer).toEqual(expected);
-  return authority;
+  expect(authority.snapshot().servingPeer).toEqual(peer);
+  return Promise.resolve(authority);
 }
 
 function makeWrapper(

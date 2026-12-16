@@ -389,7 +389,11 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(editorDocument()).toEqual(hostContent);
     expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
 
-    await userEvent.type(editor, " typed");
+    const editorHandle = testState.editorRef?.current;
+    if (editorHandle === null || editorHandle === undefined)
+      throw new Error("the modal's editor is not mounted");
+    act(() => editorHandle.focusAtEnd("hold-view"));
+    await userEvent.type(editor, " typed", { skipClick: true });
     const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
       (item) => item.write.draftId === DEFAULT_NEW_CHAT_DRAFT_ID,
     )?.write;
@@ -582,10 +586,12 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(editorDocument()).toEqual(hostContent);
     await userEvent.type(editor, " typed");
     await waitFor(() => {
+      const typedHostContent = typed("host body typed");
+      expect(editorDocument()).toEqual(typedHostContent);
       expect(
         useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
           ?.content,
-      ).toEqual(editorDocument());
+      ).toEqual(typedHostContent);
     });
     expect(JSON.stringify(editorDocument())).toContain("host body typed");
     const nextMirrorWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
@@ -650,7 +656,8 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(editorDocument()).toEqual(nextBody);
     expect(editor.draftGeneration()).toBe(editorGenerationAfterReplacement);
 
-    await userEvent.type(mountedEditor, " typed");
+    act(() => editor.focusAtEnd("hold-view"));
+    await userEvent.type(mountedEditor, " typed", { skipClick: true });
     const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
       ({ write }) => write.draftId === nextDraftId,
     );
@@ -687,6 +694,13 @@ describe("new-conversation modal mounted editor host updates", () => {
       throw new Error("the modal's editor is not mounted");
     act(() => editorHandle.focusAtEnd("hold-view"));
     await userEvent.type(mountedEditor, " edited");
+    await waitFor(() => {
+      expect(editorDocument()).toEqual(editedOriginalBody);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.content,
+      ).toEqual(editedOriginalBody);
+    });
     expect(editorDocument()).toEqual(editedOriginalBody);
     act(() => {
       expect(editorOf(mountedEditor).commands.undo()).toBe(true);

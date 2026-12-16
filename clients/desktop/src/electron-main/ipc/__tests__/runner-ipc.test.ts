@@ -85,7 +85,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  decideSecretRequestViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
@@ -114,7 +113,6 @@ const liveWindows = vi.hoisted(
   } => ({ current: [] }),
 );
 const featureSettings = vi.hoisted(() => ({
-  agentRoles: false,
   agentFeedback: true,
 }));
 const recordedMainLoggerCalls = vi.hoisted(() => ({
@@ -186,13 +184,6 @@ const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
     summary: { version: 3, grants: [], github: null },
   })),
 );
-const decideSecretRequestViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof decideSecretRequestViaHttp>(async () => ({
-    kind: "ok",
-    status: "approved",
-    decidedBy: null,
-  })),
-);
 /** The team environment and provider counts the two handlers read, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
@@ -236,7 +227,6 @@ vi.mock(
     fetchSandboxGrantsViaHttp: fetchSandboxGrantsViaHttpMock,
     fetchTeamEnvironmentViaHttp: fetchTeamEnvironmentViaHttpMock,
     fetchEnvironmentProvidersViaHttp: fetchEnvironmentProvidersViaHttpMock,
-    decideSecretRequestViaHttp: decideSecretRequestViaHttpMock,
   }),
 );
 /**
@@ -247,19 +237,8 @@ vi.mock(
 const appEventState = vi.hoisted(() => ({
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
 }));
-const readFeatureSettingsMock = vi.hoisted(() =>
-  vi.fn(async () => ({
-    agentRoles: featureSettings.agentRoles,
-    artifactVersioning: false,
-  })),
-);
 const readAgentFeedbackConfigMock = vi.hoisted(() =>
   vi.fn(() => ({ enabled: featureSettings.agentFeedback })),
-);
-const setAgentRolesEnabledMock = vi.hoisted(() =>
-  vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
 );
 const setAgentFeedbackEnabledMock = vi.hoisted(() =>
   vi.fn(async (enabled: boolean) => {
@@ -268,9 +247,7 @@ const setAgentFeedbackEnabledMock = vi.hoisted(() =>
 );
 vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: readFeatureSettingsMock,
   readAgentFeedbackConfigSync: readAgentFeedbackConfigMock,
-  setAgentRolesEnabled: setAgentRolesEnabledMock,
   setAgentFeedbackEnabled: setAgentFeedbackEnabledMock,
 }));
 
@@ -483,6 +460,9 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
   }
   ensureWatcherInstalled(): void {
     this.ensureWatcherCalls += 1;
+  }
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
   }
   async installService(): Promise<void> {}
   async uninstallService(_purge: boolean): Promise<void> {}
@@ -916,10 +896,7 @@ beforeEach(() => {
   recordedMainLoggerCalls.entries.length = 0;
   liveWindows.current = [];
   vi.unstubAllGlobals();
-  featureSettings.agentRoles = false;
   featureSettings.agentFeedback = true;
-  readFeatureSettingsMock.mockClear();
-  setAgentRolesEnabledMock.mockClear();
   setAgentFeedbackEnabledMock.mockClear();
 });
 
@@ -1029,7 +1006,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getTeamEnvironment,
           RunnerHostInvoke.getEnvironmentProviders,
           RunnerHostInvoke.replaceEnvironmentApiKey,
-          RunnerHostInvoke.decideSecretRequest,
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
@@ -1226,7 +1202,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.logLevelsGet,
           RunnerHostInvoke.logLevelsSet,
           RunnerHostInvoke.featureSettingsGet,
-          RunnerHostInvoke.agentRolesEnabledSet,
           RunnerHostInvoke.agentFeedbackEnabledSet,
           RunnerHostInvoke.fontsList,
           RunnerHostInvoke.zoomGet,
@@ -1249,7 +1224,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
-          RunnerHostInvoke.browserViewWaitForGuestFrame,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
           RunnerHostInvoke.browserViewControlElectronTab,
@@ -1292,7 +1266,6 @@ describe("RunnerIpcBridge", () => {
           // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
-          RunnerHostInvoke.selectionActivate,
           RunnerHostInvoke.selectionRefreshFleet,
         ].sort(),
       );
@@ -1796,50 +1769,6 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("gets and sets agent roles through typed IPC, rejecting non-boolean payloads", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-
-    const getHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.featureSettingsGet,
-    );
-    const setHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.agentRolesEnabledSet,
-    );
-    if (getHandler === undefined || setHandler === undefined) {
-      throw new Error("feature-settings IPC handlers were not registered");
-    }
-
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: false,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), true)).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledWith(true);
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), "yes")).resolves.toMatchObject(
-      INVOKE_FAILURE,
-    );
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledTimes(1);
-    bridge.dispose();
-  });
-
   it("updates agent feedback through the feature-settings IPC channel", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -1862,7 +1791,6 @@ describe("RunnerIpcBridge", () => {
     }
 
     await expect(setHandler(bareEvent(), false)).resolves.toEqual({
-      agentRoles: false,
       agentFeedback: false,
     });
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledWith(false);
@@ -2132,7 +2060,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("routes the grants read and the grant decision to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
+  it("routes the grants read to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -2146,10 +2074,7 @@ describe("RunnerIpcBridge", () => {
     });
     bridge.install();
     const grants = ipcMainState.handlers.get(RunnerHostInvoke.getSandboxGrants);
-    const decide = ipcMainState.handlers.get(
-      RunnerHostInvoke.decideSecretRequest,
-    );
-    if (grants === undefined || decide === undefined) {
+    if (grants === undefined) {
       throw new Error("a secrets handler is missing");
     }
 
@@ -2166,17 +2091,6 @@ describe("RunnerIpcBridge", () => {
       "host-1",
     );
 
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_default"),
-    ).resolves.toEqual({ kind: "ok", status: "approved", decidedBy: null });
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      "env-1",
-      "request-1",
-      "approve_default",
-    );
-
     // A null environment (a server that predates environments) crosses as null.
     await grants(bareEvent(), "bearer-1", null, "host-1");
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenLastCalledWith(
@@ -2184,14 +2098,6 @@ describe("RunnerIpcBridge", () => {
       "bearer-1",
       null,
       "host-1",
-    );
-    await decide(bareEvent(), "bearer-2", null, "request-1", "approve");
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      null,
-      "request-1",
-      "approve",
     );
 
     for (const bad of [null, undefined, 7, {}]) {
@@ -2201,12 +2107,6 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", "env-1", bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), bad, "env-1", "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", "env-1", bad, "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // An environment that is neither a string nor null is refused in the
     // main process, before any request.
@@ -2214,16 +2114,8 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", bad, "host-1"),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", bad, "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    // A decision outside the three is refused in the main process.
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_once"),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenCalledTimes(2);
-    expect(decideSecretRequestViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 
@@ -5072,7 +4964,6 @@ exit 1
           revision: expect.any(Number),
           change: {
             cause: "fleet-shift",
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             previousEffectiveHostId: null,

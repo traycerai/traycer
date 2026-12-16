@@ -81,7 +81,7 @@ export function ChatAutoArchiveSettingsRow(): ReactNode {
     hostId,
     readProcessHostRpcTierPlan(),
     null,
-    useAppServingDecision(),
+    useAppServingDecision("chatAutoArchive.get"),
     null,
   );
   const viewerUserId = useCloudChatViewerId();

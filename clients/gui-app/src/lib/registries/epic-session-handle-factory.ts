@@ -1,4 +1,3 @@
-import { acceptsTaskProjection } from "@traycer-clients/shared/replica-runtime/worker/task-opening";
 import {
   spawnEpicRuntimeWorker,
   type EpicRuntimeBodyReturnTarget,
@@ -14,6 +13,7 @@ import {
   EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { bindTaskStreams } from "@/lib/perf/open-timing";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { appLogger } from "@/lib/logger";
@@ -531,18 +531,8 @@ export function createEpicSessionHandle(
         },
       },
     });
-    projection.attach({
-      ...created.projection,
-      apply(value, revision) {
-        const { taskSourceAttemptId, ...patch } = value;
-        if (
-          taskSourceAttemptId &&
-          !acceptsTaskProjection(wsStreamClient, taskSourceAttemptId)
-        )
-          return;
-        created.projection.apply(patch, revision);
-      },
-    });
+    bindTaskStreams(created.store, wsStreamClient);
+    projection.attach(created.projection);
     bodyTarget = created.body;
 
     /**

@@ -349,6 +349,52 @@ If a keyed run cannot confirm whether the Task was created, check your Task list
 
 A run that finds a run with the same key still creating its Task waits for it, and exits `75` having created nothing if that run takes too long. Run it again to read that run's result.
 
+## Metrics Commands
+
+`traycer metrics publish` records observations of a custom metric that a Bot defined for the Task or Factory. Run it in a shell or Monitor script that Traycer started for an agent: it publishes to that shell's Task or Factory (`TRAYCER_SHELL_EPIC_ID`) as the person signed in on the computer. In an agent session the command refuses; an agent publishes with its metrics tool.
+
+Give one observation with options, or up to 100 as JSON with `--stdin`:
+
+| Option | Purpose |
+| --- | --- |
+| `--metric <name>` | The metric's name. Required without `--stdin`. |
+| `--metric-version <number>` | The metric version to record against. Required without `--stdin`. |
+| `--key <key>` | A stable key for this observation, such as `PAY-123/triage`, up to 191 characters. Required without `--stdin`. |
+| `--value <number>` | The value. For a ratio, the numerator. Required without `--stdin`. |
+| `--occurred-at <time>` | When it happened, as epoch milliseconds or an ISO 8601 time, from 366 days ago to 5 minutes ahead. Required without `--stdin`. |
+| `--denominator <number>` | For a ratio only: the denominator, greater than 0. |
+| `--label <key=value>` | A label under one of the metric's dimensions. Repeatable. |
+| `--stdin` | Read the observations from stdin as JSON instead. |
+
+Each value must suit the metric: a count is a whole number of 0 or more, a duration is 0 or more, and a ratio's value is between 0 and its denominator.
+
+The same key for the same metric version counts once, so a script can publish it again on every run. Publish it again with the same value, labels, and time: anything different under a key already used is refused. A call is recorded whole or refused whole: when one observation is refused, none in that call is recorded.
+
+With `--stdin`, pass one object, an array, or `{"observations": [...]}`. Each object takes `name`, `version`, `key`, `value`, and `occurredAt` (epoch milliseconds or an ISO 8601 time), and optionally `denominator` and `labels` (an object such as `{"area": "payments"}`, or a list of `{"key": ..., "value": ...}`):
+
+```bash
+traycer metrics publish --stdin <<'EOF'
+[
+  {"name": "tickets.triaged", "version": 1, "key": "PAY-123/triage", "value": 1, "occurredAt": "2026-12-15T09:12:00Z", "labels": {"area": "payments"}},
+  {"name": "triage.minutes", "version": 2, "key": "PAY-123", "value": 42, "occurredAt": "2026-12-15T09:30:00Z"}
+]
+EOF
+```
+
+With `--json`, the result's `data` has `applied` and `replayed` counts, and `outcomes` with `applied` or `replayed` for each observation in order. `replayed` means that key was already recorded.
+
+A refused call exits 1 with one of these codes:
+
+| Code | Meaning |
+| --- | --- |
+| `E_INVALID_ARGUMENT` | An observation breaks a rule above, or the command ran in an agent session or outside a Traycer shell. |
+| `E_FACTORY_METRIC_NOT_FOUND` | No metric of that name and version is defined in the Task. |
+| `E_FACTORY_METRIC_CONFLICT` | A key is already recorded with a different observation. The message names the keys. |
+| `E_FACTORY_METRICS_NOT_OFFERED` | Metrics are not available for this Task. |
+| `E_FORBIDDEN` | You do not have access to the Task. |
+
+When the host or the network fails, run the command again: publishing the same keys again is safe.
+
 ## Agent Commands
 
 Agent commands are for agents that Traycer launches. They read the Task and the calling agent from the environment; see [Agent Context](#agent-context). For how agents coordinate, see [Agent-to-Agent](/concepts/agent-to-agent).
@@ -423,16 +469,6 @@ The new agent's parent is the calling agent. Settings you leave out are inherite
   `agent configure` does not keep the agent's current optional settings. Any of these options you leave out is reset, so pass every one you want to keep.
 </Warning>
 
-### Agent Roles
-
-These commands exist only when **Agent roles** is turned on in [Settings › General](/settings/general), under **Agents**.
-
-| Command | Purpose |
-| --- | --- |
-| `traycer agent role claim --role <name> --scope <scope>` | Claim a named role in the Task, so other agents can see who owns what. |
-| `traycer agent role list` | List the roles your account's live agents hold in the Task. |
-| `traycer agent role relinquish --claim-id <id>` | Give up a role. `agent role list` shows the claim id. |
-
 ## Agent Context
 
 Traycer sets two environment variables for every agent it launches:
@@ -440,17 +476,19 @@ Traycer sets two environment variables for every agent it launches:
 - `TRAYCER_EPIC_ID` is the Task the agent belongs to.
 - `TRAYCER_AGENT_ID` is the agent itself.
 
-There is no flag for the Task. Commands that need these values read them from the environment, and a few accept `--agent-id` in place of `TRAYCER_AGENT_ID`:
+There is no flag for the Task. Commands that need these values read them from the environment:
 
 | Needs | Commands |
 | --- | --- |
-| `TRAYCER_EPIC_ID` | `workspace list`, `terminal list`, `terminal output`, `comments list`, `comments set-status`, `agent stop`, `agent archive`, `agent transcript`, and `agent role list` |
+| `TRAYCER_EPIC_ID` | `workspace list`, `terminal list`, `terminal output`, `comments list`, `comments set-status`, `agent stop`, `agent archive`, and `agent transcript` |
 | `TRAYCER_EPIC_ID` and `TRAYCER_AGENT_ID` | `agent list`, `create`, `fork`, `configure`, `rename`, `send`, `selection-guide`, `list-profiles`, and `profile-rate-limits` |
-| `TRAYCER_EPIC_ID`, and `TRAYCER_AGENT_ID` or `--agent-id` | `agent role claim` and `agent role relinquish` |
 | Neither | `agent list-harnesses` and `agent list-harness-models` |
 | Neither, and refused when either is set | `task create` |
+| `TRAYCER_SHELL_EPIC_ID`, and refused in an agent session | `metrics publish` |
 
 Run outside an agent, these commands fail with "task id required - set TRAYCER_EPIC_ID." or "sender agent id required - set TRAYCER_AGENT_ID."
+
+Traycer sets `TRAYCER_SHELL_EPIC_ID`, not the two agent variables, for the shells and Monitors it starts for an agent: the Task or Factory the shell belongs to. Only `metrics publish` reads it.
 
 ## JSON Output
 
@@ -504,6 +542,7 @@ To change how much the CLI and the host log, use **CLI log level** and **Host lo
 | --- | --- |
 | `TRAYCER_EPIC_ID` | The current Task. Set by Traycer for the agents it launches. |
 | `TRAYCER_AGENT_ID` | The current agent. Set by Traycer for the agents it launches. |
+| `TRAYCER_SHELL_EPIC_ID` | The Task or Factory of a shell or Monitor. Set by Traycer for the shells it starts for agents; read by `metrics publish`. |
 | `CI`, `TRAYCER_NONINTERACTIVE` | Any value other than empty, `0`, or `false` turns on non-interactive mode: no progress output and no prompts. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy settings for the CLI's network requests. The lowercase names work too. |
 | `NO_COLOR` | Turn off colored output. |
@@ -558,6 +597,24 @@ traycer agent send --to <agent-id> \
 ```
 
 To answer a request you received, pass its id with `--response-id`.
+
+### Publish a Metric From a Monitor
+
+Ask the Bot to define `open.bugs` as a gauge and add a daily chart for version 1. Run this Monitor in a GitHub checkout with the GitHub CLI signed in. It records the number of open issues labelled `bug`.
+
+```bash
+at=$(date -u +%Y-%m-%dT%H:%M:00Z)
+open=$(gh api graphql -F owner='{owner}' -F repo='{repo}' \
+  -f query='query($owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) {
+      issues(states: [OPEN], labels: ["bug"]) { totalCount }
+    }
+  }' --jq '.data.repository.issues.totalCount') || exit 1
+traycer metrics publish --metric open.bugs --metric-version 1 \
+  --key "open-bugs/$at" --occurred-at "$at" --value "$open"
+```
+
+If delivery fails, retry with the original key, time and count. A new sample needs a new key. This example takes at most one sample per minute.
 
 ### Diagnose the Host
 

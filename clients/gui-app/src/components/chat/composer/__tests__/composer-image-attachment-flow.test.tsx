@@ -117,8 +117,12 @@ describe("composer image attachment flow", () => {
         },
       ],
     });
+    expect(editor.view.nodeDOM(1)?.parentElement?.tagName).toBe("P");
+    // Without React's EditorContent the live node view is a placeholder.
+    // The marker belongs to the HTML used for copy and paste.
+    const html = new DOMParser().parseFromString(editor.getHTML(), "text/html");
     expect(
-      editor.view.dom.querySelector("p [data-composer-image-attachment]"),
+      html.querySelector("p [data-composer-image-attachment]"),
     ).not.toBeNull();
   });
 

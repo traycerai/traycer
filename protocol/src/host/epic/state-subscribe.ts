@@ -1,13 +1,9 @@
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-} from "@traycer/protocol/host/open-view";
 /**
  * `epic.state.subscribe@1.0` - the epic's RECORDS lane: what is in the epic.
  *
  * One of the three lanes that retire the monolithic `epic.subscribe`. This one
  * carries the server-arbitrated row set - artifact index and tombstones, epic
- * metadata, agent role claims, comment threads - as a typed snapshot followed
+ * metadata, comment threads - as a typed snapshot followed
  * by seq-ordered transactional deltas. It is the ONLY source of those rows: the
  * root Y.Doc replica that used to produce them client-side does not exist for a
  * lane client.
@@ -87,19 +83,13 @@ import {
  *
  * The guard is not decoration even though this lane is the only PUSH source for
  * these rows. EVERY population has a cold-read path that races it -
- * `epic.listCommentThreads` for threads, `agent.roles.list` for claims,
+ * `epic.listCommentThreads` for threads,
  * `epic.getWorkspaceContext`'s `epicLight` for the epic TITLE - and an
  * optimistic local write is a further racer for all of them.
  *
- * Three of the four populations are revisioned per row. The two exceptions are
- * revisioned as ONE ENTITY, and for the same underlying reason - the thing that
- * changes is not a row:
- *
- * - **Role claims**, as a SET, because a claim is created and destroyed but
- *   never updated ({@link epicStateRoleClaimsProjectionSchema}).
- * - **Epic meta**, as a RECORD, because `title` and `updatedAt` are two fields
- *   of one thing the host commits together
- *   ({@link epicStateMetaProjectionSchema}).
+ * Artifact and comment rows have individual revisions. Epic metadata has one
+ * revision because the host commits `title` and `updatedAt` together
+ * ({@link epicStateMetaProjectionSchema}).
  *
  * ## Seed-first, with the trust labelled
  *
@@ -187,7 +177,6 @@ import {
   ticketArtifactSchema,
   ticketArtifactSchemaPreCancelled,
 } from "@traycer/protocol/persistence/epic/artifacts";
-import { roleClaimSchema } from "@traycer/protocol/persistence/epic/role-claims";
 import { TicketStatusSchemaPreCancelled } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -526,8 +515,7 @@ export type EpicMeta = z.infer<typeof epicMetaSchema>;
  *
  * ## Why ONE revision for the whole record, not one per field
  *
- * Meta is revisioned as a single ENTITY, on the same reasoning that makes
- * `roleClaims` a revisioned SET: `title` and `updatedAt` are not independently
+ * Meta is revisioned as a single entity because `title` and `updatedAt` are not independently
  * reconcilable rows, they are two fields of one thing the host commits
  * together. A per-field revision would invite a consumer to accept a newer
  * `title` beside an older `updatedAt` and materialize a meta record that never
@@ -575,48 +563,6 @@ export const epicStateMetaPatchSchema = lazySchema(() =>
   }),
 );
 export type EpicStateMetaPatch = z.infer<typeof epicStateMetaPatchSchema>;
-
-/**
- * The role-claims projection carried on this lane: a whole SET, revisioned as a
- * set rather than per row.
- *
- * ## Why whole-set replacement
- *
- * Claims are a handful of small rows per epic, the host already computes the
- * visible projection in one pass (`projectVisibleRoleClaims` - filtered by
- * account, then by live agents), and a per-claim delta would force the client
- * to re-derive a filter the host is the only party able to evaluate. A claim
- * that leaves the projection because its agent died is not a "removal" any
- * per-row tombstone could express.
- *
- * ## Why the revision is on the SET and not on each claim
- *
- * This is the one record population on the lane where a per-row revision would
- * be the wrong shape, and the reason is the entity's lifecycle: a claim is
- * CREATED (`agent.roles.claim`) and DESTROYED (`agent.roles.relinquish`) and
- * never updated, so a per-claim revision would be a constant - a guard against
- * a change that cannot happen. What actually races is the SET, and the set
- * revision is what fences it: apply a replacement only when its revision
- * strictly exceeds the one held.
- *
- * That race is real rather than theoretical, because claims DO have a second
- * delivery path: `agent.roles.list` is installed and a client may read it
- * directly. Note honestly what this contract can and cannot do about that -
- * `agent.roles.list` is a released line and carries no revision, so it cannot
- * be fenced against this one today. Until it grows one, the runtime must treat
- * THIS LANE as authoritative for role claims and never let a poll answer
- * overwrite lane state. The set revision is what a later `agent.roles.list`
- * minor would carry to close the gap properly.
- */
-export const epicStateRoleClaimsProjectionSchema = lazySchema(() =>
-  z.object({
-    ...epicLaneRowRevisionFields,
-    claims: z.array(roleClaimSchema),
-  }),
-);
-export type EpicStateRoleClaimsProjection = z.infer<
-  typeof epicStateRoleClaimsProjectionSchema
->;
 
 /**
  * One comment thread, as a ROW on the records lane.
@@ -805,7 +751,6 @@ const epicStateSubscribeSnapshotFrameSchemaV10 = lazySchema(() =>
      * here would grow the snapshot without end for a fact no consumer reads.
      */
     deletedArtifacts: z.array(epicDeletedArtifactRecordSchemaV10),
-    roleClaims: epicStateRoleClaimsProjectionSchema,
     /** Every LIVE thread on this epic. Removed threads are simply absent. */
     commentThreads: z.array(epicCommentThreadRecordSchemaPreAnchor),
     ...epicLaneTextFrameFields,
@@ -941,13 +886,6 @@ const epicStateSubscribeDeltaFrameSchemaV10 = lazySchema(() =>
      * it optional.
      */
     epicMeta: epicStateMetaPatchSchema.nullable(),
-    /**
-     * The complete visible role-claim set after this commit, or `null` when the
-     * commit did not touch claims. Whole-set replacement, carrying the set's own
-     * revision - see {@link epicStateRoleClaimsProjectionSchema} for why claims
-     * are revisioned as a set rather than per row.
-     */
-    roleClaims: epicStateRoleClaimsProjectionSchema.nullable(),
     ...epicLaneTextFrameFields,
   }),
 );
@@ -966,7 +904,6 @@ type EmptinessCheckedFrame =
       readonly commentThreadUpserts: readonly unknown[];
       readonly commentThreadRemovals: readonly unknown[];
       readonly epicMeta: unknown;
-      readonly roleClaims: unknown;
     }
   | { readonly kind: "snapshot" }
   | { readonly kind: "resumed" }
@@ -993,8 +930,7 @@ function refineDeltaCarriesChange(
     frame.artifactTombstones.length > 0 ||
     frame.commentThreadUpserts.length > 0 ||
     frame.commentThreadRemovals.length > 0 ||
-    frame.epicMeta !== null ||
-    frame.roleClaims !== null;
+    frame.epicMeta !== null;
   if (carriesChange) return;
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
@@ -1289,25 +1225,4 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
-});
-
-export const epicStateSubscribeV18 = defineStreamRpcContract({
-  method: epicStateSubscribeV17.method,
-  schemaVersion: { major: 1, minor: 8 } as const,
-  openRequestSchema: lazySchema(() =>
-    epicStateSubscribeOpenRequestSchemaV10.extend({
-      opening: openViewBindingSchema.optional(),
-    }),
-  ),
-  serverFrameSchema: lazySchema(() =>
-    z
-      .discriminatedUnion("kind", [
-        ...epicStateSubscribeV17.serverFrameSchema.options,
-        openViewConfirmationSchema,
-      ])
-      .superRefine((value, ctx) => {
-        if (value.kind === "delta") refineDeltaCarriesChange(value, ctx);
-      }),
-  ),
-  clientFrameSchema: epicStateSubscribeV17.clientFrameSchema,
 });

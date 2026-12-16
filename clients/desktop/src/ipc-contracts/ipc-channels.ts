@@ -145,7 +145,6 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
-  decideSecretRequest: "runnerHost:sandboxSecrets:decide",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",
@@ -316,7 +315,6 @@ export const RunnerHostInvoke = {
   // The person's choices kept in files by the main process
   // (`desktop-state-types.ts`): one invoke per operation. Each operation
   // that changes state runs whole, file work included, in arrival order.
-  desktopStateOpeningDraft: "runnerHost:desktopState:openingDraft",
   desktopStateOpen: "runnerHost:desktopState:open",
   desktopStateSetItem: "runnerHost:desktopState:setItem",
   desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
@@ -385,7 +383,6 @@ export const RunnerHostInvoke = {
   hostQuitListening: "runnerHost:hostQuit:listening",
   hostQuitAcknowledge: "runnerHost:hostQuit:acknowledge",
   featureSettingsGet: "runnerHost:featureSettings:get",
-  agentRolesEnabledSet: "runnerHost:featureSettings:agentRoles:set",
   agentFeedbackEnabledSet: "runnerHost:featureSettings:agentFeedback:set",
   // Enumerates fonts installed on this machine for the Appearance font
   // pickers (Settings → Appearance → UI/Code/Terminal font).
@@ -466,14 +463,11 @@ export const RunnerHostInvoke = {
   traycerDoctorRepairIfIdle: "runnerHost:traycer:doctor:repairIfIdle",
   traycerHostNameGet: "runnerHost:traycer:host:name:get",
   traycerHostNameSet: "runnerHost:traycer:host:name:set",
-  // Selection authority (host-lifecycle redesign, D16 / P1.1). The engine
-  // lives in main; windows claim an attach generation, report connection
-  // evidence, and write Activate through these. Binding rules and the
-  // request/result shapes are in `selection-authority-ipc.ts`; the constants
-  // below are type-linked to its maps by `SelectionAuthorityChannels`.
+  // Windows attach to the authority in main, report connection evidence and
+  // request fleet refreshes. SelectionAuthorityChannels checks these names
+  // against the maps in `selection-authority-ipc.ts`.
   selectionAttach: "runnerHost:selection:attach",
   selectionReportEvidence: "runnerHost:selection:reportEvidence",
-  selectionActivate: "runnerHost:selection:activate",
   selectionRefreshFleet: "runnerHost:selection:refreshFleet",
   zoomGet: "runnerHost:zoom:get",
   zoomSet: "runnerHost:zoom:set",
@@ -489,8 +483,6 @@ export const RunnerHostInvoke = {
   browserViewSessionsOpen: "runnerHost:browserView:sessions:open",
   browserViewSessionsClose: "runnerHost:browserView:sessions:close",
   browserViewSessionsSend: "runnerHost:browserView:sessions:send",
-  browserViewWaitForGuestFrame:
-    "runnerHost:browserView:nativeTab:waitForGuestFrame",
   browserViewAttachSurface: "runnerHost:browserView:nativeTab:attachSurface",
   browserViewDetachSurface: "runnerHost:browserView:nativeTab:detachSurface",
   browserViewControlElectronTab: "runnerHost:browserView:nativeTab:control",
@@ -812,7 +804,6 @@ export const SelectionAuthorityChannels = {
   invoke: {
     attach: RunnerHostInvoke.selectionAttach,
     reportEvidence: RunnerHostInvoke.selectionReportEvidence,
-    activate: RunnerHostInvoke.selectionActivate,
     refreshFleet: RunnerHostInvoke.selectionRefreshFleet,
   },
   event: {

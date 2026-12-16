@@ -73,6 +73,7 @@ import {
   usePendingRemoveBindingEntryPaths,
 } from "@/hooks/workspace/use-workspace-binding-remove-entry-mutation";
 import { useWorkspaceBindingAddFolderForClient } from "@/hooks/workspace/use-workspace-binding-add-folder-mutation";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-workspace-folders-query";
 import type { ResolvedFolder } from "@/lib/workspace/resolved-folder";
@@ -178,23 +179,15 @@ import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-s
 import {
   useInTaskSandboxStagingSurface,
   useSandboxStaging,
-  type NewStagedSandboxTarget,
   type SandboxStaging,
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
-import { EMPTY_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
- * `home` swaps the bound directory; `chat` forks the chat on switch (chats
- * are host-bound for life, so "switching" means forking onto the picked
- * machine — the owning tile opens the fork dialog via `onForkOnHost`).
- *
- * For the file-tree panel see `FileTreeWorkspacePicker` (display-only
- * picker keyed by `[epicId, hostId]`); it does not share this surface
- * union because it has no owner binding to coordinate.
+ * A chat selects a destination for a transfer without rebinding the tab.
  */
 type BoundOwnerSurface = {
   readonly kind: "chat";
@@ -252,21 +245,7 @@ type BoundOwnerSurface = {
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
-  /**
-   * The owning tile's handler for the host picker's "switch host"
-   * gesture. Chats are host-bound for life (clone-not-migrate), so switching
-   * means forking — the tile opens its fork dialog anchored at the chat's
-   * latest completed turn, preselected on `targetHostId`, or explains why it
-   * can't yet (turn still running / no reply to fork).
-   */
-  readonly onForkOnHost: ((targetHostId: string) => void) | null;
-  /**
-   * The tile's handler for a New sandbox picked in the host chip, which forks
-   * the chat onto that new sandbox. `null` where a pick cannot fork.
-   */
-  readonly onForkOnNewSandbox:
-    | ((target: NewStagedSandboxTarget) => void)
-    | null;
+  readonly onMoveToHost: ((targetHostId: string) => void) | null;
 };
 
 /** The bound surface is always a chat's. */
@@ -386,13 +365,7 @@ export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
       : (directoryEntries.find((entry) => entry.hostId === ownerHostId) ??
         null);
   const ownerHostClient = useHostClientFor(ownerHostEntry);
-  // In-epic surfaces address their bound owner host. When that host is not
-  // in the directory (unreachable / not yet discovered), do NOT fall back to
-  // the active host's label - that would label the chip with one host while
-  // every worktree operation runs against the (null) owner client. Show the
-  // bound host's own label, or an explicit unavailable state once the
-  // directory has loaded (during the initial load `hostLabel` is the neutral
-  // "Local" default, not a specific active-host name).
+  // In-epic operations stay on the bound host even when it disappears.
   const inEpicHostLabel =
     ownerHostEntry?.label ??
     (directoryList.data === undefined ? hostLabel : "Unavailable");
@@ -521,38 +494,29 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  // The composer is PLACEMENT, and placement is a per-surface pin
-  // rather than the app-wide selection, which is
-  // Settings ▸ Activate's alone now. A scope that NAMES a host (`fixed`, or
-  // #1227's dialog-local `selected`) wins outright; the follow arm resolves
-  // the composer's own pin - `pin ?? effective` - and the picker below writes
-  // the pin. Nothing here moves the window.
+  // Fixed and dialog-local choices take precedence over the composer's pin.
   const composerPin = useComposerSurfaceHostPin();
-  const scopeHostId = hostWorkspaceControlsScopeHostId(props.hostScope);
-  const activeHostId = scopeHostId ?? composerPin.resolvedHostId;
-  // `pin.selection`, NOT `pin.resolvedHostId`: a FOLLOWING surface must keep
-  // using the app-wide bound client (which the authority bridge holds on the
-  // effective host) rather than a transient requester, so nothing about the
-  // unpinned path changes. Only a pin resolves its own host's requester - and
-  // that is what stops a pinned composer from sending to the machine the
-  // window happens to be bound to.
-  // `honoredSelection`, not `selection`: a deposed pin still NAMES the dead
-  // host in `selection` (sticky return), but must not READ through it - the
-  // chip auto-follows, and the rows must describe the machine the chip shows
-  // (the same rule `use-composer-placement.ts` applies).
+  const activeHostId =
+    props.hostScope.kind === "active"
+      ? composerPin.resolvedHostId
+      : hostWorkspaceControlsScopeHostId(props.hostScope);
+  // A pin whose host went offline follows the serving peer. Only an
+  // honored pin can read its own machine's folders.
+  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
   const pinResolvedHostClient = useHostClientForHostId(
-    composerPin.honoredSelection,
+    props.hostScope.kind === "active" ? composerPin.honoredSelection : null,
   );
-  const activeHostClient =
+  const scopedClient =
     props.hostScope.kind === "active"
       ? pinResolvedHostClient
       : props.hostScope.hostClient;
+  const activeHostClient = poolUnavailable ? null : scopedClient;
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
   const following =
-    scopeHostId === null && composerPin.honoredSelection === null;
+    props.hostScope.kind === "active" && composerPin.honoredSelection === null;
   const hostLabel =
     listedHostOption?.name ?? (following ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
@@ -567,8 +531,8 @@ export function ActiveHostWorkspaceControls(
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: null,
   });
+  const sandboxStaged = sandboxIsStaged(staging);
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
@@ -578,9 +542,6 @@ export function ActiveHostWorkspaceControls(
   const homeWorkspaceSource = useHomeWorkspaceSource(
     props.stagingKey,
     props.workspaceSeed,
-    // The scope-correct host: the FIXED host when pinned, else the app-wide
-    // active one - the same resolution every other host-derived read in this
-    // component uses, so the folder bucket can never disagree with them.
     activeHostId,
   );
   const workspaceSource = useMemo<HomeWorkspaceSource>(
@@ -602,9 +563,28 @@ export function ActiveHostWorkspaceControls(
     props.hostScope.kind === "selected"
       ? props.hostScope.unselectableExceptHostId
       : null;
-  const handleSelectHost = (hostId: string): void => {
-    if (disabled) return;
-    if (props.hostScope.kind === "fixed") return;
+  const historyKey =
+    props.sandboxStaging === null
+      ? null
+      : JSON.stringify([
+          props.sandboxStaging.surfaceKey,
+          props.sandboxStaging.task?.epicId ?? null,
+        ]);
+  const scope = props.hostScope;
+  const pickerDisabled = disabled || scope.kind === "fixed";
+  const canPickAtDispatch = (hostId: string): boolean => {
+    if (pickerDisabled) return false;
+    if (scope.kind === "active") return true;
+    return (
+      (scope.onlyHostIds === null || scope.onlyHostIds.has(hostId)) &&
+      !scope.refusalByHostId.has(hostId) &&
+      (scope.unselectableExceptHostId === null ||
+        scope.unselectableExceptHostId === hostId) &&
+      scope.canPickAtDispatch?.(hostId) !== false
+    );
+  };
+  const handleSelectHost = (hostId: string): boolean | void => {
+    if (pickerDisabled) return false;
     // A `selected` scope owns the choice itself - routing a dialog-local
     // target through any app/window-wide seam is the bug this scope removes.
     if (props.hostScope.kind === "selected") {
@@ -630,6 +610,11 @@ export function ActiveHostWorkspaceControls(
     if (composerPin.selection !== hostId) {
       composerPin.setSelection(hostId);
     }
+    if (
+      composerPin.selection === hostId ||
+      composerPin.readResolvedHostId() === hostId
+    )
+      return true;
   };
 
   if (props.layout !== "inline") {
@@ -643,6 +628,9 @@ export function ActiveHostWorkspaceControls(
           heading="Host"
           hosts={visibleHostOptions}
           activeHostId={activeRows.shownHostId}
+          readHosts={hostOptions.readHosts}
+          canPickAtDispatch={canPickAtDispatch}
+          historyKey={historyKey}
           onSelect={handleSelectHost}
           refusalByHostId={refusalByHostId}
           inertExceptHostId={unselectableExceptHostId}
@@ -652,7 +640,7 @@ export function ActiveHostWorkspaceControls(
           // a row that accepts a click and does nothing reads as broken. A
           // SELECTED scope is the opposite case: the rows are live, they just
           // write to the caller's state instead of the directory.
-          disabled={disabled || props.hostScope.kind === "fixed"}
+          disabled={pickerDisabled}
           isLoading={hostOptions.isLoading}
           listsFailed={hostOptions.listsFailed}
           onRetryLists={hostOptions.retryLists}
@@ -663,13 +651,13 @@ export function ActiveHostWorkspaceControls(
           intent="pin"
         />
         <SandboxStagingExtras staging={staging} disabled={disabled} />
-        <section
-          aria-label="Folders"
-          data-testid="host-workspace-selector-folders-section"
-          className="w-full max-w-full min-w-0"
-        >
-          <DropdownMenuLabel>Folders</DropdownMenuLabel>
-          <SandboxWorkspaceSlot staging={staging}>
+        {sandboxStaged ? null : (
+          <section
+            aria-label="Folders"
+            data-testid="host-workspace-selector-folders-section"
+            className="w-full max-w-full min-w-0"
+          >
+            <DropdownMenuLabel>Folders</DropdownMenuLabel>
             <HomeWorkspaceRows
               workspaceSource={workspaceSource}
               resolvedFolders={resolved.folders}
@@ -681,12 +669,12 @@ export function ActiveHostWorkspaceControls(
               seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
-              emptySandbox={false}
+              sandboxStaged={false}
               disabled={disabled}
               disabledReason={disabledReason}
             />
-          </SandboxWorkspaceSlot>
-        </section>
+          </section>
+        )}
       </div>
     );
   }
@@ -697,11 +685,14 @@ export function ActiveHostWorkspaceControls(
     <WorkspaceHostSwitcher
       hosts={visibleHostOptions}
       activeHostId={activeRows.shownHostId}
+      readHosts={hostOptions.readHosts}
+      canPickAtDispatch={canPickAtDispatch}
+      historyKey={historyKey}
       onSelect={handleSelectHost}
       intent="pin"
       refusalByHostId={refusalByHostId}
       inertExceptHostId={unselectableExceptHostId}
-      disabled={disabled || props.hostScope.kind === "fixed"}
+      disabled={pickerDisabled}
       isLoading={hostOptions.isLoading}
       listsFailed={hostOptions.listsFailed}
       onRetryLists={hostOptions.retryLists}
@@ -711,8 +702,8 @@ export function ActiveHostWorkspaceControls(
   );
   const deviceSelect = wrapWorkspaceHostSwitcher(switcher, disabledReason);
   // The host switcher stays where it is while a sandbox is staged: only the
-  // workspace summary beside it reads `Empty sandbox`, so the picker that
-  // just staged keeps its trigger and focus.
+  // folder control beside it goes, so the picker that just staged keeps its
+  // trigger and focus.
   return (
     <>
       <HomeWorkspaceRows
@@ -726,7 +717,7 @@ export function ActiveHostWorkspaceControls(
         seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
-        emptySandbox={staging !== null && staging.stage !== null}
+        sandboxStaged={sandboxStaged}
         disabled={disabled}
         disabledReason={disabledReason}
       />
@@ -932,14 +923,6 @@ function wrapWorkspaceHostSwitcher(
   );
 }
 
-/**
- * A chat chip's staging key: it never stages (its picks fork), so the key
- * only keeps its shape sheet apart from every composer's.
- */
-function chatForkSurfaceKey(ownerId: string): string {
-  return `chat-fork:${ownerId}`;
-}
-
 function stagingComposer(
   staging: SandboxStaging | null,
 ): HostSwitcherComposerMode | null {
@@ -947,32 +930,11 @@ function stagingComposer(
 }
 
 /**
- * The popover's workspace slot: `Empty sandbox` while a sandbox is staged,
- * else the surface's own folder rows.
+ * A staged sandbox holds no folder until the agent or the terminal fetches
+ * one, so no folder control is shown for it.
  */
-function SandboxWorkspaceSlot(props: {
-  readonly staging: SandboxStaging | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  if (props.staging === null || props.staging.stage === null) {
-    return props.children;
-  }
-  return <EmptySandboxSummary />;
-}
-
-/**
- * A staged sandbox's workspace is the new host's, which holds no folder
- * until the agent or the terminal fetches one.
- */
-function EmptySandboxSummary(): ReactNode {
-  return (
-    <span
-      className="min-w-0 truncate px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70"
-      data-testid="workspace-summary-empty-sandbox"
-    >
-      {EMPTY_SANDBOX}
-    </span>
-  );
+function sandboxIsStaged(staging: SandboxStaging | null): boolean {
+  return staging !== null && staging.stage !== null;
 }
 
 /** The consequences block under the staged host, and the shape sheet. */
@@ -1030,8 +992,8 @@ function HomeWorkspaceRows(props: {
   readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
-  /** The summary reads `Empty sandbox`: a sandbox is staged. */
-  readonly emptySandbox: boolean;
+  /** A sandbox is staged, so the summary shows no folder control. */
+  readonly sandboxStaged: boolean;
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 }) {
@@ -1587,7 +1549,7 @@ function HomeWorkspaceRows(props: {
         <HomeWorkspaceSummaryControl
           items={items}
           hostSlot={props.hostSlot}
-          emptySandbox={props.emptySandbox}
+          sandboxStaged={props.sandboxStaged}
           addFolderPending={addFolderPending}
           onAddFolder={addFolders}
           onEditEnvironment={handleEditEnvironment}
@@ -1634,7 +1596,7 @@ function HomeWorkspaceRows(props: {
 function HomeWorkspaceSummaryControl(props: {
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly hostSlot: ReactNode;
-  readonly emptySandbox: boolean;
+  readonly sandboxStaged: boolean;
   readonly addFolderPending: boolean;
   readonly onAddFolder: AddFolderHandler;
   readonly onEditEnvironment: (workspacePath: string) => void;
@@ -1668,9 +1630,7 @@ function HomeWorkspaceSummaryControl(props: {
           {props.hostSlot}
         </div>
       )}
-      {props.emptySandbox ? (
-        <EmptySandboxSummary />
-      ) : (
+      {props.sandboxStaged ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={
@@ -2176,20 +2136,17 @@ interface InEpicSurfaceProps {
 function InEpicSurface(props: InEpicSurfaceProps) {
   const { surface } = props;
   const hostOptions = useHostOptions();
-  // A chat's chip lists as the composer does (In this task first, Yours,
-  // Sandboxes you started, New), and every pick forks: a host row onto that
-  // host, a New row onto the sandbox it describes.
   const chatStagingSurface = useInTaskSandboxStagingSurface(
     surface.epicId,
-    chatForkSurfaceKey(surface.ownerId),
+    `chat-transfer:${surface.ownerId}`,
     null,
     null,
   );
   const chatStaging = useSandboxStaging({
-    surface: surface.onForkOnNewSandbox !== null ? chatStagingSurface : null,
+    surface: surface.onMoveToHost !== null ? chatStagingSurface : null,
     memoryHostId: props.activeHostId,
     hosts: hostOptions.hosts,
-    forkOnNew: surface.onForkOnNewSandbox,
+    transfer: true,
   });
   const pickerHosts =
     props.activeHostId === null ||
@@ -2696,16 +2653,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     queueEditItemId,
   ]);
 
-  // `fork-on-switch` mode (and therefore this handler) is only offered for a
-  // chat surface - see the `HostWorkspaceSelector` render below. Chats are
-  // host-bound for life (clone-not-migrate), so picking another host here
-  // means forking onto it: the owning tile opens its fork dialog anchored at
-  // the chat's latest completed turn, preselected on the picked host, or says
-  // why it can't yet (turn still running / nothing to fork).
   const handleSelectHostForChat = (hostId: string): void => {
-    if (hostId === props.activeHostId) return;
-    if (surface.onForkOnHost === null) return;
-    surface.onForkOnHost(hostId);
+    if (hostId !== props.activeHostId) surface.onMoveToHost?.(hostId);
   };
 
   const activeRunNotice = activeRunNoticeFor(surface.hasActiveTurn);
@@ -3318,12 +3267,13 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const hostSwitcher = (
     <WorkspaceHostSwitcher
       hosts={pickerHosts}
+      readHosts={hostOptions.readHosts}
       activeHostId={props.activeHostId}
       onSelect={handleSelectHostForChat}
       intent="pin"
       refusalByHostId={NO_HOST_OPTION_REFUSALS}
       inertExceptHostId={null}
-      disabled={false}
+      disabled={surface.onMoveToHost === null}
       isLoading={hostOptions.isLoading}
       listsFailed={hostOptions.listsFailed}
       onRetryLists={hostOptions.retryLists}

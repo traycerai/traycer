@@ -31,7 +31,7 @@ export function StripNeedsYouScope(props: {
 }): ReactNode {
   const { headerItemIds, layoutItems, groups, customizations, tabs } =
     props.controller;
-  const items = useNeedsYouItems();
+  const items = useNeedsYouItems("all");
   const sample = useSampleScene();
   const byEpic = useMemo(() => groupNeedsYouByEpic(items), [items]);
   const derivedRowless = useMemo(() => {

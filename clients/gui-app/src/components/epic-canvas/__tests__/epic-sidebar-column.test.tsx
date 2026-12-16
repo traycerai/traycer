@@ -38,9 +38,14 @@ import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/ep
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabRef } from "@/stores/tabs/types";
+import {
+  labelledOrganization,
+  ownTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
@@ -220,7 +225,11 @@ function buildEditableTitleSession(
 function QueryWrapper(props: { readonly children: ReactNode }) {
   const [client] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <OrganizationContext value={organization.context}>
+        {props.children}
+      </OrganizationContext>
+    </QueryClientProvider>
   );
 }
 
@@ -248,28 +257,7 @@ function renderColumnWithSession(handle: OpenedStoreForTest) {
   );
 }
 
-/**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
- */
-function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
-}
+let organization = labelledOrganization();
 
 describe("<EpicSidebarColumn />", () => {
   beforeEach(() => {
@@ -281,6 +269,7 @@ describe("<EpicSidebarColumn />", () => {
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
     });
     useSidebarRailWidthStore.setState({ naturalWidthPxByTabId: {} });
+    useSideTabStripStore.setState(useSideTabStripStore.getInitialState(), true);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useSelectionAuthorityStore.getState().reset();
@@ -648,11 +637,24 @@ describe("<EpicSidebarColumn />", () => {
     );
     expect(column.style.width).toBe(`${MIN_SIDEBAR_WIDTH_PX}px`);
 
+    // Move back under the 200px floor but above the 124px collapse threshold
+    // so release commits the floor width instead of collapsing.
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 150,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.width).toBe(`${MIN_SIDEBAR_WIDTH_PX}px`);
+
     fireEvent(
       handle,
       pointerEvent("pointerup", {
         pointerId: 7,
-        clientX: -5000,
+        clientX: 150,
         clientY: 10,
         button: 0,
       }),
@@ -660,6 +662,7 @@ describe("<EpicSidebarColumn />", () => {
     expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
       MIN_SIDEBAR_WIDTH_PX,
     );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
   });
 
   it("keeps a live drag from going narrower than the widest mounted rail's reported floor", () => {
@@ -692,16 +695,528 @@ describe("<EpicSidebarColumn />", () => {
     );
     expect(column.style.width).toBe("260px");
 
+    // Release under the 260px floor but above its 154px collapse threshold so
+    // the floor width commits instead of collapsing.
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 200,
+        clientY: 10,
+        button: 0,
+      }),
+    );
     fireEvent(
       handle,
       pointerEvent("pointerup", {
         pointerId: 7,
-        clientX: -5000,
+        clientX: 200,
         clientY: 10,
         button: 0,
       }),
     );
     expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(260);
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+  });
+
+  it("dims the panel while held past the collapse point and collapses on release without overwriting the stored width", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(column.style.width).toBe(`${MIN_SIDEBAR_WIDTH_PX}px`);
+    expect(column.style.opacity).toBe("0.5");
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(column.dataset.collapsed).toBe("true");
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("clears the collapse dim and commits the width when dragged back above the collapse point before release", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 160,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("");
+    expect(column.style.width).toBe(`${MIN_SIDEBAR_WIDTH_PX}px`);
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 160,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      MIN_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("clears the collapse dim, restores the width, and stays open on pointer-cancel while dimmed", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 9,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 9,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointercancel", {
+        pointerId: 9,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(column.style.opacity).toBe("");
+    expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+  });
+
+  it("reopens at the pre-drag width after a drag-collapse", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+
+    act(() => {
+      useLeftPanelStore.getState().toggleMainCollapsed(TAB_ID);
+    });
+
+    expect(column.dataset.collapsed).toBe("false");
+    expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
+  });
+
+  it("scales the collapse point with a wider mounted rail floor", () => {
+    act(() => {
+      useSidebarRailWidthStore
+        .getState()
+        .setRailNaturalWidthPx("other-tab", 260);
+    });
+    const { handle, column } = setUpDragSurface();
+
+    // At a 260px floor the collapse midpoint is (260 + 48) / 2 = 154px.
+    // Releasing at 170 stores the 260px floor without collapsing.
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 170,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("");
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 170,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(260);
+
+    // Releasing at 140 (below 154) collapses instead.
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 8,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 8,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+  });
+
+  it("leaves the left task list collapsed state unchanged when drag-collapsing the task sidebar", () => {
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
+    const { handle } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
+  });
+
+  it("does not collapse when pointerup lands above the collapse point after a dimmed move with no intervening move", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 110,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      MIN_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("collapses when pointerup lands below the collapse point after an undimmed move with no intervening move", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 110,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(column.dataset.collapsed).toBe("true");
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("cancels a dimmed drag on lostpointercapture for the same pointerId and releases the resize lock for a new drag", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("lostpointercapture", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(column.style.opacity).toBe("");
+    expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+
+    // A later release for the ended pointerId does not collapse or commit.
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+
+    // A fresh drag commits, proving the global panel-resize lock was released.
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX + 60,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX + 60,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX + 60,
+    );
+  });
+
+  it("ignores lostpointercapture for a different pointerId during a drag", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("lostpointercapture", {
+        pointerId: 99,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(column.dataset.collapsed).toBe("true");
   });
 
   it("restores the pre-drag inline width on pointer-cancel without committing", () => {
@@ -745,6 +1260,7 @@ describe("<EpicSidebarColumn />", () => {
 
 describe("<EpicSidebarColumn /> panel task header", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     window.localStorage.clear();
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
@@ -903,15 +1419,15 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(writes[0]).toMatchObject({ title: "Queued title" });
   });
 
-  it("tints the chip with the tab's own colour when it has one", () => {
+  it("tints the chip with the first colour of the task's labels", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-    // The colour is written onto the strip's own layout item, so the ref has
-    // to be present in it first - unlike the epic-canvas tab record, this
-    // store has no seed for a ref that was never opened through it.
-    useTabsStore.getState().ensurePresent({ kind: "epic", id: TAB_ID });
-    seedTabColor({ kind: "epic", id: TAB_ID }, "#3355ee");
+    // Listed by name, so "Alpha" is the first whatever order they were added in.
+    organization.setTaskLabels(EPIC_ID, [
+      ownTaskLabel("Beta", "#ee5533"),
+      ownTaskLabel("Alpha", "#3355ee"),
+    ]);
 
     renderColumn();
 
@@ -921,7 +1437,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(chip.style.getPropertyValue("--side-tab-tint")).toBe("#3355ee");
   });
 
-  it("falls back to the epic's auto tint when the tab has no colour", () => {
+  it("falls back to the epic's auto tint when the task has no coloured label", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");

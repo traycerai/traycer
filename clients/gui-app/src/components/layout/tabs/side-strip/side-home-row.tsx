@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactNode, SyntheticEvent } from "react";
 import { House } from "lucide-react";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
+import { NO_TAB_COLORS } from "@/stores/tabs/types";
 import { HomeTabContextMenu } from "../tab-strip-context-menu";
 import {
   SideTabRow,
@@ -81,7 +82,7 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       shape="row"
       active={isActive}
       session={null}
-      tint={null}
+      colors={NO_TAB_COLORS}
       inBlock={false}
       titleIcon={titleIcon}
       tile={{ kind: "icon", icon }}
@@ -92,7 +93,8 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       disclosure={null}
       title={HOME_LABEL}
       hoverCardBody={HOME_LABEL}
-      hoverCardOnOverflow={false}
+      // The expanded row already reads "Home"; only the rail's bare icon needs it said.
+      hoverCardOnOverflow={variant === "expanded"}
       leaderBadge={null}
       close={null}
       dropIndicator={null}

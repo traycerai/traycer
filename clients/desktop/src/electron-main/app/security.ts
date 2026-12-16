@@ -6,6 +6,7 @@ import { CONTENT_SECURITY_POLICY } from "../../shared/content-security-policy";
 import { isDevBuild } from "../../config";
 import { devRendererOriginFromEnv } from "../../ipc-contracts/dev-renderer-origin";
 import {
+  isSandboxArtifactUrl,
   isSandboxLoaderUrl,
   isSandboxUrl,
   parseSandboxArtifactUrl,
@@ -370,10 +371,13 @@ const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
 /**
  * The permission decision for a request or check from a frame BELOW the app
  * document. The app's only subframes are sandbox trees (agent pages,
- * wireframes, MCP Apps), so the trusted grants above are main-frame only. A
- * sandbox root gets exactly the permissions its loader URL declared in
- * `?perm=` - the same list its iframe `allow` attribute was built from - and
- * every other subframe gets nothing. `media` is granted per media type.
+ * wireframes, MCP Apps, served artifact pages), so the trusted grants above
+ * are main-frame only. A sandbox root on the loader gets exactly the
+ * permissions its URL declared in `?perm=` - the same list its iframe `allow`
+ * attribute was built from. A served artifact page gets `fullscreen` alone,
+ * which its frame delegates (gui-app `sandboxAllowAttribute`) so a
+ * `<video>` on it can go fullscreen. Every other subframe gets nothing.
+ * `media` is granted per media type.
  */
 export function isSandboxSubframePermissionGranted(
   permission: string,
@@ -381,6 +385,7 @@ export function isSandboxSubframePermissionGranted(
   mediaTypes: readonly string[],
 ): boolean {
   if (!isSandboxUrl(requestingUrl)) return false;
+  if (permission === "fullscreen") return isSandboxArtifactUrl(requestingUrl);
   const grants = sandboxDeclaredGrants(requestingUrl);
   if (permission !== "media") return grants.has(permission);
   return (

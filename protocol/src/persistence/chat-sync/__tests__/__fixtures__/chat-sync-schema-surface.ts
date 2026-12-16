@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 24
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 24
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 24
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 23
+              "const": 24
             }
           },
           "required": [
@@ -2493,6 +2493,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "occurredAt": {
                                     "type": "number"
+                                  },
+                                  "fromCreator": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -4995,6 +4999,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "dismissed"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "nextSteps": {
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string"
+                                              }
                                             }
                                           },
                                           "required": [

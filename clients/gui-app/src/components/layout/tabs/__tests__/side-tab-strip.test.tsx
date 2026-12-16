@@ -9,6 +9,15 @@
  * macOS title row appears only when the strip owns the title bar.
  */
 import { useEffect } from "react";
+import {
+  customTaskLabel,
+  labelledOrganization,
+  labelsView,
+  organizationContextOf,
+  ownTaskLabel,
+  systemTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -47,6 +56,7 @@ import {
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
@@ -572,6 +582,8 @@ function NewTaskTarget(): null {
   return null;
 }
 
+let organization = labelledOrganization();
+
 function buildRouter(
   initialPath: string,
   strip: StripOptions,
@@ -584,25 +596,27 @@ function buildRouter(
   const rootRoute = createRootRoute({
     component: () => (
       <QueryClientProvider client={queryClient}>
-        <NewTaskTarget />
-        <TooltipProvider>
-          <WindowsBridgeContext.Provider
-            value={{ bridge: null, hasHydrated: strip.hydrated }}
-          >
-            <SheetJoinScope>
-              <MobileStripFormContext.Provider value={phoneForm}>
-                <MobileExpandedStripFitsContext.Provider value={expandedFits}>
-                  <TaskListInDrawerContext.Provider value={drawer.value}>
-                    <SideTabStrip
-                      edge={strip.edge}
-                      ownsTitleBar={strip.ownsTitleBar}
-                    />
-                  </TaskListInDrawerContext.Provider>
-                </MobileExpandedStripFitsContext.Provider>
-              </MobileStripFormContext.Provider>
-            </SheetJoinScope>
-          </WindowsBridgeContext.Provider>
-        </TooltipProvider>
+        <OrganizationContext value={organization.context}>
+          <NewTaskTarget />
+          <TooltipProvider>
+            <WindowsBridgeContext.Provider
+              value={{ bridge: null, hasHydrated: strip.hydrated }}
+            >
+              <SheetJoinScope>
+                <MobileStripFormContext.Provider value={phoneForm}>
+                  <MobileExpandedStripFitsContext.Provider value={expandedFits}>
+                    <TaskListInDrawerContext.Provider value={drawer.value}>
+                      <SideTabStrip
+                        edge={strip.edge}
+                        ownsTitleBar={strip.ownsTitleBar}
+                      />
+                    </TaskListInDrawerContext.Provider>
+                  </MobileExpandedStripFitsContext.Provider>
+                </MobileStripFormContext.Provider>
+              </SheetJoinScope>
+            </WindowsBridgeContext.Provider>
+          </TooltipProvider>
+        </OrganizationContext>
       </QueryClientProvider>
     ),
   });
@@ -786,7 +800,7 @@ function openGroupWithTabAndSplit(): void {
   const three = seed("Three");
   const four = seed("Four");
   const refs = [one, two, three, four];
-  const member = { color: null, icon: null, groupId: "g" };
+  const member = { groupId: "g" };
   useTabsStore.setState({
     version: 2,
     items: [
@@ -836,6 +850,8 @@ function expectTopBlockAndFoot(): void {
 
 interface RevealShim {
   readonly scrolled: () => number;
+  readonly reads: () => number;
+  readonly resetReads: () => void;
   readonly restore: () => void;
 }
 
@@ -861,20 +877,24 @@ function installRevealGeometry(
     node !== null && node.hasAttribute("data-layout-passive-members");
   const isSection = (node: Element | null): boolean =>
     node !== null && node.hasAttribute("data-strip-section");
+  let reads = 0;
   HTMLElement.prototype.getBoundingClientRect = function boxFor(
     this: HTMLElement,
   ): DOMRect {
-    if (isScroller(this)) return new DOMRect(0, 0, 200, 300);
+    if (isScroller(this)) {
+      return new DOMRect(0, 0, 200, 300);
+    }
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
     if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
+    if (this.hasAttribute("data-strip-item-id") || isSection(this)) reads += 1;
     const box = memberBox();
     if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
     }
-    return new DOMRect(0, box.top, 200, box.bottom - box.top);
+    return new DOMRect(0, box.top - scrolled, 200, box.bottom - box.top);
   };
   let scrolled = 0;
   Object.defineProperty(Element.prototype, "scrollTop", {
@@ -886,6 +906,10 @@ function installRevealGeometry(
   });
   return {
     scrolled: () => scrolled,
+    reads: () => reads,
+    resetReads: () => {
+      reads = 0;
+    },
     restore: () => {
       // jsdom defines the method on `Element`, so without an own descriptor
       // the override is the one own property to remove.
@@ -908,30 +932,65 @@ function installRevealGeometry(
 }
 
 /**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
+ * A tab's colours as the account holds them: one label of each colour on the
+ * tab's task, named in the order given so the strip lists them that way.
  */
+function seedTabColors(ref: TabRef, colors: ReadonlyArray<string>): void {
+  organization.setTaskLabels(
+    ref.id,
+    colors.map((color, index) => ownTaskLabel(`Label ${String(index)}`, color)),
+  );
+}
+
 function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
+  seedTabColors(ref, [color]);
+}
+
+const BAR_COLORS = ["#111111", "#222222", "#333333", "#444444", "#555555"];
+
+/**
+ * What a row's bar draws for 0, 1, 2, 3 and 5 labels: one piece per colour up
+ * to three, and past three the first two pieces and the three dots.
+ */
+const BAR_CASES = [
+  { labels: 0, pieces: [], dots: 0 },
+  { labels: 1, pieces: BAR_COLORS.slice(0, 1), dots: 0 },
+  { labels: 2, pieces: BAR_COLORS.slice(0, 2), dots: 0 },
+  { labels: 3, pieces: BAR_COLORS.slice(0, 3), dots: 0 },
+  { labels: 5, pieces: BAR_COLORS.slice(0, 2), dots: 3 },
+];
+
+/** A desktop task-list row's own box: its colour bar sits beside the tab it frames. */
+function taskListRowOf(epicId: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(
+    `[data-task-list-row="${epicId}"]`,
+  );
+  if (row === null) throw new Error(`no task-list row for ${epicId}`);
+  return row;
+}
+
+/** What an expanded row's accent bar draws: its pieces' colours and its dots. */
+interface RowBar {
+  readonly accent: string | undefined;
+  readonly pieces: ReadonlyArray<string>;
+  readonly dots: number;
+}
+
+function barOf(row: HTMLElement): RowBar {
+  const bar = within(row).getByTestId("side-tab-accent");
+  return {
+    accent: bar.dataset.accent,
+    pieces: Array.from(
+      bar.querySelectorAll<HTMLElement>("[data-accent-piece]"),
+      (piece) => piece.style.getPropertyValue("--side-tab-accent"),
+    ),
+    dots: bar.querySelector("[data-accent-more]")?.children.length ?? 0,
+  };
 }
 
 describe("<SideTabStrip />", () => {
   beforeEach(() => {
+    organization = labelledOrganization();
     queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -972,6 +1031,159 @@ describe("<SideTabStrip />", () => {
     expect(spacer.nextElementSibling).toBe(
       screen.getByTestId("side-strip-foot"),
     );
+  });
+
+  describe("a task-list row's colour bar", () => {
+    it.each(BAR_CASES)(
+      "draws a task with $labels labels as $pieces.length pieces, in label order, and dots only past three",
+      async ({ labels, pieces, dots }) => {
+        const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+        seedTabColors(alpha, BAR_COLORS.slice(0, labels));
+        await renderStrip("/elsewhere", LEFT_STRIP);
+
+        expect(barOf(taskListRowOf("e-alpha"))).toEqual({
+          accent: String(labels > 0),
+          pieces,
+          dots,
+        });
+      },
+    );
+
+    it("lists the person's own labels by name ignoring case before other people's, and skips a system label and a label with no colour", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization.setTaskLabels(alpha.id, [
+        customTaskLabel({
+          ownerId: "user-bbb",
+          name: "Aardvark",
+          color: "#333333",
+        }),
+        systemTaskLabel("imported"),
+        ownTaskLabel("Zebra", "#222222"),
+        ownTaskLabel("Plain", null),
+        ownTaskLabel("apple", "#111111"),
+      ]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(barOf(taskListRowOf("e-alpha"))).toEqual({
+        accent: "true",
+        pieces: ["#111111", "#222222", "#333333"],
+        dots: 0,
+      });
+    });
+
+    it("lists other people's labels by owner id, then by name", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization.setTaskLabels(alpha.id, [
+        customTaskLabel({
+          ownerId: "user-bbb",
+          name: "Aardvark",
+          color: "#333333",
+        }),
+        customTaskLabel({
+          ownerId: "user-aaa",
+          name: "Zulu",
+          color: "#222222",
+        }),
+        ownTaskLabel("Zebra", "#111111"),
+      ]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(barOf(taskListRowOf("e-alpha")).pieces).toEqual([
+        "#111111",
+        "#222222",
+        "#333333",
+      ]);
+    });
+
+    it("redraws a mounted row as a label is added, recoloured and removed", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const bar = (): RowBar => barOf(taskListRowOf("e-alpha"));
+      const setLabels = (colors: ReadonlyArray<readonly [string, string]>) => {
+        act(() => {
+          organization.setTaskLabels(
+            alpha.id,
+            colors.map(([name, color]) => ownTaskLabel(name, color)),
+          );
+        });
+      };
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+
+      setLabels([["Ant", "#111111"]]);
+      expect(bar()).toEqual({ accent: "true", pieces: ["#111111"], dots: 0 });
+
+      setLabels([
+        ["Ant", "#111111"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#111111", "#222222"]);
+
+      setLabels([
+        ["Ant", "#333333"],
+        ["Bee", "#222222"],
+      ]);
+      expect(bar().pieces).toEqual(["#333333", "#222222"]);
+
+      setLabels([["Bee", "#222222"]]);
+      expect(bar().pieces).toEqual(["#222222"]);
+
+      setLabels([]);
+      expect(bar()).toEqual({ accent: "false", pieces: [], dots: 0 });
+    });
+
+    it("draws nothing of a personal appearance an older host still sends: no bar colour and no icon", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      organization = {
+        ...organization,
+        context: organizationContextOf({
+          ...labelsView({}),
+          appearances: [
+            { taskId: alpha.id, version: "1", color: "#12ab34", icon: "🚀" },
+          ],
+        }),
+      };
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const row = taskListRowOf("e-alpha");
+      expect(barOf(row)).toEqual({ accent: "false", pieces: [], dots: 0 });
+      expect(row.textContent).not.toContain("🚀");
+    });
+  });
+
+  describe("the collapsed rail's tile", () => {
+    it("draws the ring in the first colour alone", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      seedTabColors(alpha, BAR_COLORS.slice(0, 3));
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const ring = within(screen.getByTestId("tab-epic-e-alpha")).getByTestId(
+        "side-tab-accent",
+      );
+      expect(ring.style.getPropertyValue("--side-tab-accent")).toBe("#111111");
+      expect(ring.querySelector("[data-accent-piece]")).toBeNull();
+    });
+
+    it("shows the title's initials, whatever icon a personal appearance an older host still sends names", async () => {
+      const [fixLogin] = openEpicTabs(["Fix login", "Beta"]);
+      organization = {
+        ...organization,
+        context: organizationContextOf({
+          ...labelsView({}),
+          appearances: [
+            { taskId: fixLogin.id, version: "1", color: "#12ab34", icon: "🚀" },
+          ],
+        }),
+      };
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const tile = screen.getByTestId("tab-epic-e-fix-login");
+      expect(tile.textContent).toBe("FL");
+      expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
+        "false",
+      );
+    });
   });
 
   describe("in the phone shell's expanded strip", () => {
@@ -1282,22 +1494,162 @@ describe("<SideTabStrip />", () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     let selected = { top: 0, bottom: 32 };
     const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
     try {
       await renderStrip("/elsewhere", LEFT_STRIP);
       await screen.findByTestId("tab-epic-e-beta");
       expect(geometry.scrolled()).toBe(0);
+      act(() => DeliverableResizeObserver.deliver());
 
       // Beta's row sits 100px past the scroller's 300px bottom edge.
       selected = { top: 368, bottom: 400 };
       const beta = refs.at(1);
       if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(100);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(100);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips selected geometry when an activated row fits in the scroller", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const selected = { top: 40, bottom: 72 };
+    const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 300 },
+      });
+      const beta = refs.at(1);
+      if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
+
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
 
-      expect(geometry.scrolled()).toBe(100);
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(0);
     } finally {
       geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the reveal position across two activations before observer delivery", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const alpha = refs.at(0);
+    const beta = refs.at(1);
+    if (alpha === undefined || beta === undefined)
+      throw new Error("expected two tabs");
+    const geometry = installRevealGeometry(() =>
+      useTabsStore.getState().activeItemId === tabItemId(alpha)
+        ? { top: 260, bottom: 292 }
+        : { top: 292, bottom: 324 },
+    );
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 600 },
+      });
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+      expect(geometry.scrolled()).toBe(24);
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+      });
+      expect(geometry.scrolled()).toBe(24);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reveals after an inactive close before focus recovery, without a second observer read", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+    const inactive = refs[1];
+    const selected = refs[2];
+    let member = { top: 368, bottom: 400 };
+    const geometry = installRevealGeometry(() => member);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    let recoveryScrollTop: number | null = null;
+    const onFocus = (event: FocusEvent): void => {
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.matches(
+          '[data-section-new], [data-section-fold], [data-testid="task-list-environment-switcher"]',
+        )
+      )
+        recoveryScrollTop = geometry.scrolled();
+    };
+    try {
+      act(() => {
+        useTabsStore.getState().focusRef(selected);
+      });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.scrolled()).toBe(100);
+
+      // The user has scrolled away from the selected row. Removing the
+      // inactive row before it moves the still selected row up by one line.
+      scroller.scrollTop = 0;
+      member = { top: 336, bottom: 368 };
+      const focusedInactive = screen.getByTestId("tab-epic-e-beta");
+      act(() => focusedInactive.focus());
+      expect(document.activeElement).toBe(focusedInactive);
+      document.addEventListener("focusin", onFocus);
+      geometry.resetReads();
+
+      act(() => {
+        useTabsStore.getState().dropRef(inactive);
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(tabItemId(selected));
+      await waitFor(() => {
+        expect(recoveryScrollTop).not.toBeNull();
+      });
+
+      expect(recoveryScrollTop).toBe(68);
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(68);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(68);
+    } finally {
+      document.removeEventListener("focusin", onFocus);
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -4791,6 +5143,96 @@ describe("<SideTabStrip />", () => {
         listedCloudTask("e-alpha", VIEWER, null),
         listedCloudTask("e-beta", OTHER, OTHER),
       ];
+
+      it.each([
+        {
+          sections: "one section",
+          multiple: false,
+          recoverySelector:
+            '[data-section-new], [data-testid="task-list-environment-switcher"]',
+        },
+        {
+          sections: "multiple sections",
+          multiple: true,
+          recoverySelector: '[data-section-fold="personal"]',
+        },
+      ])(
+        "recovers a focused panel toggle in $sections after a same-count selection switch",
+        async ({ multiple, recoverySelector }) => {
+          if (multiple) {
+            useHostLocalTasksStore
+              .getState()
+              .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
+          }
+          listing.viewerId = VIEWER;
+          listing.tasks = multiple
+            ? betaShared
+            : [
+                listedCloudTask("e-alpha", VIEWER, null),
+                listedCloudTask("e-beta", VIEWER, null),
+              ];
+          const selected = openEpicTabs(["Alpha", "Beta"])[1];
+
+          let member = { top: 0, bottom: 32 };
+          const geometry = installRevealGeometry(() => member);
+          DeliverableResizeObserver.instances.clear();
+          vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+          let recoveryScrollTop: number | null = null;
+          let recoveryControl: HTMLElement | null = null;
+          const onFocus = (event: FocusEvent): void => {
+            if (
+              event.target instanceof HTMLElement &&
+              event.target.matches(recoverySelector)
+            ) {
+              recoveryControl = event.target;
+              recoveryScrollTop = geometry.scrolled();
+            }
+          };
+          document.addEventListener("focusin", onFocus);
+          try {
+            await renderStrip("/elsewhere", LEFT_STRIP);
+            act(() => DeliverableResizeObserver.deliver());
+            expect(geometry.scrolled()).toBe(0);
+
+            expect(
+              document.querySelectorAll("[data-task-list-section]"),
+            ).toHaveLength(multiple ? 3 : 1);
+            const focusedToggle = screen.getByTestId("task-row-panel-toggle");
+            act(() => focusedToggle.focus());
+            expect(document.activeElement).toBe(focusedToggle);
+            member = { top: 368, bottom: 400 };
+            geometry.resetReads();
+
+            act(() => {
+              useTabsStore.getState().focusRef(selected);
+            });
+            expect(useTabsStore.getState().items).toHaveLength(2);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              tabItemId(selected),
+            );
+            await waitFor(() => {
+              expect(recoveryControl).not.toBeNull();
+            });
+
+            expect(document.activeElement).toBe(recoveryControl);
+            expect(recoveryScrollTop).toBe(100);
+            expect(geometry.reads()).toBeGreaterThan(0);
+            expect(geometry.scrolled()).toBe(100);
+
+            geometry.resetReads();
+            act(() => DeliverableResizeObserver.deliver());
+
+            expect(geometry.reads()).toBe(0);
+            expect(geometry.scrolled()).toBe(100);
+            expect(document.activeElement).toBe(recoveryControl);
+          } finally {
+            document.removeEventListener("focusin", onFocus);
+            geometry.restore();
+            DeliverableResizeObserver.instances.clear();
+            vi.unstubAllGlobals();
+          }
+        },
+      );
 
       it("builds fixtures the protocol accepts", () => {
         expect(

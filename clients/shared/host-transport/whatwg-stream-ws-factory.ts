@@ -45,6 +45,10 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private readonly url: string;
   private readonly ticket: DialTicket;
   readonly dialStarted: Promise<void>;
+  private readonly enqueuedAt: number;
+  private grantedAt: number | null = null;
+  private openedAt: number | null = null;
+
   private native: WebSocket | null = null;
   private readonly makeSocket: (url: string) => WebSocket;
   /**
@@ -68,10 +72,20 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     }
     this.url = url;
     this.makeSocket = makeSocket;
+    this.enqueuedAt = performance.now();
     this.ticket = hostDialGate.acquire(priority, () => {
+      this.grantedAt = performance.now();
       this.dial();
     });
     this.dialStarted = this.ticket.granted;
+  }
+
+  get dialTiming(): StreamWebSocketLike["dialTiming"] {
+    return {
+      enqueuedAt: this.enqueuedAt,
+      grantedAt: this.grantedAt,
+      openedAt: this.openedAt,
+    };
   }
 
   private dial(): void {
@@ -97,6 +111,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     // Released on the FIRST of open/error/close - the three events that end a
     // pending handshake. Idempotent, so the usual error-then-close pair is free.
     native.addEventListener("open", () => {
+      this.openedAt = performance.now();
       this.ticket.release();
       // Aborted mid-dial: the caller has given up on this socket and its close
       // has already been issued, so an `open` that lands anyway is not its
@@ -178,10 +193,23 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     const native = this.native;
     // Construction failed; its own close is already scheduled.
     if (native === null) return;
-    // Stop the pending handshake before a synchronous handoff. A failed
-    // connection can take much longer to emit its final close.
-    native.close(code, reason);
+    // Hand the slot back HERE rather than leaving it to the native
+    // `open`/`error`/`close` listeners. Those still release it (the call is
+    // idempotent), but only when the platform gets round to ending a handshake
+    // we have already abandoned - which for the black-holed host that produced
+    // the `dial-timeout` is exactly the wait the gate must not be doing. The
+    // release is unconditional because it is owed for an OPEN socket too: the
+    // listeners will have released that one already, and asking twice is free.
     this.ticket.release();
+    // Closing a still-CONNECTING socket makes the browser log "WebSocket is
+    // closed before the connection is established", which is the cost this
+    // branch used to defer to avoid. Paying it is the point: it is a console
+    // line, while not closing leaves a real pending connection against the
+    // browser's own per-renderer ceiling - the very ceiling the gate exists to
+    // stay under. Releasing the ticket without closing would be the worst of
+    // the three: the gate would admit a replacement dial while the platform
+    // still held the abandoned one.
+    native.close(code, reason);
   }
 }
 

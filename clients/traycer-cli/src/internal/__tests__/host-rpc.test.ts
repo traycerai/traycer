@@ -84,12 +84,9 @@ import {
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
-  simulatorStreamServerFrameSchemaV11,
+  simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import {
-  artifactSubscribeServerFrameSchemaV15,
-  artifactSubscribeV17,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -1324,6 +1321,38 @@ describe("callHostRpc", () => {
       },
     });
   });
+
+  it.each([
+    ["E_FACTORY_METRIC_NOT_FOUND", CLI_ERROR_CODES.FACTORY_METRIC_NOT_FOUND],
+    ["E_FACTORY_METRIC_CONFLICT", CLI_ERROR_CODES.FACTORY_METRIC_CONFLICT],
+    [
+      "E_FACTORY_METRICS_NOT_OFFERED",
+      CLI_ERROR_CODES.FACTORY_METRICS_NOT_OFFERED,
+    ],
+  ] as const)(
+    "maps the host's %s refusal of a metrics publish to the same-named CLI code",
+    async (hostCode, cliCode) => {
+      expect(cliCode).toBe(hostCode);
+      expect(EXPECTED_CLI_ERROR_CODES.has(cliCode)).toBe(true);
+      await expect(
+        toAgentCliError(
+          Promise.reject(
+            new HostRpcError({
+              code: hostCode,
+              message: "The metric is not defined for this task.",
+              requestId: "r1",
+              method: "host.factory.metrics.publish",
+              fatalDetails: null,
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: cliCode,
+        message: "traycer: The metric is not defined for this task.",
+        details: null,
+      });
+    },
+  );
 
   it("maps oversized agent messages to invalid argument", async () => {
     await expect(
@@ -2784,7 +2813,7 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
 
 describe("canonical stream frame pairing (simulator streams)", () => {
   // The shared `simulator-*-stream-client.ts` wrappers parse with these two
-  // explicit versioned schemas (sessions and stream `V11`); a later minor
+  // explicit versioned schemas (sessions `V11`, stream `V10`); a later minor
   // that leaves them behind would silently strip its new keys
   // (`protocol/README.md`, "Opening a new minor on a stream"), so the pin is
   // held here by identity.
@@ -2796,30 +2825,20 @@ describe("canonical stream frame pairing (simulator streams)", () => {
     ).toBe(simulatorSessionsServerFrameSchemaV11);
   });
 
-  it("simulatorStreamServerFrameSchemaV11 is the canonical serverFrameSchema for simulator.stream", () => {
+  it("simulatorStreamServerFrameSchemaV10 is the canonical serverFrameSchema for simulator.stream", () => {
     expect(
       latestStreamServerFrameSchema(hostStreamRpcRegistry["simulator.stream"]),
-    ).toBe(simulatorStreamServerFrameSchemaV11);
+    ).toBe(simulatorStreamServerFrameSchemaV10);
   });
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("keeps the V15 server frame for minors 5 and 6", () => {
-    const versions = hostStreamRpcRegistry["artifact.subscribe"][1].versions;
-    expect(versions[5]?.contract.serverFrameSchema).toBe(
-      artifactSubscribeServerFrameSchemaV15,
-    );
-    expect(versions[6]?.contract.serverFrameSchema).toBe(
-      artifactSubscribeServerFrameSchemaV15,
-    );
-  });
-
-  it("artifactSubscribeV17.serverFrameSchema is canonical for latest artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeV17.serverFrameSchema);
+    ).toBe(artifactSubscribeServerFrameSchemaV15);
   });
 });
 

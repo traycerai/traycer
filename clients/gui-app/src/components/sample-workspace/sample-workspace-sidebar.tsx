@@ -183,7 +183,6 @@ export function SampleWorkspaceSidebar(): ReactNode {
           chip={
             <MonogramChip
               tile={sideTabTileOf({
-                appearance: null,
                 title: SAMPLE_TASK_TITLE,
                 titleGenerating: false,
                 fallback: null,
@@ -342,7 +341,6 @@ function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
  */
 const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
   bots: SampleAgentsBody,
-  threads: sampleEmptyBody("threads"),
   artifacts: SampleArtifactsBody,
   terminals: sampleEmptyBody("terminals"),
   browsers: sampleEmptyBody("browsers"),

@@ -245,7 +245,6 @@ export function createArtifactLaneAdapter(
         }
         emit({
           kind: "doc-snapshot",
-          ...(frame.boundOpening ? { boundOpening: true } : {}),
           authorityEpoch: frame.authorityEpoch,
           docId: artifactId,
           docGuid: frame.docGuid,

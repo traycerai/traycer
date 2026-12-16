@@ -85,7 +85,6 @@ function snapshotFrame() {
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: [],
     deletedArtifacts: objectTombstones(),
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   };
@@ -101,7 +100,6 @@ function deltaFrame() {
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
 }
@@ -312,7 +310,6 @@ function liveSnapshotFrame(records: readonly unknown[]) {
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: records,
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   };
@@ -328,7 +325,6 @@ function liveDeltaFrame(records: readonly unknown[]) {
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
 }

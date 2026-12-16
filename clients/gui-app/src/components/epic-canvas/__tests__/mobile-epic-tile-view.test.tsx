@@ -231,7 +231,7 @@ vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", async () => {
 });
 
 // ActiveTabBody's published-copy fallback (`usePublishedChatFallbackRef`)
-// reads reachability, the active host, the host client, cloud chats, and the
+// reads reachability, the canvas host, the host client, cloud chats, and the
 // chat session registry through these hook seams, unconditionally on every
 // render regardless of tab type - stubbed the same way `tab-group-view.test`
 // stubs them so this provider-less suite never reaches `useQueryClient`. None

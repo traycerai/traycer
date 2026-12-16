@@ -348,7 +348,6 @@ export function startEpicRuntimeWorkerHost(
   let currentUserId: string | null = null;
   let viewerEpoch = 0;
   let externalFactsEpoch: number | null = null;
-  let taskAttemptId: string | undefined;
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -731,12 +730,7 @@ export function startEpicRuntimeWorkerHost(
         return;
       }
       case "stream/frame": {
-        taskAttemptId = event.taskAttemptId;
-        try {
-          streams.deliverFrame(event.frame);
-        } finally {
-          taskAttemptId = undefined;
-        }
+        streams.deliverFrame(event.frame);
         return;
       }
       case "stream/session-version": {
@@ -901,16 +895,7 @@ export function startEpicRuntimeWorkerHost(
           revision: projectionRevision,
           value:
             typeof value === "object" && value !== null
-              ? {
-                  ...value,
-                  externalFactsEpoch,
-                  ...(taskAttemptId
-                    ? { taskSourceAttemptId: taskAttemptId }
-                    : {}),
-                  ...(taskAttemptId && "taskOpeningRevision" in value
-                    ? { taskAttemptId }
-                    : {}),
-                }
+              ? { ...value, externalFactsEpoch }
               : value,
         },
         NO_TRANSFER,

@@ -54,6 +54,7 @@ import {
   selectorCapture,
   submitCapture,
   createChatCapture,
+  createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
 
@@ -214,6 +215,7 @@ function createChatHarness(): {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           };
           return client;
@@ -291,7 +293,6 @@ export function emitChatSnapshot(
         updatedAt: 0,
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
         isTitleEditedByUser: false,
         settings: QUEUED_SETTINGS,
         activeSessionChain: null,
@@ -514,6 +515,7 @@ export function resetQueueEditTileTest(): void {
   submitCapture.onSubmitMessage = null;
   submitCapture.onSideChat = null;
   createChatCapture.calls.length = 0;
+  createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
@@ -535,26 +537,23 @@ export function cleanUpQueueEditTileTest(): void {
   resetFocusedComposerControlsForTests();
 }
 
-export function renderChatTile(): void {
+export function renderChatTile(): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://example.com",
+    authnBaseUrl: "https://auth.example.com",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  const tree = () => (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider
-          runnerHost={
-            new MockRunnerHost({
-              signInUrl: "https://example.com",
-              authnBaseUrl: "https://auth.example.com",
-              localHost: null,
-              hosts: [],
-              workspaceFolderPickerPaths: undefined,
-              hasLocalHost: undefined,
-              traycerCli: undefined,
-            })
-          }
-        >
+        <RunnerHostProvider runnerHost={runnerHost}>
           <TooltipProvider>
             <TestEpicSessionWrapper epicId={EPIC_ID}>
               <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
@@ -569,8 +568,10 @@ export function renderChatTile(): void {
           </TooltipProvider>
         </RunnerHostProvider>
       </QueryClientProvider>
-    </TestRouterProvider>,
+    </TestRouterProvider>
   );
+  const rendered = render(tree());
+  return { rerender: () => rendered.rerender(tree()) };
 }
 
 export async function waitForChatTileLoaded(): Promise<void> {

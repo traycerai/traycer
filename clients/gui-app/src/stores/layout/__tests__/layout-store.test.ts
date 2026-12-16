@@ -537,22 +537,136 @@ describe("useLayoutStore", () => {
             : [entry],
       );
 
-      await rehydrateFrom({
-        basePreset: "default",
-        overrides: {
-          railSkills: { shown: "hidden" },
-          railThreads: { shown: "hidden" },
+      writeLayoutRecordAtVersion(
+        {
+          basePreset: "default",
+          overrides: {
+            railSkills: { shown: "hidden" },
+            railArtifacts: { shown: "hidden" },
+          },
+          arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
         },
-        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
-      });
+        11,
+      );
+      await useLayoutStore.persist.rehydrate();
 
       const snapshot = getLayoutSnapshot();
       expect(snapshot.arrangement.rail).toEqual(
         DEFAULT_RAIL.filter((entry) => entry.id !== botsWithArtifacts),
       );
       expect(snapshot.overrides).toEqual({
-        railThreads: { shown: "hidden" },
+        railArtifacts: { shown: "hidden" },
       });
+    });
+
+    it("drops Threads from a 3-member stack while keeping its other two members stacked, and ignores a stored Threads hidden override", async () => {
+      const botsWithArtifacts = railStackId(["railBots", "railArtifacts"]);
+      const storedRail = DEFAULT_RAIL.flatMap(
+        (entry): ReadonlyArray<{ kind: string; id: string }> =>
+          entry.id === botsWithArtifacts
+            ? [
+                {
+                  kind: "stack",
+                  id: "stack:railBots+railThreads+railArtifacts",
+                },
+                { kind: "panel", id: "railThreads" },
+              ]
+            : [entry],
+      );
+
+      await rehydrateFrom({
+        basePreset: "default",
+        overrides: {
+          railThreads: { shown: "hidden" },
+          railArtifacts: { shown: "hidden" },
+        },
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
+      });
+
+      const snapshot = getLayoutSnapshot();
+      expect(snapshot.arrangement.rail).toEqual(DEFAULT_RAIL);
+      expect(railStacks(snapshot.arrangement.rail)).toContainEqual({
+        kind: "stack",
+        id: botsWithArtifacts,
+      });
+      expect(snapshot.overrides).toEqual({
+        railArtifacts: { shown: "hidden" },
+      });
+    });
+
+    it("un-stacks a 2-member stack of Bots and Threads so Bots stands alone", async () => {
+      const storedRail: ReadonlyArray<{ kind: string; id: string }> = [
+        { kind: "panel", id: "railBots" },
+        { kind: "stack", id: "stack:railBots+railThreads" },
+        { kind: "panel", id: "railThreads" },
+        { kind: "panel", id: "railArtifacts" },
+        { kind: "panel", id: "railTerminals" },
+        { kind: "panel", id: "railBrowsers" },
+        { kind: "panel", id: "railSimulators" },
+        { kind: "panel", id: "railGitDiff" },
+        { kind: "panel", id: "railPullRequests" },
+        { kind: "panel", id: "railFileTree" },
+        { kind: "panel", id: "railSharing" },
+        { kind: "panel", id: "railComments" },
+      ];
+
+      await rehydrateFrom({
+        basePreset: "default",
+        overrides: {},
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
+      });
+
+      const snapshot = getLayoutSnapshot();
+      expect(railStacks(snapshot.arrangement.rail)).toEqual([]);
+      expect(everyRailPanelId(snapshot.arrangement.rail)).toEqual([
+        "bots",
+        "artifacts",
+        "terminals",
+        "browsers",
+        "simulators",
+        "git-diff",
+        "pull-requests",
+        "file-tree",
+        "sharing",
+        "comments",
+      ]);
+    });
+
+    it("drops Threads from the middle of a reordered rail while keeping the other panels in their order", async () => {
+      const storedRail: ReadonlyArray<{ kind: string; id: string }> = [
+        { kind: "panel", id: "railComments" },
+        { kind: "panel", id: "railFileTree" },
+        { kind: "panel", id: "railBots" },
+        { kind: "panel", id: "railThreads" },
+        { kind: "panel", id: "railSharing" },
+        { kind: "panel", id: "railArtifacts" },
+        { kind: "panel", id: "railGitDiff" },
+        { kind: "panel", id: "railPullRequests" },
+        { kind: "panel", id: "railTerminals" },
+        { kind: "panel", id: "railBrowsers" },
+        { kind: "panel", id: "railSimulators" },
+      ];
+
+      await rehydrateFrom({
+        basePreset: "default",
+        overrides: { railThreads: { shown: "hidden" } },
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
+      });
+
+      const snapshot = getLayoutSnapshot();
+      expect(everyRailPanelId(snapshot.arrangement.rail)).toEqual([
+        "comments",
+        "file-tree",
+        "bots",
+        "sharing",
+        "artifacts",
+        "git-diff",
+        "pull-requests",
+        "terminals",
+        "browsers",
+        "simulators",
+      ]);
+      expect(snapshot.overrides).toEqual({});
     });
 
     it("takes another window's write through the storage event", async () => {
@@ -645,7 +759,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
         "comments",
         "artifacts",
         "terminals",
-        "threads",
         "browsers",
         "simulators",
         "git-diff",
@@ -691,7 +804,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       "terminals",
       "browsers",
       "simulators",
-      "threads",
       "git-diff",
       "pull-requests",
       "file-tree",
@@ -1026,7 +1138,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       "simulators",
       "artifacts",
       "git-diff",
-      "threads",
       "pull-requests",
     ]);
     expect(railStacks(state.arrangement.rail)).toEqual([
@@ -1481,7 +1592,7 @@ describe("the defaults that changed for a new install only", () => {
     const migrated = migrateLayoutPersistedState(
       {
         basePreset: "default",
-        overrides: { railThreads: { shown: "hidden" } },
+        overrides: { railArtifacts: { shown: "hidden" } },
         arrangement: { ...DEFAULT_ARRANGEMENT, rail: ARRANGED_V10_RAIL },
       },
       10,
@@ -1491,7 +1602,6 @@ describe("the defaults that changed for a new install only", () => {
     expect(migrated.arrangement.rail).toEqual([
       { kind: "panel", id: "railBots" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railTerminals" },
       { kind: "divider", id: "divider:1" },
       { kind: "panel", id: "railBrowsers" },
@@ -1502,7 +1612,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railSharing" },
       { kind: "panel", id: "railComments" },
     ]);
-    expect(migrated.overrides.railThreads).toEqual({ shown: "hidden" });
+    expect(migrated.overrides.railArtifacts).toEqual({ shown: "hidden" });
   });
 
   it("drops the Workers panel from an arranged rail that had it alone, keeping the order of the rest", () => {
@@ -1526,7 +1636,6 @@ describe("the defaults that changed for a new install only", () => {
     expect(everyRailPanelId(migrated.arrangement.rail)).toEqual([
       "bots",
       "artifacts",
-      "threads",
       "comments",
       "terminals",
       "browsers",
@@ -1641,9 +1750,8 @@ describe("the defaults that changed for a new install only", () => {
         everyRailPanelId(loaded).filter((id) => OWN_PANEL_IDS.includes(id)),
       ).toEqual(OWN_PANEL_IDS);
       expect(everyRailPanelId(loaded)).not.toContain("chats");
-      expect(everyRailPanelId(loaded)).toEqual(
-        expect.arrayContaining(["bots", "threads"]),
-      );
+      expect(everyRailPanelId(loaded)).not.toContain("threads");
+      expect(everyRailPanelId(loaded)).toContain("bots");
       expect(railStacks(loaded)).toEqual(stacks);
     },
   );
@@ -1773,7 +1881,7 @@ describe("the defaults that changed for a new install only", () => {
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
-      { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+      { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");

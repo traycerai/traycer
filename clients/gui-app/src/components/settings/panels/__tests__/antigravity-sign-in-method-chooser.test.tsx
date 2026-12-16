@@ -684,7 +684,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       </QueryClientProvider>
     );
     const { result } = renderHook(
-      () => useProvidersStartLoginForClient(mockHarness.client),
+      () => useProvidersStartLoginForClient(mockHarness.client, undefined),
       { wrapper: mockWrapper },
     );
 
@@ -728,7 +728,7 @@ describe("Antigravity sign-in method chooser & v1.8 version gate", () => {
       </QueryClientProvider>
     );
     const { result } = renderHook(
-      () => useProvidersStartLoginForClient(requester),
+      () => useProvidersStartLoginForClient(requester, undefined),
       { wrapper: wsWrapper },
     );
 

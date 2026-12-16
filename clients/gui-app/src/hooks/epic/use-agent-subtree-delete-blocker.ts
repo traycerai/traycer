@@ -2,12 +2,10 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
-  agentDeleteSessions,
   agentSubtreeDeleteBlockedReason,
   agentSubtreeDeleteTargets,
 } from "@/lib/epics/agent-subtree-delete";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { subscribeChatTileSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 
@@ -25,17 +23,18 @@ export function useAgentSubtreeDeleteBlocker(
       const bindSessions = () => {
         for (const stop of sessionStops) stop();
         sessionStops = [];
-        const state = handle.store.getState();
         for (const target of agentSubtreeDeleteTargets(
-          state,
+          handle.store.getState(),
           ids,
           sessionHostId,
         )) {
-          for (const session of agentDeleteSessions(
-            state,
+          if (target.hostId === null) continue;
+          const session = registry.peek(
             handle.epicId,
-            target,
-          ))
+            target.id,
+            target.hostId,
+          );
+          if (session !== null)
             sessionStops.push(session.store.subscribe(notify));
         }
       };
@@ -46,13 +45,11 @@ export function useAgentSubtreeDeleteBlocker(
       bindSessions();
       const unsubscribeStore = handle.store.subscribe(changed);
       const unsubscribeRegistry = registry.subscribe(changed);
-      const unsubscribeSurfaces = subscribeChatTileSurface(changed);
       const unsubscribeActivity = subscribeAgentActivity(notify);
       const unsubscribeRouting = subscribeRecordWriteRouting(notify);
       return () => {
         unsubscribeStore();
         unsubscribeRegistry();
-        unsubscribeSurfaces();
         unsubscribeActivity();
         unsubscribeRouting();
         for (const stop of sessionStops) stop();

@@ -86,7 +86,7 @@ function NeedsYouReads(props: {
   readonly withRow: ReadonlySet<string>;
   readonly children: ReactNode;
 }): ReactNode {
-  const items = useNeedsYouItems();
+  const items = useNeedsYouItems("all");
   const byEpic = groupNeedsYouByEpic(items);
   const nested = [...props.withRow].flatMap(
     (epicId) => byEpic.get(epicId) ?? [],
@@ -163,6 +163,7 @@ function setChatApproval(
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     }),
@@ -278,8 +279,6 @@ describe("useStripSections", () => {
           groups,
           customizations: {
             [tabRefKey(refOf(doneInGroup))]: {
-              color: null,
-              icon: null,
               groupId: "group-1",
             },
           },

@@ -44,6 +44,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { SimulatorTile } from "@/components/simulator-tile/simulator-tile";
 import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import { TileHostBinding } from "./tile-host-binding";
+import { ReturnToVideoTileProvider } from "./return-to-video-tile-provider";
 
 export interface TileRenderArgs<R extends EpicCanvasTileRef> {
   readonly node: R;
@@ -233,6 +234,9 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
  * to the tile host. The boundary stays mounted across canvas host changes;
  * providers with the same coordinator key share one stream.
  *
+ * `<ReturnToVideoTileProvider>` brings the tile back for a video in it that
+ * leaves its floating picture-in-picture window.
+ *
  * `<SandboxTileStateFrame>` carries the bound host's team disclosure. On a
  * sandbox host it greys a non-chat tile's last screen under the sandbox's
  * state while frozen, asleep or waking. Live chat tiles own their lifecycle
@@ -269,7 +273,6 @@ function renderBoundTile(
       >
         <LinkTargetProvider epicId={args.epicId} viewTabId={args.viewTabId}>
           <TileFindScope
-            boundHostId={hostId}
             node={args.node}
             viewTabId={args.viewTabId}
             tileId={args.tileId}
@@ -286,7 +289,14 @@ function renderBoundTile(
                   }
                 >
                   <HostTeamPeopleProvider hostId={hostId}>
-                    {tileRenderer(args.node.type)(args)}
+                    <ReturnToVideoTileProvider
+                      epicId={args.epicId}
+                      viewTabId={args.viewTabId}
+                      paneId={args.tileId}
+                      instanceId={args.node.instanceId}
+                    >
+                      {tileRenderer(args.node.type)(args)}
+                    </ReturnToVideoTileProvider>
                   </HostTeamPeopleProvider>
                 </SandboxTileStateFrame>
               </CanvasTileErrorBoundary>

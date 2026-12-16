@@ -13,6 +13,10 @@ import {
   accumulateTurnContent,
   createTurnContentState,
 } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -25,6 +29,7 @@ import {
   OWNER_ACCESS,
   openRequestSession,
   permissionRequest,
+  type PermissionRequest,
   REQUEST_IDS,
   seatRequests,
   settlement,
@@ -36,6 +41,7 @@ import {
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
+const openSettings = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   useExistingChatSessionHandle: () => mockSession.handle,
@@ -47,7 +53,7 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+  useSystemTabModalActions: () => ({ openSettings }),
 }));
 
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
@@ -69,10 +75,12 @@ beforeEach(() => {
   session = openRequestSession(true);
   mockSession.handle = session.handle;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  openSettings.mockClear();
 });
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   session.handle.dispose();
   mockSession.handle = null;
   vi.useRealTimers();
@@ -92,9 +100,17 @@ function card(stamp: ChatRequestStamp): ReactNode {
 }
 
 function cardOf(stamp: ChatRequestStamp, segment: ApprovalSegment): ReactNode {
+  return cardIn(SCOPE, stamp, segment);
+}
+
+function cardIn(
+  scope: typeof SCOPE,
+  stamp: ChatRequestStamp,
+  segment: ApprovalSegment,
+): ReactNode {
   return (
     <TooltipProvider>
-      <ChatAttachmentScopeContext.Provider value={SCOPE}>
+      <ChatAttachmentScopeContext.Provider value={scope}>
         <RequestPermissionCard
           subject={{ kind: "tool", segment }}
           stamp={stamp}
@@ -111,6 +127,27 @@ function press(name: string): HTMLElement {
 
 function decisions() {
   return session.sent.filter((frame) => frame.kind === "requestDecide");
+}
+
+function toolRequestWithReason(
+  id: string,
+  tier: "soft" | "hard",
+): PermissionRequest {
+  const base = permissionRequest(id, {});
+  if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
+  return {
+    ...base,
+    payload: {
+      ...base.payload,
+      approval: {
+        ...base.payload.approval,
+        card: {
+          ...base.payload.approval.card,
+          reason: { rule: "Database writes", text: "It writes.", tier },
+        },
+      },
+    },
+  };
 }
 
 function open(
@@ -274,6 +311,110 @@ describe("RequestPermissionCard open", () => {
     ]);
   });
 
+  it("sends Always allow without drafting a judge rule, and stays open with the host's words when the rule is not saved", () => {
+    recordNegotiatedHostMethods("host-a", ["permissionAllows.removeRule"]);
+    const request = toolRequestWithReason("always", "soft");
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(card(stampOf(request.id, null, null)));
+
+    fireEvent.click(press("Always allow"));
+    const [sent] = decisions();
+    expect(sent).toMatchObject({
+      requestId: request.id,
+      decision: "allowAlways",
+    });
+    expect(openSettings).not.toHaveBeenCalled();
+
+    const reason =
+      "The rule could not be saved on this computer. Try again, or allow it in this chat.";
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: sent.clientActionId,
+        action: "requestDecide",
+        status: "rejected",
+        reason,
+        code: "REQUEST_RULE_NOT_SAVED",
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+    expect(session.handle.store.getState().errorNotices).toEqual([
+      expect.objectContaining({
+        code: "REQUEST_RULE_NOT_SAVED",
+        message: reason,
+      }),
+    ]);
+    expect(press("Always allow").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("drafts the allow rule in Settings on the chat's host, then sends Always allow, on a host that saves no rules", () => {
+    const request = toolRequestWithReason("older-soft", "soft");
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(card(stampOf(request.id, null, null)));
+
+    fireEvent.click(press("Always allow"));
+
+    expect(openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "permissions",
+          tab: "rules",
+          hostId: "host-a",
+          draft: { section: "allow" },
+        },
+      ],
+    ]);
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowAlways" }),
+    ]);
+  });
+
+  it("only sends Always allow on a host that saves no rules when the judge's reason is not soft", () => {
+    const request = toolRequestWithReason("older-hard", "hard");
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(card(stampOf(request.id, null, null)));
+
+    fireEvent.click(press("Always allow"));
+
+    expect(openSettings).not.toHaveBeenCalled();
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowAlways" }),
+    ]);
+  });
+
+  it("follows a child's own host, not its parent's, for what Always allow does", () => {
+    recordNegotiatedHostMethods("host-a", ["permissionAllows.removeRule"]);
+    recordNegotiatedHostMethods("host-child", []);
+    const request = toolRequestWithReason("child-older", "soft");
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardIn(
+        { ...SCOPE, hostId: "host-child", servingHostId: "host-child" },
+        stamp,
+        {
+          id: "approval-block",
+          kind: "approval",
+          toolName: "bash",
+          description: "Apply the migration",
+          inputSummary: "psql -f 0042.sql",
+          inputDetail: null,
+          decision: null,
+          request: stamp,
+        },
+      ),
+    );
+
+    fireEvent.click(press("Always allow"));
+
+    expect(openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "host-child" }),
+    );
+  });
+
   it("offers only what the request's scopes allow", () => {
     open("once-only", OWNER_ACCESS, { allowScopes: ["once"] });
 
@@ -350,10 +491,11 @@ describe("RequestPermissionCard settled", () => {
       const footer = within(bubble)
         .getAllByRole("button")
         .filter((button) => button !== toggle);
+      // Only "Allow once" is on every card; the others show only when taken.
       expect(footer.map((button) => button.textContent)).toEqual([
         "Allow once",
-        "Allow in this chat",
-        "Always allow",
+        ...(outcome === "allowedInChat" ? ["Allow in this chat"] : []),
+        ...(outcome === "allowedAlways" ? ["Always allow"] : []),
         outcome === "denied" ? "Denied" : "Deny…",
       ]);
       for (const button of footer) {
@@ -382,9 +524,47 @@ describe("RequestPermissionCard settled", () => {
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(
       screen.getByText(
+        "The agent can run this again in this chat without asking. Agents working with it may not be asked either.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says an always allow holds in this repo", () => {
+    recordNegotiatedHostMethods("host-a", ["permissionAllows.removeRule"]);
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({ outcome: "allowedAlways", by: "owner" }),
+        ),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can do this in this repo from now on without asking.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("promises an always allow only for the chat on a host that saves no rules", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    const stamp = stampOf(
+      "settled-older",
+      null,
+      settlement({ outcome: "allowedAlways", by: "owner" }),
+    );
+    render(card(stamp));
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
         "The agent can run this again in this chat without asking.",
       ),
     ).toBeDefined();
+    expect(screen.queryByText(/in this repo/)).toBeNull();
   });
 
   it.each([

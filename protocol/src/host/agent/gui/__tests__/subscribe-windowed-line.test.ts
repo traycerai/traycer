@@ -244,8 +244,7 @@ describe("the chat.subscribe@1.6 freeze", () => {
 
   // The stronger guarantee: `chatSchemaV16` is a HAND-FROZEN copy, not a
   // reference to the live `chatSchema`. If it were a reference, any later
-  // field added to `chatSchema` (as `pinnedUserProviderHandle` and
-  // `lastDeliveredRolesDigest` were) would silently reach this released wire
+  // field added to `chatSchema` (as `pinnedUserProviderHandle` was) would silently reach this released wire
   // shape. Written out literally so a future field addition to `chatSchema`
   // must be a DELIBERATE decision about this file, not an accident.
   const CHAT_SCHEMA_V16_FIELDS = [
@@ -296,22 +295,26 @@ describe("the chat.subscribe@1.6 freeze", () => {
     "opencodeLine",
   ];
 
+  const historicalOnlyFields: readonly string[] = ["lastDeliveredRolesDigest"];
+
   it("accounts for every live chatSchema field as either frozen into 1.6 or explicitly post-1.6", () => {
     const accountedFor = [
-      ...CHAT_SCHEMA_V16_FIELDS,
+      ...CHAT_SCHEMA_V16_FIELDS.filter(
+        (key) => !historicalOnlyFields.includes(key),
+      ),
       ...CHAT_SCHEMA_FIELDS_ADDED_AFTER_V16,
     ].sort();
 
     expect(Object.keys(chatSchema.shape).sort()).toEqual(accountedFor);
   });
 
-  it("never invents a field the live chat record does not have", () => {
+  it("keeps the retired role marker only on the historical chat record", () => {
     const live = new Set(Object.keys(chatSchema.shape));
     const invented = Object.keys(chatSchemaV16.shape).filter(
       (key) => !live.has(key),
     );
 
-    expect(invented).toEqual([]);
+    expect(invented).toEqual(historicalOnlyFields);
   });
 });
 

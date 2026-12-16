@@ -39,13 +39,17 @@ describe("TeamProviders profile editing", () => {
       enabled: true,
       accountIdentity: "Work label",
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 5,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 5,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -154,13 +158,17 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Home label",
       color: sharedColor,
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work, home]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 7,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work, home]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 7,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -208,13 +216,17 @@ describe("TeamProviders profile editing", () => {
       enabled: true,
       accountIdentity: "Work label",
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.delete": () => ({
-        outcome: "saved",
-        revision: null,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work]),
+        "environment.configuration.items.delete": () => ({
+          outcome: "saved",
+          revision: null,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -259,13 +271,17 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
     });
     const limit = "a".repeat(64);
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 4,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work]),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 4,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -319,13 +335,17 @@ describe("TeamProviders profile editing", () => {
       enabled: true,
       accountIdentity: "Work label",
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [work]),
+        "environment.configuration.items.put": () => ({
+          outcome: "conflict",
+          current: { revision: 5, changedBy: "Nora", changedAt: 2 },
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -386,13 +406,17 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: "Work label",
     });
     let current = stored;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [current]),
+        "environment.configuration.items.put": () => ({
+          outcome: "conflict",
+          current: { revision: 5, changedBy: "Nora", changedAt: 2 },
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -454,13 +478,17 @@ describe("TeamProviders profile editing", () => {
       color: "#3b82f6",
     });
     let current = stored;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [current]),
+        "environment.configuration.items.put": () => ({
+          outcome: "conflict",
+          current: { revision: 5, changedBy: "Nora", changedAt: 2 },
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -524,26 +552,30 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => {
-        if (current.revision === 4) {
-          current = teamProfile({
-            key: "claude:work",
-            name: reread.name,
-            revision: 5,
-            enabled: reread.enabled,
-            accountIdentity: reread.accountIdentity,
-            color: reread.color,
-          });
-          return {
-            outcome: "conflict",
-            current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-          };
-        }
-        return { outcome: "saved", revision: 6 };
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [current]),
+        "environment.configuration.items.put": () => {
+          if (current.revision === 4) {
+            current = teamProfile({
+              key: "claude:work",
+              name: reread.name,
+              revision: 5,
+              enabled: reread.enabled,
+              accountIdentity: reread.accountIdentity,
+              color: reread.color,
+            });
+            return {
+              outcome: "conflict",
+              current: { revision: 5, changedBy: "Nora", changedAt: 2 },
+            };
+          }
+          return { outcome: "saved", revision: 6 };
+        },
       },
-    });
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
@@ -610,26 +642,30 @@ describe("TeamProviders profile editing", () => {
       accountIdentity: stored.accountIdentity,
       color: stored.color,
     });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => {
-        if (current.revision === 4) {
-          current = teamProfile({
-            key: "claude:work",
-            name: reread.name,
-            revision: 5,
-            enabled: reread.enabled,
-            accountIdentity: reread.accountIdentity,
-            color: reread.color,
-          });
-          return {
-            outcome: "conflict",
-            current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-          };
-        }
-        return { outcome: "saved", revision: 6 };
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [current]),
+        "environment.configuration.items.put": () => {
+          if (current.revision === 4) {
+            current = teamProfile({
+              key: "claude:work",
+              name: reread.name,
+              revision: 5,
+              enabled: reread.enabled,
+              accountIdentity: reread.accountIdentity,
+              color: reread.color,
+            });
+            return {
+              outcome: "conflict",
+              current: { revision: 5, changedBy: "Nora", changedAt: 2 },
+            };
+          }
+          return { outcome: "saved", revision: 6 };
+        },
       },
-    });
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {

@@ -7,7 +7,7 @@ test("a missing legacy whole-row anchor falls back to the latest, not row zero",
 }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=120&tailBytes=512`,
+    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=120&tailBytes=512&proofSession=1`,
   );
   await page.waitForFunction(
     () =>
@@ -23,11 +23,23 @@ test("a missing legacy whole-row anchor falls back to the latest, not row zero",
     });
     window.__chatScrollProbe.mountNow();
   });
+  // Geometry can stay still before the missing anchor is retired. Check
+  // stability only after the reader resumes following.
   await page.waitForFunction(
-    () => window.__chatScrollProbe.geometry() !== null,
+    () => {
+      const probe = window.__chatScrollProbe;
+      return (
+        probe.geometry() !== null &&
+        probe.pendingRestore() === null &&
+        probe.mode() === "following-end"
+      );
+    },
+    undefined,
+    { timeout: 10_000 },
   );
   const view = await settle(page, 20);
   expect(view.mode).toBe("following-end");
+  expect(view.scrollTop).toBeGreaterThan(0);
   expect(view.fromEnd).toBeLessThanOrEqual(1);
 });
 

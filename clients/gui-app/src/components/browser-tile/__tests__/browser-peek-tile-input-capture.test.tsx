@@ -4,8 +4,6 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURRENT_SCREENCAST_LINE,
-  emitJpegFrame,
-  JPEG_METADATA,
   FakeStreamClient,
   PEEK_NODE,
   hostDirectoryEntryModule,
@@ -66,6 +64,16 @@ const PRESSED_ON_FRAME_7: readonly unknown[] = [
 ];
 const nextInputCaptureNode = makeFreshPeekNode("input-capture");
 let inputCaptureNode = PEEK_NODE;
+
+const JPEG_METADATA: BrowserScreencastMetadata = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: 800,
+  deviceHeight: 600,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 1,
+};
 
 function liveStream(): FakeStreamSession {
   return fixtureLiveStream(hookState);
@@ -246,6 +254,23 @@ function emitStarted(stream: FakeStreamSession): void {
   );
 }
 
+function emitJpegFrame(
+  stream: FakeStreamSession,
+  sequence: number,
+  bytes: Uint8Array,
+  metadata: BrowserScreencastMetadata,
+): void {
+  stream.emit(
+    {
+      kind: "frame",
+      hasBinaryPayload: true,
+      sequence,
+      metadata,
+    },
+    bytes,
+  );
+}
+
 function loadScreencastImage(): HTMLImageElement {
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
@@ -255,7 +280,6 @@ function loadScreencastImage(): HTMLImageElement {
     complete: { configurable: true, value: true },
     currentSrc: { configurable: true, value: image.src },
     naturalWidth: { configurable: true, value: 800 },
-    naturalHeight: { configurable: true, value: 600 },
   });
   fireEvent.load(image);
   return image;

@@ -85,7 +85,6 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   },
   mic: { shown: "shown" },
   railBots: { shown: "shown" },
-  railThreads: { shown: "shown" },
   railTerminals: { shown: "shown" },
   railBrowsers: { shown: "shown" },
   railSimulators: { shown: "auto" },
@@ -236,7 +235,6 @@ export function effectiveLayoutValues(
     // shown, for every reader of the values (the rail, the editor's counts,
     // state words, order rows and frame preview).
     railBots: { ...base.railBots, ...overrides.railBots, shown: "shown" },
-    railThreads: { ...base.railThreads, ...overrides.railThreads },
     railTerminals: { ...base.railTerminals, ...overrides.railTerminals },
     railBrowsers: { ...base.railBrowsers, ...overrides.railBrowsers },
     railSimulators: { ...base.railSimulators, ...overrides.railSimulators },

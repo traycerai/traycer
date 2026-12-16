@@ -12,7 +12,7 @@ import { usePushCountedSeveritiesStore } from "@/stores/notifications/counted-no
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import {
@@ -42,7 +42,7 @@ export function NotificationEmissionController(): ReactNode {
   const showNotification = useNotificationShow();
   const notifies = useNotificationNotifies();
   const { activate } = useNotificationActivation();
-  const actions = useMergedNotificationsActions();
+  const actions = useNotificationReadActions();
   const inFlightVersionsRef = useRef(new Set<string>());
   const drainScheduledRef = useRef(false);
   const onForegroundDisplay = useCallback(

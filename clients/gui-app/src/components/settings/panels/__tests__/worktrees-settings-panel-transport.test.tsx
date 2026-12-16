@@ -95,7 +95,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
             entry: hostId === entry.hostId ? entry : remoteEntry(hostId, null),
           }),
         ),
-        activeHostId: client.activeHostId ?? entry.hostId,
       });
     },
   };

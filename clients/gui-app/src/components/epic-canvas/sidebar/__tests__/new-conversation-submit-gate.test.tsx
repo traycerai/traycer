@@ -364,7 +364,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 });
 
 vi.mock("@/lib/epic-selectors", () => ({
-  useEpicAgentRoleClaims: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
   useEpicNodeOwnerKind: () => "chat",
@@ -381,8 +380,7 @@ const stubHostClient = {
 vi.mock("@/lib/host", () => ({
   useHostClient: () => stubHostClient,
   // The modal's per-host memory key for the unpinned path subscribes through
-  // the binding; null = no active host, so memory reads fall to the legacy tier
-  // and writes no-op - inert here.
+  // the binding. Without a host, reads use legacy memory and writes do nothing.
   //
   // This comment used to name `useAddressableHostId` as the subscriber. That
   // hook no longer exists anywhere in the tree; the sentence is left describing

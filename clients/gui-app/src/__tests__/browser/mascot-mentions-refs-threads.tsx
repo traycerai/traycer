@@ -8,7 +8,6 @@ import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transp
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -22,13 +21,6 @@ import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snap
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ManagedCommandChatBacklink } from "@/components/managed-commands/managed-command-chat-backlink";
-import type {
-  TaskBotSummary,
-  TaskChatRow,
-} from "@/components/task-bots/task-panel/task-bots-model";
-import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
-import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
-import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
   EpicSessionContext,
@@ -39,7 +31,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -64,8 +55,7 @@ import "@/index.css";
  * - `d6-located`: a located agent chip of the other task's bot;
  * - `d1d2-a2a-card`: a received agent message card from the other task's bot;
  * - `n25-backlink`: a managed command's chat backlink to a bot, a thread and
- *   a worker;
- * - `n11-heading`: the Threads panel's group headings, `own` and `teammate`.
+ *   a worker.
  */
 
 const EPIC_ID = "mascot-refs-epic";
@@ -81,10 +71,6 @@ const WORKER_ID = "main-worker";
 const OTHER_BOT_ID = "other-bot";
 const OTHER_THREAD_ID = "other-thread";
 const OTHER_WORKER_ID = "other-worker";
-const N11_BOT_ID = "n11-own-bot";
-const N11_THREAD_ID = "n11-own-thread";
-const THEIR_BOT_ID = "n11-their-bot";
-const THEIR_THREAD_ID = "n11-their-thread";
 
 const BOT_PUBLIC_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const THREAD_PUBLIC_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
@@ -172,8 +158,6 @@ const MAIN_CHATS = [
   chatOf(BOT_ID, "Release helper", "bot", { appearance: OWN_LOOK }),
   chatOf(THREAD_ID, "Changelog thread", "thread", { threadOf: BOT_ID }),
   chatOf(WORKER_ID, "Test fixer", "agent", { parentId: BOT_ID }),
-  chatOf(N11_BOT_ID, "Planning helper", "bot", { appearance: OWN_LOOK }),
-  chatOf(N11_THREAD_ID, "Quarter plan", "thread", { threadOf: N11_BOT_ID }),
 ];
 const OTHER_CHATS = [
   chatOf(OTHER_BOT_ID, "Other task helper", "bot", { appearance: OWN_LOOK }),
@@ -328,96 +312,6 @@ function receivedFromOtherTask(): ChatMessage {
   };
 }
 
-function theirRow(
-  chatId: string,
-  extra: Partial<CloudChatSummaryV13>,
-): CloudChatSummaryV13 {
-  return {
-    identity: { taskId: EPIC_ID, chatId, ownerUserId: "teammate-user" },
-    ownerHostId: "teammate-host",
-    createdAt: 100,
-    visibility: "task",
-    title: null,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 200,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer: false,
-    ...extra,
-  };
-}
-
-const TEAMMATES = teammateTaskBots(
-  [
-    theirRow(THEIR_BOT_ID, { title: "Roadmap helper", chatKind: "bot" }),
-    theirRow(THEIR_THREAD_ID, {
-      title: "Which quarter first?",
-      chatKind: "thread",
-      threadOf: THEIR_BOT_ID,
-    }),
-  ],
-  { statesKinds: true, artifactIds: [] },
-);
-
-function taskRow(
-  id: string,
-  title: string,
-  extra: Partial<TaskChatRow>,
-): TaskChatRow {
-  return {
-    id,
-    title,
-    parentId: null,
-    threadOf: null,
-    chatKind: null,
-    appearance: undefined,
-    createdAt: 1,
-    updatedAt: 1,
-    archivedAt: null,
-    ownedByViewer: true,
-    hostId: HOST_ID,
-    userId: VIEWER_ID,
-    starterUserId: VIEWER_ID,
-    pendingMove: false,
-    ...extra,
-  };
-}
-
-const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
-  {
-    chat: taskRow(N11_BOT_ID, "Planning helper", {
-      chatKind: "bot",
-      appearance: OWN_LOOK,
-    }),
-    state: {
-      activity: "idle",
-      needsYou: null,
-      failed: false,
-      ownFailed: false,
-      activeWorkers: 0,
-    },
-    threads: [
-      {
-        chat: taskRow(N11_THREAD_ID, "Quarter plan", {
-          chatKind: "thread",
-          threadOf: N11_BOT_ID,
-        }),
-        botId: N11_BOT_ID,
-        working: false,
-        needsYou: false,
-      },
-    ],
-    archivedThreadIds: [],
-    archivedThreads: [],
-    failedHostIds: [],
-  },
-];
-useTaskPanelStore.getState().setThreadFilter(VIEW_TAB_ID, "all");
-
 useSettingsStore.getState().setTheme("dark");
 
 function Surface(props: {
@@ -528,95 +422,84 @@ export function MascotMentionsRefsThreadsFixture(): ReactNode {
                 }}
               >
                 <ChatExpansionTestProviders tileInstanceId="mascot-refs-tile">
-                  <TeammateTaskBotsContext value={TEAMMATES}>
-                    <div className="min-h-safe-dvh w-full bg-canvas p-4 text-canvas-foreground">
-                      <div className="flex w-full max-w-[720px] flex-col gap-3">
-                        <Surface name="m6-mention">
-                          <Item name="bot">
-                            <Mention chatId={BOT_ID} />
-                          </Item>
-                          <Item name="thread">
-                            <Mention chatId={THREAD_ID} />
-                          </Item>
-                          <Item name="worker">
-                            <Mention chatId={WORKER_ID} />
-                          </Item>
-                        </Surface>
-                        <Surface name="d4-reference">
-                          <Item name="bot">
-                            <Reference publicId={BOT_PUBLIC_ID} />
-                          </Item>
-                          <Item name="thread">
-                            <Reference publicId={THREAD_PUBLIC_ID} />
-                          </Item>
-                          <Item name="worker">
-                            <Reference publicId={WORKER_PUBLIC_ID} />
-                          </Item>
-                        </Surface>
-                        <Surface name="d5-traycer-chat">
-                          <Item name="bot">
-                            <ChatChip
-                              epicId={OTHER_EPIC_ID}
-                              chatId={OTHER_BOT_ID}
-                            />
-                          </Item>
-                          <Item name="thread">
-                            <ChatChip
-                              epicId={OTHER_EPIC_ID}
-                              chatId={OTHER_THREAD_ID}
-                            />
-                          </Item>
-                          <Item name="worker">
-                            <ChatChip
-                              epicId={OTHER_EPIC_ID}
-                              chatId={OTHER_WORKER_ID}
-                            />
-                          </Item>
-                          <Item name="closed">
-                            <ChatChip
-                              epicId={CLOSED_EPIC_ID}
-                              chatId="closed-chat"
-                            />
-                          </Item>
-                        </Surface>
-                        <Surface name="d6-located">
-                          <Item name="bot">
-                            <LocatedChip />
-                          </Item>
-                        </Surface>
-                        <Surface name="d1d2-a2a-card">
-                          <Item name="bot">
-                            <div className="w-full">
-                              <UserMessageBody
-                                actions={null}
-                                message={receivedFromOtherTask()}
-                              />
-                            </div>
-                          </Item>
-                        </Surface>
-                        <Surface name="n25-backlink">
-                          <Item name="bot">
-                            <Backlink chatId={BOT_ID} />
-                          </Item>
-                          <Item name="thread">
-                            <Backlink chatId={THREAD_ID} />
-                          </Item>
-                          <Item name="worker">
-                            <Backlink chatId={WORKER_ID} />
-                          </Item>
-                        </Surface>
-                        <Surface name="n11-heading">
-                          <div className="w-full max-w-80">
-                            <TaskPanelThreadsTab
-                              epicId={EPIC_ID}
-                              tabId={VIEW_TAB_ID}
-                              bots={OWN_BOTS}
+                  <div className="min-h-safe-dvh w-full bg-canvas p-4 text-canvas-foreground">
+                    <div className="flex w-full max-w-[720px] flex-col gap-3">
+                      <Surface name="m6-mention">
+                        <Item name="bot">
+                          <Mention chatId={BOT_ID} />
+                        </Item>
+                        <Item name="thread">
+                          <Mention chatId={THREAD_ID} />
+                        </Item>
+                        <Item name="worker">
+                          <Mention chatId={WORKER_ID} />
+                        </Item>
+                      </Surface>
+                      <Surface name="d4-reference">
+                        <Item name="bot">
+                          <Reference publicId={BOT_PUBLIC_ID} />
+                        </Item>
+                        <Item name="thread">
+                          <Reference publicId={THREAD_PUBLIC_ID} />
+                        </Item>
+                        <Item name="worker">
+                          <Reference publicId={WORKER_PUBLIC_ID} />
+                        </Item>
+                      </Surface>
+                      <Surface name="d5-traycer-chat">
+                        <Item name="bot">
+                          <ChatChip
+                            epicId={OTHER_EPIC_ID}
+                            chatId={OTHER_BOT_ID}
+                          />
+                        </Item>
+                        <Item name="thread">
+                          <ChatChip
+                            epicId={OTHER_EPIC_ID}
+                            chatId={OTHER_THREAD_ID}
+                          />
+                        </Item>
+                        <Item name="worker">
+                          <ChatChip
+                            epicId={OTHER_EPIC_ID}
+                            chatId={OTHER_WORKER_ID}
+                          />
+                        </Item>
+                        <Item name="closed">
+                          <ChatChip
+                            epicId={CLOSED_EPIC_ID}
+                            chatId="closed-chat"
+                          />
+                        </Item>
+                      </Surface>
+                      <Surface name="d6-located">
+                        <Item name="bot">
+                          <LocatedChip />
+                        </Item>
+                      </Surface>
+                      <Surface name="d1d2-a2a-card">
+                        <Item name="bot">
+                          <div className="w-full">
+                            <UserMessageBody
+                              actions={null}
+                              message={receivedFromOtherTask()}
                             />
                           </div>
-                        </Surface>
-                      </div>
+                        </Item>
+                      </Surface>
+                      <Surface name="n25-backlink">
+                        <Item name="bot">
+                          <Backlink chatId={BOT_ID} />
+                        </Item>
+                        <Item name="thread">
+                          <Backlink chatId={THREAD_ID} />
+                        </Item>
+                        <Item name="worker">
+                          <Backlink chatId={WORKER_ID} />
+                        </Item>
+                      </Surface>
                     </div>
-                  </TeammateTaskBotsContext>
+                  </div>
                 </ChatExpansionTestProviders>
               </ChatTranscriptProvider>
             </TabHostContext>

@@ -47,7 +47,7 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
@@ -182,10 +182,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification streams belong to the local computer. Drive their owner
+// through the same fixture as the notification resolver.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -860,7 +858,7 @@ function bindHostClient(): void {
 }
 
 /** Faithful DISCONNECT: runtime binding retained (`client !== null`) while
- * the active host id is null on both the reactive signal and
+ * the notification host ID is null on both the reactive signal and
  * `client.getActiveHostId()`, and the exact summary goes unknown. Call after
  * `applyHostSnapshot` so `byId` rows stay rendered. */
 function simulateHostDisconnect(): void {
@@ -1010,7 +1008,7 @@ describe("NotificationsPopover", () => {
 
   afterEach(() => {
     cleanup();
-    setSettingsModalAvailable(false);
+    setSystemModalsAvailable(false);
     useAuthStore.getState().setSignedOut();
     __resetTabNavigationControllerForTesting();
     hostBindingState.current = null;
@@ -2842,7 +2840,7 @@ describe("NotificationsPopover", () => {
 
   it("opens Notification settings from the header gear without an overflow menu", async () => {
     // The app is up past the readiness gate, where Settings opens as the modal.
-    setSettingsModalAvailable(true);
+    setSystemModalsAvailable(true);
     useSettingsSectionStore.getState().setSection(null);
     const captured: TargetCapture = {
       epicId: null,

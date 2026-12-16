@@ -13,7 +13,7 @@ import {
 } from "vitest";
 import { Command } from "commander";
 import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
-import { buildProgramWithAgentRoles } from "../index";
+import { buildProgram } from "../index";
 import { config } from "../config";
 import { makeMldsaKey } from "../registry/__tests__/mldsa-test-helpers";
 import * as hostTree from "../host/host-process-tree";
@@ -185,9 +185,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
 
   async function run(argv: readonly string[]): Promise<void> {
     process.argv = ["node", "traycer", ...argv];
-    // `buildProgramWithAgentRoles` rather than `buildProgram`: the latter reads
-    // the developer's real `~/.traycer/cli/config.json`.
-    const program = buildProgramWithAgentRoles(false);
+    const program = buildProgram();
     routeExits(program);
     await program.parseAsync([...argv], { from: "user" });
   }
@@ -707,7 +705,7 @@ describe("host maintenance-lease inside a job", () => {
   });
 
   async function runLease(): Promise<void> {
-    const program = buildProgramWithAgentRoles(false);
+    const program = buildProgram();
     routeExits(program);
     await program.parseAsync([...leaseArgv], { from: "user" });
   }
@@ -747,8 +745,6 @@ describe("host maintenance-lease inside a job", () => {
     await runLease();
 
     expect(handoff).not.toHaveBeenCalled();
-    expect(
-      findSubcommand(buildProgramWithAgentRoles(false), "host"),
-    ).not.toBeNull();
+    expect(findSubcommand(buildProgram(), "host")).not.toBeNull();
   });
 });

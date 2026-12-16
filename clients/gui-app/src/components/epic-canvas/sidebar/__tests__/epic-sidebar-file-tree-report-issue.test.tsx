@@ -122,7 +122,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 
 // The surface pin (`useSurfaceHostPin` -> `useEffectiveHostId`)
-// resolves against this, not the directory's active-host hook.
+// resolves against this fixture.
 const effectiveHost = vi.hoisted(() => ({
   current: "host-1" as string | null,
 }));
@@ -308,7 +308,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useAncestorIds: () => new Set<string>(),
   useChildIds: () => [],
   useEpicActiveAgentIds: () => new Set<string>(),
-  useEpicAgentRoleClaims: () => [],
   useEpicArtifact: () => null,
   useEpicArtifactRecords: () => [],
   useEpicArtifactStatus: () => null,

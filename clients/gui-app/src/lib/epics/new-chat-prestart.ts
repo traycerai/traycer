@@ -414,8 +414,18 @@ export interface NewChatPrestartSlotState {
 }
 
 /** A composer's early-agent slot, which lives as long as the composer. */
-export function useNewChatPrestartSlot(): NewChatPrestartSlotState {
+export function useNewChatPrestartOwner(): NewChatPrestartSlot {
   const [slot] = useState(() => new NewChatPrestartSlot());
+  return slot;
+}
+
+export function useNewChatPrestartSlot(): NewChatPrestartSlotState {
+  return useNewChatPrestartState(useNewChatPrestartOwner());
+}
+
+export function useNewChatPrestartState(
+  slot: NewChatPrestartSlot,
+): NewChatPrestartSlotState {
   const edited = useSyncExternalStore(slot.subscribe, slot.edited, slot.edited);
   return { slot, edited };
 }

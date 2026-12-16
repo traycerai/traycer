@@ -43,6 +43,7 @@ interface FakeHost {
   hostId: string;
   name: string;
   connectable: boolean;
+  platform: string | null;
   health: { state: string };
   sandbox: { frozen: boolean; summary: null } | null;
   entry: null;
@@ -59,7 +60,9 @@ const state = vi.hoisted(() => ({
   ownerHostIds: [] as string[],
   liveDialableHostIds: [] as string[],
   canDialOwner: vi.fn(),
-  scope: "cloud",
+  scope: "cloud" as "cloud" | "local-only" | "inaccessible",
+  creationScope: "cloud" as "cloud" | "local-only" | "inaccessible" | null,
+  catalogStatus: "ready" as "loading" | "error" | "ready",
   localHostId: "host-home",
   /** This machine's own host, as `useReactiveLocalHostId` reports it. */
   machineHostId: null as string | null,
@@ -74,6 +77,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: state.hosts,
+    readHosts: () => state.hosts,
     isLoading: false,
     listsResolved: true,
     listsFailed: false,
@@ -82,8 +86,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
 }));
 vi.mock("@/components/epic-canvas/renderers/browser-catalog-context", () => ({
   useBrowserCatalogContext: () => ({
-    status: "ready",
+    status: state.catalogStatus,
     scope: state.scope,
+    readCreationScope: () => state.creationScope,
     records: [],
     refetch: vi.fn(),
   }),
@@ -127,6 +132,7 @@ function fakeHost(
     hostId,
     name,
     connectable: true,
+    platform: null,
     health: { state: health },
     sandbox: null,
     entry: null,
@@ -175,6 +181,8 @@ describe("BrowserCreatePicker", () => {
     ];
     state.pinned = "host-home";
     state.scope = "cloud";
+    state.creationScope = "cloud";
+    state.catalogStatus = "ready";
     state.localHostId = "host-home";
     state.machineHostId = null;
     state.browsersPin = null;
@@ -202,26 +210,29 @@ describe("BrowserCreatePicker", () => {
     vi.unstubAllGlobals();
   });
 
-  it("lists every available device, suggests the task's host first, and states unknown and offline", async () => {
-    await openPicker();
-    const items = screen.getAllByRole("menuitem");
-    expect(items[0]?.textContent).toContain("Home Mac");
-    expect(items[0]?.textContent).toContain("Suggested");
+  it("keeps the opening list short and exposes unavailable rows through Browse", async () => {
+    const user = await openPicker();
+    const items = screen.getAllByRole("option");
+    expect(items.length).toBeLessThanOrEqual(4);
+    expect(screen.getByRole("option", { name: /Home Mac/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /Work Mac/ })).toBeTruthy();
     expect(
-      screen.getByRole("menuitem", { name: /Build VM/ }).textContent,
+      screen.getByRole("option", { name: /Home Mac/ }).textContent,
+    ).toContain("Suggested");
+    await user.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    expect(
+      screen.getByRole("option", { name: /Build VM/ }).textContent,
     ).toContain("Availability unknown");
     expect(
       screen
-        .getByRole("menuitem", { name: /Build VM/ })
+        .getByRole("option", { name: /Build VM/ })
         .getAttribute("aria-disabled"),
     ).not.toBe("true");
     expect(
-      screen
-        .getByRole("menuitem", { name: /NAS/ })
-        .getAttribute("aria-disabled"),
+      screen.getByRole("option", { name: /NAS/ }).getAttribute("aria-disabled"),
     ).toBe("true");
-    expect(screen.getByRole("menuitem", { name: /NAS/ }).textContent).toContain(
-      "Offline",
+    expect(screen.getByRole("option", { name: /NAS/ }).textContent).toContain(
+      "offline",
     );
     expect(screen.getByText("New browser on")).toBeTruthy();
   });
@@ -229,22 +240,22 @@ describe("BrowserCreatePicker", () => {
   it("suggests this machine's host over the task's", async () => {
     state.machineHostId = "host-work";
     await openPicker();
-    const items = screen.getAllByRole("menuitem");
-    expect(items[0]?.textContent).toContain("Work Mac");
-    expect(items[0]?.textContent).toContain("Suggested");
     expect(
-      screen.getByRole("menuitem", { name: /Home Mac/ }).textContent,
+      screen.getByRole("option", { name: /Work Mac/ }).textContent,
+    ).toContain("Suggested");
+    expect(
+      screen.getByRole("option", { name: /Home Mac/ }).textContent,
     ).not.toContain("Suggested");
   });
 
   it("does not let a honoured browsers pin steer the suggestion", async () => {
     state.browsersPin = "host-work";
     await openPicker();
-    const items = screen.getAllByRole("menuitem");
-    expect(items[0]?.textContent).toContain("Home Mac");
-    expect(items[0]?.textContent).toContain("Suggested");
     expect(
-      screen.getByRole("menuitem", { name: /Work Mac/ }).textContent,
+      screen.getByRole("option", { name: /Home Mac/ }).textContent,
+    ).toContain("Suggested");
+    expect(
+      screen.getByRole("option", { name: /Work Mac/ }).textContent,
     ).not.toContain("Suggested");
   });
 
@@ -279,18 +290,26 @@ describe("BrowserCreatePicker", () => {
     );
     authority.advance(0);
     await openPicker();
-    const items = screen.getAllByRole("menuitem");
-    expect(items[0]?.textContent).toContain("Home Mac");
-    expect(items[0]?.textContent).toContain("Suggested");
+    expect(
+      screen.getByRole("option", { name: /Home Mac/ }).textContent,
+    ).toContain("Suggested");
   });
 
   it("creates on the chosen device, without redirecting it or changing the task host", async () => {
     state.withOwner.mockResolvedValue(undefined);
     const user = await openPicker();
-    await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+    await user.click(screen.getByRole("option", { name: /Work Mac/ }));
     await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
     expect(state.withOwner.mock.calls[0]?.[0]).toBe("host-work");
     expect(state.setSelection).not.toHaveBeenCalled();
+  });
+
+  it("does not create or pin a browser when Enter has no deliberate host choice", async () => {
+    await openPicker();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(state.withOwner).not.toHaveBeenCalled();
+    expect(state.setSelection).not.toHaveBeenCalled();
+    expect(screen.getByTestId("browser-create-device-picker")).toBeTruthy();
   });
 
   it("opens Add on the pool for a dialable device without a ready lease and opens its browser tab on that owner", async () => {
@@ -329,9 +348,7 @@ describe("BrowserCreatePicker", () => {
 
     const user = await openPicker();
     expect(screen.getByTestId("add").hasAttribute("disabled")).toBe(false);
-    await user.click(
-      screen.getByRole("menuitem", { name: /Pool Browser Host/ }),
-    );
+    await user.click(screen.getByRole("option", { name: /Pool Browser Host/ }));
 
     await waitFor(() => expect(state.openTab).toHaveBeenCalledTimes(1));
     expect(state.ownerHostIds).toEqual(["pool-browser-owner"]);
@@ -367,7 +384,7 @@ describe("BrowserCreatePicker", () => {
         },
       );
       const user = await openPicker();
-      await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+      await user.click(screen.getByRole("option", { name: /Work Mac/ }));
       await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
 
       await signIn.switchTo("user-b");
@@ -395,7 +412,7 @@ describe("BrowserCreatePicker", () => {
       const lookup = Promise.withResolvers<never>();
       state.withOwner.mockReturnValue(lookup.promise);
       const user = await openPicker();
-      await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+      await user.click(screen.getByRole("option", { name: /Work Mac/ }));
       await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
       await signIn.switchTo("user-b");
       lookup.reject(new Error("owner changed"));
@@ -484,7 +501,7 @@ describe("BrowserCreatePicker", () => {
     act(() => {
       authority.goCold("route-loss-owner");
     });
-    await user.click(screen.getByRole("menuitem", { name: /Route Loss Host/ }));
+    await user.click(screen.getByRole("option", { name: /Route Loss Host/ }));
 
     expect(state.canDialOwner).toHaveBeenCalledWith("route-loss-owner");
     expect(state.ownerHostIds).toEqual([]);
@@ -498,7 +515,7 @@ describe("BrowserCreatePicker", () => {
       new Error("Couldn't connect to this device. Try again."),
     );
     const user = await openPicker();
-    await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+    await user.click(screen.getByRole("option", { name: /Work Mac/ }));
     await waitFor(() =>
       expect(reportableErrorToast).toHaveBeenCalledWith(
         "Couldn't connect to this device. Try again.",
@@ -530,7 +547,7 @@ describe("BrowserCreatePicker", () => {
     });
     state.withOwner.mockRejectedValue(refusal);
     const user = await openPicker();
-    await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+    await user.click(screen.getByRole("option", { name: /Work Mac/ }));
     await waitFor(() =>
       expect(toastFromHostError).toHaveBeenCalledWith(
         refusal,
@@ -545,15 +562,75 @@ describe("BrowserCreatePicker", () => {
 
   it("offers only the owning device for a local-only task", async () => {
     state.scope = "local-only";
+    state.creationScope = "local-only";
     state.localHostId = "host-work";
     await openPicker();
     expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Work Mac"]);
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual([expect.stringContaining("Work Mac")]);
+  });
+
+  it.each(["loading", "error"] as const)(
+    "limits browser creation to the task owner while the catalog is %s and has no confirmed scope",
+    async (status) => {
+      state.catalogStatus = status;
+      state.scope = "cloud";
+      state.creationScope = null;
+      state.localHostId = "host-home";
+
+      await openPicker();
+
+      const options = screen.getAllByRole("option");
+      expect(options).toHaveLength(1);
+      expect(options[0]?.textContent).toContain("Home Mac");
+      expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
+    },
+  );
+
+  it("keeps a cached local-only catalog scope owner-only while the current read errors", async () => {
+    state.catalogStatus = "error";
+    state.scope = "cloud";
+    state.creationScope = "local-only";
+    state.localHostId = "host-home";
+
+    await openPicker();
+
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /Home Mac/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
+  });
+
+  it("does not open or send on a selected owner after catalog scope narrows while connecting", async () => {
+    state.localHostId = "host-home";
+    const route = Promise.withResolvers<void>();
+    state.withOwner.mockImplementation(
+      async (
+        hostId: string,
+        action: (sessions: BrowserSessionsState) => Promise<unknown>,
+      ) => {
+        state.ownerHostIds.push(hostId);
+        await route.promise;
+        return action(fakeBrowserSessionsState(hostId));
+      },
+    );
+    const user = await openPicker();
+    await user.click(screen.getByRole("option", { name: /Work Mac/ }));
+    await waitFor(() => expect(state.withOwner).toHaveBeenCalledTimes(1));
+
+    state.creationScope = "local-only";
+    state.scope = "local-only";
+    state.localHostId = "host-home";
+    route.resolve();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(state.ownerHostIds).toEqual(["host-work"]);
+    expect(state.openTab).not.toHaveBeenCalled();
+    expect(state.openTile).not.toHaveBeenCalled();
   });
 
   it("is unavailable for a task whose browsers this account cannot reach", () => {
     state.scope = "inaccessible";
+    state.creationScope = "inaccessible";
     render(
       wrap(
         <BrowserCreatePicker
@@ -600,7 +677,7 @@ describe("BrowserCreatePicker", () => {
     );
 
     const user = await openPicker();
-    await user.click(screen.getByRole("menuitem", { name: /Home Mac/ }));
+    await user.click(screen.getByRole("option", { name: /Home Mac/ }));
 
     await waitFor(() => expect(openTabOnWindow).toHaveBeenCalledTimes(1));
     expect(openTabOnWindow).toHaveBeenCalledWith(
@@ -645,7 +722,10 @@ describe("BrowserCreatePicker", () => {
       );
 
       const user = await openPicker();
-      await user.click(screen.getByRole("menuitem", { name: /Build VM/ }));
+      await user.click(
+        screen.getByRole("button", { name: "Browse all hosts" }),
+      );
+      await user.click(screen.getByRole("option", { name: /Build VM/ }));
 
       await waitFor(() => expect(state.openTab).toHaveBeenCalledTimes(1));
       expect(openTabOnWindow).not.toHaveBeenCalled();

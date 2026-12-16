@@ -1,7 +1,5 @@
-import { prepareHistoryScopeForPromotion } from "@/lib/history-scope-handoff";
 import { History } from "lucide-react";
 import { HistoryModalContent } from "@/components/epics/history-modal-content";
-import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import type { SystemOverlayModule } from "@/stores/tabs/system-overlay-registry";
 
 export const historyOverlayModule: SystemOverlayModule<"history"> = {
@@ -11,7 +9,6 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
   renderBody: (_active, onClose) => (
     <HistoryModalContent onSelectEpic={onClose} />
   ),
-  isOverlayPath: (pathname) => isHistoryPath(pathname),
   // Radix captures Escape before the input receives it. Keep the modal open
   // for the focused desktop search; the input alone clears and consumes it.
   consumeEscape: () => {
@@ -21,11 +18,5 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
       input.hasAttribute("data-history-search-clear-on-escape") &&
       input.value.length > 0
     );
-  },
-  promotion: {
-    prepare: prepareHistoryScopeForPromotion,
-    // Nothing outlives a refusal: the navigation consumed the handed-over
-    // scope (`consumeHistoryScopeForPromotion`) before it was refused.
-    abandon: () => undefined,
   },
 };

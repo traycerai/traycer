@@ -784,7 +784,6 @@ function marksFor(
     marks: courierThreadMarks(rows, {
       now: last.model.createdAt,
       unseen,
-      endCards: new Set(),
       greetedAt: null,
       group: false,
       viewerUserId: null,

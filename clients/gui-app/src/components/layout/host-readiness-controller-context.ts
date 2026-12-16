@@ -127,16 +127,8 @@ export interface DefaultHostReadinessPresentation {
    * The recoveries for a window with nothing to point at, read by the window
    * modal's `offline` variant.
    *
-   * They are host-MANAGEMENT-free on purpose: that state is reached when the
-   * derivation had nowhere to go, which includes fleets holding only machines
-   * this app cannot manage. Re-reading the registry and opening Settings ▸ Host
-   * - which is where hosts are activated now - are what a user can do about
-   * that from anywhere.
-   *
-   * They lost their third sibling with the gate's host-unavailable card:
-   * `anyHostDialable`, which chose between two report families by scanning the
-   * directory every render. Its question was directory vocabulary, and the
-   * modal answers the same triage question from leases instead.
+   * Refresh and Settings must be available even on a machine that cannot
+   * manage a local host.
    */
   readonly refreshDirectory: () => void;
   readonly openSettings: () => void;
@@ -284,9 +276,8 @@ export function gateLatch(controller: GateLatchController): {
  *    the caller's `startPageShown`;
  *  - a session the shell does not admit, or whose request context is not
  *    restored yet;
- *  - a target that is not this machine's own host: a preference for another
- *    machine as the attached selection authority names it, a first install
- *    (no local host id), or an authority that has not attached;
+ *  - an unattached authority, an unknown local host, or a host identity
+ *    that does not yet match this machine;
  *  - a machine whose removal check has not answered yet, so a host the person
  *    removed keeps its Reinstall card (a host the machine reports running
  *    counts as answered);

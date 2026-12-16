@@ -27,7 +27,6 @@ import {
 } from "@/stores/layout/layout-store";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
-  "railTerminals",
   "railBrowsers",
   "railSimulators",
 ]);
@@ -196,7 +195,6 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
       "railBots",
       "railTerminals",
       "railArtifacts",
-      "railThreads",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -212,11 +210,11 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
   it("offers 'Stack <name> with the panel below' only on the LAST member of a block whose next entry is a panel (L-181)", () => {
     render(section("railBots", vi.fn()));
 
-    // Threads stands alone directly above Terminals: a lone panel with a
+    // File tree stands alone directly above Sharing: a lone panel with a
     // panel below it.
     expect(
       screen.getByRole("button", {
-        name: "Stack threads with the panel below",
+        name: "Stack file tree with the panel below",
       }),
     ).toBeDefined();
     // Bots is the FIRST member of the shipped pair, not the last.
@@ -225,7 +223,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
         name: "Stack bots with the panel below",
       }),
     ).toBeNull();
-    // Artifacts IS the last member, and Threads follows it: now offered,
+    // Artifacts IS the last member, and Terminals follows it: now offered,
     // since a join can grow a stack past two (L-181), unlike the old
     // two-member cap that refused every already-stacked panel.
     expect(
@@ -243,7 +241,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
 
   it("keeps the pressed panel ABOVE and moves nothing (L-170)", () => {
     // Browsers must stand alone for Terminals to join it, so start from the
-    // rail without the shipped Terminals, Browsers and Simulators stack.
+    // rail without the shipped Browsers and Simulators stack.
     useLayoutStore.setState({
       arrangement: {
         ...DEFAULT_ARRANGEMENT,
@@ -280,12 +278,12 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
 
   it("draws the Stack verb before the row's own control, with no leftover slot elsewhere (L-122, L-170)", () => {
     render(section("railBots", vi.fn()));
-    const threads = row("railThreads");
+    const files = row("railFileTree");
 
-    const stack = within(threads).getByRole("button", {
-      name: "Stack threads with the panel below",
+    const stack = within(files).getByRole("button", {
+      name: "Stack file tree with the panel below",
     });
-    const control = within(threads).getByRole("radiogroup");
+    const control = within(files).getByRole("radiogroup");
     // Before the control, not after it: the two rail-only verbs (Stack,
     // Remove) sit on either side of the row's one state control.
     expect(
@@ -366,18 +364,19 @@ describe("the rail list on a phone, which has no rail", () => {
     render(section("railBots", vi.fn()));
     const before = rail();
     const panels = panelIds(before);
-    const grabbed = row(panels[2]);
+    const grabbedIndex = panels.indexOf("railFileTree");
+    const grabbed = row(panels[grabbedIndex]);
 
     fireEvent.keyDown(grabbed, { key: " " });
-    fireEvent.keyDown(grabbed, { key: "ArrowUp" });
-    fireEvent.keyDown(grabbed, { key: "ArrowUp" });
+    for (let step = 0; step < grabbedIndex; step += 1) {
+      fireEvent.keyDown(grabbed, { key: "ArrowUp" });
+    }
     fireEvent.keyDown(grabbed, { key: " " });
 
     expect(panelIds(rail())).toEqual([
-      panels[2],
-      panels[0],
-      panels[1],
-      ...panels.slice(3),
+      panels[grabbedIndex],
+      ...panels.slice(0, grabbedIndex),
+      ...panels.slice(grabbedIndex + 1),
     ]);
     expect(rail().filter((entry) => entry.kind !== "panel")).toEqual(
       before.filter((entry) => entry.kind !== "panel"),
@@ -394,7 +393,7 @@ describe("the rail list on a phone, which has no rail", () => {
       throw new Error("fixture must seed a stack and a divider");
     }
     expect(rail()).toEqual([
-      { kind: "panel", id: panels[2] },
+      { kind: "panel", id: panels[grabbedIndex] },
       { kind: "panel", id: panels[0] },
       stackEntry,
       { kind: "panel", id: panels[1] },
@@ -403,7 +402,7 @@ describe("the rail list on a phone, which has no rail", () => {
       // included; the grabbed panel left it for the front.
       ...before
         .slice(before.indexOf(dividerEntry) + 1)
-        .filter((entry) => entry.id !== panels[2]),
+        .filter((entry) => entry.id !== panels[grabbedIndex]),
     ]);
   });
 });
@@ -456,7 +455,7 @@ describe("the rail list's own header revert (R3-11)", () => {
       screen.queryByRole("button", { name: "Revert Sidebar panels order" }),
     ).toBeNull();
 
-    fireEvent.keyDown(row("railThreads"), { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(row("railFileTree"), { key: "ArrowDown", altKey: true });
 
     expect(
       screen.getByRole("button", { name: "Revert Sidebar panels order" }),

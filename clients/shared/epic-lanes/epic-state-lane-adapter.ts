@@ -75,7 +75,6 @@ import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
   COMMENT_THREAD_REMOVE_REASON,
   EPIC_META_ROW_ID,
-  ROLE_CLAIMS_ROW_ID,
   artifactRowId,
   artifactTombstoneRowId,
   commentThreadRowId,
@@ -256,15 +255,6 @@ export function createEpicStateLaneAdapter(
         row: { kind: "comment-thread", record },
       });
     }
-    // Always present, even when empty: an epic with no claims is a fact the
-    // snapshot states, and omitting the row would leave a stale claim set from
-    // a previous epoch renderable after a replacement the snapshot exists to
-    // announce.
-    rows.push({
-      rowId: ROLE_CLAIMS_ROW_ID,
-      revision: frame.roleClaims.revision,
-      row: { kind: "role-claims", claims: frame.roleClaims.claims },
-    });
     // WHOLE here, patch on a delta - see `EpicStateRow`. A snapshot restates
     // the metadata in full, so installing it wholesale is correct and merging
     // would retain a title the host has since forgotten.
@@ -325,17 +315,6 @@ export function createEpicStateLaneAdapter(
         rowId: commentThreadRowId(removal.artifactId, removal.threadId),
         revision: removal.revision,
         reason: COMMENT_THREAD_REMOVE_REASON,
-      });
-    }
-    const roleClaims = frame.roleClaims;
-    if (roleClaims !== null) {
-      changes.push({
-        kind: "upsert",
-        row: {
-          rowId: ROLE_CLAIMS_ROW_ID,
-          revision: roleClaims.revision,
-          row: { kind: "role-claims", claims: roleClaims.claims },
-        },
       });
     }
     const epicMeta = frame.epicMeta;

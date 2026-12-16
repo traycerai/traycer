@@ -377,6 +377,7 @@ function secretsPage(harness: TeamPageHarness, environment: EnvironmentRow) {
         hostId={client.getActiveHostId()}
         emptyText={SECRETS_EMPTY_TEXT}
         hostName={(hostId) => hostId}
+        onHeaderActionChange={() => undefined}
       />
     </ConfigurationSourceBoundary>,
     { wrapper: harness.Wrapper },

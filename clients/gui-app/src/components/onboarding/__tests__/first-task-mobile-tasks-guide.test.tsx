@@ -142,7 +142,7 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
   const surface = document.createElement("div");
   for (const [name, value] of Object.entries(markup))
     surface.setAttribute(name, value);
-  surface.setAttribute("data-testid", "mobile-task-list");
+  surface.setAttribute("data-testid", "mobile-nav-drawer");
   // The measured width of the real drawer on an iPhone 15 (three quarters of a
   // 393pt screen). jsdom measures nothing, so the card's width clamp has an
   // input only if this says so.
@@ -151,8 +151,7 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
     value: DRAWER_WIDTH_PX,
   });
   const row = document.createElement("button");
-  row.setAttribute("role", "tab");
-  row.setAttribute("data-tab-kind", "epic");
+  row.setAttribute("data-testid", "mobile-nav-task-row");
   const settings = document.createElement("button");
   settings.setAttribute("data-testid", "mobile-nav-settings");
   surface.append(makeVisible(row), makeVisible(settings));

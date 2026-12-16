@@ -144,7 +144,6 @@ export interface PlatformBridgeSurface {
   };
   featureSettings: {
     get(): Promise<FeatureSettingsSnapshot>;
-    setAgentRolesEnabled(enabled: boolean): Promise<FeatureSettingsSnapshot>;
     setAgentFeedbackEnabled(enabled: boolean): Promise<FeatureSettingsSnapshot>;
   };
   fonts: {
@@ -363,11 +362,6 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
       get: () =>
         invokeRunnerHost(
           RunnerHostInvoke.featureSettingsGet,
-        ) as Promise<FeatureSettingsSnapshot>,
-      setAgentRolesEnabled: (enabled) =>
-        invokeRunnerHost(
-          RunnerHostInvoke.agentRolesEnabledSet,
-          enabled,
         ) as Promise<FeatureSettingsSnapshot>,
       setAgentFeedbackEnabled: (enabled) =>
         invokeRunnerHost(

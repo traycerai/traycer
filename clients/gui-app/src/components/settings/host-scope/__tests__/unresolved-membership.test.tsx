@@ -30,7 +30,6 @@ const facts = vi.hoisted(() => ({
 }));
 vi.mock("@/providers/use-runner-host", () => {
   const runnerHost = {
-    selectionAuthority: { activate: () => Promise.resolve({ ok: true }) },
     hostManagement: null,
   };
   return {
@@ -52,7 +51,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
               }),
             ]
           : [],
-        activeHostId: null,
         listsFailed: facts.failedList,
         retryLists: facts.retryLists,
       }),

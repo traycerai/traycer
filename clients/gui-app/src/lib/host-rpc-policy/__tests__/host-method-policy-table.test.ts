@@ -274,9 +274,6 @@ describe("host method poll policy table", () => {
       { mode: "fifo", poll: null },
     );
     expect(HOST_METHOD_POLL_TABLE["worktree.retrySetup"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.claim"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.list"].mode).toBe("latest");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.relinquish"].mode).toBe("fifo");
   });
 
   it("declares both bound update dispatches as FIFO, unpolled one-shot commands", () => {
@@ -1110,18 +1107,15 @@ function buildPutBlobHostClient(): {
 }
 
 describe("drafts.putBlob declared budget", () => {
-  it("declares fifo, the shared 120s join timeout, and no poll", () => {
+  it("declares fifo, a four-minute join timeout, and no poll", () => {
     expect(HOST_METHOD_POLL_TABLE["drafts.putBlob"]).toEqual({
       mode: "fifo",
-      joinResponseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
+      joinResponseTimeoutMs: 240_000,
       poll: null,
     });
-    expect(
-      hostRpcSchedulingPolicy.joinResponseTimeoutMs("drafts.putBlob"),
-    ).toBe(120_000);
   });
 
-  it("HostClient dispatches only the declared 120s budget and refuses any other before the messenger", async () => {
+  it("HostClient dispatches only the declared budget and refuses any other before the messenger", async () => {
     const declared = buildPutBlobHostClient();
     const declaredTimeoutSpy = vi.spyOn(
       declared.messenger,
@@ -1131,7 +1125,7 @@ describe("drafts.putBlob declared budget", () => {
     await expect(
       declared.requester.requestWithOptions("drafts.putBlob", PUT_BLOB_PARAMS, {
         idempotencyKey: PUT_BLOB_PARAMS.sha256,
-        responseTimeoutMs: 120_000,
+        responseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
         requiredHostMethodVersion: null,
         signal: undefined,
       }),
@@ -1141,7 +1135,7 @@ describe("drafts.putBlob declared budget", () => {
     expect(declaredTimeoutSpy).toHaveBeenCalledWith(
       "drafts.putBlob",
       PUT_BLOB_PARAMS,
-      120_000,
+      DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
       expect.objectContaining({
         idempotencyKey: PUT_BLOB_PARAMS.sha256,
       }),

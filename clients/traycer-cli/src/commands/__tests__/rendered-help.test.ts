@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
 import type { AgentWorktreeCreatePolicy } from "@traycer/protocol/config/schema";
-import { buildProgramWithAgentRoles } from "../../index";
+import { buildProgram } from "../../index";
 import { extractRunnerFlags } from "../../runner/commander-flags";
 
 // The user's Agent worktrees setting (`worktrees.agentCreate`), as the program
@@ -45,10 +45,6 @@ afterEach(() => {
 // `--help` output must match the inventory - every supported flag/command
 // visible, every internal one hidden and undocumented in user-facing text,
 // and parent help enumerating exactly its intended public children.
-//
-// Built once per test via `buildProgramWithAgentRoles(true)` (the full agent
-// surface, agent roles enabled) so `agent role` and every non-readonly-gated
-// command are present.
 //
 // IMPORTANT - anti-tautology note: several checks below walk the LIVE
 // command tree (`cmd.options`, `cmd.registeredArguments`) and verify it
@@ -152,7 +148,7 @@ function renderHelp(cmd: Command): string {
 }
 
 function freshProgram(): Command {
-  return buildProgramWithAgentRoles(true);
+  return buildProgram();
 }
 
 function expectRecordDefined(
@@ -257,7 +253,6 @@ const NAMED_PARENT_PATHS: ReadonlyArray<readonly string[]> = [
   ["worktree"],
   ["task"],
   ["agent"],
-  ["agent", "role"],
 ];
 
 interface ExpectedOption {
@@ -271,7 +266,7 @@ interface ExpectedSurfaceEntry {
   readonly args: readonly ExpectedArgument[];
 }
 
-// The full public command surface under `buildProgramWithAgentRoles(true)` -
+// The full public command surface under `buildProgram()` -
 // every visible command path (`""` is the root itself; parents are listed
 // too, so deleting a whole subtree is caught, not just a leaf), each
 // command's own visible options as their FULL rendered flags term PLUS
@@ -962,6 +957,24 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
+  { path: "metrics", options: [], args: [] },
+  {
+    path: "metrics publish",
+    options: [
+      { flags: "--denominator <number>", mandatory: false },
+      { flags: "--json", mandatory: false },
+      { flags: "--key <key>", mandatory: false },
+      { flags: "--label <key=value>", mandatory: false },
+      { flags: "--metric <name>", mandatory: false },
+      { flags: "--metric-version <number>", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--occurred-at <time>", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+      { flags: "--stdin", mandatory: false },
+      { flags: "--value <number>", mandatory: false },
+    ],
+    args: [],
+  },
   { path: "agent", options: [], args: [] },
   {
     path: "agent list",
@@ -1132,39 +1145,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     path: "agent transcript",
     options: [
       { flags: "--agent-id <id>", mandatory: true },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
-  },
-  { path: "agent role", options: [], args: [] },
-  {
-    path: "agent role claim",
-    options: [
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-      { flags: "--role <name>", mandatory: true },
-      { flags: "--scope <scope>", mandatory: true },
-    ],
-    args: [],
-  },
-  {
-    path: "agent role list",
-    options: [
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
-  },
-  {
-    path: "agent role relinquish",
-    options: [
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--claim-id <id>", mandatory: true },
       { flags: "--json", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
@@ -1852,9 +1832,6 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
       );
       expect(findByPath(program, ["agent"]).description()).toContain(
         "List, inspect, message, and manage the other agents in this Task",
-      );
-      expect(findByPath(program, ["agent", "role"]).description()).toContain(
-        "Claim, list, and relinquish the named roles",
       );
     });
 

@@ -1,3 +1,4 @@
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import "fake-indexeddb/auto";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { useEffect } from "react";
@@ -1090,10 +1091,9 @@ describe("<WindowsBridgeProvider />", () => {
 
     try {
       pending.main.setLandingSelection({
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 1,
         effectiveHostId: hostId,
-        preferredHostId: hostId,
         targetHostId: hostId,
         servingPeer: null,
         noPeerPresentation: null,
@@ -2011,6 +2011,45 @@ describe("<WindowsBridgeProvider />", () => {
       }
     },
   );
+
+  it("keeps the History modal open over the draft a held startup placeholder resolves to", async () => {
+    publishModalApi();
+    const pending = await mountVerifiedPendingStart({});
+    try {
+      expect(pending.router.state.location.pathname).toBe("/draft/new");
+      await waitFor(() => expect(modalActions.current).not.toBeNull());
+
+      await act(async () => {
+        modalActions.current?.openHistory();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(pending.router.state.location.search).toMatchObject({
+          historyOverlay: true,
+        });
+      });
+
+      pending.setIndexReadable(true);
+      await act(async () => {
+        await pending.main.service.recoverLegacy();
+        await pending.main.service.flush();
+        await pending.windowFile.flush();
+      });
+
+      await waitFor(() => {
+        expect(pending.router.state.location.pathname).toBe(
+          `/draft/${pending.legacyDraftId}`,
+        );
+      });
+      expect(pending.router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    } finally {
+      clearModalApi();
+      modalActions.current = null;
+      await pending.dispose();
+    }
+  });
 
   it.each([
     "explicit New task",

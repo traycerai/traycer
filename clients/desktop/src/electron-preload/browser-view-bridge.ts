@@ -66,11 +66,6 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           RunnerHostInvoke.browserViewAttachSurface,
           input,
         ) as Promise<void>,
-      waitForGuestFrame: (input) =>
-        invokeRunnerHost(
-          RunnerHostInvoke.browserViewWaitForGuestFrame,
-          input,
-        ) as Promise<boolean>,
       detachSurface: (input) =>
         invokeRunnerHost(
           RunnerHostInvoke.browserViewDetachSurface,

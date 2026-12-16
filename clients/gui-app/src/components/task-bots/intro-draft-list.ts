@@ -7,6 +7,7 @@ import {
   type TaskListEnvironmentOption,
   type TaskListModel,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import type { HostOwnerRead } from "@/hooks/sandboxes/use-on-team-sandbox";
 import type { IntroDraftEnvironment, IntroDraftSpec } from "./intro-drafts";
 
 /** What the task list says about the tasks it lists. */
@@ -51,6 +52,36 @@ export function newTaskSpec(
       ) ??
       null,
   );
+}
+
+/**
+ * Where the composer's computer would start a new task, read from who owns it
+ * (`hostOwner`, `null` while not known): a team's computer under that team,
+ * its ticked environment first; the person's own computer under Personal.
+ * `null` when the computer does not say: its owner is not known, it is
+ * someone else's, or the list has no environment for its team.
+ */
+export function hostNewTaskSpec(
+  environments: readonly TaskListEnvironmentOption[],
+  tickedIds: ReadonlySet<string>,
+  hostOwner: HostOwnerRead | null,
+  userId: string | null,
+): IntroDraftSpec | null {
+  if (hostOwner?.kind === "user" && hostOwner.id === userId) {
+    return newTaskSpecIn(
+      environments.find(
+        (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+      ) ?? null,
+    );
+  }
+  if (hostOwner?.kind !== "team") return null;
+  const teams = environments.filter(
+    (environment) =>
+      environment.bucket === "team" && environment.ownerId === hostOwner.id,
+  );
+  const team =
+    teams.find((environment) => tickedIds.has(environment.id)) ?? teams.at(0);
+  return team === undefined ? null : newTaskSpecIn(team);
 }
 
 /** A new task under `taskEnvironment`, or under Personal for `null`. */

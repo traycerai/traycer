@@ -213,9 +213,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => pinTestState.activeHostId,
 }));
 
-// The surface pin (`useSurfaceHostPin` -> `useEffectiveHostId`)
-// resolves and latches against the effective host, not the directory's
-// active-host hook - drive it off the same fixture state.
+// The surface pin follows the effective host until the panel is pinned.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => pinTestState.activeHostId,
   useDerivedEffectiveHostId: () => pinTestState.activeHostId,
@@ -1728,7 +1726,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       );
     });
 
-    it("clears the pin on 'Use active host' so the panel returns to effective", async () => {
+    it("clears the pin on 'Use default host' and follows the effective host", async () => {
       renderPinnedToUnreachableHost();
 
       fireEvent.click(screen.getByTestId("git-host-unreachable-use-active"));
@@ -1746,7 +1744,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       expect(pinTestState.lastClientHostId).toBe("host-1");
     });
 
-    it("does not offer 'Use active host' when the panel already resolves to it", () => {
+    it("hides 'Use default host' when the panel already uses that host", () => {
       // Pinned to the EFFECTIVE host: clearing the pin would move nothing, so
       // the action must not be offered - a button that cannot change the
       // outcome reads as a remedy that failed.
@@ -1764,7 +1762,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       ).toBeNull();
     });
 
-    it("does not offer 'Use active host' once the pin has been DEPOSED", () => {
+    it("hides 'Use default host' after the panel falls back from a dead pinned host", () => {
       // The pin still names host-2, but the authority has declared it dead, so
       // the panel has already auto-followed to host-1 and it is host-1's read
       // that failed. Reading the raw preference here would offer to switch to

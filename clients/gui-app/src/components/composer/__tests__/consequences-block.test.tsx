@@ -396,10 +396,54 @@ describe("<ConsequencesBlock />", () => {
     ).toBeNull();
   });
 
-  it("names the team's credits before a task wakes a team sandbox", () => {
+  it("names the team's credits and known hourly rate before a task wakes a team sandbox", () => {
     renderWithQueryClient(block(input({ wakingName: "e2e-sbx-t1" })));
     expect(screen.getByTestId("consequences-price").textContent).toBe(
-      "Waking e2e-sbx-t1 uses Acme's credits.",
+      "Waking e2e-sbx-t1 uses Acme's credits. $0.12 an hour while awake.",
+    );
+  });
+
+  it("does not invent a price when waking an unpriced existing team sandbox", () => {
+    renderWithQueryClient(
+      block(input({ wakingName: "e2e-sbx-t1", price: null })),
+    );
+    expect(screen.getByTestId("consequences-price").textContent).toBe(
+      "Waking e2e-sbx-t1 uses Acme's credits. Billed by the hour while awake.",
+    );
+  });
+
+  it("formats an existing team wake offer range with a lower-bound prefix", () => {
+    renderWithQueryClient(
+      block(
+        input({
+          wakingName: "e2e-sbx-t1",
+          price: {
+            awakeMcPerHour: 140,
+            suspendedMcPerHour: 4,
+            stoppedMcPerHour: 2,
+            exact: false,
+            offer: { startAwakeMc: 140, ceilingAwakeMc: 1440 },
+          },
+        }),
+      ),
+    );
+    expect(screen.getByTestId("consequences-price").textContent).toBe(
+      "Waking e2e-sbx-t1 uses Acme's credits. from $0.14–$1.44 an hour while awake.",
+    );
+  });
+
+  it("keeps the shortfall message alongside the available rate when waking a short-balance team sandbox", () => {
+    renderWithQueryClient(
+      block(
+        input({
+          wakingName: "e2e-sbx-t1",
+          needsCredits: true,
+          shortfallMc: 120,
+        }),
+      ),
+    );
+    expect(screen.getByTestId("consequences-price").textContent).toBe(
+      "Acme's credits are short $0.12. $0.12 more starts this sandbox for an hour. $0.12 an hour while awake.",
     );
   });
 

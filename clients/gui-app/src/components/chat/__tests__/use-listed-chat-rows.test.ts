@@ -240,7 +240,6 @@ describe("legacyWinnerAt", () => {
       state: store({ rows: [], chats: [chat] }).store.getState(),
       text: CHAT,
       chatId: CHAT,
-      roleClaimsEnabled: true,
     });
 
   it("names the chat the text stands for, until the host is converting it", () => {
@@ -271,7 +270,6 @@ describe("a ready list row over a projection chat the host is converting", () =>
         state: state(projectionPending),
         text: CHAT,
         chatId: CHAT,
-        roleClaimsEnabled: true,
       });
 
     expect(winner(false)).toBe(true);

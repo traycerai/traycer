@@ -2,7 +2,7 @@
 // migrations that read it, and loading it first is what lets the Vite dev
 // server evaluate them in order.
 import "@/lib/persist/preference-storage";
-import type { ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -17,8 +17,16 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { MobileHistoryRow } from "@/components/epics/mobile/mobile-history-row";
+import {
+  OrganizationDialogHost,
+  type OrganizationDialog,
+} from "@/components/organization/organization-dialogs";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  OrganizationContext,
+  useOrganization,
+} from "@/hooks/organization/organization-context";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -26,6 +34,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -39,11 +48,12 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * ONE TASK IN THE PHONE'S HISTORY LIST, with its "⋯" organize menu.
  *
  * The real `MobileHistoryRow` for one cloud task the person owns, under the
- * same providers `mobile-task-list-drawer.tsx` stands up (its host runtime
+ * same providers `phone-drawer.tsx` stands up (its host runtime
  * and organization context, which that file cannot export without mounting
- * its own page). Only the host messenger is faked. The cloud task list never
- * loads here, so the Factory row in the menu's Labels is drawn disabled; the
- * picture is of where it sits.
+ * its own page). Only the host messenger is faked. On a phone the menu's
+ * Labels opens the Labels sheet, through the organization dialog host the
+ * provider would draw. The cloud task list never loads here, so the sheet's
+ * Factory row is drawn disabled; the picture is of where it sits.
  *
  * `?theme=dark` sets dark mode.
  */
@@ -149,22 +159,47 @@ if (new URLSearchParams(window.location.search).get("theme") === "dark") {
 export function Page(): ReactNode {
   return (
     <FixtureOrganizationContext>
-      <div className="w-full bg-background p-2 text-foreground">
-        <MobileHistoryRow
-          item={ITEM}
-          timeLabel="2 hours ago"
-          selectionMode={false}
-          isSelected={false}
-          isTrayOpen={false}
-          isPinPending={false}
-          onTrayOpenChange={() => undefined}
-          onToggleSelection={() => undefined}
-          onRequestDelete={() => undefined}
-          onSetPinned={() => undefined}
-          onOpen={() => undefined}
-        />
-      </div>
+      <FixtureOrganizationDialogs>
+        <div className="w-full bg-background p-2 text-foreground">
+          <MobileHistoryRow
+            item={ITEM}
+            timeLabel="2 hours ago"
+            selectionMode={false}
+            isSelected={false}
+            isTrayOpen={false}
+            isPinPending={false}
+            onTrayOpenChange={() => undefined}
+            onToggleSelection={() => undefined}
+            onRequestDelete={() => undefined}
+            onSetPinned={() => undefined}
+            onOpen={() => undefined}
+          />
+        </div>
+      </FixtureOrganizationDialogs>
     </FixtureOrganizationContext>
+  );
+}
+
+/** The provider's dialog host, which the menu's Labels opens its sheet through. */
+function FixtureOrganizationDialogs(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const organization = useOrganization();
+  const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
+  const value = useMemo(
+    () =>
+      organization === null ? null : { ...organization, openDialog: setDialog },
+    [organization],
+  );
+  return (
+    <OrganizationContext value={value}>
+      {props.children}
+      <OrganizationDialogHost
+        dialog={dialog}
+        onClose={() => setDialog(null)}
+        returnFocusTo={null}
+      />
+    </OrganizationContext>
   );
 }
 
@@ -188,7 +223,9 @@ function buildRouter() {
                 <WindowsBridgeContext.Provider
                   value={{ bridge: null, hasHydrated: true }}
                 >
-                  <Page />
+                  <ThemeProvider>
+                    <Page />
+                  </ThemeProvider>
                 </WindowsBridgeContext.Provider>
               </TooltipProvider>
             </LazyMotion>

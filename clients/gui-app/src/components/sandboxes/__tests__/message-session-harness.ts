@@ -52,6 +52,7 @@ export function createMessageSessionHarness(input: {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -87,7 +88,6 @@ export function createMessageSessionHarness(input: {
             events: [],
             archivedAt: null,
             pinnedUserProviderHandle: null,
-            lastDeliveredRolesDigest: null,
           },
           access: { role: "owner", ownerUserId: input.userId, canAct: true },
           queue: { status: "idle", items: [] },

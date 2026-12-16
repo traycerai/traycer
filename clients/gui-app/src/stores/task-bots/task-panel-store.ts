@@ -9,7 +9,6 @@ import type { RailPanelId } from "@/lib/left-panel-ids";
 export type TaskPanelView =
   | "bots"
   | "artifacts"
-  | "threads"
   | "changes"
   | "open"
   | "files"
@@ -18,7 +17,10 @@ export type TaskPanelView =
 
 export type TaskThreadFilter = "mine" | "all";
 
-/** A view asked for, with the Threads filter it needs; null keeps the tab's. */
+/**
+ * A view asked for, with the threads filter (My threads or All threads) Bots
+ * needs for it; null keeps the tab's.
+ */
 export interface TaskPanelRequest {
   readonly view: TaskPanelView;
   readonly threadFilter: TaskThreadFilter | null;
@@ -27,12 +29,18 @@ export interface TaskPanelRequest {
 interface TaskPanelState {
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
-  /** Each view tab's Threads filter, so one task's choice stays its own. */
+  /** Each view tab's threads filter in Bots, so one task's choice stays its own. */
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
+  /**
+   * How many times each view tab was asked to clear Bots' search, so a
+   * control that opens the list (not a search's results) can say so.
+   */
+  readonly searchClearsByTabId: Readonly<Record<string, number>>;
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
   readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
   readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
+  readonly clearSearch: (tabId: string) => void;
 }
 
 const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
@@ -40,6 +48,7 @@ const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
 export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   pendingViewByEpicId: {},
   threadFilterByTabId: {},
+  searchClearsByTabId: {},
   requestView: (epicId, request) => {
     set((state) => ({
       pendingViewByEpicId: { ...state.pendingViewByEpicId, [epicId]: request },
@@ -64,6 +73,14 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
       };
     });
   },
+  clearSearch: (tabId) => {
+    set((state) => ({
+      searchClearsByTabId: {
+        ...state.searchClearsByTabId,
+        [tabId]: (state.searchClearsByTabId[tabId] ?? 0) + 1,
+      },
+    }));
+  },
 }));
 
 export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
@@ -74,16 +91,13 @@ export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
 
 /**
  * The rail panels that show a panel view on desktop, in order of preference:
- * Changes is Git Diff's stack, Open is Terminals', and Bots, which is always
- * on the rail, stands in for Threads, with the threads the person follows,
- * while Threads is switched off.
+ * Changes is Git Diff's stack, and Open starts at Terminals.
  */
 const RAIL_PANELS_FOR_VIEW: Readonly<
   Record<TaskPanelView, readonly [RailPanelId, ...RailPanelId[]]>
 > = {
   bots: ["bots"],
   artifacts: ["artifacts"],
-  threads: ["threads", "bots"],
   changes: ["git-diff", "pull-requests"],
   open: ["terminals", "browsers", "simulators"],
   files: ["file-tree"],

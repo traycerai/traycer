@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   FolderX,
-  KeyRound,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
@@ -30,7 +29,6 @@ import {
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
-import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostUnavailability,
@@ -313,7 +311,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
 }
 
 /**
- * A row's own controls (a grant request's card, a feedback draft's Send) sit
+ * A row's own controls (a feedback draft's Send) sit
  * UNDER the row's main area and never inside it, because that area is one
  * button when the row is navigable and the controls are buttons of their own.
  *
@@ -341,15 +339,6 @@ function notificationRowInlineControls(
   row: MergedNotificationRow,
   originUnavailable: boolean,
 ): ReactNode {
-  const secrets = row.secrets ?? null;
-  if (secrets !== null) {
-    return (
-      <SecretGrantRequestCard
-        detail={secrets}
-        resolved={row.resolvedAt !== null}
-      />
-    );
-  }
   if (
     row.payload === null ||
     row.payload.kind !== "feedbackDraft" ||
@@ -520,8 +509,6 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
   const { title, body, isRead } = props;
   const { ref: titleRef, isTruncated } =
     useIsTextTruncated<HTMLSpanElement>(title);
-  const { ref: bodyRef, isTruncated: isBodyTruncated } =
-    useIsTextTruncated<HTMLSpanElement>(body);
   return (
     <>
       <TooltipWrapper
@@ -545,20 +532,12 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
       </TooltipWrapper>
       {/* Two lines, not one: a failure row's body ends in what went wrong,
           after an agent name long enough to push it off a single line. */}
-      <TooltipWrapper
-        label={isBodyTruncated ? body : null}
-        side="bottom"
-        sideOffset={6}
-        align="start"
+      <span
+        data-testid="notification-body"
+        className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
       >
-        <span
-          ref={bodyRef}
-          data-testid="notification-body"
-          className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
-        >
-          {body}
-        </span>
-      </TooltipWrapper>
+        {body}
+      </span>
     </>
   );
 }
@@ -626,10 +605,6 @@ const FAILED_CHAT: RowGlyph = {
   icon: MessageSquareX,
   colorClassName: FAILURE_COLOR,
 };
-const SECRET_GLYPH: RowGlyph = {
-  icon: KeyRound,
-  colorClassName: NEUTRAL_COLOR,
-};
 
 /**
  * The fallback glyph of every host kind. A record, so a new kind cannot
@@ -655,8 +630,6 @@ const HOST_KIND_GLYPHS: Record<
     icon: NOTIFICATION_STATUS_TONES.browser.Icon,
     colorClassName: NOTIFICATION_STATUS_TONES.browser.className,
   },
-  // A secret is the subject of this row, whatever the request's state.
-  "secret.grant.requested": SECRET_GLYPH,
   // The reader's own role is the subject, so the row carries the same shield as
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
@@ -686,6 +659,7 @@ const HOST_KIND_GLYPHS: Record<
   // Messages waiting for the reader's team review: a queue to work through.
   "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
+  "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,
   "secret.removed": NEUTRAL_BELL,

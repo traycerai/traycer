@@ -39,7 +39,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
  *
  * SCOPE LIMIT, not a defect to fix: this proves movement off a NON-NULL
  * effective host (host A). A transition starting from ∅ (`effectiveHostId`
- * already null) moves other store fields - `preferredHostId`, `leases`,
+ * already null) moves other store fields - `leases`,
  * `attached` - while `effectiveHostId` itself stays `null`, and a memo keyed
  * on that value alone does not re-create for that case. That starting
  * condition is not exercised here.
