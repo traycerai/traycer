@@ -1812,6 +1812,41 @@ describe("MobileRunnerHost", () => {
     );
   });
 
+  it("retries a failed fleet read on resume and network change until a directory listing succeeds", async () => {
+    const { host, setRegistry } = await signedInOverRegistry([]);
+    const refreshes = vi.spyOn(host, "refreshHostFleet");
+    const unavailable = new Error("the host list is unreachable");
+    vi.mocked(fetch)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable);
+    await expect(host.refreshHostFleet()).resolves.toEqual({
+      kind: "unavailable",
+    });
+
+    fireAppPause();
+    fireAppResume();
+    expect(await refreshes.mock.results[1]?.value).toEqual({
+      kind: "unavailable",
+    });
+
+    const changed = Promise.withResolvers<void>();
+    const subscription = host.onNetworkPathChanged(changed.resolve);
+    fireNetworkStatus({ connected: true, connectionType: "cellular" });
+    await changed.promise;
+    subscription.dispose();
+    expect(await refreshes.mock.results[2]?.value).toEqual({
+      kind: "unavailable",
+    });
+
+    setRegistry([registryRow("a-host", "connectable", null)]);
+    await host.listRegisteredHosts("access-token");
+    expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+    fireAppPause();
+    fireAppResume();
+    expect(refreshes).toHaveBeenCalledTimes(3);
+  });
+
   it("listRegisteredHosts publishes nothing for a bearer that is not the stored one", async () => {
     const { host, setRegistry } = await signedInOverRegistry([
       registryRow("a-host", "offline", null),
@@ -4963,6 +4998,37 @@ describe("MobileRunnerHost", () => {
       for (const key of keys) {
         expect(window.localStorage.getItem(key)).toBeNull();
       }
+    });
+
+    it("lets an open pool serve when the first host-list read fails", async () => {
+      vi.stubGlobal("fetch", () =>
+        Promise.reject(new Error("the host list is unreachable")),
+      );
+      const host = new MobileRunnerHost({
+        ...runnerOptions,
+        poolBaseUrl: "wss://pool.example/v1/session",
+      });
+      const refreshes = vi.spyOn(host, "refreshHostFleet");
+      await host.tokenStore.signIn(
+        { token: "access-token", refreshToken: "refresh-token" },
+        { id: "user-1", email: "user@example.com", name: "User" },
+      );
+      await expect(refreshes.mock.results.at(-1)?.value).resolves.toEqual({
+        kind: "unavailable",
+      });
+
+      await expect(
+        host.selectionAuthority.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, [
+          {
+            hostId: POOL_HOST_ID,
+            sessionId: "session-pool",
+            transportKind: "remote-relay",
+          },
+        ]),
+      ).resolves.toMatchObject({
+        ok: true,
+        snapshot: { servingPeer: { kind: "pool" } },
+      });
     });
 
     it("uses an available pool when only a team computer and sandbox are online", async () => {
