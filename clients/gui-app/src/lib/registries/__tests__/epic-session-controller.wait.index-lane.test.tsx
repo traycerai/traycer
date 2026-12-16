@@ -109,102 +109,125 @@ async function movesToComputer(rig: WaitRig): Promise<void> {
   await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
 }
 
+/**
+ * The computer is on the lane in both. A window returning from the cloud
+ * usually has the pool on its projection; the pool's own index session is the
+ * other placement. The pool's lane holds what the pool's projection holds.
+ */
+const placements = [
+  ["the pool on its projection", false],
+  ["the pool on the lane", true],
+] as const;
+
+/** What each side holds and how each lane answers, for {@link openWith}. */
+interface WaitSetup {
+  readonly documentCount: number;
+  readonly poolHolds: (rig: WaitRig) => readonly string[];
+  readonly computerHolds: (rig: WaitRig) => readonly string[];
+  readonly modes: {
+    readonly pool: "sync" | "queued";
+    readonly computer: "sync" | "queued";
+  };
+}
+
+async function openWith(
+  poolOnLane: boolean,
+  name: string,
+  { documentCount, poolHolds, computerHolds, modes }: WaitSetup,
+): Promise<Lanes> {
+  const lanes = await openOnLanes(
+    { pool: poolOnLane, computer: true },
+    modes,
+    () => openAllOnPool(name, documentCount),
+  );
+  lanes.pool.upsert(poolHolds(lanes.rig).map((id) => entryOf(id, {})));
+  lanes.computer.upsert(computerHolds(lanes.rig).map((id) => entryOf(id, {})));
+  return lanes;
+}
+
+const idsOf = (rig: WaitRig): readonly string[] =>
+  rig.documents.map((d) => d.artifactId);
+const firstId = (rig: WaitRig): readonly string[] => [
+  rig.documents[0].artifactId,
+];
+
 describe("the wait before a pool returns to a computer, through the index lane", () => {
   useWaitRigHooks();
 
-  it("a document the computer knows and refuses does not keep the task from moving", async () => {
-    const {
-      rig,
-      pool,
-      computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: true }, bothSync, () =>
-      openAllOnPool("lane-refused-known", 2),
-    );
-    const [a, b] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
-    computerLane.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
+  describe.each(placements)("%s", (placementName, poolOnLane) => {
+    const tag = poolOnLane ? "pool-lane" : "pool-projection";
 
-    await returnWithRefusedB(rig, "bodyUnavailable");
+    it("a document the computer knows and refuses does not keep the task from moving", async () => {
+      const { rig } = await openWith(poolOnLane, `${tag}-refused-known`, {
+        documentCount: 2,
+        poolHolds: idsOf,
+        computerHolds: idsOf,
+        modes: bothSync,
+      });
 
-    await movesToComputer(rig);
-  });
+      await returnWithRefusedB(rig, "bodyUnavailable");
 
-  it("a document made on the pool and unknown to the computer keeps the window on the pool, and is asked for again once the computer knows it", async () => {
-    const {
-      rig,
-      pool,
-      computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: true }, bothSync, () =>
-      openAllOnPool("lane-new-on-pool", 2),
-    );
-    const [a, b] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
-    computerLane.upsert([entryOf(a.artifactId, {})]);
+      await movesToComputer(rig);
+    });
 
-    const computer = await returnWithRefusedB(rig, "artifactNotFound");
-    await rig.flush();
-    expect(rig.servingHostId(), "the computer cannot show B").toBe(
-      POOL_HOST_ID,
-    );
-    expect(bodyLanesOf(computer, b.artifactId)).toBe(1);
-
-    computerLane.upsert([entryOf(b.artifactId, {})]);
-    await waitFor(() => expect(bodyLanesOf(computer, b.artifactId)).toBe(2));
-    await rig.computerSeeds(computer, b.artifactId);
-    await rig.poolSettles(b.artifactId);
-    await rig.computerTakesPoolSave(computer, b.artifactId);
-    await movesToComputer(rig);
-  });
-
-  it("a document the computer holds only as deleted does not keep the task from moving, though the pool still holds it", async () => {
-    const {
-      rig,
-      pool,
-      computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: true }, bothSync, () =>
-      openAllOnPool("lane-deleted-on-computer", 2),
-    );
-    const [a, b] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
-    computerLane.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
-    computerLane.remove([markerOf(b.artifactId)]);
-
-    await returnWithRefusedB(rig, "artifactNotFound");
-
-    await movesToComputer(rig);
-  });
-
-  it("a document neither session holds is refused, though the pool's projection still lists it", async () => {
-    const {
-      rig,
-      pool,
-      computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: true }, bothSync, () =>
-      openAllOnPool("lane-unknown-on-both", 2),
-    );
-    const [a] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {})]);
-    computerLane.upsert([entryOf(a.artifactId, {})]);
-
-    await returnWithRefusedB(rig, "artifactNotFound");
-
-    await movesToComputer(rig);
-  });
-
-  describe("an answer that has not come", () => {
-    it("is not a refusal from the computer: the window waits on the pool until the computer answers", async () => {
-      const {
-        rig,
-        pool,
-        computer: computerLane,
-      } = await openOnLanes(
-        { pool: true, computer: true },
-        { pool: "sync", computer: "queued" },
-        () => openAllOnPool("lane-computer-pending", 2),
+    it("a document made on the pool and unknown to the computer keeps the window on the pool, and is asked for again once the computer knows it", async () => {
+      const { rig, computer: computerLane } = await openWith(
+        poolOnLane,
+        `${tag}-new-on-pool`,
+        {
+          documentCount: 2,
+          poolHolds: idsOf,
+          computerHolds: firstId,
+          modes: bothSync,
+        },
       );
-      const [a] = rig.documents;
-      pool.upsert([entryOf(a.artifactId, {})]);
-      computerLane.upsert([entryOf(a.artifactId, {})]);
+      const [, b] = rig.documents;
+
+      const computer = await returnWithRefusedB(rig, "artifactNotFound");
+      await rig.flush();
+      expect(rig.servingHostId(), "the computer cannot show B").toBe(
+        POOL_HOST_ID,
+      );
+      expect(bodyLanesOf(computer, b.artifactId)).toBe(1);
+
+      computerLane.upsert([entryOf(b.artifactId, {})]);
+      await waitFor(() => expect(bodyLanesOf(computer, b.artifactId)).toBe(2));
+      await rig.computerSeeds(computer, b.artifactId);
+      await rig.poolSettles(b.artifactId);
+      await rig.computerTakesPoolSave(computer, b.artifactId);
+      await movesToComputer(rig);
+    });
+
+    it("a document the computer holds only as deleted does not keep the task from moving, though the pool still holds it", async () => {
+      const { rig, computer: computerLane } = await openWith(
+        poolOnLane,
+        `${tag}-deleted-on-computer`,
+        {
+          documentCount: 2,
+          poolHolds: idsOf,
+          computerHolds: idsOf,
+          modes: bothSync,
+        },
+      );
+      computerLane.remove([markerOf(rig.documents[1].artifactId)]);
+
+      await returnWithRefusedB(rig, "artifactNotFound");
+
+      await movesToComputer(rig);
+    });
+
+    it("a computer whose lane has not answered is not a refusal: the window waits on the pool until it does", async () => {
+      const { rig, computer: computerLane } = await openWith(
+        poolOnLane,
+        `${tag}-computer-pending`,
+        {
+          documentCount: 2,
+          poolHolds: idsOf,
+          computerHolds: idsOf,
+          modes: { pool: "sync", computer: "queued" },
+        },
+      );
+      computerLane.remove([markerOf(rig.documents[1].artifactId)]);
 
       await returnWithRefusedB(rig, "artifactNotFound");
       await rig.flush();
@@ -216,19 +239,147 @@ describe("the wait before a pool returns to a computer, through the index lane",
       await movesToComputer(rig);
     });
 
-    it("is not a refusal from the pool: the window waits on the pool until the pool answers", async () => {
-      const {
-        rig,
-        pool,
-        computer: computerLane,
-      } = await openOnLanes(
-        { pool: true, computer: true },
-        { pool: "queued", computer: "sync" },
-        () => openAllOnPool("lane-pool-pending", 2),
+    it("a computer whose lane is not yet decided answers nothing: its refusal does not move the window", async () => {
+      const lanes = await openOnLanes(
+        { pool: poolOnLane, computer: null },
+        bothSync,
+        () => openAllOnPool(`${tag}-undecided`, 2),
+      );
+      lanes.pool.upsert([entryOf(lanes.rig.documents[0].artifactId, {})]);
+
+      await returnWithRefusedB(lanes.rig, "artifactNotFound");
+      await lanes.rig.flush();
+
+      expect(lanes.rig.servingHostId()).toBe(POOL_HOST_ID);
+    });
+
+    it("a return that refuses nothing opens no lane of the wait's own", async () => {
+      const { rig, computer: computerLane } = await openWith(
+        poolOnLane,
+        `${tag}-nothing-refused`,
+        {
+          documentCount: 1,
+          poolHolds: idsOf,
+          computerHolds: idsOf,
+          modes: bothSync,
+        },
       );
       const [a] = rig.documents;
-      pool.upsert([entryOf(a.artifactId, {})]);
-      computerLane.upsert([entryOf(a.artifactId, {})]);
+      await sendFirstBatch(rig, keyWords());
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      await rig.computerSeeds(computer, a.artifactId);
+      await rig.poolAnswers(a.artifactId);
+
+      expect(computerLane.sessions).toHaveLength(0);
+
+      await rig.computerTakesPoolSave(computer, a.artifactId);
+      await movesToComputer(rig);
+    });
+
+    describe("the lane the wait opens to ask the computer", () => {
+      /** B is unknown to the computer, so its refusal keeps the wait open and asking. */
+      async function waitingOnB(name: string) {
+        const lanes = await openWith(poolOnLane, `${tag}-${name}`, {
+          documentCount: 2,
+          poolHolds: idsOf,
+          computerHolds: firstId,
+          modes: bothSync,
+        });
+        const candidate = await returnWithRefusedB(
+          lanes.rig,
+          "artifactNotFound",
+        );
+        await lanes.rig.flush();
+        expect(openSubscriptions(lanes.computer), "asking").toBe(1);
+        return { ...lanes, b: lanes.rig.documents[1], candidate };
+      }
+
+      it("is closed when the wait ends", async () => {
+        const { rig, computer, candidate } = await waitingOnB("closed-end");
+
+        rig.computerDies(candidate);
+        await rig.flush();
+
+        expect(computer.sessions.map((s) => s.isOpen())).toEqual([false]);
+      });
+
+      it("is closed when the window moves, and the computer's own index session is the one left open", async () => {
+        const { rig, computer, b, candidate } = await waitingOnB("closed-move");
+
+        computer.upsert([entryOf(b.artifactId, {})]);
+        await waitFor(() =>
+          expect(bodyLanesOf(candidate, b.artifactId)).toBe(2),
+        );
+        await rig.computerSeeds(candidate, b.artifactId);
+        await rig.poolSettles(b.artifactId);
+        await rig.computerTakesPoolSave(candidate, b.artifactId);
+        await movesToComputer(rig);
+
+        expect(computer.sessions.map((s) => s.isOpen())).toEqual([false, true]);
+      });
+
+      it("is closed when a later candidate replaces the one it asked for", async () => {
+        const { rig, computer } = await waitingOnB("closed-replaced");
+
+        rig.controller.retry(rig.epicId);
+        await rig.openCandidate(3);
+
+        expect(computer.sessions[0].isOpen()).toBe(false);
+      });
+    });
+
+    void placementName;
+  });
+
+  it("a document the pool's projection does not hold and the computer's lane does not know is refused", async () => {
+    const {
+      rig,
+      pool,
+      computer: computerLane,
+    } = await openOnLanes({ pool: false, computer: true }, bothSync, () =>
+      openAllOnPool("projection-deleted-on-pool", 2),
+    );
+    const [a, b] = rig.documents;
+    computerLane.upsert([entryOf(a.artifactId, {})]);
+    await sendFirstBatch(rig, keyWords());
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeeds(computer, a.artifactId);
+    await rig.poolDeletesAndAnswers(b.artifactId, "deletion first");
+    await rig.computerCannotServe(computer, b.artifactId, "artifactNotFound");
+    await rig.poolAnswers(a.artifactId);
+    await rig.computerTakesPoolSave(computer, a.artifactId);
+
+    await movesToComputer(rig);
+    expect(pool.sessions, "the pool's projection answered").toEqual([]);
+  });
+
+  describe("with the pool's own index session", () => {
+    it("a document neither session holds is refused, though the pool's projection still lists it", async () => {
+      const { rig } = await openWith(true, "lane-unknown-on-both", {
+        documentCount: 2,
+        poolHolds: firstId,
+        computerHolds: firstId,
+        modes: bothSync,
+      });
+
+      await returnWithRefusedB(rig, "artifactNotFound");
+
+      await movesToComputer(rig);
+    });
+
+    it("a pool that has not answered is not a refusal: the window waits on the pool until it does", async () => {
+      const { rig, pool } = await openWith(true, "lane-pool-pending", {
+        documentCount: 2,
+        poolHolds: firstId,
+        computerHolds: firstId,
+        modes: { pool: "queued", computer: "sync" },
+      });
 
       await returnWithRefusedB(rig, "artifactNotFound");
       await rig.flush();
@@ -241,140 +392,90 @@ describe("the wait before a pool returns to a computer, through the index lane",
     });
   });
 
-  it("a computer whose lane is not yet decided answers nothing: its refusal does not move the window", async () => {
-    const { rig, pool } = await openOnLanes(
-      { pool: true, computer: null },
-      bothSync,
-      () => openAllOnPool("lane-undecided", 2),
-    );
-    const [a] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {})]);
+  describe("with the pool's own index session, not yet answered", () => {
+    it("a computer that learns the artifact is asked for it again, and the refusal is not final", async () => {
+      const { rig, computer: computerLane } = await openWith(
+        true,
+        "lane-pool-pending-learns",
+        {
+          documentCount: 2,
+          poolHolds: firstId,
+          computerHolds: firstId,
+          modes: { pool: "queued", computer: "sync" },
+        },
+      );
+      const [, b] = rig.documents;
 
-    await returnWithRefusedB(rig, "artifactNotFound");
-    await rig.flush();
+      const computer = await returnWithRefusedB(rig, "artifactNotFound");
+      await rig.flush();
+      expect(rig.servingHostId(), "the pool has not answered").toBe(
+        POOL_HOST_ID,
+      );
+      expect(bodyLanesOf(computer, b.artifactId)).toBe(1);
 
-    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      computerLane.upsert([entryOf(b.artifactId, {})]);
+      await waitFor(() => expect(bodyLanesOf(computer, b.artifactId)).toBe(2));
+      expect(rig.servingHostId(), "B is not served yet").toBe(POOL_HOST_ID);
+      await rig.computerSeeds(computer, b.artifactId);
+      await rig.poolSettles(b.artifactId);
+      await rig.computerTakesPoolSave(computer, b.artifactId);
+      await movesToComputer(rig);
+    });
   });
 
-  it("a return that refuses nothing opens no lane of the wait's own", async () => {
+  it("a document the person closes while another still holds the wait releases its pin on both sessions", async () => {
+    // B is refused for good (neither session holds it) after both were asked;
+    // C, which the pool holds, keeps the wait.
     const {
       rig,
       pool,
       computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: true }, bothSync, () =>
-      openAllOnPool("lane-nothing-refused", 1),
-    );
-    const [a] = rig.documents;
-    pool.upsert([entryOf(a.artifactId, {})]);
-    computerLane.upsert([entryOf(a.artifactId, {})]);
+    } = await openWith(true, "lane-close-releases", {
+      documentCount: 3,
+      poolHolds: (r) => [r.documents[0].artifactId, r.documents[2].artifactId],
+      computerHolds: firstId,
+      modes: bothSync,
+    });
+    const [a, b, c] = rig.documents;
     await sendFirstBatch(rig, keyWords());
     const computer = await rig.beginReturn({
       sessionIndex: 2,
       explicit: false,
     });
     await rig.computerSeeds(computer, a.artifactId);
-    await rig.poolAnswers(a.artifactId);
+    await rig.computerCannotServe(computer, b.artifactId, "artifactNotFound");
+    await rig.computerCannotServe(computer, c.artifactId, "artifactNotFound");
+    await rig.poolAnswers(b.artifactId);
+    await rig.flush();
+    const unpinned = (lane: FakeEpicIndexLane): string[] =>
+      lane.sessions
+        .flatMap((session) => session.sentFrames)
+        .flatMap((frame) => (frame.kind === "unpin" ? frame.artifactIds : []));
+    expect(unpinned(computerLane)).toEqual([]);
+    expect(unpinned(pool)).toEqual([]);
 
-    expect(computerLane.sessions).toHaveLength(0);
+    await rig.closeDocument(b.artifactId);
 
-    await rig.computerTakesPoolSave(computer, a.artifactId);
+    await waitFor(() => expect(unpinned(computerLane)).toEqual([b.artifactId]));
+    await waitFor(() => expect(unpinned(pool)).toEqual([b.artifactId]));
+    expect(rig.servingHostId(), "C still holds the wait").toBe(POOL_HOST_ID);
+  });
+
+  it("a pool on the lane and a computer on its projection: the pool's lane, not its projection, says the document is unknown", async () => {
+    const {
+      rig,
+      pool,
+      computer: computerLane,
+    } = await openOnLanes({ pool: true, computer: false }, bothSync, () =>
+      openPositionedWait("lane-pool-only", 2, 1),
+    );
+    pool.upsert([entryOf(rig.documents[0].artifactId, {})]);
+
+    await returnWithRefusedB(rig, "artifactNotFound");
+
     await movesToComputer(rig);
-  });
-
-  describe("one session on the lane and the other off it", () => {
-    it("a pool on the lane and a computer off it: the pool's lane, not its projection, says the document is unknown", async () => {
-      const {
-        rig,
-        pool,
-        computer: computerLane,
-      } = await openOnLanes({ pool: true, computer: false }, bothSync, () =>
-        openPositionedWait("lane-pool-only", 2, 1),
-      );
-      const [a] = rig.documents;
-      pool.upsert([entryOf(a.artifactId, {})]);
-
-      await returnWithRefusedB(rig, "artifactNotFound");
-
-      await movesToComputer(rig);
-      expect(
-        computerLane.sessions,
-        "the computer's projection answered",
-      ).toEqual([]);
-    });
-
-    it("a computer on the lane and a pool off it: the pool's projection says the document was deleted, and the pool's lane is never asked", async () => {
-      const {
-        rig,
-        pool,
-        computer: computerLane,
-      } = await openOnLanes({ pool: false, computer: true }, bothSync, () =>
-        openAllOnPool("lane-computer-only", 2),
-      );
-      const [a, b] = rig.documents;
-      computerLane.upsert([entryOf(a.artifactId, {})]);
-      await sendFirstBatch(rig, keyWords());
-      const computer = await rig.beginReturn({
-        sessionIndex: 2,
-        explicit: false,
-      });
-      await rig.computerSeeds(computer, a.artifactId);
-      await rig.poolDeletesAndAnswers(b.artifactId, "deletion first");
-      await rig.computerCannotServe(computer, b.artifactId, "artifactNotFound");
-      await rig.poolAnswers(a.artifactId);
-      await rig.computerTakesPoolSave(computer, a.artifactId);
-
-      await movesToComputer(rig);
-      expect(pool.sessions, "the pool's projection answered").toEqual([]);
-    });
-  });
-
-  describe("the lane the wait opens to ask the computer", () => {
-    /** B is unknown to the computer, so its refusal keeps the wait open and asking. */
-    async function waitingOnB(name: string) {
-      const lanes = await openOnLanes(
-        { pool: true, computer: true },
-        bothSync,
-        () => openAllOnPool(name, 2),
-      );
-      const [a, b] = lanes.rig.documents;
-      lanes.pool.upsert([entryOf(a.artifactId, {}), entryOf(b.artifactId, {})]);
-      lanes.computer.upsert([entryOf(a.artifactId, {})]);
-      const candidate = await returnWithRefusedB(lanes.rig, "artifactNotFound");
-      await lanes.rig.flush();
-      expect(openSubscriptions(lanes.computer), "asking").toBe(1);
-      return { ...lanes, b, candidate };
-    }
-
-    it("is closed when the wait ends", async () => {
-      const { rig, computer, candidate } = await waitingOnB("lane-closed-end");
-
-      rig.computerDies(candidate);
-      await rig.flush();
-
-      expect(computer.sessions.map((s) => s.isOpen())).toEqual([false]);
-    });
-
-    it("is closed when the window moves, and the computer's own index session is the one left open", async () => {
-      const { rig, computer, b, candidate } =
-        await waitingOnB("lane-closed-move");
-
-      computer.upsert([entryOf(b.artifactId, {})]);
-      await waitFor(() => expect(bodyLanesOf(candidate, b.artifactId)).toBe(2));
-      await rig.computerSeeds(candidate, b.artifactId);
-      await rig.poolSettles(b.artifactId);
-      await rig.computerTakesPoolSave(candidate, b.artifactId);
-      await movesToComputer(rig);
-
-      expect(computer.sessions.map((s) => s.isOpen())).toEqual([false, true]);
-    });
-
-    it("is closed when a later candidate replaces the one it asked for", async () => {
-      const { rig, computer } = await waitingOnB("lane-closed-replaced");
-
-      rig.controller.retry(rig.epicId);
-      await rig.openCandidate(3);
-
-      expect(computer.sessions[0].isOpen()).toBe(false);
-    });
+    expect(computerLane.sessions, "the computer's projection answered").toEqual(
+      [],
+    );
   });
 });

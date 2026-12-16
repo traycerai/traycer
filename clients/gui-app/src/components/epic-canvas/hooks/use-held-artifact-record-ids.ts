@@ -4,17 +4,21 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 const NO_HELD_RECORDS: ReadonlySet<string> = new Set();
 
 /**
  * A body held for the current user keeps its tile through a missing record
- * in the successor. A tombstone or loss of access ends that protection.
+ * in the successor. A tombstone or loss of access ends that protection. Where
+ * the task is read through the index lane, the artifact's pin is what says it
+ * was deleted, and the caller reads it there.
  */
 export function useHeldArtifactRecordIds(
   enabled: boolean,
 ): ReadonlySet<string> {
   const handle = use(EpicSessionContext);
+  const pinsSayDeleted = useArtifactIndexSession() !== null;
   const userId = enabled ? (handle?.userId ?? null) : null;
   const registry = getOpenEpicRegistry();
   const subscribe = useCallback(
@@ -41,7 +45,8 @@ export function useHeldArtifactRecordIds(
         .filter(
           ({ artifactId, source }) =>
             source.userId === userId &&
-            !Object.hasOwn(deletedArtifacts.byId, artifactId),
+            (pinsSayDeleted ||
+              !Object.hasOwn(deletedArtifacts.byId, artifactId)),
         )
         .map(({ artifactId }) => artifactId),
     );

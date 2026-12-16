@@ -25,8 +25,13 @@ export type ArtifactPresence = "live" | "deleted" | "unknown" | "pending";
 export interface ReturnArtifactPresence {
   /** What the session says now, asking it nothing. */
   readonly peek: (artifactId: string) => ArtifactPresence;
-  /** What the session says, asking about the artifact until `close`. */
+  /**
+   * What the session says, asking about the artifact until `forget` or
+   * `close`.
+   */
   readonly ask: (artifactId: string) => ArtifactPresence;
+  /** Stops asking about the artifact. */
+  readonly forget: (artifactId: string) => void;
   /** Stops asking and announcing, and closes whatever asking opened. */
   readonly close: () => void;
 }
@@ -53,7 +58,12 @@ export function projectedPresence(
     }
     return "unknown";
   };
-  return { peek: read, ask: read, close: () => undefined };
+  return {
+    peek: read,
+    ask: read,
+    forget: () => undefined,
+    close: () => undefined,
+  };
 }
 
 /**
@@ -79,6 +89,10 @@ export function pinnedPresence(
         held.set(artifactId, session.acquirePin(artifactId, "row"));
       }
       return read(artifactId);
+    },
+    forget: (artifactId) => {
+      held.get(artifactId)?.();
+      held.delete(artifactId);
     },
     close: () => {
       unsubscribe?.();
@@ -158,6 +172,10 @@ export function lanePresence(
       }
       return peek(artifactId);
     },
+    forget: (artifactId) => {
+      adapter?.unpin([artifactId]);
+      answers.delete(artifactId);
+    },
     close: () => {
       closed = true;
       adapter?.detach();
@@ -195,6 +213,7 @@ export function decidedPresence(
   return {
     peek: (artifactId) => current()?.peek(artifactId) ?? "pending",
     ask: (artifactId) => current()?.ask(artifactId) ?? "pending",
+    forget: (artifactId) => decided?.forget(artifactId),
     close: () => {
       closed = true;
       unwatch?.();

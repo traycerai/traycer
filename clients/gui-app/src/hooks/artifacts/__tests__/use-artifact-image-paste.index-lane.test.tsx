@@ -44,6 +44,7 @@ const prepareBytes = vi.hoisted(() =>
       }),
   ),
 );
+const holdBody = vi.hoisted(() => vi.fn());
 const reportableErrorToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
@@ -67,6 +68,10 @@ vi.mock(
     }),
   }),
 );
+vi.mock("@/lib/epic-replica-reads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-replica-reads")>()),
+  holdArtifactBody: holdBody,
+}));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
     fileDrops: {
@@ -142,7 +147,7 @@ function renderPaste(editor: Editor) {
 }
 
 /** Something holds the artifact's pin, as an open tile does, and the lane has answered it. */
-async function pinAnswered(): Promise<void> {
+async function pinAnswered(): Promise<() => void> {
   await waitFor(() =>
     expect(
       getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID),
@@ -151,12 +156,13 @@ async function pinAnswered(): Promise<void> {
   const index =
     getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
   if (index === null) throw new Error("no index session");
-  index.acquirePin(ARTIFACT_ID, "row");
+  const release = index.acquirePin(ARTIFACT_ID, "row");
   await waitFor(() =>
     expect(
       indexPinOf(index.store.getState(), ARTIFACT_ID)?.answer,
     ).toBeTruthy(),
   );
+  return release;
 }
 
 function tombstoneInProjection(): void {
@@ -184,6 +190,7 @@ function tombstoneInProjection(): void {
 beforeEach(() => {
   resetIndexLaneTask();
   prepareBytes.mockClear();
+  holdBody.mockReset();
   reportableErrorToast.mockClear();
 });
 afterEach(() => {
@@ -248,6 +255,37 @@ describe("useArtifactImagePaste through the index lane", () => {
       expect.anything(),
     );
     expect(prepareBytes).not.toHaveBeenCalled();
+    editor.destroy();
+  });
+  it("keeps the artifact's pin while an image settles, so a deletion that arrives after every tile closed ends the settlement", async () => {
+    holdBody.mockRejectedValue(new Error("the body is not available"));
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const editor = makeEditor();
+    const { result } = renderPaste(editor);
+    const releaseTile = await pinAnswered();
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    // The first attempt failed; the settlement now waits to try again.
+    await waitFor(() => expect(holdBody).toHaveBeenCalled());
+    const index =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("no index session");
+
+    // The last tile showing the artifact closes; settling still holds its pin.
+    releaseTile();
+    expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).not.toBeNull();
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+    for (const call of reportableErrorToast.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ description: "The artifact was deleted." }),
+      );
+    }
+    await waitFor(() =>
+      expect(indexPinOf(index.store.getState(), ARTIFACT_ID)).toBeNull(),
+    );
     editor.destroy();
   });
 });

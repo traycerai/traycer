@@ -140,17 +140,15 @@ import {
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
-  indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import {
-  artifactReadMarksPort,
-  useArtifactReadMarksStore,
-} from "@/stores/epics/artifact-read-marks-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -6164,13 +6162,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
   const sessions: ArtifactIndexSession[] = [];
 
   function laneSession(lane: FakeEpicIndexLane): ArtifactIndexSession {
-    const session = createArtifactIndexSession({
-      epicId: "epic-1",
-      streamClientFactory: indexStreamClientFactory(lane),
-      readMarks: artifactReadMarksPort("epic-1"),
-      schedule: queueMicrotask,
-      now: () => performance.now(),
-    });
+    const session = indexSessionOnLane("epic-1", lane);
     sessions.push(session);
     return session;
   }
@@ -6185,7 +6177,6 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
 
   beforeEach(() => {
     window.localStorage.clear();
-    useArtifactReadMarksStore.setState({ marksByEpic: {} });
     testState.missingArtifactIds.clear();
   });
 
@@ -6257,6 +6248,22 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     );
   });
 
+  it("says deleted by the projection where the task has no index session", async () => {
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+
+    const { container } = render(groupView([SPEC], SPEC.instanceId, true));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(
+      container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+    ).toBeNull();
+  });
+
   it("closes the tab from the deleted body", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.remove([markerOf(SPEC.id)]);
@@ -6284,5 +6291,103 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
+  });
+  describe("a body held for the current user", () => {
+    const HELD_USER = "user-1";
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** The task's session, opened for `HELD_USER`, which holds SPEC's body from another session. */
+    function heldBodyTask(): OpenedStoreForTest {
+      const opened = openStoreForTest({
+        epicId: "epic-1",
+        userId: HELD_USER,
+        factories: {
+          streamClientFactory: () => ({
+            applyUpdate: () => undefined,
+            awareness: () => undefined,
+            applyArtifactRoomUpdate: () => undefined,
+            artifactRoomAwareness: () => undefined,
+            retryMigration: () => undefined,
+            close: () => undefined,
+          }),
+          laneSelection: null,
+        },
+        writeCommand: null,
+      });
+      const registry = __getOpenEpicRegistryForTests();
+      act(() => {
+        registry.acquire("epic-1", () => opened);
+      });
+      vi.spyOn(registry, "heldArtifactBodies").mockReturnValue([
+        {
+          artifactId: SPEC.id,
+          source: opened,
+          binding: undefined,
+          ownsBinding: () => true,
+          release: () => undefined,
+        },
+      ]);
+      return opened;
+    }
+
+    const projections: ReadonlyArray<
+      readonly [string, (task: OpenedStoreForTest) => void]
+    > = [
+      ["lists the artifact live", () => undefined],
+      [
+        "holds a tombstone for it",
+        (task) => {
+          testState.missingArtifactIds.add(SPEC.id);
+          act(() =>
+            task.store.setState({
+              deletedArtifacts: {
+                byId: {
+                  [SPEC.id]: {
+                    id: SPEC.id,
+                    kind: "spec",
+                    title: "Doc",
+                    deletedAt: "2026-12-04T00:00:00.000Z",
+                    status: null,
+                  },
+                },
+                allIds: [SPEC.id],
+              },
+            }),
+          );
+        },
+      ],
+    ];
+
+    it.each(projections)(
+      "keeps the tile when the computer does not know the artifact, whatever the projection %s",
+      async (_name, project) => {
+        const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+        const task = heldBodyTask();
+        project(task);
+        seedCanvas([SPEC], SPEC.instanceId);
+        const session = laneSession(lane);
+
+        const { container } = render(
+          <EpicSessionContext.Provider value={task}>
+            {laneGroupView(session)}
+          </EpicSessionContext.Provider>,
+        );
+
+        await waitFor(() =>
+          expect(
+            indexPinOf(session.store.getState(), SPEC.id)?.answer,
+          ).toBeTruthy(),
+        );
+        expect(
+          container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[data-testid="missing-node-body"]'),
+        ).toBeNull();
+      },
+    );
   });
 });

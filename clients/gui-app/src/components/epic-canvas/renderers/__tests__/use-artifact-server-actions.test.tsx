@@ -9,14 +9,10 @@ import {
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
-  indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { artifactReadMarksPort } from "@/stores/epics/artifact-read-marks-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useArtifactServerActions } from "../use-artifact-server-actions";
@@ -255,6 +251,31 @@ describe("useArtifactServerActions", () => {
     expect(hook.result.current.canWriteNow()).toBe(false);
   });
 
+  it("rejects a write once the projection's record has another kind", async () => {
+    const { handle, artifactId, hook } = await openReadyScenario(
+      "server-actions-kind-change",
+      null,
+    );
+    expect(hook.result.current.canWriteNow()).toBe(true);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        artifacts: {
+          ...state.artifacts,
+          byId: {
+            ...state.artifacts.byId,
+            [artifactId]: {
+              ...state.artifacts.byId[artifactId],
+              kind: "ticket",
+            },
+          },
+        },
+      }));
+    });
+
+    expect(hook.result.current.canWriteNow()).toBe(false);
+  });
+
   describe("through the index lane", () => {
     const sessions: ArtifactIndexSession[] = [];
 
@@ -269,13 +290,7 @@ describe("useArtifactServerActions", () => {
       kind: "spec" | "ticket" | null,
     ): ArtifactIndexSession {
       if (kind !== null) lane.upsert([entryOf(`spec-${name}`, { kind })]);
-      const session = createArtifactIndexSession({
-        epicId: `epic-${name}`,
-        streamClientFactory: indexStreamClientFactory(lane),
-        readMarks: artifactReadMarksPort(`epic-${name}`),
-        schedule: queueMicrotask,
-        now: () => performance.now(),
-      });
+      const session = indexSessionOnLane(`epic-${name}`, lane);
       sessions.push(session);
       return session;
     }

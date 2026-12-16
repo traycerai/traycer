@@ -36,6 +36,7 @@ import {
 import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   getOpenEpicRegistry,
@@ -663,6 +664,11 @@ export function useArtifactImagePaste(
       const settle = async (images: readonly PreparedArtifactImage[]) => {
         if (images.length === 0) return;
         const releaseTask = controller.holdOwedWrite(epicId);
+        // Settling can outlive every tile that holds the artifact's pin, which
+        // is what says it was deleted where the task has an index session.
+        const releasePin = holdRegisteredArtifactPin(epicId, artifactId, () => {
+          for (const wake of Array.from(readinessWaiters.current)) wake();
+        });
         const finishWait = (image: PreparedArtifactImage) => {
           releaseImageSettlement(image);
           void abortImage(image).catch(() => {});
@@ -783,6 +789,7 @@ export function useArtifactImagePaste(
           },
         ).finally(() => {
           images.forEach(finishWait);
+          releasePin();
           releaseTask();
         });
       };

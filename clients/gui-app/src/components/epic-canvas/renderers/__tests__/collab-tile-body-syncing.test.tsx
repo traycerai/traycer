@@ -21,14 +21,10 @@ import { Awareness } from "y-protocols/awareness";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   entryOf,
-  indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { artifactReadMarksPort } from "@/stores/epics/artifact-read-marks-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -325,21 +321,15 @@ describe("CollabTileBody record loss through the index lane", () => {
   };
 
   function laneSession(lane: FakeEpicIndexLane): ArtifactIndexSession {
-    const session = createArtifactIndexSession({
-      epicId: "epic-1",
-      streamClientFactory: indexStreamClientFactory(lane),
-      readMarks: artifactReadMarksPort("epic-1"),
-      schedule: queueMicrotask,
-      now: () => performance.now(),
-    });
+    const session = indexSessionOnLane("epic-1", lane);
     sessions.push(session);
     return session;
   }
 
-  function mountSpec(session: ArtifactIndexSession) {
+  function mountSpec(session: ArtifactIndexSession | null, handle: TestHandle) {
     return render(
       <ArtifactIndexSessionContext.Provider value={session}>
-        <EpicSessionContext.Provider value={asOpenEpicHandle(makeHandle())}>
+        <EpicSessionContext.Provider value={asOpenEpicHandle(handle)}>
           <CollabTileBody
             node={SPEC_NODE}
             viewTabId="view-1"
@@ -369,7 +359,7 @@ describe("CollabTileBody record loss through the index lane", () => {
     session.acquirePin("warm-up", "row");
     await waitFor(() => expect(lane.sessions).toHaveLength(1));
     lane.session.hold();
-    mountSpec(session);
+    mountSpec(session, makeHandle());
     await waitFor(() =>
       expect(
         lane.session
@@ -391,7 +381,7 @@ describe("CollabTileBody record loss through the index lane", () => {
   it("makes the body read-only when the pin turns live as another kind", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
-    mountSpec(laneSession(lane));
+    mountSpec(laneSession(lane), makeHandle());
     await waitFor(() =>
       expect(lane.sessions[0]?.sentOfKind("pin")).toHaveLength(1),
     );
@@ -405,7 +395,7 @@ describe("CollabTileBody record loss through the index lane", () => {
   it("makes the body read-only when the pin is answered deleted", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
-    mountSpec(laneSession(lane));
+    mountSpec(laneSession(lane), makeHandle());
     await waitFor(() =>
       expect(lane.sessions[0]?.sentOfKind("pin")).toHaveLength(1),
     );
@@ -414,5 +404,67 @@ describe("CollabTileBody record loss through the index lane", () => {
     act(() => lane.remove([markerOf(ARTIFACT_ID)]));
 
     await waitFor(() => expect(editor?.isEditable).toBe(false));
+  });
+  describe("where the task has no index session", () => {
+    const record = (kind: "spec" | "ticket") => ({
+      id: ARTIFACT_ID,
+      kind,
+      title: "Doc",
+      folderName: "doc",
+      parentId: null,
+      artifactRoomId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      status: null,
+      createdManually: true,
+    });
+
+    it("makes the body read-only when the projection's record has another kind", () => {
+      const handle = makeHandle();
+      handle.store.setState({
+        artifacts: {
+          byId: { [ARTIFACT_ID]: record("spec") },
+          allIds: [ARTIFACT_ID],
+        },
+      });
+      mountSpec(null, handle);
+      expect(editor?.isEditable).toBe(true);
+
+      act(() =>
+        handle.store.setState({
+          artifacts: {
+            byId: { [ARTIFACT_ID]: record("ticket") },
+            allIds: [ARTIFACT_ID],
+          },
+        }),
+      );
+
+      expect(editor?.isEditable).toBe(false);
+    });
+
+    it("makes the body read-only when the projection tombstones the artifact", () => {
+      const handle = makeHandle();
+      mountSpec(null, handle);
+      expect(editor?.isEditable).toBe(true);
+
+      act(() =>
+        handle.store.setState({
+          deletedArtifacts: {
+            byId: {
+              [ARTIFACT_ID]: {
+                id: ARTIFACT_ID,
+                kind: "spec",
+                title: "Doc",
+                deletedAt: "2026-12-04T00:00:00.000Z",
+                status: null,
+              },
+            },
+            allIds: [ARTIFACT_ID],
+          },
+        }),
+      );
+
+      expect(editor?.isEditable).toBe(false);
+    });
   });
 });

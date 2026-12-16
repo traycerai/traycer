@@ -450,6 +450,8 @@ export function createEpicSessionReturnWait({
   function closeDocument(artifactId: string, document: OpenDocument): void {
     documents.delete(artifactId);
     missed?.behind.delete(artifactId);
+    poolPresence.forget(artifactId);
+    computerPresence.forget(artifactId);
     if (document.need !== null) {
       successor.setArtifactPublishedSeqDemand?.(artifactId, null);
     }
@@ -524,15 +526,17 @@ export function createEpicSessionReturnWait({
       case "unknown":
         break;
     }
+    // The computer does not know it. While the pool has not said whether it
+    // does, the refusal is held as one of an artifact not heard of yet, so
+    // the computer's learning of it asks again.
     switch (poolPresence.ask(artifactId)) {
       case "pending":
+      case "live":
+        document.refusal = "unknown";
         return false;
       case "deleted":
       case "unknown":
         return true;
-      case "live":
-        document.refusal = "unknown";
-        return false;
     }
   }
 
@@ -844,10 +848,10 @@ export function createEpicSessionReturnWait({
     if (poolAwayState === undefined) dropPoolAwayClock();
     else pausePoolAwayClock();
     for (const unsubscribe of subscriptions) unsubscribe?.();
-    poolPresence.close();
-    computerPresence.close();
     for (const [artifactId, document] of [...documents])
       closeDocument(artifactId, document);
+    poolPresence.close();
+    computerPresence.close();
   }
 
   return {

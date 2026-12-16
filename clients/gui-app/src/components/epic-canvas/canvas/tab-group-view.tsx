@@ -4,6 +4,7 @@ import { useChatTileComposing } from "@/components/chat/composer/composer-compos
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   isPoolHostDirectoryEntry,
@@ -2443,8 +2444,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const liveArtifact = useEpicArtifact(activeTab.id);
+  // Where the task is read through the index lane, the projection holds no
+  // artifact rows, so a body hold is looked up whatever it says.
+  const pinsDecide = useArtifactIndexSession() !== null;
   const heldRecordIds = useHeldArtifactRecordIds(
-    liveArtifact === null && isMarkdownArtifactKind(activeTab.type),
+    isMarkdownArtifactKind(activeTab.type) &&
+      (pinsDecide || liveArtifact === null),
   );
   // The projection feeding `liveArtifact` is served by the EPIC SESSION's
   // host - NOT the app-wide active one, which is what this comment used to
