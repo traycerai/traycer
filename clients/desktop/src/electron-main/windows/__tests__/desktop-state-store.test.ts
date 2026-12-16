@@ -834,6 +834,35 @@ describe("a window's projection through main to disk", () => {
     expect(update).toHaveBeenCalledTimes(4);
   });
 
+  it("uses each ordered create receipt once across overlapping direct sends", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const update = vi.fn((patch: PerWindowStatePatch) =>
+      windows.update("window-a", patch),
+    );
+    const projection = createDesktopPerWindowProjectionBridge({
+      update,
+      requestWrite: (mode) => windows.requestWrite("window-a", mode),
+    });
+    const submit = (id: string) => {
+      const edit = projection.update({
+        landingDraftEdits: [
+          { kind: "create", draft: draft(id), clearRevision: 0 },
+        ],
+      });
+      const sent = projection.flushForSend?.() ?? projection.flush();
+      return Promise.all([edit, sent]);
+    };
+    const a = submit("a");
+    const b = submit("b");
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await store.flush();
+    await Promise.all([a, b]);
+    projection.dispose();
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps ordinary writes batched and flushes pending and in-flight projections", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

@@ -188,15 +188,16 @@ export function createDesktopPerWindowProjectionBridge(
     pendingPatch === null;
 
   type Drain = "send" | "batch";
-  // Only later, replaceable values can wait for another receipt. Draft
-  // and lineage operations must retry at the original boundary, before a
-  // new edit or an undo under a different ID can overtake them.
+  // Join replaceable values and writes a concurrent Send already drains.
+  // Otherwise keep ordered draft and lineage retries at the first boundary,
+  // before a new edit or an undo under a different ID can overtake them.
   const canJoinLater = (through: number): boolean => {
     // A newer value can replace the missing key in owed. Preserve the
     // original retry point until main has applied the outstanding edits.
     if (unapplied) return false;
     for (const entry of owed.values()) {
-      if (entry.send <= through || "patch" in entry.value) return false;
+      if (entry.send <= through) return false;
+      if ("patch" in entry.value && entry.send > expeditedThrough) return false;
     }
     return true;
   };
