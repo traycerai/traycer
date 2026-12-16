@@ -58,6 +58,8 @@ import {
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { heldHostReadOptions } from "@/hooks/host/held-host-read";
+import { isRefusingHostClient } from "@/lib/host/binding-host-client";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
@@ -547,6 +549,7 @@ export function useHostQueryWithResponseMap<
   useProvidersChangedHost(
     (method === "agent.gui.listModels" ||
       method === "agent.gui.listCommands") &&
+      !isRefusingHostClient(client) &&
       baseOptions.enabled !== false &&
       baseOptions.subscribed !== false
       ? servingHostId
@@ -690,6 +693,7 @@ export function useHostQueryWithResponseMap<
         ? callerEnabled(query)
         : (callerEnabled ?? true);
     },
+    ...heldHostReadOptions<TData>(client, queryClient, queryKey),
   });
   const result = useQuery<TData, HostRpcError, TSelected>(finalOptions);
   return withQueryEntryHash(
