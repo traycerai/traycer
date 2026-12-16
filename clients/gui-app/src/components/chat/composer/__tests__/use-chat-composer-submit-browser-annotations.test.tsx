@@ -212,6 +212,7 @@ function mountSubmit(args: {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -908,6 +909,7 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
         useChatComposerSubmit({
           taskId,
           draftAddress: epic1Chat(taskId),
+          draftStored: true,
           editorRef: { current: editor },
           pickerStore,
           toolbarStore,

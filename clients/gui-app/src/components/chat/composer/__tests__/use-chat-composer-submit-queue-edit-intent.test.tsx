@@ -151,6 +151,7 @@ function mountSubmit(
       useChatComposerSubmit({
         taskId,
         draftAddress: epic1Chat(taskId),
+        draftStored: true,
         editorRef: { current: editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -367,6 +368,7 @@ describe("steering a queue edit that changes settings", () => {
       useChatComposerSubmit({
         taskId: "chat-queue-edit-steer",
         draftAddress: epic1Chat("chat-queue-edit-steer"),
+        draftStored: true,
         editorRef: { current: editor.handle },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

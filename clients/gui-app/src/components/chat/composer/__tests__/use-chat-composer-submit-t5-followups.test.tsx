@@ -285,6 +285,7 @@ function mountSubmit(args: MountArgs) {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -548,6 +549,7 @@ function mountSteerConflictLiveBlock(args: {
       useChatComposerSubmit({
         taskId: args.taskId,
         draftAddress: epic1Chat(args.taskId),
+        draftStored: true,
         editorRef: { current: args.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -765,6 +767,7 @@ function Harness(props: {
   const api = useChatComposerSubmit({
     taskId: props.taskId,
     draftAddress: epic1Chat(props.taskId),
+    draftStored: true,
     editorRef: { current: props.editor },
     pickerStore: createComposerPickerStore(),
     toolbarStore,

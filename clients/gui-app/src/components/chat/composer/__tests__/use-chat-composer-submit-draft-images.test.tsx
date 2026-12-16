@@ -211,6 +211,7 @@ function mountSubmit(args: {
     useChatComposerSubmit({
       taskId: args.taskId,
       draftAddress: epic1Chat(args.taskId),
+      draftStored: true,
       editorRef: { current: args.editor },
       pickerStore: createComposerPickerStore(),
       toolbarStore,
@@ -689,6 +690,7 @@ function mountSubmitRerenderable(initial: {
       useChatComposerSubmit({
         taskId: initial.taskId,
         draftAddress: epic1Chat(initial.taskId),
+        draftStored: true,
         editorRef: { current: initial.editor },
         pickerStore: createComposerPickerStore(),
         toolbarStore,
@@ -1054,6 +1056,7 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
       useChatComposerSubmit({
         taskId,
         draftAddress: epic1Chat(taskId),
+        draftStored: true,
         editorRef: { current: fakeEditor(doc, null) },
         pickerStore: createComposerPickerStore(),
         toolbarStore,

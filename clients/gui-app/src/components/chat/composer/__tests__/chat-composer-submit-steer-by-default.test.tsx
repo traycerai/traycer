@@ -95,6 +95,7 @@ function mount(input: Mount) {
     useChatComposerSubmit({
       taskId: "task-steer-1",
       draftAddress: epic1Chat("task-steer-1"),
+      draftStored: true,
       editorRef,
       pickerStore,
       toolbarStore,

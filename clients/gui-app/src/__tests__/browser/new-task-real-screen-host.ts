@@ -14,6 +14,7 @@ import type {
   EpicStreamClientFactory,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { fixtureTreeSlice } from "./chat-tree-fixture-session";
 
@@ -26,7 +27,7 @@ import { fixtureTreeSlice } from "./chat-tree-fixture-session";
  *   opened the task would, and the app's session controller adopts that warm
  *   handle when the answer places the tab;
  * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
- *   no artifacts.
+ *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`.
  *
  * Nothing else about the task is answered, so until the ack the tab has no
  * session handle.
@@ -63,9 +64,13 @@ export function stackTerminalsUnderBots(): void {
     .setRegionValues("railTerminals", { shown: "shown" });
 }
 
+/** The one artifact a first snapshot holds under `&artifact=1`. */
+export const SNAPSHOT_ARTIFACT_ID = "new-task-artifact";
+
 export function installNewTaskRealScreen(input: {
   readonly hostId: string;
   readonly userId: string;
+  readonly snapshotArtifact: boolean;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
 } {
@@ -122,6 +127,24 @@ export function installNewTaskRealScreen(input: {
         snapshotMeta(epicId, input.userId),
         Y.encodeStateAsUpdate(new Y.Doc()),
       );
+      const artifacts: ReadonlyArray<ArtifactProjection> =
+        input.snapshotArtifact
+          ? [
+              {
+                id: SNAPSHOT_ARTIFACT_ID,
+                kind: "spec",
+                title: "Project plan",
+                layout: "file",
+                folderName: SNAPSHOT_ARTIFACT_ID,
+                parentId: null,
+                artifactRoomId: `${SNAPSHOT_ARTIFACT_ID}-room`,
+                createdAt: now,
+                updatedAt: now,
+                status: null,
+                createdManually: false,
+              },
+            ]
+          : [];
       session.handle.store.setState({
         tree: fixtureTreeSlice([
           {
@@ -132,8 +155,21 @@ export function installNewTaskRealScreen(input: {
             createdAt: now,
             updatedAt: now,
           },
+          ...artifacts.map((artifact) => ({
+            id: artifact.id,
+            parentId: null,
+            title: artifact.title,
+            type: artifact.kind,
+            createdAt: now,
+            updatedAt: now,
+          })),
         ]),
-        artifacts: { allIds: [], byId: {} },
+        artifacts: {
+          allIds: artifacts.map((artifact) => artifact.id),
+          byId: Object.fromEntries(
+            artifacts.map((artifact) => [artifact.id, artifact]),
+          ),
+        },
         chats: {
           allIds: [chatId],
           byId: {
@@ -147,6 +183,8 @@ export function installNewTaskRealScreen(input: {
               ownedByViewer: true,
               hostId: input.hostId,
               isTitleEditedByUser: false,
+              // A task's first chat is its bot, as the host that made it says.
+              chatKind: "bot",
               docResident: false,
               pendingMove: false,
               archivedAt: null,

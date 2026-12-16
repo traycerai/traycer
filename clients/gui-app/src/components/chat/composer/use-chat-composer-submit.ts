@@ -113,6 +113,12 @@ interface UseChatComposerSubmitArgs {
   readonly taskId: string;
   /** This composer's chat in its task: where its draft is kept. */
   readonly draftAddress: ChatDraftAddress;
+  /**
+   * Whether the draft is kept in the store at `draftAddress`: not while the
+   * box waits for its chat (`restoredDraft`), whose accepted send clears only
+   * the editor.
+   */
+  readonly draftStored: boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -282,6 +288,7 @@ export function useChatComposerSubmit(
   const {
     taskId,
     draftAddress,
+    draftStored,
     editorRef,
     pickerStore,
     toolbarStore,
@@ -459,9 +466,10 @@ export function useChatComposerSubmit(
         pickerStore,
         editorRef,
         deferHostDelete,
+        draftStored,
       });
     },
-    [draftAddress, editorRef, pickerStore, taskId],
+    [draftAddress, draftStored, editorRef, pickerStore, taskId],
   );
   const submitSideChat = useCallback(
     (

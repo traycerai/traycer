@@ -59,6 +59,7 @@ import {
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
@@ -1191,7 +1192,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     harnessId,
     profileId,
     mentionRoots: resolvedMentionRoots,
-    currentEpicId,
+    currentEpicId: mentionEpicId(restoredDraft, currentEpicId),
     currentChatId: taskId,
     isActive: focused,
     localSlashCommands,
@@ -1274,6 +1275,17 @@ function ChatComposerImpl(props: ChatComposerProps) {
           appliedClearCount() !== edit.clearCount ||
           editor.draftGeneration() !== edit.draftGeneration ||
           (clearRevision !== null && clearRevision !== edit.clearRevision)
+        )
+          return;
+        // An unsent chat's text is put in its draft by the Send, below any
+        // text the draft already held: the editor takes that draft, and is
+        // written back only when it already shows all of it.
+        if (
+          restoredDraft.unsent !== undefined &&
+          !jsonValuesEqual(
+            readComposerDraftSnapshot(draftAddress).content,
+            editor.getJSON(),
+          )
         )
           return;
         authority.noteEdit();
@@ -1371,6 +1383,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     useChatComposerSubmit({
       taskId,
       draftAddress,
+      draftStored: restoredDraft === undefined,
       editorRef,
       pickerStore,
       toolbarStore,
@@ -1738,6 +1751,17 @@ function composerFrame(
     gutter: "px-4",
     block: COMPOSER_TOP_PADDING[topSpacing],
   };
+}
+
+/**
+ * The task whose bots, terminals and folders the @-menu offers: none for an
+ * unsent chat's box, whose task no host has been told of yet.
+ */
+function mentionEpicId(
+  restoredDraft: RestoredChatDraft | undefined,
+  currentEpicId: string | null,
+): string | null {
+  return restoredDraft?.unsent === undefined ? currentEpicId : null;
 }
 
 /**

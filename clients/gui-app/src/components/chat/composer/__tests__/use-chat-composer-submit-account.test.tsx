@@ -189,6 +189,7 @@ function mountComposer(
       useChatComposerSubmit({
         taskId: "chat-account",
         draftAddress: epic1Chat("chat-account"),
+        draftStored: true,
         editorRef: { current: editor },
         pickerStore,
         toolbarStore,

@@ -115,6 +115,7 @@ describe("chat-composer submit gate (path resolution)", () => {
         useChatComposerSubmit({
           taskId: "task-1",
           draftAddress: epic1Chat("task-1"),
+          draftStored: true,
           editorRef,
           pickerStore,
           toolbarStore,
@@ -972,6 +973,7 @@ function mountSubmitHookWith(args: {
       useChatComposerSubmit({
         taskId: args.taskId,
         draftAddress: epic1Chat(args.taskId),
+        draftStored: true,
         editorRef: args.editorRef,
         pickerStore,
         toolbarStore,
