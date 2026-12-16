@@ -627,7 +627,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -649,7 +649,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -1000,9 +1000,17 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     });
     await settleEpicSession();
 
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Change host" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Change host" }),
+    ).toBeTruthy();
+    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain(
-      'Clone this bot to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this bot on another computer while "owner-host-1" is offline.',
     );
     expect(text).not.toContain("belongs to another collaborator");
   });
@@ -1103,7 +1111,7 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).not.toContain("belongs to another collaborator");
     expect(text).toContain(
-      'Clone this agent to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this agent on another computer while "owner-host-1" is offline.',
     );
   });
 
