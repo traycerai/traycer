@@ -166,9 +166,8 @@ export function authorComposerSnapshot(
     accountId,
     preferencesAttached,
   );
-  // Without an account the old path only allocated and checked the ID.
-  // No edit may be remembered for a later sign-in.
-  if (accountId === null)
+  // An allocation alone must not create an edit for a later Send.
+  if (accountId === null || "allocatedOnly" in answer)
     return {
       draftId: answer.draftId,
       remapped: false,

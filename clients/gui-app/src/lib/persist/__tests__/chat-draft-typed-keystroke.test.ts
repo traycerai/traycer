@@ -573,3 +573,32 @@ it("detaches a declined edit after a lost reply while its host delete is pending
     composer.row().draftId,
   );
 });
+
+it("saves input when the encoded address exceeds the authorship key limit", async () => {
+  const { main, ledger, renderer, calls } = await openAuthedTypingWindow();
+  const longAddress = { epicId: "e", chatId: "界".repeat(114) };
+  calls.mockClear();
+  renderer.composer.setAuthoredComposerSnapshot(
+    longAddress,
+    identity.hostId,
+    typed("a"),
+    { from: 2, to: 2 },
+  );
+  expect(calls.mock.calls.map(([request]) => request.kind)).toEqual([
+    "allocate-draft",
+  ]);
+  const first = renderer.composer.readComposerDraftSnapshot(longAddress);
+  expect(first.draftId).not.toBeNull();
+  expect(first.draftEditId).toBeUndefined();
+  renderer.composer.setAuthoredComposerSnapshot(
+    longAddress,
+    identity.hostId,
+    typed("ab"),
+    { from: 3, to: 3 },
+  );
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "reopened");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(longAddress),
+  ).toMatchObject({ draftId: first.draftId, content: typed("ab") });
+});

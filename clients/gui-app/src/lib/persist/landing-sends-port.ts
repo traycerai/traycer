@@ -6,6 +6,7 @@ import {
   chatDraftSubmissionFingerprint,
   desktopDraftDeliverySchema,
   landingDraftContentFingerprint,
+  landingSendsRequestSchema,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSendScope,
@@ -315,12 +316,24 @@ export function authorDesktopComposerDraft(
   accountId: string | null,
   preferencesAttached: boolean,
 ) {
-  const answer = callLandingRetirement({
+  const request: LandingSendsRequest = {
     kind: "author-composer-draft",
     preferencesAttached,
     edit,
     accountId,
-  });
+  };
+  // The encoded preference key can exceed the limit on take addresses.
+  // A first input still needs an ID for the local record in that case.
+  if (
+    edit.draftId === null &&
+    !landingSendsRequestSchema.safeParse(request).success
+  )
+    return {
+      draftId: allocateLandingDraftId(),
+      allocatedOnly: true,
+      maySchedule: null,
+    };
+  const answer = callLandingRetirement(request);
   if (answer.kind !== "composer-draft-authored") {
     if (edit.draftId === null)
       throw new Error("main could not allocate a landing draft ID");
