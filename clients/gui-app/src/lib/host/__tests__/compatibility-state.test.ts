@@ -29,6 +29,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import { hostStatusProbeQueryKey } from "@/lib/host/compatibility-state";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -557,16 +558,33 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
         recordsHub: answers % 2 === 0,
       };
     });
+    const queryKey = hostStatusProbeQueryKey(hostId);
     await waitFor(() => {
       expect(getCompatibilityStatusText()).toBe("compatible");
       expect(queryClient.isFetching()).toBe(0);
     });
+    expect(
+      queryClient.getQueryData<HostStatusResponse>(queryKey)?.recordsHub,
+    ).toBe(false);
     expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-A");
     const renders = renderedVerdicts.length;
     const answersBefore = answers;
     reportSpy.mockClear();
 
+    providerCommits = 0;
     await askAgain(queryClient);
+    // Wait behind the batched observer notifications for this answer.
+    await act(async () => {
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+    expect(answers).toBe(answersBefore + 1);
+    expect(providerCommits).toBe(0);
+    expect(renderedVerdicts).toHaveLength(renders);
+    // The compatibility observer narrows its view, but the host.status cache
+    // remains the raw response so other readers still receive this field.
+    expect(
+      queryClient.getQueryData<HostStatusResponse>(queryKey)?.recordsHub,
+    ).toBe(true);
 
     act(() => {
       transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
@@ -583,11 +601,16 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
       expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-B");
     });
     expect(answers).toBe(answersBefore + 2);
+    // The provider must commit to report the new session to the authority.
+    expect(providerCommits).toBeGreaterThan(0);
+    expect(renderedVerdicts).toHaveLength(renders);
+    expect(
+      queryClient.getQueryData<HostStatusResponse>(queryKey)?.recordsHub,
+    ).toBe(false);
     // The answer on the same session was not reported again.
     expect(
       reportSpy.mock.calls.map(([input]) => input.probedOnSessionId),
     ).toEqual(["s-B"]);
-    expect(renderedVerdicts).toHaveLength(renders);
 
     queryClient.clear();
   });
@@ -683,7 +706,7 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     queryClient.clear();
   });
 
-  it("does not re-render when a healthy poll starts, only when its answer lands", async () => {
+  it("does not re-render when a healthy poll starts, then renders a changed verdict", async () => {
     let held: Promise<HostStatusResponse> | null = null;
     const { queryClient } = mount(
       "desktop-poll-start",
@@ -714,10 +737,9 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     });
     expect(providerCommits).toBe(0);
 
-    // The control: the answer, with a field of the response moved, is a commit
-    // this counts.
+    // Changing a verdict field must still commit.
     await act(async () => {
-      answer.resolve({ ...compatibleHostStatus, recordsHub: true });
+      answer.resolve({ ...compatibleHostStatus, busy: true });
       await answer.promise;
     });
     await waitFor(() => {

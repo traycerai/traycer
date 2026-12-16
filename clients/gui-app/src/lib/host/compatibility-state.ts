@@ -294,7 +294,12 @@ export function useHostCompatibilityProbeForClient(
   const probe = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "host.status",
-    ResponseOfMethod<HostRpcRegistry, "host.status">
+    ResponseOfMethod<HostRpcRegistry, "host.status">,
+    undefined,
+    {
+      readonly hostStatus: HostStatusSnapshot | null;
+      readonly sessionId: string | null;
+    }
   >({
     cacheKeyIdentity: undefined,
     client,
@@ -318,6 +323,21 @@ export function useHostCompatibilityProbeForClient(
       return args.response;
     },
     options: {
+      // Only this observer narrows the answer. Structural sharing keeps
+      // memory and progress updates out of the provider. A repeated verdict
+      // from a newer session still has to reach the authority report.
+      select: (answer) => ({
+        hostStatus: hostStatusSnapshot(
+          answer.busy,
+          answer.busySessionCount,
+          answer.busyBreakdown,
+          answer.hostVersion,
+        ),
+        sessionId:
+          probedHostId === null
+            ? null
+            : (compatAnchorAtSuccess.get(probedHostId) ?? null),
+      }),
       // Retry a transient failure a couple of times so a momentary blip never
       // reads as incompatible, but fail fast on a terminal compat verdict
       // (retrying an INCOMPATIBLE handshake cannot change the answer) and on a
@@ -389,23 +409,9 @@ export function useHostCompatibilityProbeForClient(
     },
   });
   const { data, error, isError, refetch } = probe;
-  // The verdict is rebuilt only when something it carries changes. It carries
-  // four fields of the answer, and the answer itself moves on every poll
-  // (update progress, store counters), so it depends on those four rather than
-  // on the answer object, and on the error: a fetch starting, or an answer
-  // whose four fields repeat, leaves it - and every `useHostCompatibility()`
-  // consumer - as it was. `retrying` is the one fetch-state field a verdict
-  // carries, and only the failed verdict: `isFetching` is read there alone so
-  // the query does not re-render this hook when a healthy poll starts.
-  const busy = data?.busy;
-  const busySessionCount = data?.busySessionCount;
-  const busyBreakdown = data?.busyBreakdown;
-  const hostVersion = data?.hostVersion;
-  const hostStatus = useMemo(
-    () =>
-      hostStatusSnapshot(busy, busySessionCount, busyBreakdown, hostVersion),
-    [busy, busySessionCount, busyBreakdown, hostVersion],
-  );
+  // Session changes only affect reporting. The verdict exposed to
+  // consumers depends on fetch state only after a failure.
+  const hostStatus = data?.hostStatus ?? null;
   const retrying = data === undefined && isError && probe.isFetching;
   return useMemo(
     () =>
