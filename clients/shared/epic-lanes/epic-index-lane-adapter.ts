@@ -422,10 +422,19 @@ export function createEpicIndexLaneAdapter(
     return declared && sendable();
   }
 
+  /** Whether the subscription counted as `ownCycle` is still the live one. */
+  function stillCurrent(ownCycle: number): boolean {
+    return live() && cycle === ownCycle;
+  }
+
   function maybeDeclare(): void {
     if (declared || !standingThisCycle || !sendable()) return;
+    const ownCycle = cycle;
     declared = true;
-    redeclare();
+    // A consumer may end this subscription from a callback part way, and the
+    // next one begin: that one is declared on its own first `standing`, so
+    // nothing more goes out, or is said, for this one.
+    if (!redeclare(ownCycle)) return;
     emit({ kind: "declared" });
   }
 
@@ -554,13 +563,14 @@ export function createEpicIndexLaneAdapter(
       if (level === undefined) continue;
       (isReadFiltered(level.key) ? readFiltered : plain).push(levelId);
     }
-    if (fitsAfter(before, plain, previous)) {
-      sendWatch(plain);
-      sendWatch(readFiltered);
-    } else {
-      sendWatch(readFiltered);
-      sendWatch(plain);
-    }
+    const [first, second] = fitsAfter(before, plain, previous)
+      ? [plain, readFiltered]
+      : [readFiltered, plain];
+    const ownCycle = cycle;
+    sendWatch(first);
+    // The levels stay held: the next subscription declares them afresh.
+    if (!stillCurrent(ownCycle)) return;
+    sendWatch(second);
     pruneSentCoverage();
   }
 
@@ -584,7 +594,7 @@ export function createEpicIndexLaneAdapter(
    * Uncover read-filtered levels while read state is withheld: the server
    * would refuse them, and saying so here keeps the rest of the coverage.
    */
-  function dropReadFilteredLevels(): void {
+  function dropReadFilteredLevels(ownCycle: number): boolean {
     for (const [levelId, level] of [...levels]) {
       if (!isReadFiltered(level.key)) continue;
       levels.delete(levelId);
@@ -594,15 +604,27 @@ export function createEpicIndexLaneAdapter(
         key: level.key,
         reason: { reason: "readStateUnavailable" },
       });
+      if (!stillCurrent(ownCycle)) return false;
     }
+    return true;
   }
 
-  function redeclare(): void {
+  /**
+   * Send all the coverage held to the subscription counted as `ownCycle`;
+   * `false` once it ended part way, from a consumer's callback.
+   */
+  function redeclare(ownCycle: number): boolean {
     sentCoverage.clear();
-    if (readStateWithheld()) dropReadFilteredLevels();
+    if (readStateWithheld() && !dropReadFilteredLevels(ownCycle)) return false;
     sendWatchSplit([...levels.keys()], NO_COVERAGE, new Map());
+    if (!stillCurrent(ownCycle)) return false;
     sendPin([...pins.keys()]);
-    for (const request of pendingLocates.values()) sendLocate(request);
+    if (!stillCurrent(ownCycle)) return false;
+    for (const request of pendingLocates.values()) {
+      sendLocate(request);
+      if (!stillCurrent(ownCycle)) return false;
+    }
+    return true;
   }
 
   function sendLocate(request: EpicIndexLocateRequest): void {

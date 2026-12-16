@@ -1324,6 +1324,78 @@ describe("epic index lane adapter", () => {
       ).toEqual(["r1"]);
     });
 
+    it("declares a subscription ended from the callback for a level dropped while redeclaring only once its own first standing arrives", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      const events: EpicIndexLaneEvent[] = [];
+      let reconnectOnUncovered = false;
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        readMarks: () => null,
+        heldRevision: () => null,
+      });
+      adapter.attach({
+        emit: (event) => {
+          events.push(event);
+          if (event.kind !== "level-uncovered" || !reconnectOnUncovered) return;
+          reconnectOnUncovered = false;
+          lane.session.drop();
+          lane.setWithheld(null);
+          lane.history = "history-2";
+          lane.publishCut("9");
+          lane.session.connect();
+        },
+      });
+      adapter.watch([
+        { levelId: "plain", key: ROOT_LEVEL, ranges: FIRST_TEN },
+        { levelId: "unread", key: UNREAD_ROOT_LEVEL, ranges: FIRST_TEN },
+      ]);
+      const watchesBefore = lane.session.sentOfKind("watch").length;
+      const declaredBefore = events.filter(
+        (event) => event.kind === "declared",
+      ).length;
+      lane.session.drop();
+      lane.setWithheld("historyNotEstablished");
+      reconnectOnUncovered = true;
+      const before = events.length;
+
+      lane.session.connect();
+
+      expect(
+        events
+          .slice(before)
+          .filter(
+            (event) =>
+              event.kind === "standing" ||
+              event.kind === "declared" ||
+              event.kind === "level-uncovered" ||
+              event.kind === "subscription-ended",
+          )
+          .map((event) =>
+            event.kind === "standing"
+              ? `standing ${event.readMarks.state}`
+              : event.kind,
+          ),
+      ).toEqual([
+        "standing withheld",
+        "level-uncovered",
+        "subscription-ended",
+        "standing issued",
+        "declared",
+      ]);
+      expect(lane.sessions).toHaveLength(1);
+      expect(
+        lane.session
+          .sentOfKind("watch")
+          .slice(watchesBefore)
+          .map((frame) => frame.levels.map((level) => level.levelId)),
+      ).toEqual([["plain"]]);
+      expect(
+        events.filter((event) => event.kind === "declared").length -
+          declaredBefore,
+      ).toBe(1);
+    });
+
     it("answers a client frame sent from outside any frame handler before the send returns", () => {
       const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
       const { adapter, events } = adapterReacting(lane, () => undefined);
