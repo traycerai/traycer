@@ -20,3 +20,26 @@ export function TreeGroupGuide({ parentDepth }: { parentDepth: number }) {
     />
   );
 }
+
+/**
+ * The same rails for a tree drawn as a flat run of rows (a windowed tree,
+ * where a parent and its children are siblings and there is no group element
+ * to span): each row draws one rail per level above it, across its own full
+ * height, so consecutive rows join into the rails `TreeGroupGuide` draws.
+ *
+ * The host row must be `relative` and include the gap below it.
+ */
+export function TreeRowGuides({ depth }: { readonly depth: number }) {
+  return (
+    <>
+      {Array.from({ length: depth }, (_unused, level) => (
+        <span
+          key={level}
+          aria-hidden
+          className={cn(TREE_GUIDE_CLASS, "inset-y-0")}
+          style={{ left: `${treeGuideLeft(level)}px` }}
+        />
+      ))}
+    </>
+  );
+}

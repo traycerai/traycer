@@ -92,6 +92,7 @@ import {
   ArtifactReadLifecycleBridge,
   ArtifactTreePanelBody,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import { useArtifactFolderKeysOf } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
@@ -2085,11 +2086,22 @@ function useCollapseAllPanelAction(
   const rootIds = usePanelRootIds(panelId);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const ancestorIdsOfActive = useAncestorIds(activeArtifactId);
+  // The artifacts panel also holds open the folders above the active artifact.
+  const folderKeysOfActive = useArtifactFolderKeysOf(
+    panelId === "artifacts" ? activeArtifactId : null,
+  );
+  const openForActive = useMemo(
+    () =>
+      folderKeysOfActive.length === 0
+        ? ancestorIdsOfActive
+        : new Set([...ancestorIdsOfActive, ...folderKeysOfActive]),
+    [ancestorIdsOfActive, folderKeysOfActive],
+  );
   const expandedIds = useEpicSidebarEffectiveExpanded(
     tabId,
     panelId,
     rootIds,
-    ancestorIdsOfActive,
+    openForActive,
   );
   const collapseAll = useEpicSidebarExpansionStore((s) => s.collapseAll);
   return useCallback(() => {
