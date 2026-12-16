@@ -1042,7 +1042,11 @@ function BrowserFieldPasteButton({
       type="button"
       variant="ghost"
       size="sm"
-      onPointerDown={(event) => event.preventDefault()}
+      // A press must leave focus in the typing input: losing it closes the
+      // keyboard and takes Paste away before the click. The focus move is the
+      // mouse-down's to cancel, and a cancelled pointer-down would keep that
+      // mouse-down from being dispatched at all.
+      onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         const paste = session.preparePaste();
         void Promise.resolve()
