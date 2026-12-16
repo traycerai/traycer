@@ -495,6 +495,7 @@ import {
   queueOpeningFollowUp,
   useChatTileOpening,
   useOpeningBinding,
+  useOpeningWorktreeIntent,
   type OpeningChat,
   type ChatTileOpening,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
@@ -6227,9 +6228,11 @@ function useChatTileSessionViewModel(
   });
   // Until the chat's own binding arrives, a new task's first message shows
   // the folders it was sent with.
-  const openingBinding = useOpeningBinding(
+  const showOpeningFolders = drawsOpening && state.worktreeBinding === null;
+  const openingBinding = useOpeningBinding(openingChat, showOpeningFolders);
+  const openingIntent = useOpeningWorktreeIntent(
     openingChat,
-    drawsOpening && state.worktreeBinding === null,
+    showOpeningFolders,
   );
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;
@@ -6259,7 +6262,7 @@ function useChatTileSessionViewModel(
           // folders: its own choice over the chat's owed request.
           inFlightWorktreeIntent:
             queueEditWorkspace === null
-              ? inFlightChatWorktreeIntent
+              ? (inFlightChatWorktreeIntent ?? openingIntent)
               : queueEditWorkspace.inFlightWorktreeIntent,
           failedWorktreePaths:
             queueEditWorkspace === null
@@ -6282,6 +6285,7 @@ function useChatTileSessionViewModel(
     node.name,
     state.worktreeBinding,
     openingBinding,
+    openingIntent,
     inFlightChatWorktreeIntent,
     failedChatWorktreePaths,
     queueEditWorkspace,

@@ -1,5 +1,6 @@
 import {
   useNewTaskHandoff,
+  useOpeningTaskHostId,
   useTaskAwaitingFirstSession,
   useTaskInventoryLoading,
 } from "@/stores/epics/use-new-task-handoff";
@@ -34,7 +35,7 @@ import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-wo
 import {
   useGitDiffPanelSurfaceKey,
   useSurfaceHostClient,
-  useSurfaceHostPin,
+  useSurfaceHostPinWithDefault,
 } from "@/hooks/host/use-surface-host-pin";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -175,7 +176,8 @@ export function GitDiffPanelBodyLive(
   props: GitDiffPanelBodyLiveProps,
 ): ReactNode {
   const surfaceKey = useGitDiffPanelSurfaceKey(props.tabId);
-  const pin = useSurfaceHostPin(surfaceKey);
+  const openingHostId = useOpeningTaskHostId(props.epicId);
+  const pin = useSurfaceHostPinWithDefault(surfaceKey, openingHostId);
   const client = useSurfaceHostClient(pin.resolvedHostId);
   // The value to PROVIDE: ambient while following, the pin's own binding once
   // built, null while pending - never the ambient socket for a pinned host.

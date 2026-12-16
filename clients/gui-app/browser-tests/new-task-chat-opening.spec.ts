@@ -577,6 +577,7 @@ const BOTS_SECTION =
   '[data-testid="epic-sidebar-column"] [data-left-panel-section-id="bots"]';
 
 interface BotFrame {
+  readonly commentsEmpty: boolean;
   /** The Bots section's heading and its count, as new-task-real-screen reads it. */
   readonly heading: string | null;
   readonly rowChatIds: readonly (string | null)[];
@@ -605,6 +606,9 @@ async function recordBotFrames(page: Page): Promise<void> {
           heading:
             document.querySelector(`${section} p`)?.parentElement
               ?.textContent ?? null,
+          commentsEmpty: Array.from(
+            document.querySelectorAll('[data-testid="epic-comments-empty"]'),
+          ).some(painted),
           rowChatIds: Array.from(
             document.querySelectorAll(
               `${section} [data-testid="task-panel-bot-row"]`,
@@ -643,6 +647,28 @@ async function createdChatId(page: Page): Promise<string> {
   return created.chatId;
 }
 
+async function expectBotFrames(
+  page: Page,
+  chatId: string,
+  stage: string,
+  withComments: boolean,
+): Promise<void> {
+  await nextFrames(page, 10);
+  (await takeBotFrames(page)).forEach((frame, index) => {
+    const where = `${stage}, frame ${String(index)}`;
+    if (withComments)
+      expect(frame.commentsEmpty, `Comments panel ${where}`).toBe(true);
+    expect(frame.rowChatIds, `bot row ${where}`).toEqual([chatId]);
+    expect(frame.heading, `Bots heading ${where}`).toMatch(/bots\s*1$/i);
+  });
+}
+
+async function subscriptionCount(page: Page): Promise<number> {
+  return (await chatTransport(page)).filter(
+    (line) => line === "stream:chat.subscribe",
+  ).length;
+}
+
 const FIRST_REPLY = "Release branch is clean.";
 
 test("a chat open with the first message in it keeps one bot row and a Bots count of 1, in every frame, from the early chat through the bot's record and the first reply", async ({
@@ -653,34 +679,22 @@ test("a chat open with the first message in it keeps one bot row and a Bots coun
   const chatId = await createdChatId(page);
   await expectChatHeld(page);
   await recordBotFrames(page);
-  const expectRowHeld = async (stage: string): Promise<void> => {
-    await nextFrames(page, 10);
-    (await takeBotFrames(page)).forEach((frame, index) => {
-      const where = `${stage}, frame ${String(index)}`;
-      expect(frame.rowChatIds, `bot row ${where}`).toEqual([chatId]);
-      expect(frame.heading, `Bots heading ${where}`).toMatch(/bots\s*1$/i);
-    });
-  };
-  await expectRowHeld("chat open");
+  await expectBotFrames(page, chatId, "chat open", false);
 
   // The task's snapshot is in; the bot's record is not.
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await expectRowHeld("snapshot, no record");
+  await expectBotFrames(page, chatId, "snapshot, no record", false);
 
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
   await expect(page.getByTestId("task-panel-bot-row")).toContainText(
     "Inspect project",
   );
-  await expectRowHeld("record");
+  await expectBotFrames(page, chatId, "record", false);
   await expectChatHeld(page);
 
   // The host answers the first message on the chat's stream: the same first
   // row and one new reply, with no new stream.
-  const subscribes = async (): Promise<number> =>
-    (await chatTransport(page)).filter(
-      (line) => line === "stream:chat.subscribe",
-    ).length;
-  const subscribed = await subscribes();
+  const subscribed = await subscriptionCount(page);
   const stable = {
     composer: await page.locator("[data-chat-composer]").elementHandle(),
     sidebar: await page.getByTestId("epic-sidebar-column").elementHandle(),
@@ -690,7 +704,7 @@ test("a chat open with the first message in it keeps one bot row and a Bots coun
     FIRST_REPLY,
   );
   await expect(page.getByText(FIRST_REPLY)).toBeVisible();
-  await expectRowHeld("reply");
+  await expectBotFrames(page, chatId, "reply", false);
   await expectChatHeld(page);
   const kept = await page.evaluate(
     ([composer, sidebar]) =>
@@ -699,8 +713,58 @@ test("a chat open with the first message in it keeps one bot row and a Bots coun
     [stable.composer, stable.sidebar],
   );
   expect(kept, "the composer and the sidebar are the same nodes").toBe(true);
-  expect(await subscribes()).toBe(subscribed);
+  expect(await subscriptionCount(page)).toBe(subscribed);
   // The host started the first message, so nothing is sent for it.
+  expect(await sentMessages(page)).toEqual([]);
+});
+
+test("a first reply that arrives before the bot's record leaves the one bot row not Working, the Comments panel empty throughout, and Git Diff's Add folder available, with nothing sent or subscribed again", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await sendAndGrant(
+    page,
+    "ack=held&pending=1&started=1&holdBot=1&folders=none&stack=panels&comments=1",
+  );
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  const chatId = await createdChatId(page);
+  await expectChatHeld(page);
+  await recordBotFrames(page);
+  const row = page.getByTestId("task-panel-bot-row");
+  await expectBotFrames(page, chatId, "chat open", true);
+
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expectBotFrames(page, chatId, "snapshot, no record", true);
+
+  const subscribed = await subscriptionCount(page);
+  // The host answers before the bot's record is in.
+  await page.evaluate(
+    (text) => window.__newTaskChat?.deliverChatReply(text),
+    FIRST_REPLY,
+  );
+  await expect(page.getByText(FIRST_REPLY)).toBeVisible();
+  await expectBotFrames(page, chatId, "reply, no record", true);
+  await expectChatHeld(page);
+  const addFolder = page
+    .getByTestId("git-diff-no-folders")
+    .getByRole("button", { name: "Add folder" });
+  const expectIdleAndEditable = async (): Promise<void> => {
+    await expect(row).toHaveCount(1);
+    await expect(row).not.toContainText("Working");
+    await expect(addFolder).toBeVisible();
+    await expect(addFolder).not.toHaveAttribute("aria-disabled", "true");
+    await expect(addFolder).toBeEnabled();
+  };
+  await expectIdleAndEditable();
+  expect(await subscriptionCount(page)).toBe(subscribed);
+  expect(await sentMessages(page)).toEqual([]);
+
+  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  await expect(row).toContainText("Inspect project");
+  await expectBotFrames(page, chatId, "reply, record", true);
+  await expectChatHeld(page);
+  await expectIdleAndEditable();
+  expect(await subscriptionCount(page)).toBe(subscribed);
   expect(await sentMessages(page)).toEqual([]);
 });
 

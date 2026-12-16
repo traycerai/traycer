@@ -109,20 +109,25 @@ declare global {
   }
 }
 
-/** A custom stack is a contiguous run of panels in the saved rail. */
+/**
+ * A custom stack is a contiguous run of panels in the saved rail. `&comments=1`
+ * puts a shown Comments panel last in the panels stack; without it the stack
+ * keeps its five sections.
+ */
 export function stackUnderBots(stack: "terminals" | "panels"): void {
-  const added =
-    stack === "terminals"
-      ? (["railTerminals"] as const)
-      : (["railGitDiff", "railFileTree", "railSharing"] as const);
-  const members = ["railBots", "railArtifacts", ...added] as const;
+  const withComments =
+    new URLSearchParams(window.location.search).get("comments") === "1";
+  const panels = ["railGitDiff", "railFileTree", "railSharing"] as const;
+  const added = stack === "terminals" ? (["railTerminals"] as const) : panels;
+  const extra = withComments ? (["railComments"] as const) : [];
+  const members = ["railBots", "railArtifacts", ...added, ...extra] as const;
   const grouped = new Set<string>(members);
   const rest = RAIL_REGION_IDS.filter((id) => !grouped.has(id));
   applyRail([
     { kind: "stack", id: railStackId(members) },
     ...[...members, ...rest].map((id) => ({ kind: "panel" as const, id })),
   ]);
-  for (const region of added)
+  for (const region of [...added, ...extra])
     useLayoutStore.getState().setRegionValues(region, { shown: "shown" });
 }
 

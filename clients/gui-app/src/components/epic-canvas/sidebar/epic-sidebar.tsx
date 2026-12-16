@@ -67,7 +67,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   useSurfaceHostClient,
-  useSurfaceHostPin,
+  useSurfaceHostPinWithDefault,
   useTabSurfaceKey,
   type SurfaceHostPin,
 } from "@/hooks/host/use-surface-host-pin";
@@ -96,6 +96,7 @@ import {
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
 import {
   useNewTaskHandoff,
+  useOpeningTaskHostId,
   useTaskAwaitingFirstSession,
 } from "@/stores/epics/use-new-task-handoff";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -157,6 +158,7 @@ import {
 import {
   findOpenArtifactInTab,
   useActiveEpicArtifactId,
+  useActiveEpicArtifactRef,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
@@ -1429,16 +1431,11 @@ function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
-  const activeArtifactId = useActiveEpicArtifactId(props.tabId);
-  const artifact = useEpicArtifact(activeArtifactId);
-  // A pinned Comments panel stays visible when the active tile is a chat.
-  if (activeArtifactId === null || (artifact !== null && !("kind" in artifact)))
-    return <EmptyTaskComments />;
+  const active = useActiveEpicArtifactRef(props.tabId);
+  // The active tile already names a chat before the task lists its bot.
+  if (active === null || active.type === "chat") return <EmptyTaskComments />;
   return (
-    <CommentSidebarPanel
-      epicId={props.epicId}
-      activeArtifactId={activeArtifactId}
-    />
+    <CommentSidebarPanel epicId={props.epicId} activeArtifactId={active.id} />
   );
 }
 
@@ -1466,7 +1463,8 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
   const awaitingSession = useTaskAwaitingFirstSession(props.epicId);
   const opening = useNewTaskHandoff(props.epicId);
   const surfaceKey = useTabSurfaceKey("file-tree", props.tabId);
-  const pin = useSurfaceHostPin(surfaceKey);
+  const openingHostId = useOpeningTaskHostId(props.epicId);
+  const pin = useSurfaceHostPinWithDefault(surfaceKey, openingHostId);
   // No dead arm: a pinned host that dies resolves to `effective`, so this
   // panel always has a host to browse. The workspace selection is stored per
   // (epic, host) and reset on a host change, so the tree it shows is always

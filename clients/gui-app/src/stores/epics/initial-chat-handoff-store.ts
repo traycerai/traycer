@@ -1,3 +1,4 @@
+import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -438,7 +439,7 @@ const handoffState: StateCreator<
         return false;
       },
       markChatCreated: (scope, chatId) =>
-        updateHandoff(set, scope, (handoff) => {
+        advanceHandoff(set, scope, (handoff) => {
           if (handoff.status !== "pending" || handoff.importedPending === true)
             return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
@@ -451,7 +452,7 @@ const handoffState: StateCreator<
           };
         }),
       markWaitingChat: (scope) =>
-        updateHandoff(set, scope, (handoff) => {
+        advanceHandoff(set, scope, (handoff) => {
           if (handoff.status !== "waitingProjection") return null;
           return {
             ...handoff,
@@ -460,7 +461,7 @@ const handoffState: StateCreator<
           };
         }),
       markSending: (scope, chatId, clientActionId, messageId) =>
-        updateHandoff(set, scope, (handoff) => {
+        advanceHandoff(set, scope, (handoff) => {
           if (handoff.status !== "waitingChat") return null;
           if (handoff.chatId !== chatId) return null;
           return {
@@ -473,7 +474,7 @@ const handoffState: StateCreator<
           };
         }),
       markInitialTurnStarted: (scope, chatId) =>
-        updateHandoff(set, scope, (handoff) => {
+        advanceHandoff(set, scope, (handoff) => {
           // Allow from any pre-send, non-terminal status: `epic.create` resolves
           // (and calls this) while the handoff may still be `pending`, or the
           // projection-driven adoption may have already advanced it.
@@ -940,6 +941,46 @@ export function selectOpeningHandoff(
   )
     return null;
   return handoff;
+}
+
+/**
+ * The prompt and queue are already saved. Persist writes memory before
+ * storage, so an out-of-space error on a status change must not prevent
+ * placement or delivery. Registration and queue edits still fail closed.
+ */
+function advanceHandoff(
+  set: StoreApi<InitialChatHandoffStore>["setState"],
+  scope: InitialChatHandoffScope,
+  updater: (handoff: InitialChatHandoff) => InitialChatHandoff | null,
+): boolean {
+  let advanced = false;
+  try {
+    return updateHandoff(set, scope, (handoff) => {
+      const next = updater(handoff);
+      advanced = next !== null;
+      return next;
+    });
+  } catch (error) {
+    if (
+      !(error instanceof DOMException) ||
+      (error.name !== "QuotaExceededError" && error.name !== "SecurityError")
+    )
+      throw error;
+    reportableErrorToast(
+      "Couldn’t save message progress.",
+      {
+        id: "initial-chat-progress",
+        description: "Keep this window open until your message is delivered.",
+      },
+      {
+        title: "Could not save message progress",
+        message: "The device could not save the initial message status.",
+        code: null,
+        source: "Task creation",
+      },
+    );
+    return advanced;
+  }
 }
 
 function updateHandoff(

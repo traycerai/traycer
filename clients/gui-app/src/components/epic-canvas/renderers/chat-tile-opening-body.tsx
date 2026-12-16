@@ -31,6 +31,7 @@ import {
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   useOpeningBinding,
+  useOpeningWorktreeIntent,
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
@@ -225,6 +226,7 @@ export function OpeningWorkspaceControls(props: {
 }): ReactNode {
   const { chat, viewTabId } = props;
   const binding = useOpeningBinding(chat, true);
+  const inFlightWorktreeIntent = useOpeningWorktreeIntent(chat, true);
   return (
     <ChatDockWorkspaceControls
       hostWorkspaceSelector={
@@ -240,7 +242,7 @@ export function OpeningWorkspaceControls(props: {
             isOwnerActive: true,
             hasActiveTurn: true,
             ownerLabel: "",
-            inFlightWorktreeIntent: null,
+            inFlightWorktreeIntent,
             failedWorktreePaths: [],
             queueEdit: null,
             missingWorktreePaths: [],

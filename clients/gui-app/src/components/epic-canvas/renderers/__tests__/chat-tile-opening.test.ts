@@ -12,6 +12,7 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -22,6 +23,7 @@ import {
 import {
   queueOpeningFollowUp,
   useChatTileOpening,
+  useOpeningWorktreeIntent,
   type OpeningChat,
 } from "../chat-tile-opening";
 
@@ -144,14 +146,17 @@ function withDeliveries(text: string) {
   });
 }
 
-function registerOpening(opensNewTask: boolean): void {
+function registerOpening(
+  opensNewTask: boolean,
+  worktreeIntent: WorktreeIntent | null,
+): void {
   registerInitialChatHandoff({
     ...SCOPE,
     accountContext: PERSONAL,
     chatId: CHAT.chatId,
     content: doc("Fix the build"),
     settings: SETTINGS,
-    worktreeIntent: null,
+    worktreeIntent,
     placement: null,
     opensNewTask,
     messageId: "message-first",
@@ -178,7 +183,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("appends the text as typed, with ids the driver sends it under, behind the ones already queued", () => {
-    registerOpening(true);
+    registerOpening(true, null);
 
     expect(
       queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
@@ -201,7 +206,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("queues what was typed: an indented line, a blank one, and the next, each in the row the opening draws", () => {
-    registerOpening(true);
+    registerOpening(true, null);
     const typed: JsonContent = {
       type: "doc",
       content: [
@@ -226,7 +231,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("leaves the box alone for a message with an image", () => {
-    registerOpening(true);
+    registerOpening(true, null);
     const withImage: JsonContent = {
       type: "doc",
       content: [
@@ -256,7 +261,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("queues paragraphs joined by hard breaks as text", () => {
-    registerOpening(true);
+    registerOpening(true, null);
     const lines: JsonContent = {
       type: "doc",
       content: [
@@ -290,7 +295,7 @@ describe("queueOpeningFollowUp", () => {
     ["a mention", MENTION],
     ["marked text", MARKED],
   ])("leaves the box alone for %s", (_name, node) => {
-    registerOpening(true);
+    registerOpening(true, null);
     const content: JsonContent = {
       type: "doc",
       content: [
@@ -335,7 +340,7 @@ describe("queueOpeningFollowUp", () => {
     ["a steer", { deliveryPolicy: "after_safe_point" }],
     ["other settings", { settings: { ...SETTINGS, model: "another-model" } }],
   ])("leaves the box alone for %s", (_name, changes) => {
-    registerOpening(true);
+    registerOpening(true, null);
 
     expect(queueOpeningFollowUp(CHAT, submit(doc("look"), changes))).toBe(
       false,
@@ -344,7 +349,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("queues a message sent to run after the turn, with the handoff's own settings", () => {
-    registerOpening(true);
+    registerOpening(true, null);
 
     expect(
       queueOpeningFollowUp(
@@ -359,7 +364,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("leaves the box alone for an empty message", () => {
-    registerOpening(true);
+    registerOpening(true, null);
 
     expect(queueOpeningFollowUp(CHAT, submit(doc("   "), undefined))).toBe(
       false,
@@ -369,7 +374,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("queues nothing when the chat has no opening handoff", () => {
-    registerOpening(false);
+    registerOpening(false, null);
 
     expect(
       queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
@@ -396,7 +401,7 @@ describe("queueOpeningFollowUp", () => {
     };
 
     it("keeps the box, the desktop draft and the pick, until the pick is gone", () => {
-      registerOpening(true);
+      registerOpening(true, null);
       useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
       useWorktreeIntentStagingStore.getState().setIntent(OWNER_KEY, PICK);
       expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
@@ -419,7 +424,7 @@ describe("queueOpeningFollowUp", () => {
     });
 
     it("does not hold a pick staged for another chat, epic or host", () => {
-      registerOpening(true);
+      registerOpening(true, null);
       for (const key of [
         { ...OWNER_KEY, ownerId: "chat-2" },
         { ...OWNER_KEY, epicId: "epic-2" },
@@ -435,7 +440,7 @@ describe("queueOpeningFollowUp", () => {
   });
 
   it("captures the account context live when queued, for the item and for Main's take", () => {
-    registerOpening(true);
+    registerOpening(true, null);
     useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
     useAccountContextStore.setState({ accountContext: TEAM });
     expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
@@ -450,7 +455,7 @@ describe("queueOpeningFollowUp", () => {
 
   describe("a follow-up taken from the desktop's composer draft", () => {
     it("is queued once, after the main process takes its draft for that message", () => {
-      registerOpening(true);
+      registerOpening(true, null);
       useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
 
       expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
@@ -477,7 +482,7 @@ describe("queueOpeningFollowUp", () => {
     });
 
     it("is not queued when the main process refuses the take, and the queue stays as it was", () => {
-      registerOpening(true);
+      registerOpening(true, null);
       expect(
         queueOpeningFollowUp(CHAT, submit(doc("Then list PRs"), undefined)),
       ).toBe(true);
@@ -490,5 +495,41 @@ describe("queueOpeningFollowUp", () => {
 
       expect(followUps()).toEqual(before);
     });
+  });
+});
+
+describe("useOpeningWorktreeIntent", () => {
+  const FEATURE_PICK = {
+    entries: [
+      {
+        kind: "worktree" as const,
+        workspacePath: "/work/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+        branch: {
+          type: "existing" as const,
+          name: "feature-x",
+        },
+        scripts: null,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  it("reads the opening message's saved intent, with its branch, only when enabled on the exact host", () => {
+    registerOpening(true, FEATURE_PICK);
+
+    const { result } = renderHook(() => useOpeningWorktreeIntent(CHAT, true));
+    const other = renderHook(() =>
+      useOpeningWorktreeIntent({ ...CHAT, hostId: "host-2" }, true),
+    );
+    const disabled = renderHook(() => useOpeningWorktreeIntent(CHAT, false));
+
+    expect(result.current).toEqual(FEATURE_PICK);
+    expect(other.result.current).toBeNull();
+    expect(disabled.result.current).toBeNull();
   });
 });

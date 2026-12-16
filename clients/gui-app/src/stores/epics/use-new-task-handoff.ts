@@ -1,3 +1,5 @@
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -12,6 +14,15 @@ export function useNewTaskHandoff(epicId: string | null) {
   return useInitialChatHandoffStore((state) =>
     selectNewTaskHandoff(state, epicId, userId),
   );
+}
+
+/** A panel follows the first agent's host while its record is in flight.
+ * An explicit panel pin and the normal host availability rules still win. */
+export function useOpeningTaskHostId(epicId: string): string | null {
+  const opening = useNewTaskHandoff(epicId);
+  const sessionHost = useEpicSessionHostId();
+  const unlisted = useUnlistedTaskBot(sessionHost, epicId);
+  return opening?.hostId ?? (unlisted === null ? null : sessionHost);
 }
 
 /** The reserved task has its real controls before there is a session to act on. */

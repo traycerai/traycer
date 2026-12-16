@@ -5,6 +5,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
+  WorktreeIntent,
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -237,6 +238,18 @@ function typedText(content: JsonContent): string {
         .join(""),
     )
     .join("\n");
+}
+
+/** A binding seed knows the folders, but only the submitted intent names the chosen checkout. */
+export function useOpeningWorktreeIntent(
+  chat: OpeningChat,
+  enabled: boolean,
+): WorktreeIntent | null {
+  return useInitialChatHandoffStore((state) =>
+    enabled
+      ? (selectOpeningHandoff(state, chat)?.worktreeIntent ?? null)
+      : null,
+  );
 }
 
 /**
