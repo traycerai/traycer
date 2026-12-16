@@ -5,6 +5,7 @@
  * gives it. The composer, its real send actions and the real draft store are
  * under test; the create request is the harness's.
  */
+import { toast } from "sonner";
 import { z } from "zod";
 import {
   act,
@@ -899,6 +900,40 @@ it("places the task and consumes the draft as the answer is handled, leaving no 
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   ).not.toContain(DRAFT_ID);
   expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
+});
+
+it("places the task, tells the person and keeps the held text when the follow-up cannot be saved at the answer", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  const { epicId } = task.reservation;
+  holdPendingTaskText(epicId, textDoc("follow-up"));
+  // The composer drafts' storage is full; everything else writes.
+  const draftsKey = useComposerDraftStore.persist.getOptions().name;
+  const write = Storage.prototype.setItem.bind(window.localStorage);
+  const storage = vi.spyOn(Storage.prototype, "setItem");
+  onTestFinished(() => {
+    storage.mockRestore();
+  });
+  storage.mockImplementation((key: string, value: string) => {
+    if (key === draftsKey)
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    write(key, value);
+  });
+  const error = vi.spyOn(toast, "error").mockReturnValue("toast");
+  onTestFinished(() => {
+    error.mockRestore();
+  });
+
+  await answerCreate(answer);
+
+  expect(taskReservationsSnapshot().get(DRAFT_ID)?.state).toBe("adopted");
+  expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+    task.reservation.tabId,
+  );
+  expect(draftIsInStrip()).toBe(false);
+  expect(error).toHaveBeenCalledWith("Couldn't create task.", {
+    description: "Your message couldn't be saved. Try again.",
+  });
+  expect(pendingTaskText(epicId)).toEqual(textDoc("follow-up"));
 });
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {

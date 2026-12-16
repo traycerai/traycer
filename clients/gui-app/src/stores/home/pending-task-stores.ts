@@ -16,6 +16,7 @@ import {
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { reportMessageNotSaved } from "@/components/home/report-message-not-saved";
 import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
 function scopeOf(task: ReservedTask) {
@@ -95,14 +96,21 @@ export const pendingTaskStores: TaskReservationStores = {
   },
   keepTyped: (task, typed) => {
     const blocks = heldBlocks(typed);
-    if (blocks.length === 0) return;
+    if (blocks.length === 0) return true;
     // Below whatever the chat's draft holds: another window may have written
     // it, and this window owns only what its box held.
     const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
     const prior = readComposerDraftSnapshot(address).content;
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(address, appendBlocks(prior, blocks), null);
+    try {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(address, appendBlocks(prior, blocks), null);
+      return true;
+    } catch {
+      // The task exists: a storage error must not undo its placement.
+      reportMessageNotSaved();
+      return false;
+    }
   },
   retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>
