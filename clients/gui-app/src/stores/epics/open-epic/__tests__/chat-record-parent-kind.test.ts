@@ -258,12 +258,35 @@ describe("a confirmed mutation's point read at an equal revision", () => {
     expect(held.archivedAt).toBe(5);
   });
 
-  it("fills a held unconfirmed kind", () => {
+  it("leaves a held unconfirmed kind unconfirmed, while the row's other facts land", () => {
     const session = openSession();
-    session.store.getState().applyChatRecords([row("unconfirmed", {})], null);
+    session.store
+      .getState()
+      .applyChatRecords([row("unconfirmed", { revision: 1 })], null);
 
-    confirm(session, row("artifact", {}));
+    confirm(
+      session,
+      row("artifact", { revision: 2, archived: true, archivedAt: 5 }),
+    );
 
-    expect(parentKindOf(session)).toBe("artifact");
+    const held = session.store.getState().chats.byId[CHAT_ID];
+    expect(held.parentKind).toBe("unconfirmed");
+    expect(held.archivedAt).toBe(5);
+  });
+
+  it("lands unconfirmed for a read that names another parent, even when it states a kind", () => {
+    const session = openSession();
+    session.store
+      .getState()
+      .applyChatRecords([row("artifact", { revision: 1 })], null);
+
+    confirm(
+      session,
+      row("artifact", { revision: 2, parentChatId: "other-parent" }),
+    );
+
+    const held = session.store.getState().chats.byId[CHAT_ID];
+    expect(held.parentId).toBe("other-parent");
+    expect(held.parentKind).toBe("unconfirmed");
   });
 });

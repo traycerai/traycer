@@ -462,22 +462,16 @@ function statesParentKind(row: HeldChatRecordRow): boolean {
 }
 
 /**
- * The parent kind an admitted row lands with. The kind belongs to the parent
- * the row names: a row from another computer, or naming another parent,
- * lands with its own kind, `unconfirmed` included. For the same parent:
- *
- * - a mutation's own point read (`ordered` false) is fenced against neither
- *   the list nor the stream, so it never moves a stated kind, at any
- *   revision; it only fills one not stated;
- * - an ordered read or frame at a newer revision lands with its own kind;
- * - at the same revision, a row that states no kind (`unconfirmed`, or a peer
- *   below the field) keeps the stated one held, and a row that states one
- *   restates it.
+ * The parent kind a list read or stream frame lands with when it replaces a
+ * held row. The kind belongs to the parent the row names: a row from another
+ * computer, or naming another parent, lands with its own kind, `unconfirmed`
+ * included. For the same parent, a newer revision lands with its own kind; at
+ * the same revision, a row that states no kind (`unconfirmed`, or a peer below
+ * the field) keeps the stated one held, and a row that states one restates it.
  */
 function landedParentKind(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
-  ordered: boolean,
 ): HeldChatRecordRow["parentKind"] {
   if (
     candidate.originHostId !== held.originHostId ||
@@ -485,9 +479,24 @@ function landedParentKind(
     !statesParentKind(held)
   )
     return candidate.parentKind;
-  if (!ordered) return held.parentKind;
   if (candidate.revision !== held.revision) return candidate.parentKind;
   return statesParentKind(candidate) ? candidate.parentKind : held.parentKind;
+}
+
+/**
+ * The parent kind a mutation's own point read lands with over a held row. The
+ * read is fenced against neither the list nor the stream, so it contributes no
+ * kind at any revision: for the same parent the held kind stays, stated or
+ * not, and a read naming another parent lands `unconfirmed` until the list or
+ * the stream states that parent's kind.
+ */
+function pointReadParentKind(
+  read: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow["parentKind"] {
+  return read.parentChatId === held.parentChatId
+    ? held.parentKind
+    : "unconfirmed";
 }
 
 /** A missing or null external fact can be filled at the same revision. */
@@ -557,7 +566,7 @@ function landedChatRow(
   }
   return {
     ...candidate,
-    parentKind: landedParentKind(candidate, held, true),
+    parentKind: landedParentKind(candidate, held),
     chatKind:
       candidate.originHostId !== held.originHostId ||
       (external !== null &&
@@ -1200,7 +1209,7 @@ export function createChatRecordTable(
           table.applyPointRead(
             held === null
               ? read
-              : { ...read, parentKind: landedParentKind(read, held, false) },
+              : { ...read, parentKind: pointReadParentKind(read, held) },
           ),
         );
       }
