@@ -3,7 +3,6 @@ import { useCommandPaletteStore } from "@/stores/command-palette/command-palette
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
-import { useArtifactReadMarksStore } from "@/stores/epics/artifact-read-marks-store";
 import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -87,11 +86,6 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
     "useArtifactReadStateStore",
     useArtifactReadStateStore,
     "traycer-gui-app:artifact-read-state",
-  ],
-  [
-    "useArtifactReadMarksStore",
-    useArtifactReadMarksStore,
-    "traycer-gui-app:artifact-read-marks",
   ],
   ["useGitPanelStore", useGitPanelStore, "traycer-gui-app:git-panel"],
   ["usePrPanelStore", usePrPanelStore, "traycer-gui-app:pr-panel"],

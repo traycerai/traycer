@@ -13,7 +13,7 @@
  *
  * "Where is artifact X" is asked on `epic.index.subscribe` (`locate`), not
  * here: its offsets must be comparable with the level revisions that
- * connection reads, and a read filter needs that connection's marks.
+ * connection reads.
  *
  * ## Answered from the whole index, or not at all
  *
@@ -25,8 +25,6 @@
  * waiting on a source). Absence in a partial index proves nothing, so it
  * answers nothing rather than a partial answer, and says which of two cases
  * it is ({@link epicIndexUnavailableReasonSchema}).
- *
- * None of these answers depends on read state.
  *
  * ## Degrade story
  *
@@ -313,16 +311,24 @@ export type EpicIndexResolvePathsResponse = z.infer<
 // ─── epic.index.searchTitles ────────────────────────────────────────────────
 
 /**
+ * An artifact's activity: the record order of its last confirmed change,
+ * never a wall clock, as a decimal string with no leading zeros (the record
+ * order can exceed the integers a JSON number carries exactly in JavaScript).
+ * Two compare by `compareEpicIndexActivity` (`index-order.ts`). The serving
+ * computer ranks search hits by it; it does not travel on the wire.
+ */
+export type EpicIndexActivity = string;
+
+/**
  * Artifacts of `kinds` (empty: every kind) whose title contains `query`.
  *
  * Matching and order are fixed so every serving computer gives the same page:
  * the query and each title are normalized to NFC and lower-cased with
  * `toLowerCase()`; a title matches when it contains the query (an empty query
  * matches every title). Titles that start with the query come first, then the
- * other matches; within each group, higher activity first (compared as
- * `index-subscribe.ts` defines; an artifact with no confirmed activity last),
- * then artifact id ascending. The order reads only the index: never read
- * marks or a read-mark history.
+ * other matches; within each group, higher activity
+ * ({@link EpicIndexActivity}) first, an artifact with no confirmed change yet
+ * last, then artifact id ascending.
  *
  * `cursor` is `null` for the first page, else the previous page's
  * `nextCursor`, under the same query and kinds.

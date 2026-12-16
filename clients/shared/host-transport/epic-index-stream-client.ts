@@ -4,20 +4,11 @@
  * It opens one session, parses inbound envelopes against the contract's Zod
  * schema, routes the narrowed frames to one typed callback, and sends client
  * frames. The reconnect loop, its backoff, the heartbeat and version
- * negotiation live in the session `subscribeWithParamsProvider(...)` hands
- * back.
+ * negotiation live in the session `subscribe(...)` hands back.
  *
  * Coverage (what the client watches and pins), generations and stale-frame
  * dropping are not decided here: the lane adapter
  * (`epic-lanes/epic-index-lane-adapter.ts`) owns them.
- *
- * ## The open request is re-read on every subscribe
- *
- * The read marks travel on the open request, and the marks the device holds
- * change while the lane is open (a read, a "mark all as read"). Freezing them
- * at construction would hand a reconnect the marks of the moment the task
- * opened, so the provider is read immediately before every wire subscribe. It
- * must stay a pure synchronous read.
  *
  * ## Text-only, enforced here
  *
@@ -26,7 +17,6 @@
  */
 import {
   epicIndexSubscribeServerFrameSchemaV10,
-  type EpicIndexReadMarks,
   type EpicIndexSubscribeClientFrameV10,
   type EpicIndexSubscribeServerFrameV10,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -64,11 +54,6 @@ export interface EpicIndexStreamCallbacks {
 export interface EpicIndexStreamClientOptions {
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
-  /**
-   * The device's read marks for this task, or `null` when it holds none.
-   * Re-read immediately before every wire subscribe.
-   */
-  readonly readMarksProvider: () => EpicIndexReadMarks | null;
   readonly callbacks: EpicIndexStreamCallbacks;
 }
 
@@ -79,12 +64,9 @@ export class EpicIndexStreamClient {
 
   constructor(options: EpicIndexStreamClientOptions) {
     this.callbacks = options.callbacks;
-    this.session = options.wsStreamClient.subscribeWithParamsProvider(
+    this.session = options.wsStreamClient.subscribe(
       EPIC_INDEX_SUBSCRIBE_METHOD,
-      () => ({
-        epicId: options.epicId,
-        readMarks: options.readMarksProvider(),
-      }),
+      { epicId: options.epicId },
     );
     this.session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);

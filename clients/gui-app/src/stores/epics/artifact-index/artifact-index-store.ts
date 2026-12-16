@@ -15,7 +15,6 @@
  * events through these transitions.
  */
 import type {
-  EpicIndexActivity,
   EpicIndexContent,
   EpicIndexDeletedArtifact,
   EpicIndexLevelKey,
@@ -23,10 +22,8 @@ import type {
   EpicIndexPinAnswer,
   EpicIndexPinGrade,
   EpicIndexPinnedRow,
-  EpicIndexReadStanding,
   EpicIndexRevision,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import type { EpicIndexRefusalReason } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 
 /** Rows read for one range of a level. */
@@ -46,8 +43,7 @@ export interface HeldIndexRange {
  */
 export type IndexLevelCoverage =
   | { readonly state: "covered" }
-  | { readonly state: "uncovered" }
-  | { readonly state: "refused"; readonly reason: EpicIndexRefusalReason };
+  | { readonly state: "uncovered" };
 
 export interface IndexLevel {
   readonly key: EpicIndexLevelKey;
@@ -84,41 +80,6 @@ export type IndexPinContentWithRefs = Exclude<
   { readonly coverage: "unavailable" }
 >;
 
-/**
- * What a reader saw of an artifact's activity: the value, and the read-mark
- * history it belongs to. A read is marked at exactly this, never at whatever
- * the artifact's activity is by the time the mark is made.
- */
-export interface ArtifactReadToken {
-  readonly history: string;
-  readonly activity: EpicIndexActivity;
-}
-
-/**
- * What a reader marks read once it shows an answer's row or content: its
- * activity in the history in force when it arrived. `null` when either is
- * missing.
- */
-export function pinReadToken(
-  answeredUnder: string | null,
-  activity: EpicIndexActivity | null,
-): ArtifactReadToken | null {
-  return answeredUnder === null || activity === null
-    ? null
-    : { history: answeredUnder, activity };
-}
-
-/**
- * Content with references a pin was answered at the `content` grade, kept
- * for a content holder to draw while a later answer has none, with what to
- * mark read once it is drawn: the activity of the answer that carried it,
- * never a later one's.
- */
-export interface RetainedPinContent {
-  readonly content: IndexPinContentWithRefs;
-  readonly readToken: ArtifactReadToken | null;
-}
-
 export interface IndexPin {
   /** The grade held on the wire, `null` while the pin waits for budget. */
   readonly grade: EpicIndexPinGrade | null;
@@ -129,11 +90,6 @@ export interface IndexPin {
   readonly answer: ArtifactPinAnswer | null;
   /** The grade `answer` was given at. */
   readonly answeredGrade: EpicIndexPinGrade | null;
-  /**
-   * The read-mark history in force when `answer` arrived, `null` when none
-   * was: an activity in it compares only within that history.
-   */
-  readonly answeredUnder: string | null;
   /** The last answer this device heard for the id, for drawing while it waits. */
   readonly previous: ArtifactPinAnswer | null;
   /**
@@ -142,13 +98,12 @@ export interface IndexPin {
    * references takes its place. A `deleted` or `unknownId` answer, a drop to
    * the `row` grade and a new authority epoch clear it.
    */
-  readonly retainedContent: RetainedPinContent | null;
+  readonly retainedContent: IndexPinContentWithRefs | null;
 }
 
 export interface ArtifactIndexState {
   readonly connection: StreamConnectionStatus;
   readonly authorityEpoch: string | null;
-  readonly standing: EpicIndexReadStanding | null;
   /**
    * Whether the serving computer holds the task's index as confirmed, as the
    * live subscription's latest `standing` says; `false` between
@@ -180,7 +135,6 @@ export interface ArtifactIndexState {
 export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
   connection: "connecting",
   authorityEpoch: null,
-  standing: null,
   indexConfirmed: false,
   indexConfirmations: 0,
   deletionsCue: 0,
@@ -226,7 +180,6 @@ export function canonicalIndexLevelKey(key: EpicIndexLevelKey): string {
     sort.direction,
     filter.statuses,
     filter.kinds,
-    filter.read,
   ]);
 }
 
@@ -277,19 +230,13 @@ export function ensureIndexLevel(
   });
 }
 
-function sameCoverage(a: IndexLevelCoverage, b: IndexLevelCoverage): boolean {
-  if (a.state !== "refused" || b.state !== "refused")
-    return a.state === b.state;
-  return a.reason.reason === b.reason.reason;
-}
-
 export function setIndexLevelCoverage(
   state: ArtifactIndexState,
   canonicalKey: string,
   coverage: IndexLevelCoverage,
 ): ArtifactIndexState {
   const level = indexLevelOf(state, canonicalKey);
-  if (level === null || sameCoverage(level.coverage, coverage)) return state;
+  if (level === null || level.coverage.state === coverage.state) return state;
   // A level the lane stops covering is no longer kept current: its rows stay
   // to draw as stale and to declare again.
   return withLevel(state, canonicalKey, {
@@ -492,7 +439,6 @@ export function voidIndexForEpoch(
             grade: pin.grade,
             answer: null,
             answeredGrade: null,
-            answeredUnder: null,
             previous: null,
             retainedContent: null,
           },
@@ -530,7 +476,6 @@ export function unconfirmIndex(state: ArtifactIndexState): ArtifactIndexState {
                 ...pin,
                 answer: null,
                 answeredGrade: null,
-                answeredUnder: null,
                 previous: pin.answer,
               },
         ],
@@ -633,7 +578,6 @@ export function setIndexPinGrade(
       grade,
       answer: null,
       answeredGrade: null,
-      answeredUnder: null,
       previous,
       retainedContent: null,
     };
@@ -651,8 +595,7 @@ function retainedContentAfter(
   pin: IndexPin,
   answer: ArtifactPinAnswer,
   grade: EpicIndexPinGrade,
-  answeredUnder: string | null,
-): RetainedPinContent | null {
+): IndexPinContentWithRefs | null {
   // `deleted` and `unknownId` end what was shown.
   if (answer.state !== "live") return null;
   // A row-grade answer says nothing of content.
@@ -661,10 +604,7 @@ function retainedContentAfter(
   if (content === null || content.coverage === "unavailable") {
     return pin.retainedContent;
   }
-  return {
-    content,
-    readToken: pinReadToken(answeredUnder, answer.row.activity),
-  };
+  return content;
 }
 
 export function applyIndexPinAnswer(
@@ -676,11 +616,6 @@ export function applyIndexPinAnswer(
   const pin = indexPinOf(state, artifactId);
   if (pin === null) return state;
   const mapped = answerOf(answer, grade);
-  const standing = state.standing;
-  const answeredUnder =
-    standing === null || standing.state === "withheld"
-      ? null
-      : standing.history;
   return {
     ...state,
     pins: {
@@ -689,14 +624,8 @@ export function applyIndexPinAnswer(
         grade: pin.grade,
         answer: mapped,
         answeredGrade: grade,
-        answeredUnder,
         previous: mapped,
-        retainedContent: retainedContentAfter(
-          pin,
-          mapped,
-          grade,
-          answeredUnder,
-        ),
+        retainedContent: retainedContentAfter(pin, mapped, grade),
       },
     },
   };
@@ -718,7 +647,6 @@ export function clearIndexPinAnswer(
         grade: null,
         answer: null,
         answeredGrade: null,
-        answeredUnder: null,
         previous: pin.answer ?? pin.previous,
       },
     },

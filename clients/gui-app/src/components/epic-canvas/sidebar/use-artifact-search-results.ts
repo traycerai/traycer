@@ -9,7 +9,7 @@
  * host is told apart from a failure. A second surface reimplementing this would
  * agree with the first only until one of them was edited.
  */
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type {
   SearchArtifactHit,
@@ -33,15 +33,20 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPins } from "@/stores/epics/artifact-index/use-artifact-pins";
-import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { READ_STATE_UNAVAILABLE_TITLE } from "./read-state-unavailable-copy";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
 
-const NO_HIT_IDS: readonly string[] = Object.freeze([]);
 const NO_ARTIFACTS: Readonly<Record<string, ArtifactProjection>> =
   Object.freeze({});
+
+/** With an index session the read filter classifies nothing, so it reads no marks. */
+const NO_READ_STATE: {
+  readonly seedAtByEpic: Readonly<Record<string, number>>;
+  readonly lastSeenByArtifact: Readonly<
+    Record<string, Readonly<Record<string, number>>>
+  >;
+} = Object.freeze({ seedAtByEpic: {}, lastSeenByArtifact: {} });
 
 export interface ArtifactSearchResults {
   /** Whether a non-blank query is in flight or answered. */
@@ -159,7 +164,6 @@ export function useArtifactSearchResults(args: {
     epicId,
     readFilter: filter.read,
     response,
-    searchActive,
   });
 
   return {
@@ -180,58 +184,34 @@ export function useArtifactSearchResults(args: {
 
 /**
  * Hits after the renderer-only read filter, and the response they answer.
- * Where the task is read through the index lane, each hit's pin, held while
- * the search is active, says whether it is unread for this device
- * (`readVerdictOf`). A hit whose pin says neither yet waits; while none can
- * show and one waits, the response reads as `null` (loading, not no
- * matches). With no read state in force, the filter is
- * unavailable and classifies nothing. Elsewhere a hit's authoritative
- * `updatedAt` comes from the open-Epic projection. A hit that is not live
- * (not in the projection, or a pin answered `deleted` or `unknownId`) drops
- * out whenever a read filter is active.
+ * Where the task is read through the index lane, which carries no read state,
+ * the filter is unavailable and classifies nothing. Elsewhere a hit's
+ * authoritative `updatedAt` comes from the open-Epic projection, and a hit not
+ * in the projection drops out whenever a read filter is active.
  */
 function useReadFilteredHits(args: {
   readonly epicId: string;
   readonly readFilter: ArtifactReadFilter;
   readonly response: SearchArtifactsResponse | null;
-  readonly searchActive: boolean;
 }): {
   readonly results: ReadonlyArray<SearchArtifactHit>;
   readonly response: SearchArtifactsResponse | null;
   readonly readFilterUnavailable: boolean;
 } {
-  const { epicId, readFilter, response, searchActive } = args;
+  const { epicId, readFilter, response } = args;
   const indexSession = useArtifactIndexSession();
-  const subscribeStanding = useCallback(
-    (listener: () => void) =>
-      indexSession === null
-        ? () => undefined
-        : indexSession.store.subscribe(listener),
-    [indexSession],
-  );
-  const readStateWithheld = useSyncExternalStore(
-    subscribeStanding,
-    () => indexSession?.store.getState().standing?.state === "withheld",
-  );
-  const hitPins = useArtifactPins(
-    indexSession,
-    indexSession !== null &&
-      searchActive &&
-      !readStateWithheld &&
-      readFilter !== ARTIFACT_READ.All &&
-      response !== null
-      ? response.results.map((hit) => hit.artifactId)
-      : NO_HIT_IDS,
-    "row",
-  );
   const artifactsById = useEpicStore((s) =>
     indexSession === null ? s.artifacts.byId : NO_ARTIFACTS,
   );
   const readState = useArtifactReadStateStore(
-    useShallow((s) => ({
-      seedAtByEpic: s.seedAtByEpic,
-      lastSeenByArtifact: s.lastSeenByArtifact,
-    })),
+    useShallow((s) =>
+      indexSession === null
+        ? {
+            seedAtByEpic: s.seedAtByEpic,
+            lastSeenByArtifact: s.lastSeenByArtifact,
+          }
+        : NO_READ_STATE,
+    ),
   );
   return useMemo(() => {
     const unfiltered = { readFilterUnavailable: false, response };
@@ -240,26 +220,7 @@ function useReadFilteredHits(args: {
       return { ...unfiltered, results: response.results };
     }
     if (indexSession !== null) {
-      if (readStateWithheld) {
-        return { readFilterUnavailable: true, response, results: EMPTY_HITS };
-      }
-      const verdicts = response.results.map((hit) =>
-        readVerdictOf(hitPins.get(hit.artifactId) ?? null),
-      );
-      const wanted = readFilter === ARTIFACT_READ.Unread ? "unread" : "read";
-      const results = response.results.filter(
-        (_hit, index) => verdicts[index] === wanted,
-      );
-      // Answered hits show while others wait; with none to show yet, a hit
-      // still waiting keeps the search loading rather than empty.
-      const waiting =
-        results.length === 0 &&
-        verdicts.some((verdict) => verdict === "waiting");
-      return {
-        readFilterUnavailable: false,
-        response: waiting ? null : response,
-        results,
-      };
+      return { readFilterUnavailable: true, response, results: EMPTY_HITS };
     }
     const results = response.results.filter((hit) => {
       if (!Object.hasOwn(artifactsById, hit.artifactId)) return false;
@@ -273,32 +234,7 @@ function useReadFilteredHits(args: {
       return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
     });
     return { ...unfiltered, results };
-  }, [
-    response,
-    readFilter,
-    indexSession,
-    readStateWithheld,
-    hitPins,
-    artifactsById,
-    readState,
-    epicId,
-  ]);
-}
-
-/**
- * What a hit's pin says for the read filter. Only a current live answer given
- * while read state was in force says read or unread: one given while it was
- * withheld reads every row as read, and so does the last answer heard, which
- * may have been. A row with no activity has nothing to read either way. A
- * hit whose pin says neither waits; one not live drops out.
- */
-function readVerdictOf(
-  view: ArtifactPinView | null,
-): "unread" | "read" | "waiting" | "gone" {
-  if (view === null || view.state === "pending") return "waiting";
-  if (view.state !== "live") return "gone";
-  if (view.readToken === null && view.row.activity !== null) return "waiting";
-  return view.row.unread === "self" ? "unread" : "read";
+  }, [response, readFilter, indexSession, artifactsById, readState, epicId]);
 }
 
 /**

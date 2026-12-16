@@ -5,7 +5,7 @@
  * file kind, each with an object reference and a six step ancestor chain). Each frame goes through the real stream client (its
  * parse), the adapter's generation fence and the session's sparse store.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
@@ -22,10 +22,6 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  artifactReadMarksPort,
-  useArtifactReadMarksStore,
-} from "@/stores/epics/artifact-read-marks-store";
 import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
@@ -72,7 +68,7 @@ function ancestorChain(): EpicIndexAncestor[] {
   ];
 }
 
-/** Sessions a test opened, disposed after it so none keeps listening to the shared marks store. */
+/** Sessions a test opened, disposed after it. */
 const openedSessions: ArtifactIndexSession[] = [];
 
 function setup(entries: readonly FakeIndexEntry[]) {
@@ -83,7 +79,6 @@ function setup(entries: readonly FakeIndexEntry[]) {
   const session = createArtifactIndexSession({
     epicId: "epic-1",
     streamClientFactory: indexStreamClientFactory(lane),
-    readMarks: artifactReadMarksPort("epic-1"),
     schedule: (task) => tasks.push(task),
     now: () => {
       clock += 1;
@@ -115,11 +110,6 @@ function timeFrames(
 }
 
 describe("artifact index apply", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    useArtifactReadMarksStore.setState({ marksByEpic: {} });
-  });
-
   afterEach(() => {
     for (const session of openedSessions.splice(0)) session.dispose();
   });
@@ -144,8 +134,6 @@ describe("artifact index apply", () => {
           updatedAt: index,
         }).artifact,
         childCount: index % 7,
-        unread: "none" as const,
-        activity: String(1_000 + index),
       }),
     );
     const page = (index: number, start: number) => ({
@@ -218,8 +206,6 @@ describe("artifact index apply", () => {
           row: {
             artifact,
             childCount: 0,
-            unread: "none" as const,
-            activity: String(2_000 + index),
             ancestors: ancestorChain(),
           },
           content: {

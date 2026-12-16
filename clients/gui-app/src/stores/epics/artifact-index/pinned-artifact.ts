@@ -110,12 +110,12 @@ function drawableIndexContent(
   view: ArtifactPinView,
 ): IndexPinContentWithRefs | null {
   if (view.state === "live") {
-    return withRefs(view.content) ?? view.retained?.content ?? null;
+    return withRefs(view.content) ?? view.retained;
   }
   if (view.state !== "pending") return null;
   const previous =
     view.previous?.state === "live" ? withRefs(view.previous.content) : null;
-  return previous ?? view.retained?.content ?? null;
+  return previous ?? view.retained;
 }
 
 function withRefs(
