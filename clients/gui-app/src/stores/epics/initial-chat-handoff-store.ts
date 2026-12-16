@@ -9,7 +9,10 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { create, type StateCreator, type StoreApi } from "zustand";
-import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
+import {
+  returnDesktopDraftTake,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import type { TaskSyncTarget } from "@/stores/layout/host-local-tasks-store";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
@@ -48,6 +51,8 @@ export interface InitialChatHandoffScope {
 }
 
 export interface TaskFollowUp {
+  /** Main holds this draft under the queued message and action ids. */
+  readonly desktopDraft?: true;
   readonly text: string;
   readonly messageId: string;
   readonly clientActionId: string;
@@ -676,8 +681,28 @@ export function registerInitialChatHandoff(
       previous.followUps,
       null,
     );
+    releaseRestoredFollowUps(previous, previous.followUps);
   }
   return true;
+}
+
+/** The merged draft now holds these words. Main can release the takes
+ * without writing a second copy into the composer's slot. */
+export function releaseRestoredFollowUps(
+  handoff: InitialChatHandoff | null,
+  items: readonly TaskFollowUp[],
+): void {
+  if (handoff === null) return;
+  const { hostId, userId, epicId, chatId } = handoff;
+  if (hostId === null || userId === null || chatId === null) return;
+  for (const item of items) {
+    if (item.desktopDraft !== true) continue;
+    returnDesktopDraftTake(
+      { accountId: userId, hostId, epicId, chatId },
+      item.messageId,
+      { clientActionId: item.clientActionId, savedHandBack: true },
+    );
+  }
 }
 
 export function restoreTaskFollowUps(

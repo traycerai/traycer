@@ -376,3 +376,126 @@ test("a message queued before the task opens keeps the rail's active mark on its
     ).toBeLessThanOrEqual(RECT_EPSILON_PX);
   });
 });
+
+/**
+ * The Start Page fixture, with the create, the tab's ownership claim, the
+ * task's snapshot and the chat's own snapshot each delivered by the spec
+ * (`window.__newTaskRealScreen`, `window.__newTaskChat`, declared by the
+ * other new-task specs).
+ */
+const FIRST_MESSAGE = "Inspect the project";
+const BUBBLE = "[data-user-message-display]";
+
+/** Sends the first message, answers the create and grants the tab's claim. */
+async function sendAndGrant(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("new-draft-shortcut")}?${query}`);
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type(FIRST_MESSAGE);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskRealScreen?.created()))
+    .not.toBeNull();
+  const task = await page.evaluate(() =>
+    window.__newTaskRealScreen?.reserved(),
+  );
+  if (task === null || task === undefined)
+    throw new Error("expected the Send's reservation");
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (ids) =>
+          window.__newTaskRealScreen?.claimsFor(ids.tabId, ids.epicId) ?? -1,
+        task,
+      ),
+    )
+    .toBe(1);
+  await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
+  await expect
+    .poll(() => chatTransport(page))
+    .toContain("stream:chat.subscribe");
+}
+
+function chatTransport(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() => window.__newTaskChat?.transport() ?? []);
+}
+
+async function sentMessages(page: Page): Promise<readonly string[]> {
+  return (await chatTransport(page)).filter((line) =>
+    line.startsWith("chat.send "),
+  );
+}
+
+test("a message typed once the chat is open, before the task's snapshot, stays visible behind the first and goes out once after it", async ({
+  page,
+}) => {
+  await sendAndGrant(page, "ack=held&pending=1");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  const box = page
+    .locator("[data-chat-composer] [contenteditable=true]")
+    .filter({ visible: true });
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+
+  const bubbles = page.locator(BUBBLE);
+  const working = page.getByTestId("courier-working-status");
+  const expectBothShown = async (): Promise<void> => {
+    await expect(bubbles).toHaveCount(2);
+    await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
+    await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+    await expect(working).toBeVisible();
+  };
+  await expectBothShown();
+  await nextFrames(page, 10);
+  await expectBothShown();
+  // The follow-up is not sent on its own, ahead of the first message.
+  expect(await sentMessages(page)).not.toContain(`chat.send ${FOLLOW_UP}`);
+
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
+  await nextFrames(page, 10);
+  await expectBothShown();
+  expect(await sentMessages(page)).toEqual([
+    `chat.send ${FIRST_MESSAGE}`,
+    `chat.send ${FOLLOW_UP}`,
+  ]);
+});
+
+test("a chat that opens with the first message already in it keeps the chat, message, box and sidebar through a late task snapshot, with no skeleton", async ({
+  page,
+}) => {
+  await sendAndGrant(page, "ack=held&pending=1&started=1");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+
+  const bubbles = page.locator(BUBBLE);
+  const shown = [
+    bubbles,
+    page.locator("[data-chat-composer]"),
+    page.getByTestId("epic-sidebar-column"),
+  ];
+  const expectHeld = async (): Promise<void> => {
+    for (const part of shown) await expect(part).toBeVisible();
+    await expect(bubbles).toHaveCount(1);
+    await expect(bubbles).toContainText(FIRST_MESSAGE);
+    await expect(
+      page.locator(
+        ':is([data-testid="tile-canvas"], [data-testid="epic-sidebar-column"]) :is([aria-busy="true"], [data-slot="skeleton"])',
+      ),
+    ).toHaveCount(0);
+  };
+  await expectHeld();
+  for (let step = 0; step < 5; step += 1) {
+    await nextFrames(page, 5);
+    await expectHeld();
+  }
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await nextFrames(page, 10);
+  await expectHeld();
+});

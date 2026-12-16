@@ -6,7 +6,15 @@
  * chat takes each over as it draws its own: the box in place, the rest in
  * the commit the live chat first draws it in.
  */
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
@@ -18,6 +26,7 @@ import {
 import {
   queueOpeningFollowUp,
   useChatTileOpening,
+  type ChatTileOpening,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import {
@@ -49,19 +58,43 @@ interface OpeningChatRecordDockProps {
 export function OpeningChatRecordDock(
   props: OpeningChatRecordDockProps,
 ): ReactNode {
-  const { chatId, hostId } = props.opening.chat;
-  const openingBot = useMemo(() => ({ chatId, hostId }), [chatId, hostId]);
+  const { chat, tile } = props.opening;
+  const { chatId, hostId } = chat;
+  const owner = useAuthStore((state) => state.profile?.userId === chat.userId);
+  const initial = useChatTileOpening(chat, true);
+  // Both transcripts are children of this record. Keep the local previews
+  // here while the live list acquires its own chat-scoped attachment URLs.
+  const [images] = useState(() => {
+    if (!owner || initial === null) return null;
+    const first = initial.rows.message;
+    const urls = new Map<string, string>();
+    for (const item of first.attachments) {
+      if (item.kind !== "image" || item.hash === null) continue;
+      const url = sessionObjectUrl(item.hash);
+      if (url !== null) urls.set(item.hash, url);
+    }
+    return urls.size === 0 ? null : { messageId: first.messageId, urls };
+  });
+  const previews =
+    owner && namesOpeningTile(props.environment, tile) ? images : null;
+  const openingBot = useMemo(
+    () => ({ chatId, hostId, previews }),
+    [chatId, hostId, previews],
+  );
   return (
     <OpeningBotContext value={openingBot}>
-      <OpeningChatDockOwner {...props} />
+      <OpeningChatDockOwner {...props} settings={initial?.settings ?? null} />
     </OpeningBotContext>
   );
 }
 
-function OpeningChatDockOwner(props: OpeningChatRecordDockProps): ReactNode {
-  const { opening, environment, focused } = props;
+function OpeningChatDockOwner(
+  props: OpeningChatRecordDockProps & {
+    readonly settings: ChatTileOpening["settings"] | null;
+  },
+): ReactNode {
+  const { opening, environment, focused, settings } = props;
   const { chat, tile } = opening;
-  const settings = useChatTileOpening(chat, true)?.settings ?? null;
   // A bot's working line stands on the box (`OpeningChatTranscript`).
   const lineDrawn = useIsCourierChat(chat.chatId);
   const unsent = useUnsentOpeningDraft(chat.epicId);

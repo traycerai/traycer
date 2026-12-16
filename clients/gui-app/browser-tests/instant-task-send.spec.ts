@@ -38,6 +38,8 @@ interface FrameRecord {
 
 declare global {
   interface Window {
+    /** Per frame, the sources of the painted, loaded images in user bubbles. */
+    __bubbleImages?: string[][];
     __instantTaskSend?: {
       readonly uploads: () => number;
       readonly released: () => boolean;
@@ -170,6 +172,50 @@ async function stopRecording(page: Page): Promise<FrameRecord> {
   });
 }
 
+/**
+ * From now on, in every frame, the sources of the images a person sees in a
+ * sent message's bubble: loaded, and painted with every ancestor (a live list
+ * holds a row it has not laid out yet at opacity 0).
+ */
+async function recordBubbleImages(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const frames: string[][] = [];
+    window.__bubbleImages = frames;
+    const painted = (element: Element): boolean => {
+      for (
+        let node: Element | null = element;
+        node;
+        node = node.parentElement
+      ) {
+        const style = getComputedStyle(node);
+        if (
+          style.opacity === "0" ||
+          style.visibility === "hidden" ||
+          style.display === "none" ||
+          node.hasAttribute("inert") ||
+          node.getAttribute("aria-hidden") === "true"
+        )
+          return false;
+      }
+      const { width, height } = element.getBoundingClientRect();
+      return width > 0 && height > 0;
+    };
+    const tick = (): void => {
+      frames.push(
+        Array.from(
+          document.querySelectorAll<HTMLImageElement>(
+            "[data-user-message-display] img",
+          ),
+        )
+          .filter((image) => painted(image) && image.naturalWidth > 0)
+          .map((image) => image.currentSrc),
+      );
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
 async function reservedIds(page: Page) {
   const reservation = await page.evaluate(() =>
     window.__instantTaskSend?.reservation(),
@@ -204,7 +250,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
   const editor = await openDraftWithText(
     page,
     "Please inspect these images",
-    "ack=held&pending=1",
+    "ack=held&pending=1&started=1",
   );
 
   // Four distinct PNGs go through the composer's paste ingestion, not a seeded
@@ -253,6 +299,7 @@ test("Send shows the real task screen from the frame after Enter, and every part
   await expect(eye).toHaveAttribute("aria-pressed", "true");
 
   await watchFramesFromEnter(page, PARTS);
+  await recordBubbleImages(page);
   await editor.click();
   await page.keyboard.press("Enter");
   await expect
@@ -309,6 +356,36 @@ test("Send shows the real task screen from the frame after Enter, and every part
     "Inspect project",
   );
   await nextFrames(page, 2);
+
+  // The chat's own snapshot, with the sent message in it, swaps the handoff's
+  // rows for the live list while its image reads are never answered.
+  await expect
+    .poll(() => page.evaluate(() => window.__newTaskChat?.transport() ?? []))
+    .toContain("stream:chat.subscribe");
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await nextFrames(page, 10);
+  expect(
+    await page.evaluate(
+      (epicId) =>
+        window.__instantTaskSend?.requestsFor(
+          "epic.readChatAttachment",
+          epicId,
+        ),
+      reservation.epicId,
+    ),
+  ).toBeGreaterThan(0);
+  const bubbleImages = await page.evaluate(() => window.__bubbleImages ?? []);
+  const drawn = bubbleImages.findIndex((sources) => sources.length > 0);
+  expect(drawn).toBeGreaterThanOrEqual(0);
+  const thumbnails = bubbleImages[drawn];
+  expect(thumbnails).toHaveLength(4);
+  // Every frame from the first one that draws them, through the swap.
+  expect(bubbleImages.length - drawn).toBeGreaterThan(10);
+  bubbleImages.slice(drawn).forEach((sources, index) => {
+    expect(sources, `thumbnails in frame ${String(drawn + index)}`).toEqual(
+      thumbnails,
+    );
+  });
 
   const record = await stopRecording(page);
   expect(new Set(record.detailedViewPressed)).toEqual(new Set(["true"]));

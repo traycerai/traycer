@@ -496,6 +496,7 @@ import {
   useChatTileOpening,
   useOpeningBinding,
   type OpeningChat,
+  type ChatTileOpening,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import {
   buildSubmittedChatJSONContent,
@@ -3748,6 +3749,23 @@ function selectImportedSourceProvider(session: ChatSessionState) {
   return importedSourceProviderOf(session.events);
 }
 
+function waitsForOpeningSend(
+  opening: ChatTileOpening | null,
+  session: Pick<
+    ChatSessionState,
+    "snapshotLoaded" | "queue" | "messageDelivery" | "access" | "fatalClose"
+  >,
+): boolean {
+  if (opening === null || session.fatalClose !== null) return false;
+  if (!session.snapshotLoaded) return true;
+  return (
+    session.access?.canAct === true &&
+    session.queue.status !== "paused" &&
+    withdrawnMessageDeliveryId(session.messageDelivery) === null &&
+    (opening.awaitingDispatch || opening.rows.followUps.length > 0)
+  );
+}
+
 function selectTranscriptEmpty(session: ChatSessionState): boolean {
   return (
     session.transcriptWindow.rowCount === 0 && session.messages.length === 0
@@ -4144,10 +4162,16 @@ function useChatTileSessionViewModel(
     [activeHostId, currentEpicId, node.id, profile?.userId],
   );
   const opening = useChatTileOpening(openingChat, !isCopy);
-  // A new task's first message draws its chat as a running turn until the
-  // chat's own snapshot is in. A failed load still says so.
+  // A writable chat can arrive before the task projects its first bot.
+  // Until dispatch, an empty snapshot cannot take over the opening turn.
   const drawsOpening =
-    opening !== null && !state.snapshotLoaded && state.fatalClose === null;
+    opening !== null &&
+    state.fatalClose === null &&
+    (!state.snapshotLoaded ||
+      (opening.awaitingDispatch &&
+        state.queue.status !== "paused" &&
+        state.messageDelivery === null &&
+        state.access?.canAct === true));
   const transcript = useStore(
     surfaceView.store,
     useShallow(selectTranscriptFields),
@@ -5605,8 +5629,11 @@ function useChatTileSessionViewModel(
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
-      // Before the chat can take a message, it waits behind the first one.
-      if (opening !== null && !handle.store.getState().snapshotLoaded)
+      // No later message may overtake the opening or its queued messages.
+      if (
+        activeEditingQueueItemId === null &&
+        waitsForOpeningSend(opening, handle.store.getState())
+      )
         return queueOpeningFollowUp(openingChat, input);
       if (
         handle.store.getState().access?.role !== "owner" &&
@@ -6336,7 +6363,10 @@ function useChatTileSessionViewModel(
   // token. `getActiveTurnForSteer` reads the live turn at submit time for the
   // settings-drift comparison, avoiding a reactive activeTurn prop.
   const steerCapable = state.activeTurn?.sameTurnSteeringSupported ?? false;
-  const steerProtocolSupported = state.steerProtocolSupported;
+  // Focused view normally steers on Enter. While the first message is
+  // still local there is no live turn to steer into.
+  const steerProtocolSupported =
+    state.steerProtocolSupported && !waitsForOpeningSend(opening, state);
   // Same stability argument as `steerProtocolSupported`: fixed once the
   // handshake lands, so it never churns the memoized composer per token.
   const autoPermissionModeProtocolSupported =

@@ -1482,7 +1482,7 @@ export function useLandingComposerActions(
               ...(taskEnvironment === undefined ? {} : { taskEnvironment }),
               messageId,
               clientActionId,
-              createdAt: now,
+              createdAt: Date.now(),
             })
           )
             return true;

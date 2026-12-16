@@ -147,7 +147,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffOpensNewTask = useInitialChatHandoffStore(
     (state) => selectInitialChatHandoff(state, scope)?.opensNewTask === true,
   );
-  const handoffCreatedAt = handoff?.createdAt ?? 0;
+  const dispatchedAt = projectionStart(handoff);
   const projectedChatId = projectedChat?.id ?? null;
   const projectedChatTitle = projectedChat?.title ?? null;
   // What the tab is named until the chat has a title. Before the chat
@@ -185,12 +185,12 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // pending-create mark below and lets the sweep close the tab. Armed only for
   // `pending`: every later status implies the chat already projected, except
   // the `markInitialTurnStarted` jump to `sending`, where the host confirmed
-  // the chat exists. Measured from `createdAt` (persisted) so a reload does not
+  // the chat exists. Measured from dispatch (persisted) so a reload does not
   // restart the clock. Sibling of `new-chat.ts`'s CHAT_PROJECTION_WAIT_MS,
   // which bounds the same question for the in-Epic create-then-open flow.
   useEffect(() => {
     if (handoffChatId === null) return;
-    if (handoffStatus !== "pending") return;
+    if (handoffStatus !== "pending" || dispatchedAt === null) return;
     if (projectedChatId !== null) return;
     if (!epicReady(snapshotLoaded, connectionStatus, permissionRole)) return;
     const timeoutId = window.setTimeout(
@@ -209,7 +209,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         if (
           current === null ||
           current.chatId !== handoffChatId ||
-          current.createdAt !== handoffCreatedAt ||
+          current.updatedAt !== dispatchedAt ||
           current.status !== "pending"
         ) {
           return;
@@ -218,10 +218,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
           .getState()
           .markFailed(scope, "The agent was never created.");
       },
-      Math.max(
-        CHAT_PROJECTION_DEADLINE_MS - (Date.now() - handoffCreatedAt),
-        0,
-      ),
+      Math.max(CHAT_PROJECTION_DEADLINE_MS - (Date.now() - dispatchedAt), 0),
     );
     return () => {
       window.clearTimeout(timeoutId);
@@ -229,7 +226,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   }, [
     connectionStatus,
     handoffChatId,
-    handoffCreatedAt,
+    dispatchedAt,
     handoffStatus,
     permissionRole,
     projectedChatId,
@@ -302,6 +299,13 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     unmarkArtifactPendingCreate,
     tabId,
   ]);
+}
+
+// A pending handoff's last registration is at dispatch. Its creation time
+// remains the press, even when uploading the attachments took a minute.
+function projectionStart(handoff: InitialChatHandoff | null): number | null {
+  if (handoff === null || handoff.unsent === true) return null;
+  return handoff.updatedAt;
 }
 
 interface ChatProjectionTransitionInput {

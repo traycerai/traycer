@@ -7,6 +7,7 @@ import type {
   WorktreeBinding,
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
+import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -28,6 +29,7 @@ export interface OpeningChat {
 
 /** What the tile draws of a new task's first message while it is on its way. */
 export interface ChatTileOpening {
+  readonly awaitingDispatch: boolean;
   readonly rows: OpeningRows;
   readonly settings: ChatRunSettings;
 }
@@ -35,7 +37,11 @@ export interface ChatTileOpening {
 type OpeningFields = Pick<
   InitialChatHandoff,
   "content" | "browserAnnotations" | "settings" | "createdAt" | "followUps"
-> & { readonly messageId: string; readonly userId: string };
+> & {
+  readonly messageId: string;
+  readonly userId: string;
+  readonly awaitingDispatch: boolean;
+};
 
 function openingFieldsOf(
   handoff: InitialChatHandoff | null,
@@ -43,6 +49,7 @@ function openingFieldsOf(
   if (handoff === null || handoff.messageId === null || handoff.userId === null)
     return null;
   return {
+    awaitingDispatch: handoff.status !== "sending",
     messageId: handoff.messageId,
     userId: handoff.userId,
     content: handoff.content,
@@ -55,8 +62,8 @@ function openingFieldsOf(
 
 /**
  * A new task's first message and the messages queued behind it, from the
- * handoff Send saved, while that handoff is the chat's opening. Field-wise,
- * so the handoff's own status moves re-render nothing here.
+ * handoff Send saved. Only dispatch changes which controls the chat uses
+ * during the intermediate status transitions.
  */
 export function useChatTileOpening(
   chat: OpeningChat,
@@ -71,6 +78,7 @@ export function useChatTileOpening(
     if (fields === null) return null;
     const sender = { type: "user", userId: fields.userId } as const;
     return {
+      awaitingDispatch: fields.awaitingDispatch,
       settings: fields.settings,
       rows: {
         message: {
@@ -117,15 +125,59 @@ export function queueOpeningFollowUp(
   if (!queueCarries(input, handoff.settings)) return false;
   const text = typedText(input.content);
   if (text.trim().length === 0) return false;
-  return store.attachFollowUps(
-    { hostId: chat.hostId, userId: chat.userId, epicId: chat.epicId },
-    chat.chatId,
-    handoff.messageId,
-    [
-      ...(handoff.followUps ?? []),
-      { text, messageId: uuidv4(), clientActionId: uuidv4() },
-    ],
-  );
+  const drafts = input.restore.draftDeliveries;
+  const hasDraft = drafts !== undefined && drafts.length > 0;
+  if (
+    hasDraft &&
+    !drafts.some(
+      (draft) =>
+        draft.sourceChatId === chat.chatId &&
+        draft.source?.address.kind === "chat-composer" &&
+        draft.target.accountId === chat.userId,
+    )
+  )
+    return false;
+  const previous = handoff.followUps ?? [];
+  const item = {
+    text,
+    messageId: uuidv4(),
+    clientActionId: uuidv4(),
+    ...(hasDraft ? { desktopDraft: true as const } : {}),
+  };
+  if (
+    !store.attachFollowUps(chat, chat.chatId, handoff.messageId, [
+      ...previous,
+      item,
+    ])
+  )
+    return false;
+  if (!hasDraft) return true;
+  // Main must take this exact revision before the editor can be cleared.
+  // Dispatch will use the same ids and submission, even after a reload.
+  if (
+    handoff.userId !== null &&
+    trackDesktopChatDraftSend(
+      {
+        hostId: chat.hostId,
+        accountId: handoff.userId,
+        epicId: chat.epicId,
+        chatId: chat.chatId,
+      },
+      item.messageId,
+      drafts,
+      {
+        clientActionId: item.clientActionId,
+        content: { type: "doc", content: plainTextParagraphs(text) },
+        settings: handoff.settings,
+        accountContext: handoff.accountContext,
+        worktreeIntent: null,
+        deliveryPolicy: "after_turn",
+      },
+    )
+  )
+    return true;
+  store.attachFollowUps(chat, chat.chatId, handoff.messageId, previous);
+  return false;
 }
 
 /** Whether a queued follow-up would carry all of `input`. */
@@ -137,7 +189,6 @@ function queueCarries(
     isPlainText(input.content) &&
     input.attachments.length === 0 &&
     input.restore.browserAnnotations.length === 0 &&
-    (input.restore.draftDeliveries ?? []).length === 0 &&
     !input.restartConfirmed &&
     // An ordinary send waits for the turn; a steer into it is not queued.
     input.deliveryPolicy !== "after_safe_point" &&

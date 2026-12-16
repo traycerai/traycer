@@ -69,9 +69,10 @@ export interface NewTaskRealScreenApi {
 /**
  * The new task's bot chat, as the spec drives it:
  *
- * - `deliverChatSnapshot()` opens the chat: no messages yet, idle, and the
- *   person may act. Every message the chat is asked to send is accepted at
- *   once;
+ * - `deliverChatSnapshot()` opens the chat: idle, and the person may act.
+ *   It holds no messages, or under `&started=1` (the host answered
+ *   `initialTurnStarted`) the one first message the create named. Every
+ *   message the chat is asked to send is accepted at once;
  * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
  *   for each time its stream opens, `chat.snapshot` where its snapshot was
  *   delivered, and `chat.send <text>` for each message it was asked to send,
@@ -128,8 +129,15 @@ export function installNewTaskRealScreen(input: {
   readonly noFolder: boolean;
 }): {
   readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
+  /** A chat image read the host never answers. */
+  readonly readChatAttachmentHandler: MockMethodHandler<
+    HostRpcRegistry,
+    "epic.readChatAttachment"
+  >;
 } {
   const { priorDraft } = input;
+  const initialTurnStarted =
+    new URLSearchParams(window.location.search).get("started") === "1";
   if (priorDraft !== null) {
     const stop = subscribeTaskReservations(() => {
       const [reserved = null] = taskReservationsSnapshot().values();
@@ -149,6 +157,10 @@ export function installNewTaskRealScreen(input: {
   let answered = false;
   let heldClaim = false;
   let created: { epicId: string; chatId: string } | null = null;
+  let firstMessage: {
+    readonly messageId: string;
+    readonly content: JsonContent;
+  } | null = null;
   const claims: string[] = [];
   // On desktop the controller acquires a tab's session only once the main
   // process grants the window its claim; the spec holds the reserved task's
@@ -374,7 +386,23 @@ export function installNewTaskRealScreen(input: {
             settings: null,
             activeSessionChain: null,
             claudePendingWakes: [],
-            messages: [],
+            messages:
+              initialTurnStarted && firstMessage !== null
+                ? [
+                    {
+                      role: "user",
+                      messageId: firstMessage.messageId,
+                      sender: { type: "user", userId: input.userId },
+                      message: {
+                        kind: "user",
+                        content: firstMessage.content,
+                        browserAnnotations: [],
+                      },
+                      timestamp: now,
+                      sessionAnchor: null,
+                    },
+                  ]
+                : [],
             events: [],
             archivedAt: null,
             pinnedUserProviderHandle: null,
@@ -422,15 +450,24 @@ export function installNewTaskRealScreen(input: {
   };
 
   return {
+    readChatAttachmentHandler: () => new Promise<never>(() => undefined),
     createHandler: async (request) => {
       if (request.chat === null || request.chat === undefined) {
         throw new Error("the Start Page create named no chat");
       }
       created = { epicId: request.epic.id, chatId: request.chat.chatId };
+      const { initialMessage } = request.chat;
+      firstMessage =
+        initialMessage === null
+          ? null
+          : {
+              messageId: initialMessage.messageId,
+              content: initialMessage.content,
+            };
       await acknowledged.promise;
       openSession(request.epic.id);
       answered = true;
-      return { roomInfo: null, task: null, initialTurnStarted: false };
+      return { roomInfo: null, task: null, initialTurnStarted };
     },
   };
 }

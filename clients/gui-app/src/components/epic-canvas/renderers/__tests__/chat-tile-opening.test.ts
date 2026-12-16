@@ -1,10 +1,11 @@
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
+import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
   registerInitialChatHandoff,
   selectInitialChatHandoff,
@@ -16,6 +17,18 @@ import {
   useChatTileOpening,
   type OpeningChat,
 } from "../chat-tile-opening";
+
+const tracking = vi.hoisted(() => ({
+  track:
+    vi.fn<
+      typeof import("@/lib/persist/landing-sends-port").trackDesktopChatDraftSend
+    >(),
+}));
+
+vi.mock("@/lib/persist/landing-sends-port", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/persist/landing-sends-port")>()),
+  trackDesktopChatDraftSend: tracking.track,
+}));
 
 const CHAT: OpeningChat = {
   userId: "user-1",
@@ -110,6 +123,8 @@ function followUps() {
 
 describe("queueOpeningFollowUp", () => {
   beforeEach(() => {
+    tracking.track.mockReset();
+    tracking.track.mockReturnValue(true);
     resetUndeliveredSendsForTests();
     useInitialChatHandoffStore.getState().resetForTests();
   });
@@ -318,5 +333,76 @@ describe("queueOpeningFollowUp", () => {
       ),
     ).toBe(false);
     expect(followUps()).toEqual([]);
+  });
+
+  describe("a follow-up taken from the desktop's composer draft", () => {
+    const DELIVERIES: DesktopDraftDelivery[] = [
+      {
+        draftId: "draft-1",
+        target: { hostId: CHAT.hostId, accountId: CHAT.userId ?? "" },
+        sourceChatId: CHAT.chatId,
+        source: {
+          address: { kind: "chat-composer", key: "composer-key" },
+          draftId: "draft-1",
+          row: "{}",
+          clearRevision: 0,
+          observedEditId: null,
+        },
+      },
+    ];
+
+    function withDeliveries(text: string) {
+      const content = doc(text);
+      return submit(content, {
+        deliveryPolicy: "after_turn",
+        restore: {
+          content,
+          browserAnnotations: [],
+          draftDeliveries: DELIVERIES,
+        },
+      });
+    }
+
+    it("is queued once, after the main process takes its draft for that message", () => {
+      registerOpening(true);
+      useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+
+      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
+        true,
+      );
+
+      const queued = followUps();
+      expect(queued.map((item) => item.text)).toEqual(["Then list PRs"]);
+      expect(tracking.track).toHaveBeenCalledTimes(1);
+      const [scope, messageId, drafts, submission] =
+        tracking.track.mock.calls[0] ?? [];
+      expect(scope).toEqual({
+        hostId: CHAT.hostId,
+        accountId: CHAT.userId,
+        epicId: CHAT.epicId,
+        chatId: CHAT.chatId,
+      });
+      expect(messageId).toBe(queued[0]?.messageId);
+      expect(drafts).toBe(DELIVERIES);
+      expect(submission).toMatchObject({
+        clientActionId: queued[0]?.clientActionId,
+        deliveryPolicy: "after_turn",
+      });
+    });
+
+    it("is not queued when the main process refuses the take, and the queue stays as it was", () => {
+      registerOpening(true);
+      expect(
+        queueOpeningFollowUp(CHAT, submit(doc("Then list PRs"), undefined)),
+      ).toBe(true);
+      const before = followUps();
+      tracking.track.mockReturnValue(false);
+
+      expect(
+        queueOpeningFollowUp(CHAT, withDeliveries("And close the stale ones")),
+      ).toBe(false);
+
+      expect(followUps()).toEqual(before);
+    });
   });
 });

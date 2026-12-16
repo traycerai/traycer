@@ -47,7 +47,10 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import type { MainDraftHandBack } from "@/lib/persist/landing-sends-port";
+import type {
+  MainDraftHandBack,
+  returnDesktopDraftTake,
+} from "@/lib/persist/landing-sends-port";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -67,11 +70,34 @@ const mainHandBack = vi.hoisted(() => ({
   current: null as MainDraftHandBack | null,
 }));
 
+/** Main's release of a desktop draft take, and a composer that refuses a restore. */
+const desktopRelease = vi.hoisted(() => ({
+  take: vi.fn<typeof returnDesktopDraftTake>(),
+  refuseRestore: false,
+}));
+
+vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/stores/composer/composer-draft-store")
+    >();
+  return {
+    ...actual,
+    restoreComposerDraft: (
+      ...args: Parameters<typeof actual.restoreComposerDraft>
+    ) =>
+      desktopRelease.refuseRestore
+        ? "refused"
+        : actual.restoreComposerDraft(...args),
+  };
+});
+
 vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/persist/landing-sends-port")>();
   return {
     ...actual,
+    returnDesktopDraftTake: desktopRelease.take,
     peekMainDraftHandBack: (messageId: string | null, actionId: string) =>
       mainHandBack.current ?? actual.peekMainDraftHandBack(messageId, actionId),
     consumeMainDraftHandBack: (messageId: string | null, actionId: string) =>
@@ -372,6 +398,8 @@ afterEach(() => {
   for (const handle of handles) handle.dispose();
   writePersistedDeliveryRestoreAck(ADDRESS, null);
   mainHandBack.current = null;
+  desktopRelease.take.mockReset();
+  desktopRelease.refuseRestore = false;
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
@@ -470,6 +498,17 @@ function attachTwoFollowUps(): void {
     ]);
 }
 
+/** The first queued follow-up is one Main holds a desktop draft take for. */
+function markFirstFollowUpDesktopDraft(): void {
+  const [first, ...rest] = selectFollowUps();
+  useInitialChatHandoffStore
+    .getState()
+    .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+      { ...first, desktopDraft: true },
+      ...rest,
+    ]);
+}
+
 function draftText(): string {
   const content =
     useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
@@ -485,6 +524,7 @@ describe("follow-ups waiting for the first message's delivery", () => {
       .getState()
       .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
     attachTwoFollowUps();
+    markFirstFollowUpDesktopDraft();
     const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
@@ -515,6 +555,9 @@ describe("follow-ups waiting for the first message's delivery", () => {
           .pendingUserMessages.map((message) => message.messageId),
       ).toEqual(["queued-1", "queued-2"]),
     );
+    const [first, second] = handle.store.getState().pendingUserMessages;
+    expect(first.restore?.draftDeliveries).toEqual([]);
+    expect(second.restore?.draftDeliveries).toBeUndefined();
   });
 
   it("recovers the first chat's queue before unfinished input when another chat registers", async () => {
@@ -604,6 +647,74 @@ describe("follow-ups waiting for the first message's delivery", () => {
         "first message\nfirst queued\nsecond queued\nunfinished input",
       ),
     );
+  });
+
+  describe("when a desktop-draft follow-up cannot be sent", () => {
+    function holdUnsendableDesktopDraft(): void {
+      registerWaitingChatHandoff(textDoc("first message"));
+      useInitialChatHandoffStore
+        .getState()
+        .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+      attachTwoFollowUps();
+      markFirstFollowUpDesktopDraft();
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({
+        sendSeededUserMessage: () => null,
+        messageDelivery: openingDelivery(1, { phase: "preparing" }),
+      });
+      mountDriver(handle, () => false);
+      act(() => {
+        handle.store.setState({
+          messageDelivery: openingDelivery(2, {
+            phase: "started",
+            turnId: "turn-1",
+            assistantMessageId: "assistant-1",
+          }),
+        });
+      });
+    }
+
+    it("returns Main's take for that follow-up once the composer holds its words", async () => {
+      holdUnsendableDesktopDraft();
+
+      await waitFor(() =>
+        expect(draftText()).toBe("first queued\nsecond queued"),
+      );
+      expect(desktopRelease.take).toHaveBeenCalledTimes(1);
+      expect(desktopRelease.take).toHaveBeenCalledWith(
+        {
+          hostId: HOST_ID,
+          accountId: USER_ID,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+        },
+        "queued-1",
+        { clientActionId: "queued-action-1", savedHandBack: true },
+      );
+    });
+
+    it("keeps the queue as it was, and releases nothing, while the composer refuses the restore", () => {
+      desktopRelease.refuseRestore = true;
+      holdUnsendableDesktopDraft();
+
+      expect(selectFollowUps()).toEqual([
+        {
+          text: "first queued",
+          messageId: "queued-1",
+          clientActionId: "queued-action-1",
+          desktopDraft: true,
+        },
+        {
+          text: "second queued",
+          messageId: "queued-2",
+          clientActionId: "queued-action-2",
+        },
+      ]);
+      expect(draftText()).toBe("");
+      expect(desktopRelease.take).not.toHaveBeenCalled();
+    });
   });
 
   it("restores queued follow-ups ahead of unfinished input when the first send is refused", async () => {

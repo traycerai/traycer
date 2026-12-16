@@ -203,6 +203,36 @@ describe("a new task's opening rows", () => {
     expect(statuses()).toEqual([["message-other", "Sending"]]);
   });
 
+  it("keeps the opening's place when its pending copy was made after the follow-ups", () => {
+    const first = {
+      ...pendingCopy("message-first", "Fix the build"),
+      timestamp: 2000,
+    };
+    const { result } = render(inputWith({ pendingUserMessages: [first] }));
+
+    const userRows = result.current.filter((row) => row.role === "user");
+    expect(userRows.map((row) => [row.id, row.createdAt])).toEqual([
+      ["message-first", 1000],
+      ["message-follow-1", 1001],
+      ["message-follow-2", 1002],
+    ]);
+  });
+
+  it("keeps a follow-up before the next one when its pending copy was made later", () => {
+    const second = {
+      ...pendingCopy("message-follow-1", "Then list open PRs"),
+      timestamp: 2000,
+    };
+    const { result } = render(inputWith({ pendingUserMessages: [second] }));
+
+    const userRows = result.current.filter((row) => row.role === "user");
+    expect(userRows.map((row) => [row.id, row.createdAt])).toEqual([
+      ["message-first", 1000],
+      ["message-follow-1", 1001],
+      ["message-follow-2", 1002],
+    ]);
+  });
+
   it("is replaced by the stored message with the same id, in one row", () => {
     const view = render(inputWith({}));
     view.rerender({

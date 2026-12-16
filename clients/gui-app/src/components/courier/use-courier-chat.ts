@@ -38,6 +38,11 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
  * saved: the chat, and the host it was sent to.
  */
 export interface OpeningBot {
+  /** Only images in this window's own first message may reuse their paste previews. */
+  readonly previews?: {
+    readonly messageId: string;
+    readonly urls: ReadonlyMap<string, string>;
+  } | null;
   readonly chatId: string;
   readonly hostId: string;
 }

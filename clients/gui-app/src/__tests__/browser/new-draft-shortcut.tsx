@@ -436,6 +436,7 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...(heldCreate === null
     ? {}
     : {
+        "epic.readChatAttachment": heldCreate.readChatAttachmentHandler,
         "epic.listTaskHosts": () => ({ hosts: [] }),
         "epic.listCollaborators": () => ({
           collaborators: [],

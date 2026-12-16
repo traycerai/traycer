@@ -4448,11 +4448,25 @@ function renderPendingRows(
   openingId: string | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
-  const rows = pendingUserMessages.map((message) =>
-    message.messageId === openingId
-      ? renderUnstoredUserRow(message, null, ctx)
-      : renderPendingUserMessage(message, ctx),
-  );
+  // Dispatch may be much later than the press. A pending copy keeps its
+  // position among the messages already drawn while the host was opening.
+  if (opening === null && openingId === null)
+    return pendingUserMessages.map((message) =>
+      renderPendingUserMessage(message, ctx),
+    );
+  const timestamps = new Map<string, number>();
+  if (opening !== null) {
+    timestamps.set(opening.message.messageId, opening.message.timestamp);
+    for (const row of opening.followUps)
+      timestamps.set(row.messageId, row.timestamp);
+  }
+  const rows = pendingUserMessages.map((message) => {
+    const timestamp = timestamps.get(message.messageId);
+    const shown = timestamp === undefined ? message : { ...message, timestamp };
+    return message.messageId === openingId
+      ? renderUnstoredUserRow(shown, null, ctx)
+      : renderPendingUserMessage(shown, ctx);
+  });
   if (opening === null) return rows;
   const drawn = new Set(rows.map((row) => row.id));
   const undrawn = [

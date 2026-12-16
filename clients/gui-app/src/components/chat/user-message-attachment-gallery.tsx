@@ -1,4 +1,6 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { use, useMemo, useRef, useState, type ReactNode } from "react";
+import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import { ImageOff } from "lucide-react";
 
 import { Dialog } from "@/components/ui/dialog";
@@ -22,6 +24,7 @@ import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 interface UserMessageAttachmentGalleryProps {
+  readonly messageId?: string;
   readonly align: "start" | "end";
   readonly attachments: ReadonlyArray<Attachment>;
   /**
@@ -36,10 +39,13 @@ interface UserMessageAttachmentGalleryProps {
 }
 
 export function UserMessageAttachmentGallery({
+  messageId,
   align,
   attachments,
   browserAnnotations,
 }: UserMessageAttachmentGalleryProps): ReactNode {
+  const previews = use(OpeningBotContext)?.previews;
+  const urls = previews?.messageId === messageId ? previews?.urls : undefined;
   const images = useMemo(() => {
     const excludeHashes = new Set(
       (browserAnnotations ?? []).map((annotation) => annotation.imageHash),
@@ -90,6 +96,11 @@ export function UserMessageAttachmentGallery({
         {images.map((image, index) => (
           <ImageAttachmentThumb
             key={image.key}
+            preview={
+              image.attachment.hash === null
+                ? null
+                : (urls?.get(image.attachment.hash) ?? null)
+            }
             attachment={image.attachment}
             displayLabel={image.label}
             onOpen={() => {
@@ -167,12 +178,14 @@ function useImageAttachmentSrc(
 }
 
 function ImageAttachmentThumb({
+  preview,
   attachment,
   displayLabel,
   onOpen,
 }: {
   readonly attachment: ImageAttachment;
   readonly displayLabel: ImageAttachmentDisplayLabel | undefined;
+  readonly preview: string | null;
   readonly onOpen: () => void;
 }): ReactNode {
   const alt = imageAttachmentAlt(attachment);
@@ -180,17 +193,31 @@ function ImageAttachmentThumb({
     displayLabel ??
     fallbackImageAttachmentDisplayLabel({ id: "fallback", fileName: alt });
   const image = useImageAttachmentSrc(attachment);
+  const local =
+    preview !== null &&
+    attachment.hash !== null &&
+    sessionObjectUrl(attachment.hash) === preview;
+  const src = local ? preview : image.src;
   const triggerAriaLabel =
-    image.status === "unavailable"
+    src === null && image.status === "unavailable"
       ? `Open ${label.ariaLabel} (image unavailable)`
       : `Open ${label.ariaLabel}`;
   let thumbnail: ReactNode;
-  if (image.status === "loading") {
+  if (src !== null) {
+    thumbnail = (
+      <img
+        src={src}
+        alt={alt}
+        className="size-full object-cover transition-transform group-hover:scale-102"
+        draggable={false}
+      />
+    );
+  } else if (image.status === "loading") {
     thumbnail = (
       // muted-fill-ok: fills the timeline trigger below, same non-raised chat surface
       <div className="size-full animate-pulse bg-muted/60" aria-hidden />
     );
-  } else if (image.status === "unavailable") {
+  } else {
     thumbnail = (
       <div
         // muted-fill-ok: fills the timeline trigger above, same non-raised chat surface
@@ -200,15 +227,6 @@ function ImageAttachmentThumb({
       >
         <ImageOff className="size-4" />
       </div>
-    );
-  } else {
-    thumbnail = (
-      <img
-        src={image.src}
-        alt={alt}
-        className="size-full object-cover transition-transform group-hover:scale-102"
-        draggable={false}
-      />
     );
   }
 
