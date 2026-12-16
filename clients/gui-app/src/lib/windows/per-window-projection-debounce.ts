@@ -55,6 +55,7 @@ export function createDesktopPerWindowProjectionBridge(
   let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
   let sendCount = 0;
+  let ordinaryDrains = 0;
   let landingAdmission: number | null = null;
   let accountScoped = false;
   let refusalVersion = 0;
@@ -165,13 +166,18 @@ export function createDesktopPerWindowProjectionBridge(
   };
 
   // A send settled during the flush's awaits can record a refusal.
+  const refusalWithoutNewPatch = (): boolean =>
+    unresolvedRefusal !== null &&
+    sendCount <= unresolvedRefusal &&
+    pendingPatch === null;
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
   const flush = async (reason: "send" | "batch"): Promise<void> => {
     // Moves and staged removals need a settled file across windows. Only a
     // direct Send can proceed on this window's durable update alone.
     const requestPendingWrite = (): void => {
-      if (reason === "send" && inFlight.size > 0) target.requestWrite?.();
+      if (reason === "send" && ordinaryDrains === 0 && inFlight.size > 0)
+        target.requestWrite?.();
     };
     const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
       const saved = send(patch);
@@ -180,11 +186,9 @@ export function createDesktopPerWindowProjectionBridge(
     };
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
-    const refusedBeforeFlush =
-      unresolvedRefusal !== null &&
-      sendCount <= unresolvedRefusal &&
-      pendingPatch === null;
+    const refusedBeforeFlush = refusalWithoutNewPatch();
     sendPending();
+    const through = sendCount;
     requestPendingWrite();
     await Promise.all(inFlight);
     if (
@@ -194,7 +198,11 @@ export function createDesktopPerWindowProjectionBridge(
       unresolvedRefusal !== null
     )
       throw new Error("landing projection admission changed or was refused");
-    if (owed.size > 0) {
+    // A later edit can already be in main, still awaiting its receipt.
+    // Join the ordinary batch instead of replaying that edit as a Send retry.
+    if (reason === "send" && sendCount !== through) {
+      await bridge.flush();
+    } else if (owed.size > 0) {
       const entries = [...owed.entries()].filter(
         ([, entry]) => !entry.landing || entry.admission === admission,
       );
@@ -269,7 +277,14 @@ export function createDesktopPerWindowProjectionBridge(
       }
       return pendingSend.promise;
     },
-    flush: () => flush("batch"),
+    flush: async () => {
+      ordinaryDrains += 1;
+      try {
+        await flush("batch");
+      } finally {
+        ordinaryDrains -= 1;
+      }
+    },
     flushForSend: () => flush("send"),
     dispose: () => {
       disposed = true;

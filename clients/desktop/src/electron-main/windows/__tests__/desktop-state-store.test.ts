@@ -9,6 +9,7 @@ import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window
 import type {
   PerWindowLandingDraft,
   PerWindowSnapshot,
+  PerWindowStatePatch,
 } from "../../../ipc-contracts/window-types";
 import { PerWindowState } from "../per-window-state";
 import { DesktopStateStore } from "../desktop-state-store";
@@ -507,6 +508,30 @@ describe("a window's projection through main to disk", () => {
     expect(faults.tempOpens).toBe(1);
     await afterBatch(later);
     expect(faults.tempOpens).toBe(2);
+  });
+
+  it("joins a later edit already in main without resending it or rushing its timer", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const update = vi.fn((patch: PerWindowStatePatch) =>
+      windows.update("window-a", patch),
+    );
+    const projection = createDesktopPerWindowProjectionBridge({
+      update,
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    const first = projection.update({ landingDrafts: [draft("a")] });
+    const sent = projection.flushForSend?.() ?? projection.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const later = projection.update({ landingDrafts: [draft("b")] });
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    const timers = vi.getTimerCount();
+    await afterBatch(Promise.all([sent, later]));
+    projection.dispose();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(timers).toBe(1);
   });
 
   it("keeps the batch timer if a second window joins while the writer is busy", async () => {
