@@ -1258,6 +1258,17 @@ export class PerWindowState {
     ]);
   }
 
+  /**
+   * A renderer drain only proves its own receipt. Join the store's pending
+   * write once before a whole-file proof. The proof still decides if another
+   * edit arrived or the write failed.
+   */
+  pendingLandingWrite(): Promise<void> | null {
+    return this.store === null || this.store.isDrained()
+      ? null
+      : this.store.settleLandingWrite().catch(() => undefined);
+  }
+
   private lookupPendingLandingReturn(
     windowId: string,
     accountId: string,
@@ -1606,6 +1617,11 @@ export class PerWindowState {
       this.readAcceptedClear() === clearRevision;
     if (this.store === null || !current()) return false;
 
+    const pending = this.pendingLandingWrite();
+    if (pending !== null) {
+      await pending;
+      if (!current()) return false;
+    }
     const source = this.checkPendingLandingReturn(
       windowId,
       accountId,
@@ -2385,10 +2401,7 @@ export class PerWindowState {
       return Promise.resolve(null);
     this.pendingLandingMoves.set(destinationWindowId, draftId);
     return new Promise((resolve) => {
-      const finish = (admitted: boolean): void => {
-        stop?.();
-        this.off("change", sourceChanged);
-        signal.removeEventListener("abort", cancel);
+      const complete = (admitted: boolean): void => {
         this.pendingLandingMoves.delete(destinationWindowId);
         const transfer = admitted
           ? this.moveLandingDraft(sourceWindowId, destinationWindowId, request)
@@ -2404,6 +2417,17 @@ export class PerWindowState {
           });
         }
         resolve(transfer);
+      };
+      const finish = (admitted: boolean): void => {
+        stop?.();
+        this.off("change", sourceChanged);
+        signal.removeEventListener("abort", cancel);
+        const pending =
+          admitted && request.marked !== undefined
+            ? this.pendingLandingWrite()
+            : null;
+        if (pending === null) complete(admitted);
+        else void pending.then(() => complete(!signal.aborted && current()));
       };
       const cancel = (): void => finish(false);
       const check = (): void => {
@@ -2430,6 +2454,18 @@ export class PerWindowState {
       if (signal.aborted) cancel();
       else check();
     });
+  }
+
+  async moveLandingDraftWhenReady(
+    sourceWindowId: string,
+    destinationWindowId: string,
+    request: LandingMoveRequest,
+  ): Promise<LandingDraftTransfer | null> {
+    if (request.marked !== undefined) {
+      const pending = this.pendingLandingWrite();
+      if (pending !== null) await pending;
+    }
+    return this.moveLandingDraft(sourceWindowId, destinationWindowId, request);
   }
 
   moveLandingDraft(

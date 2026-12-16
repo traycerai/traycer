@@ -1144,7 +1144,7 @@ export class DesktopStateStore {
     }
   }
 
-  private async settleLandingWrite(): Promise<void> {
+  async settleLandingWrite(): Promise<void> {
     // Receipts resolve before the write clears inFlight.
     await this.inFlight;
 
