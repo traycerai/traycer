@@ -1,3 +1,4 @@
+import { useUnlistedTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -60,11 +61,13 @@ export function TaskChatTabIcon(props: {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
   const first = useNewTaskHandoff(props.epicId ?? null);
+  const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
   if (mark === null) {
+    const opening =
+      first?.chatId === props.tab.chatId && first.hostId === props.tab.hostId;
     if (
-      first?.chatId === props.tab.chatId &&
-      first.hostId === props.tab.hostId &&
-      props.tab.ownerUserId === null
+      props.tab.ownerUserId === null &&
+      (opening || unlisted?.chatId === props.tab.chatId)
     ) {
       return (
         <BotMascot

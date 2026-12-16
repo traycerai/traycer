@@ -29,6 +29,7 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
+  retireNewTaskOpening,
   selectInitialChatHandoff,
   selectNewTaskHandoff,
   useInitialChatHandoffStore,
@@ -105,6 +106,18 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   });
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const preview = useInitialChatHandoffStore(
+    (state) => state.newTaskOpenings.get(epicId)?.preview,
+  );
+  useLayoutEffect(() => {
+    if (
+      snapshotLoaded &&
+      preview !== undefined &&
+      useInitialChatHandoffStore.getState().newTaskOpenings.get(epicId)
+        ?.preview === preview
+    )
+      retireNewTaskOpening(epicId);
+  }, [epicId, preview, snapshotLoaded]);
   const connectionStatus = useEpicConnectionStatus();
   const permissionRole = useEpicPermissionRole();
   // A create can confirm the chat before the task lists it. Keep the

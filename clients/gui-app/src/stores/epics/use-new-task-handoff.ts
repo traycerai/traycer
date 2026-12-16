@@ -4,15 +4,15 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  selectNewTaskHandoff,
+  selectNewTaskPresentation,
   useInitialChatHandoffStore,
 } from "./initial-chat-handoff-store";
 
-/** The signed-in person's first message for a newly opened task. */
+/** This window's task preview, including the gap between chat delivery and the task snapshot. */
 export function useNewTaskHandoff(epicId: string | null) {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   return useInitialChatHandoffStore((state) =>
-    selectNewTaskHandoff(state, epicId, userId),
+    selectNewTaskPresentation(state, epicId, userId),
   );
 }
 

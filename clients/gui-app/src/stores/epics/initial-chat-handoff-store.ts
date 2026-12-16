@@ -144,9 +144,17 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
+// A confirmed chat no longer owns a send. Only the canvas and sidebar
+// need this window's layout hints until the task snapshot arrives.
+type DeliveredTaskPreview = Pick<
+  InitialChatHandoff,
+  "epicId" | "chatId" | "hostId" | "userId" | "createdAt" | "workspaceBindings"
+> & { readonly status: "delivered" };
+
 interface NewTaskOpening {
   readonly handoffKey: string;
   readonly clientActionId: string;
+  readonly preview?: DeliveredTaskPreview;
 }
 
 interface InitialChatHandoffStore {
@@ -185,7 +193,9 @@ interface InitialChatHandoffStore {
     clientActionId: string,
     reason: string,
   ) => boolean;
-  consume: (scope: InitialChatHandoffScope) => void;
+  consume: (
+    scope: InitialChatHandoffScope & { readonly keepTaskPreview?: boolean },
+  ) => void;
   finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
@@ -520,7 +530,37 @@ const handoffState: StateCreator<
           if (!Object.hasOwn(state.handoffs, key)) return state;
           const next = { ...state.handoffs };
           delete next[key];
-          return { handoffs: next };
+          const opening = state.newTaskOpenings.get(scope.epicId);
+          const row = state.handoffs[key];
+          if (
+            !scope.keepTaskPreview ||
+            opening === undefined ||
+            opening.clientActionId !== row.clientActionId ||
+            opening.handoffKey !== key
+          )
+            return { handoffs: next };
+          const {
+            epicId,
+            chatId,
+            hostId,
+            userId,
+            createdAt,
+            workspaceBindings,
+          } = row;
+          const newTaskOpenings = new Map(state.newTaskOpenings);
+          newTaskOpenings.set(epicId, {
+            ...opening,
+            preview: {
+              status: "delivered",
+              epicId,
+              chatId,
+              hostId,
+              userId,
+              createdAt,
+              workspaceBindings,
+            },
+          });
+          return { handoffs: next, newTaskOpenings };
         });
       },
       finishImportedPending: (handoff, landed) => {
@@ -826,6 +866,18 @@ export function selectNewTaskHandoff(
     : null;
 }
 
+/** Only the task UI reads this. The chat driver reads the delivery record alone. */
+export function selectNewTaskPresentation(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  epicId: string | null,
+  userId: string | null,
+): InitialChatHandoff | DeliveredTaskPreview | null {
+  if (epicId === null || userId === null) return null;
+  const preview = state.newTaskOpenings.get(epicId)?.preview;
+  if (preview !== undefined) return preview.userId === userId ? preview : null;
+  return selectNewTaskHandoff(state, epicId, userId);
+}
+
 /** An added chat keeps its live tab while loading; a new-task preview is window-local. */
 export function selectShowsInitialChatHandoff(
   state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
@@ -838,10 +890,11 @@ export function selectShowsInitialChatHandoff(
     userId,
     hostId: null,
   });
-  if (handoff === null || handoff.status === "failed") return false;
   return (
-    !handoff.opensNewTask ||
-    selectNewTaskHandoff(state, epicId, userId) !== null
+    (handoff !== null &&
+      handoff.status !== "failed" &&
+      !handoff.opensNewTask) ||
+    selectNewTaskPresentation(state, epicId, userId) !== null
   );
 }
 
@@ -865,6 +918,11 @@ useInitialChatHandoffStore.subscribe((state, previous) => {
   if (state.handoffs === previous.handoffs) return;
   for (const [epicId, opening] of state.newTaskOpenings) {
     const row = state.handoffs[opening.handoffKey];
+    if (
+      opening.preview !== undefined &&
+      !Object.hasOwn(state.handoffs, opening.handoffKey)
+    )
+      continue;
     if (
       !Object.hasOwn(state.handoffs, opening.handoffKey) ||
       row.clientActionId !== opening.clientActionId ||

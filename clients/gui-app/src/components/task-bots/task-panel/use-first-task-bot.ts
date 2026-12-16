@@ -49,7 +49,9 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
   );
   const activity = useUnlistedBotActivity(
     epicId,
-    handoff === null && !projected ? chatId : null,
+    (handoff === null || handoff.status === "delivered") && !projected
+      ? chatId
+      : null,
     hostId,
   );
   return useMemo(

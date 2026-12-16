@@ -581,6 +581,8 @@ interface BotFrame {
   /** The Bots section's heading and its count, as new-task-real-screen reads it. */
   readonly heading: string | null;
   readonly rowChatIds: readonly (string | null)[];
+  /** The mascots painted in the canvas tab strip's tabs. */
+  readonly tabMascotIds: readonly (string | null)[];
   readonly bubbles: readonly string[];
 }
 
@@ -616,6 +618,13 @@ async function recordBotFrames(page: Page): Promise<void> {
           )
             .filter(painted)
             .map((row) => row.getAttribute("data-chat-id")),
+          tabMascotIds: Array.from(
+            document.querySelectorAll(
+              '[data-testid="tab-strip"] [role="tab"] [data-testid^="bot-mascot-"]',
+            ),
+          )
+            .filter(painted)
+            .map((mascot) => mascot.getAttribute("data-testid")),
           bubbles: Array.from(document.querySelectorAll(bubble))
             .filter(painted)
             .map((node) => node.textContent),
@@ -659,6 +668,9 @@ async function expectBotFrames(
     if (withComments)
       expect(frame.commentsEmpty, `Comments panel ${where}`).toBe(true);
     expect(frame.rowChatIds, `bot row ${where}`).toEqual([chatId]);
+    expect(frame.tabMascotIds, `tab mascot ${where}`).toEqual([
+      `bot-mascot-${chatId}`,
+    ]);
     expect(frame.heading, `Bots heading ${where}`).toMatch(/bots\s*1$/i);
   });
 }
@@ -733,17 +745,15 @@ test("a first reply that arrives before the bot's record leaves the one bot row 
   const row = page.getByTestId("task-panel-bot-row");
   await expectBotFrames(page, chatId, "chat open", true);
 
-  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await expectBotFrames(page, chatId, "snapshot, no record", true);
-
   const subscribed = await subscriptionCount(page);
-  // The host answers before the bot's record is in.
+  // The host answers before the task's snapshot and before the bot's record.
   await page.evaluate(
     (text) => window.__newTaskChat?.deliverChatReply(text),
     FIRST_REPLY,
   );
   await expect(page.getByText(FIRST_REPLY)).toBeVisible();
-  await expectBotFrames(page, chatId, "reply, no record", true);
+  await expectBotFrames(page, chatId, "reply, no snapshot", true);
+
   await expectChatHeld(page);
   const addFolder = page
     .getByTestId("git-diff-no-folders")
@@ -758,6 +768,11 @@ test("a first reply that arrives before the bot's record leaves the one bot row 
   await expectIdleAndEditable();
   expect(await subscriptionCount(page)).toBe(subscribed);
   expect(await sentMessages(page)).toEqual([]);
+
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await expectBotFrames(page, chatId, "reply, snapshot, no record", true);
+  await expectChatHeld(page);
+  await expectIdleAndEditable();
 
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
   await expect(row).toContainText("Inspect project");
@@ -788,13 +803,19 @@ test("a message queued before the create is answered stays second behind a first
   await nextFrames(page, 5);
   // The chat stores the first message only now.
   await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
-  await nextFrames(page, 5);
-  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await nextFrames(page, 5);
-  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  // The chat has recorded the first message: the queued one goes out now,
+  // once, before the task's snapshot or the bot's record.
   await expect
     .poll(() => sentMessages(page))
     .toEqual([`chat.send ${FOLLOW_UP}`]);
+  await nextFrames(page, 5);
+  expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await nextFrames(page, 5);
+  await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
   await nextFrames(page, 10);
 
   (await takeBotFrames(page)).forEach((frame, index) => {
