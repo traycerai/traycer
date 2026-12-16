@@ -94,7 +94,7 @@ describe("one skill", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens on its Skill tab at SKILL.md, shown as formatted text without its front matter", async () => {
+  it("opens on its Skill tab at SKILL.md, shown as its front matter then formatted text", async () => {
     mountSkillsPage(
       shellWithFiles({ "SKILL.md": SKILL_MD, "extra.txt": "side notes\n" }),
       "team",
@@ -114,7 +114,7 @@ describe("one skill", () => {
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
     expect(within(dialog).getByText("Short sentences only.")).toBeTruthy();
-    expect(dialog.textContent).not.toContain("description: Keeps the notes.");
+    expect(dialog.textContent).toContain("description: Keeps the notes.");
   });
 
   it("shows another file when it is chosen", async () => {
