@@ -9,10 +9,7 @@ import type {
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import {
-  CHATS_TREE_FILTER,
-  collectVisibleSidebarTreeIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import { collectVisibleSidebarTreeIds } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import {
   SidebarSortClockContext,
   SidebarSortContext,
@@ -33,6 +30,9 @@ import {
   type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+const CHATS_TREE_FILTER = (type: string | null | undefined): boolean =>
+  type === "chat";
 
 /**
  * A NESTED foreign child reorders on a head-only delta, exactly as a root

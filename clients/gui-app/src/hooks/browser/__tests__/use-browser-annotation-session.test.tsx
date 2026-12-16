@@ -1,19 +1,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
-import type { AnnotationRoute } from "@/lib/browser-view/annotation/browser-annotation-router";
+import type { AnnotationRoute } from "@/hooks/browser/use-annotation-route";
 import type { BrowserAnnotationAttachedIpcEvent } from "@traycer-clients/shared/platform/browser-annotation";
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
-import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { createAnnotationBridge } from "./annotation-bridge-fixture";
 import { attachBrowserAnnotation } from "@/lib/browser-view/annotation/browser-annotation-attach";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
@@ -64,52 +56,8 @@ function sessionArgs(browserView: BrowserViewBridge) {
     status: "ready" as const,
     epicId: "epic-1",
     browserHostId: "host-1",
-    preferredChatId: null,
-    fallbackChatId: null,
+    driverChatId: null,
   };
-}
-
-function createBridge(): {
-  readonly browserView: BrowserViewBridge;
-  readonly attachedHandlers: Array<
-    (change: BrowserAnnotationAttachedIpcEvent) => void
-  >;
-  readonly report: BrowserViewBridge["reportAnnotationAttachResult"];
-  readonly start: Mock<BrowserViewBridge["startAnnotation"]>;
-} {
-  const attachedHandlers: Array<
-    (change: BrowserAnnotationAttachedIpcEvent) => void
-  > = [];
-  const report = vi.fn<BrowserViewBridge["reportAnnotationAttachResult"]>(() =>
-    Promise.resolve(),
-  );
-  const start = vi.fn<BrowserViewBridge["startAnnotation"]>(() =>
-    Promise.resolve({ ok: true }),
-  );
-  const browserView = Object.assign(createFakeRunnerHost({}), {
-    browserView: new Proxy<Record<string, unknown>>(
-      {
-        startAnnotation: start,
-        cancelAnnotation: () => Promise.resolve(),
-        setAnnotationTargetChatLabel: () => Promise.resolve(),
-        reportAnnotationAttachResult: report,
-        onAnnotationEvent: () => ({ dispose: () => undefined }),
-        onAnnotationAttached: (
-          handler: (change: BrowserAnnotationAttachedIpcEvent) => void,
-        ) => {
-          attachedHandlers.push(handler);
-          return { dispose: () => undefined };
-        },
-      },
-      {
-        get: (target, property): unknown =>
-          typeof property === "string"
-            ? (target[property] ?? (() => undefined))
-            : undefined,
-      },
-    ),
-  }).browserView;
-  return { browserView, attachedHandlers, report, start };
 }
 
 beforeEach(() => {
@@ -126,7 +74,7 @@ afterEach(() => {
 
 it("sends the active semantic theme when annotation starts", async () => {
   document.documentElement.style.setProperty("--primary", "rgb(12, 34, 56)");
-  const { browserView, start } = createBridge();
+  const { browserView, start } = createAnnotationBridge();
   const { result } = renderHook(() =>
     useBrowserAnnotationSession(sessionArgs(browserView)),
   );
@@ -170,7 +118,7 @@ describe("useBrowserAnnotationSession attach ack", () => {
       });
       return Promise.resolve({ status: "attached" });
     });
-    const { browserView, attachedHandlers, report } = createBridge();
+    const { browserView, attachedHandlers, report } = createAnnotationBridge();
     renderHook(() => useBrowserAnnotationSession(sessionArgs(browserView)));
     const stub = createStubBrowserAnnotationPayloadFor({
       annotationId: "ann-target",
@@ -199,7 +147,9 @@ describe("useBrowserAnnotationSession attach ack", () => {
 
   it("sends attached after the record lands on the draft", async () => {
     routeState.current = {
-      targets: [{ chatId: "chat-ok", label: "Plan" }],
+      targets: [
+        { kind: "thread", chatId: "chat-ok", label: "Plan", lastUsed: false },
+      ],
       defaultChatId: "chat-ok",
     };
     vi.mocked(attachBrowserAnnotation).mockImplementation((input) => {
@@ -229,7 +179,7 @@ describe("useBrowserAnnotationSession attach ack", () => {
       });
       return Promise.resolve({ status: "attached" });
     });
-    const { browserView, attachedHandlers, report } = createBridge();
+    const { browserView, attachedHandlers, report } = createAnnotationBridge();
     renderHook(() => useBrowserAnnotationSession(sessionArgs(browserView)));
     const stub = createStubBrowserAnnotationPayloadFor({
       annotationId: "ann-ok",
@@ -258,13 +208,15 @@ describe("useBrowserAnnotationSession attach ack", () => {
 
   it("sends failed and stores no record when routed attach cannot store the crop", async () => {
     routeState.current = {
-      targets: [{ chatId: "chat-fail", label: "Plan" }],
+      targets: [
+        { kind: "thread", chatId: "chat-fail", label: "Plan", lastUsed: false },
+      ],
       defaultChatId: "chat-fail",
     };
     vi.mocked(attachBrowserAnnotation).mockResolvedValue({
       status: "store-failed",
     });
-    const { browserView, attachedHandlers, report } = createBridge();
+    const { browserView, attachedHandlers, report } = createAnnotationBridge();
     renderHook(() => useBrowserAnnotationSession(sessionArgs(browserView)));
     const stub = createStubBrowserAnnotationPayloadFor({
       annotationId: "ann-store-fail",

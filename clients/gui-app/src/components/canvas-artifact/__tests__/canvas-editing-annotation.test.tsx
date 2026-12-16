@@ -101,9 +101,6 @@ const outside = vi.hoisted((): Outside => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
 }));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => ["chat-1"],
-}));
 vi.mock("@/components/epic-canvas/renderers/use-reveal-chat-in-tab", () => ({
   useRevealChatInTab: () => outside.reveal,
 }));

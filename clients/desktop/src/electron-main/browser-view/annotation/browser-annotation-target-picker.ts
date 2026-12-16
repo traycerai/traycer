@@ -1,36 +1,54 @@
-export interface AnnotationTargetOption {
-  readonly chatId: string;
-  readonly label: string;
-}
+import type { BrowserAnnotationTargetOption } from "../../../ipc-contracts/browser-annotation-types";
 
 export interface AnnotationTargetPicker {
   readonly root: HTMLElement;
-  readonly trigger: HTMLButtonElement;
   readonly close: (restoreFocus: boolean) => void;
   readonly dispose: () => void;
   readonly getDefaultChatId: () => string | null;
   readonly isOpen: () => boolean;
   readonly setDisabled: (disabled: boolean) => void;
   readonly setTargets: (
-    targets: readonly AnnotationTargetOption[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ) => void;
 }
 
 export const ANNOTATION_TARGET_PICKER_CSS = [
-  ".target-picker{position:relative;min-width:0;width:fit-content;max-width:100%;justify-self:end;}",
-  ".target-trigger{display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:32px;max-width:100%;align-items:center;gap:8px;background:var(--annotation-primary);color:var(--annotation-primary-foreground);border:0;border-radius:var(--annotation-radius);padding:7px 10px;font-size:13px;font-weight:600;line-height:1.25;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.16);}",
-  ".target-trigger::after{content:'';width:7px;height:7px;flex:none;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg);}",
+  ".target-picker{display:flex;gap:1px;min-width:0;width:fit-content;max-width:100%;justify-self:end;}",
+  ".target-send,.target-trigger{display:flex;align-items:center;min-height:32px;background:var(--annotation-primary);color:var(--annotation-primary-foreground);border:0;font-size:13px;font-weight:600;line-height:1.25;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.16);}",
+  ".target-send{gap:6px;min-width:0;padding:7px 10px;border-radius:var(--annotation-radius) 0 0 var(--annotation-radius);}",
+  ".target-trigger{flex:none;justify-content:center;width:32px;padding:0;border-radius:0 var(--annotation-radius) var(--annotation-radius) 0;}",
+  ".target-trigger::after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-2px) rotate(45deg);}",
   ".target-trigger[aria-expanded='true']{background:color-mix(in srgb,var(--annotation-primary) 88%,var(--annotation-background));}",
-  ".target-trigger:focus-visible,.target-option:focus-visible{outline:2px solid var(--annotation-ring);outline-offset:2px;}",
-  ".target-trigger:disabled{opacity:.45;cursor:default;}",
+  ".target-send:focus-visible,.target-trigger:focus-visible,.target-option:focus-visible{outline:2px solid var(--annotation-ring);outline-offset:2px;}",
+  ".target-send:disabled,.target-trigger:disabled{opacity:.45;cursor:default;}",
+  ".target-mark{flex:none;width:16px;height:16px;}",
+  ".target-mark[data-kind='thread']{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+  ".target-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
   ".target-menu{position:fixed;inset:auto;z-index:2147483647;width:max-content;min-width:min(20ch,calc(100vw - 24px));max-width:min(40ch,calc(100vw - 24px));max-height:min(40vh,240px);overflow:auto;margin:0;padding:4px;border:1px solid var(--annotation-border);border-radius:calc(var(--annotation-radius) + 3px);background:var(--annotation-popover);color:var(--annotation-popover-foreground);box-shadow:0 10px 28px rgba(0,0,0,.24);}",
   ".target-menu::backdrop{background:transparent;}",
-  ".target-option{display:block;width:100%;min-height:28px;overflow:hidden;text-overflow:ellipsis;border:0;border-radius:var(--annotation-radius);background:transparent;color:inherit;padding:5px 8px;font:inherit;font-size:13px;font-weight:500;line-height:1.35;text-align:start;white-space:nowrap;cursor:pointer;}",
+  ".target-option{display:flex;align-items:center;gap:8px;width:100%;min-height:28px;border:0;border-radius:var(--annotation-radius);background:transparent;color:inherit;padding:5px 8px;font:inherit;font-size:13px;font-weight:500;line-height:1.35;text-align:start;cursor:pointer;}",
+  ".target-option[data-kind='thread']{padding-inline-start:32px;}",
+  ".target-option .target-name{flex:1;}",
+  ".target-option .target-mark[data-kind='thread'],.target-meta{color:var(--annotation-muted-foreground);}",
+  ".target-meta{flex:none;font-size:12px;font-weight:400;}",
   ".target-option:focus-visible{background:var(--annotation-accent);color:var(--annotation-accent-foreground);}",
-  "@media (hover:hover){.target-trigger:hover{background:color-mix(in srgb,var(--annotation-primary) 88%,var(--annotation-background));}.target-option:hover{background:var(--annotation-accent);color:var(--annotation-accent-foreground);}}",
+  "@media (hover:hover){.target-send:hover,.target-trigger:hover{background:color-mix(in srgb,var(--annotation-primary) 88%,var(--annotation-background));}.target-option:hover{background:var(--annotation-accent);color:var(--annotation-accent-foreground);}}",
 ].join("");
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** The app's thread mark (lucide's `MessagesSquare`), drawn the way it is. */
+const THREAD_MARK_PATHS = [
+  "M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z",
+  "M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1",
+];
+
+/**
+ * The Send to button the app shows wherever something can go to a bot, built
+ * without React for the page: the main part names the default recipient and
+ * sends there, and the arrow lists every recipient, threads under their bot.
+ */
 export function createAnnotationTargetPicker(input: {
   readonly document: Document;
   readonly onSelect: (chatId: string) => void;
@@ -40,10 +58,13 @@ export function createAnnotationTargetPicker(input: {
   const listeners = new AbortController();
   const root = D.createElement("div");
   root.className = "target-picker";
+  const send = D.createElement("button");
+  send.type = "button";
+  send.className = "target-send";
   const trigger = D.createElement("button");
   trigger.type = "button";
   trigger.className = "target-trigger";
-  trigger.textContent = "Send to agent";
+  trigger.setAttribute("aria-label", "Choose who to send to");
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.setAttribute("aria-expanded", "false");
   const menu = D.createElement("div");
@@ -55,10 +76,16 @@ export function createAnnotationTargetPicker(input: {
   trigger.popoverTargetElement = menu;
   trigger.popoverTargetAction = "toggle";
   trigger.setAttribute("aria-controls", menu.id);
-  root.append(trigger, menu);
+  root.append(send, trigger, menu);
 
-  let targets: readonly AnnotationTargetOption[] = [];
-  let defaultChatId: string | null = null;
+  let targets: readonly BrowserAnnotationTargetOption[] = [];
+  let defaultTarget: BrowserAnnotationTargetOption | null = null;
+  let busy = false;
+
+  function applyDisabled(): void {
+    send.disabled = busy || defaultTarget === null;
+    trigger.disabled = busy || targets.length === 0;
+  }
 
   function isOpen(): boolean {
     try {
@@ -76,7 +103,8 @@ export function createAnnotationTargetPicker(input: {
   }
 
   function preferredOption(): HTMLButtonElement | null {
-    const selector = '[data-chat-id="' + CSS.escape(defaultChatId ?? "") + '"]';
+    const selector =
+      '[data-chat-id="' + CSS.escape(defaultTarget?.chatId ?? "") + '"]';
     return (
       menu.querySelector<HTMLButtonElement>(selector) ??
       menu.querySelector<HTMLButtonElement>("button")
@@ -93,27 +121,60 @@ export function createAnnotationTargetPicker(input: {
 
   function placeMenu(): void {
     if (W === null) return;
-    const triggerRect = trigger.getBoundingClientRect();
+    const pickerRect = root.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
     const left = Math.min(
-      Math.max(8, triggerRect.right - menuRect.width),
+      Math.max(8, pickerRect.right - menuRect.width),
       Math.max(8, W.innerWidth - menuRect.width - 8),
     );
     menu.style.left = String(left) + "px";
     menu.style.top =
-      String(Math.max(8, triggerRect.top - menuRect.height - 6)) + "px";
+      String(Math.max(8, pickerRect.top - menuRect.height - 6)) + "px";
+  }
+
+  function createMark(target: BrowserAnnotationTargetOption): SVGSVGElement {
+    const mark = D.createElementNS(SVG_NS, "svg");
+    mark.setAttribute("class", "target-mark");
+    mark.setAttribute("data-kind", target.kind);
+    mark.setAttribute("aria-hidden", "true");
+    if (target.kind === "thread") {
+      mark.setAttribute("viewBox", "0 0 24 24");
+      for (const d of THREAD_MARK_PATHS) {
+        const path = D.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", d);
+        mark.appendChild(path);
+      }
+      return mark;
+    }
+    mark.setAttribute("viewBox", target.mascot.viewBox);
+    mark.setAttribute("shape-rendering", "crispEdges");
+    for (const layer of target.mascot.layers) {
+      const path = D.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", layer.path);
+      path.setAttribute("fill", layer.fill);
+      mark.appendChild(path);
+    }
+    return mark;
+  }
+
+  function createName(label: string): HTMLSpanElement {
+    const name = D.createElement("span");
+    name.className = "target-name";
+    name.textContent = label;
+    return name;
   }
 
   function setTargets(
-    nextTargets: readonly AnnotationTargetOption[],
+    nextTargets: readonly BrowserAnnotationTargetOption[],
     nextDefaultChatId: string | null,
   ): void {
-    targets = nextTargets.filter((target) => target.chatId.length > 0);
-    defaultChatId = targets.some(
-      (target) => target.chatId === nextDefaultChatId,
-    )
-      ? nextDefaultChatId
-      : (targets[0]?.chatId ?? null);
+    targets = nextTargets;
+    defaultTarget =
+      targets.find((target) => target.chatId === nextDefaultChatId) ?? null;
+    send.replaceChildren("Send to");
+    if (defaultTarget !== null) {
+      send.append(createMark(defaultTarget), createName(defaultTarget.label));
+    }
     menu.replaceChildren();
     for (const target of targets) {
       const option = D.createElement("button");
@@ -121,14 +182,32 @@ export function createAnnotationTargetPicker(input: {
       option.className = "target-option";
       option.setAttribute("role", "menuitem");
       option.setAttribute("data-chat-id", target.chatId);
-      option.textContent = target.label || "Untitled agent";
-      option.title = option.textContent;
+      option.setAttribute("data-kind", target.kind);
+      option.title = target.label;
+      option.append(createMark(target), createName(target.label));
+      if (target.lastUsed) {
+        const meta = D.createElement("span");
+        meta.className = "target-meta";
+        meta.textContent = "Last used";
+        option.appendChild(meta);
+      }
       menu.appendChild(option);
     }
-    trigger.disabled = targets.length === 0;
+    applyDisabled();
     close(false);
   }
 
+  send.addEventListener(
+    "click",
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (defaultTarget === null) return;
+      close(false);
+      input.onSelect(defaultTarget.chatId);
+    },
+    { signal: listeners.signal },
+  );
   menu.addEventListener(
     "toggle",
     () => {
@@ -142,7 +221,7 @@ export function createAnnotationTargetPicker(input: {
     "click",
     (event) => {
       const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
+      if (!(target instanceof Element)) return;
       const option = target.closest<HTMLElement>("[data-chat-id]");
       const chatId = option?.getAttribute("data-chat-id") ?? null;
       if (chatId === null) return;
@@ -184,16 +263,17 @@ export function createAnnotationTargetPicker(input: {
     },
     { signal: listeners.signal },
   );
+  applyDisabled();
 
   return {
     root,
-    trigger,
     close,
     dispose: () => listeners.abort(),
-    getDefaultChatId: () => defaultChatId,
+    getDefaultChatId: () => defaultTarget?.chatId ?? null,
     isOpen,
     setDisabled: (disabled) => {
-      trigger.disabled = disabled || targets.length === 0;
+      busy = disabled;
+      applyDisabled();
     },
     setTargets,
   };

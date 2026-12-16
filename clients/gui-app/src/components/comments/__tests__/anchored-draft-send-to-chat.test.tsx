@@ -99,9 +99,6 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   >()),
   useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
 }));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => ["chat-1"],
-}));
 vi.mock("@/components/epic-canvas/renderers/use-reveal-chat-in-tab", () => ({
   useRevealChatInTab: () => outside.reveal,
 }));

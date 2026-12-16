@@ -12,8 +12,13 @@ import {
 const UNION = { x: 4, y: 8, width: 16, height: 24 };
 const TARGET_CHAT_ID = "chat-target-1";
 const TARGET_ROSTER = [
-  { chatId: TARGET_CHAT_ID, label: "fix-billing" },
-  { chatId: "chat-other", label: "other" },
+  {
+    kind: "thread",
+    chatId: TARGET_CHAT_ID,
+    label: "fix-billing",
+    lastUsed: false,
+  },
+  { kind: "thread", chatId: "chat-other", label: "other", lastUsed: false },
 ] as const;
 
 const VALID_ATTACH = {
@@ -65,7 +70,14 @@ describe("annotation overlay command expressions", () => {
 
   it("encodes the target-chat roster as JSON arguments", () => {
     const expression = callGuestHook("__traycerAnnotationSetTargetChatLabel", [
-      [{ chatId: "chat-1", label: 'say </script> "hi"' }],
+      [
+        {
+          kind: "thread",
+          chatId: "chat-1",
+          label: 'say </script> "hi"',
+          lastUsed: false,
+        },
+      ],
       "chat-1",
     ]);
     expect(expression).toContain("__traycerAnnotationSetTargetChatLabel");

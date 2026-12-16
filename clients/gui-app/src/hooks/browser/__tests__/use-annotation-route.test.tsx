@@ -1,311 +1,327 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { useAnnotationRoute } from "@/hooks/browser/use-annotation-route";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { BrowserAnnotationTargetOption } from "@traycer-clients/shared/platform/browser-annotation";
+import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
+import {
+  chatMascot,
+  drawMascotMark,
+  MASCOT_AT_REST,
+} from "@/lib/task-bots/mascot-mark";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { createAnnotationBridge } from "./annotation-bridge-fixture";
 
-const epicChats = vi.hoisted(() => {
-  let chats: {
-    readonly byId: Readonly<Record<string, ChatProjection>>;
-    readonly allIds: readonly string[];
-  } = { byId: {}, allIds: [] };
-  const listeners = new Set<() => void>();
+/*
+ * What the annotate layer is told about where a note can go: the route the
+ * session pushes to the page through the browser bridge, read from a real open
+ * task's chats.
+ */
+
+const EPIC_ID = "task-annotation-route";
+const BROWSER_HOST_ID = "host-browser";
+const OTHER_HOST_ID = "host-elsewhere";
+
+const ALPHA_APPEARANCE: ChatAppearance = {
+  mark: { kind: "mascot", shape: "cat" },
+  color: "#4a6fe3",
+};
+
+function tileKey(tileInstanceId: string): BrowserViewTileKey {
   return {
-    set(
-      next: Readonly<Record<string, ChatProjection>>,
-      orderedIds: readonly string[],
-    ): void {
-      chats = { byId: next, allIds: orderedIds };
-      for (const listener of listeners) listener();
-    },
-    store: {
-      getState: () => ({ chats }),
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-    },
-  };
-});
-
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ store: epicChats.store }),
-  useOpenEpicHandle: () => ({ store: epicChats.store }),
-}));
-
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => epicChats.store.getState().chats.allIds,
-}));
-
-const EPIC_ID = "epic-annotation-route";
-const HOST_ID = "host-annotation-route";
-const OTHER_HOST_ID = "host-other";
-
-function chatProjection(
-  id: string,
-  title: string,
-  archivedAt: number | null,
-  hostId: string | null,
-): ChatProjection {
-  return {
-    id,
-    title,
-    parentId: null,
-    createdAt: 1,
-    updatedAt: 1,
-    userId: null,
-    ownedByViewer: true,
-    hostId,
-    isTitleEditedByUser: false,
-    // Neutral scaffolding: this suite exercises annotation-route resolution,
-    // not doc residency.
-    docResident: false,
-    pendingMove: false,
-    settings: null,
-    archivedAt,
+    viewTabId: "view-1",
+    paneId: "pane-1",
+    tileInstanceId,
+    pageSessionId: "page-1",
   };
 }
 
-function seedChats(
-  chats: Readonly<Record<string, ChatProjection>>,
-  orderedIds: readonly string[],
-): void {
-  epicChats.set(chats, orderedIds);
+/**
+ * A task with two bots on the browser's computer (the second recorded on none),
+ * a thread under the first, workers, an archived bot, and a bot on another
+ * computer with a thread of its own. Beta is listed before Alpha in the task's
+ * records but was added after it.
+ */
+function openTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection("bot-beta", {
+      title: "Beta",
+      chatKind: "bot",
+      createdAt: 2,
+      hostId: null,
+    }),
+    chatProjection("bot-alpha", {
+      title: "Alpha",
+      chatKind: "bot",
+      createdAt: 1,
+      hostId: BROWSER_HOST_ID,
+      appearance: ALPHA_APPEARANCE,
+    }),
+    chatProjection("thread-alpha", {
+      title: "Alpha thread",
+      chatKind: "thread",
+      parentId: "bot-alpha",
+      threadOf: "bot-alpha",
+      createdAt: 3,
+      hostId: BROWSER_HOST_ID,
+    }),
+    chatProjection("worker-alpha", {
+      title: "Alpha worker",
+      chatKind: "agent",
+      parentId: "bot-alpha",
+      createdAt: 4,
+      hostId: BROWSER_HOST_ID,
+    }),
+    chatProjection("worker-under-thread", {
+      title: "Thread worker",
+      chatKind: "agent",
+      parentId: "thread-alpha",
+      createdAt: 5,
+      hostId: BROWSER_HOST_ID,
+    }),
+    chatProjection("bot-archived", {
+      title: "Archived",
+      chatKind: "bot",
+      createdAt: 6,
+      archivedAt: 100,
+      hostId: BROWSER_HOST_ID,
+    }),
+    chatProjection("bot-elsewhere", {
+      title: "Elsewhere",
+      chatKind: "bot",
+      createdAt: 7,
+      hostId: OTHER_HOST_ID,
+    }),
+    chatProjection("thread-elsewhere", {
+      title: "Elsewhere thread",
+      chatKind: "thread",
+      parentId: "bot-elsewhere",
+      threadOf: "bot-elsewhere",
+      createdAt: 8,
+      hostId: OTHER_HOST_ID,
+    }),
+  ]);
 }
 
-function resetStores(): void {
-  useLastFocusedChatStore.setState({ chatIdByEpicId: {} });
-  epicChats.set({}, []);
+function InOpenTask({ children }: { readonly children: ReactNode }) {
+  return (
+    <EpicSessionContext value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}>
+      {children}
+    </EpicSessionContext>
+  );
+}
+
+/** What the route is, as the page layer last heard it. */
+interface PushedRoute {
+  readonly targets: readonly BrowserAnnotationTargetOption[];
+  readonly defaultChatId: string | null;
+}
+
+interface SessionProps {
+  readonly tileInstanceId: string;
+  readonly driverChatId: string | null;
+}
+
+/** Starts annotation on a ready browser tile, and gives its route as pushed. */
+async function startAnnotation(
+  initialProps: SessionProps,
+  wrapper: ({ children }: { readonly children: ReactNode }) => ReactNode,
+) {
+  const bridge = createAnnotationBridge();
+  const rendered = renderHook(
+    (props: SessionProps) =>
+      useBrowserAnnotationSession({
+        browserView: bridge.browserView,
+        tileKey: tileKey(props.tileInstanceId),
+        status: "ready",
+        epicId: EPIC_ID,
+        browserHostId: BROWSER_HOST_ID,
+        driverChatId: props.driverChatId,
+      }),
+    { initialProps, wrapper },
+  );
+  act(() => {
+    rendered.result.current.toggle();
+  });
+  await waitFor(() => {
+    expect(bridge.setTargets).toHaveBeenCalled();
+  });
+  const pushedRoute = (): PushedRoute => {
+    const push = bridge.setTargets.mock.lastCall?.[0];
+    if (push === undefined) throw new Error("no route was pushed");
+    return { targets: push.targets, defaultChatId: push.defaultChatId };
+  };
+  return { ...rendered, bridge, pushedRoute };
+}
+
+function lastFocus(chatId: string | null): void {
+  useLastFocusedChatStore.setState({
+    chatIdByEpicId: chatId === null ? {} : { [EPIC_ID]: chatId },
+  });
+}
+
+function mascotOf(chatId: string, appearance: ChatAppearance | null) {
+  return drawMascotMark(chatMascot(chatId, appearance), 16, MASCOT_AT_REST);
 }
 
 beforeEach(() => {
-  resetStores();
+  openTask();
+  lastFocus(null);
 });
 
 afterEach(() => {
   cleanup();
-  resetStores();
+  coolAllEpics();
+  lastFocus(null);
 });
 
-describe("useAnnotationRoute", () => {
-  it("lists the sidebar roster and prefers the controller over last-focused", () => {
-    seedChats(
+describe("the route pushed to the annotate layer", () => {
+  it("lists the browser computer's bots in the panel's order, each with its threads and its mascot", async () => {
+    const { pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      InOpenTask,
+    );
+
+    expect(pushedRoute().targets).toEqual([
       {
-        "chat-first": chatProjection("chat-first", "First chat", null, HOST_ID),
-        "chat-focused": chatProjection(
-          "chat-focused",
-          "Focused chat",
-          null,
-          HOST_ID,
-        ),
-        "chat-controller": chatProjection(
-          "chat-controller",
-          "Controller chat",
-          null,
-          HOST_ID,
-        ),
+        kind: "bot",
+        chatId: "bot-alpha",
+        label: "Alpha",
+        lastUsed: false,
+        mascot: mascotOf("bot-alpha", ALPHA_APPEARANCE),
       },
-      ["chat-first", "chat-focused", "chat-controller"],
-    );
-    useLastFocusedChatStore.setState({
-      chatIdByEpicId: { [EPIC_ID]: "chat-focused" },
-    });
-
-    const { result } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId: "chat-controller",
-        fallbackChatId: null,
-      }),
-    );
-
-    expect(result.current).toEqual({
-      targets: [
-        { chatId: "chat-first", label: "First chat" },
-        { chatId: "chat-focused", label: "Focused chat" },
-        { chatId: "chat-controller", label: "Controller chat" },
-      ],
-      defaultChatId: "chat-controller",
-    });
-  });
-
-  it("uses last-focused when no preferred controller is in the roster", () => {
-    seedChats(
       {
-        "chat-first": chatProjection("chat-first", "First chat", null, HOST_ID),
-        "chat-focused": chatProjection(
-          "chat-focused",
-          "Focused chat",
-          null,
-          HOST_ID,
-        ),
+        kind: "thread",
+        chatId: "thread-alpha",
+        label: "Alpha thread",
+        lastUsed: false,
       },
-      ["chat-first", "chat-focused"],
-    );
-    useLastFocusedChatStore.setState({
-      chatIdByEpicId: { [EPIC_ID]: "chat-focused" },
-    });
-
-    const { result } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId: "chat-missing",
-        fallbackChatId: null,
-      }),
-    );
-
-    expect(result.current.defaultChatId).toBe("chat-focused");
-    expect(result.current.targets.map((target) => target.chatId)).toEqual([
-      "chat-first",
-      "chat-focused",
+      {
+        kind: "bot",
+        chatId: "bot-beta",
+        label: "Beta",
+        lastUsed: false,
+        mascot: mascotOf("bot-beta", null),
+      },
     ]);
   });
 
-  it("defaults to the first roster chat when preferred and last-focused are absent", () => {
-    seedChats(
-      {
-        "chat-first": chatProjection("chat-first", "First chat", null, HOST_ID),
-        "chat-second": chatProjection(
-          "chat-second",
-          "Second chat",
-          null,
-          HOST_ID,
-        ),
-      },
-      ["chat-first", "chat-second"],
+  it("flags the last-focused chat as used last, and follows it when the person uses another", async () => {
+    lastFocus("thread-alpha");
+    const { bridge, pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      InOpenTask,
     );
-
-    const { result } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId: null,
-        fallbackChatId: null,
-      }),
-    );
-
-    expect(result.current.defaultChatId).toBe("chat-first");
-  });
-
-  it("omits archived and other-host chats from the roster", () => {
-    seedChats(
-      {
-        "chat-live": chatProjection("chat-live", "Live chat", null, HOST_ID),
-        "chat-archived": chatProjection(
-          "chat-archived",
-          "Archived",
-          1_700,
-          HOST_ID,
-        ),
-        "chat-foreign": chatProjection(
-          "chat-foreign",
-          "Foreign",
-          null,
-          OTHER_HOST_ID,
-        ),
-      },
-      ["chat-live", "chat-archived", "chat-foreign"],
-    );
-
-    const { result } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId: "chat-archived",
-        fallbackChatId: null,
-      }),
-    );
-
-    expect(result.current).toEqual({
-      targets: [{ chatId: "chat-live", label: "Live chat" }],
-      defaultChatId: "chat-live",
-    });
-  });
-
-  it("reacts when last-focused is recorded after mount", () => {
-    const { result } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId: null,
-        fallbackChatId: null,
-      }),
-    );
-    expect(result.current).toEqual({ targets: [], defaultChatId: null });
+    const usedLast = () =>
+      pushedRoute()
+        .targets.filter((target) => target.lastUsed)
+        .map((target) => target.chatId);
+    expect(usedLast()).toEqual(["thread-alpha"]);
 
     act(() => {
-      seedChats(
-        {
-          "chat-later": chatProjection(
-            "chat-later",
-            "Later chat",
-            null,
-            HOST_ID,
-          ),
-        },
-        ["chat-later"],
+      lastFocus("bot-beta");
+    });
+
+    await waitFor(() => {
+      expect(bridge.setTargets).toHaveBeenCalledTimes(2);
+    });
+    expect(usedLast()).toEqual(["bot-beta"]);
+  });
+
+  describe("names as the default", () => {
+    it.each([
+      {
+        name: "the chat driving the browser when it is a recipient",
+        driverChatId: "bot-beta",
+        lastFocused: "thread-alpha",
+        expected: "bot-beta",
+      },
+      {
+        name: "a driving thread over its bot",
+        driverChatId: "thread-alpha",
+        lastFocused: "bot-beta",
+        expected: "thread-alpha",
+      },
+      {
+        name: "the bot behind a driving worker",
+        driverChatId: "worker-alpha",
+        lastFocused: "bot-beta",
+        expected: "bot-alpha",
+      },
+      {
+        name: "the thread behind a worker driving under a thread",
+        driverChatId: "worker-under-thread",
+        lastFocused: "bot-beta",
+        expected: "thread-alpha",
+      },
+      {
+        name: "the recipient used last when nothing drives the browser",
+        driverChatId: null,
+        lastFocused: "thread-alpha",
+        expected: "thread-alpha",
+      },
+      {
+        name: "the first bot when nothing drives it and none was used",
+        driverChatId: null,
+        lastFocused: null,
+        expected: "bot-alpha",
+      },
+    ])("$name", async ({ driverChatId, lastFocused, expected }) => {
+      lastFocus(lastFocused);
+
+      const { pushedRoute } = await startAnnotation(
+        { tileInstanceId: "tile-1", driverChatId },
+        InOpenTask,
       );
-      useLastFocusedChatStore
-        .getState()
-        .recordFocusedChat(EPIC_ID, "chat-later");
-    });
 
-    expect(result.current).toEqual({
-      targets: [{ chatId: "chat-later", label: "Later chat" }],
-      defaultChatId: "chat-later",
+      expect(pushedRoute().defaultChatId).toBe(expected);
     });
   });
 
-  it("keeps the latest controller after active control clears", () => {
-    seedChats(
-      {
-        "chat-controller": chatProjection(
-          "chat-controller",
-          "Controller chat",
-          null,
-          HOST_ID,
-        ),
-        "chat-focused": chatProjection(
-          "chat-focused",
-          "Focused chat",
-          null,
-          HOST_ID,
-        ),
-      },
-      ["chat-controller", "chat-focused"],
-    );
+  describe("when the driver stops driving", () => {
+    it("keeps naming it for the same tile", async () => {
+      lastFocus("thread-alpha");
+      const { rerender, pushedRoute } = await startAnnotation(
+        { tileInstanceId: "tile-1", driverChatId: "bot-beta" },
+        InOpenTask,
+      );
+      expect(pushedRoute().defaultChatId).toBe("bot-beta");
 
-    let preferredChatId: string | null = "chat-controller";
-    const { result, rerender } = renderHook(() =>
-      useAnnotationRoute({
-        epicId: EPIC_ID,
-        tileInstanceId: "tile-1",
-        browserHostId: HOST_ID,
-        preferredChatId,
-        fallbackChatId: null,
-      }),
-    );
-    const first = result.current;
-    expect(first.defaultChatId).toBe("chat-controller");
+      rerender({ tileInstanceId: "tile-1", driverChatId: null });
 
-    act(() => {
-      preferredChatId = null;
-      useLastFocusedChatStore
-        .getState()
-        .recordFocusedChat(EPIC_ID, "chat-focused");
-      rerender();
+      expect(pushedRoute().defaultChatId).toBe("bot-beta");
     });
-    expect(result.current).toEqual(first);
-    expect(result.current.defaultChatId).toBe("chat-controller");
+
+    it("is forgotten by a different tile", async () => {
+      lastFocus("thread-alpha");
+      const { rerender, pushedRoute } = await startAnnotation(
+        { tileInstanceId: "tile-1", driverChatId: "bot-beta" },
+        InOpenTask,
+      );
+
+      rerender({ tileInstanceId: "tile-2", driverChatId: null });
+
+      expect(pushedRoute().defaultChatId).toBe("thread-alpha");
+    });
+  });
+
+  it("offers nothing outside a task, as a Start Page browser does", async () => {
+    const { pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      ({ children }) => children,
+    );
+
+    expect(pushedRoute()).toEqual({ targets: [], defaultChatId: null });
   });
 });

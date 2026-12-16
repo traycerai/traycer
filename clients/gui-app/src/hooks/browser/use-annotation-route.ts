@@ -1,63 +1,139 @@
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 
-import { useSidebarChatOrder } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import type {
+  BrowserAnnotationSetTargetChatLabelInput,
+  BrowserAnnotationTargetOption,
+} from "@traycer-clients/shared/platform/browser-annotation";
+import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
 import {
-  resolveAnnotationRoute,
-  type AnnotationRoute,
-} from "@/lib/browser-view/annotation/browser-annotation-router";
+  botBehindChat,
+  preferredRecipient,
+  taskRecipients,
+  type Recipient,
+} from "@/components/task-bots/recipients";
+import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
+import type { TaskChatCensusState } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  chatMascot,
+  drawMascotMark,
+  MASCOT_AT_REST,
+} from "@/lib/task-bots/mascot-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
-import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
-function useEpicChats(): ChatsSlice {
-  const handle = useMaybeOpenEpicHandle();
-  return useSyncExternalStore(
-    (onStoreChange) => {
-      if (handle === null) return () => undefined;
-      return handle.store.subscribe(onStoreChange);
-    },
-    () => (handle === null ? EMPTY_CHATS_SLICE : handle.store.getState().chats),
-    () => (handle === null ? EMPTY_CHATS_SLICE : handle.store.getState().chats),
-  );
-}
+export type AnnotationRoute = Omit<
+  BrowserAnnotationSetTargetChatLabelInput,
+  keyof BrowserViewTileKey
+>;
 
+const NO_ROUTE: AnnotationRoute = { targets: [], defaultChatId: null };
+
+/**
+ * Where a note on this browser's page can go: the task's recipients on the
+ * browser's computer, whose agents are the ones that can open this browser,
+ * and the one the Send to button names and Enter sends to. That is the chat
+ * that last drove this browser, or the bot behind it when it is a worker, else
+ * the recipient whose message box the person used last, else the first bot.
+ */
 export function useAnnotationRoute(input: {
   readonly epicId: string;
   readonly tileInstanceId: string;
   readonly browserHostId: string;
-  readonly preferredChatId: string | null;
-  readonly fallbackChatId: string | null;
+  readonly driverChatId: string | null;
 }): AnnotationRoute {
-  const lastFocusedChatId = useLastFocusedChatStore(
-    (state) => state.chatIdByEpicId[input.epicId] ?? null,
+  const task = useMaybeTaskChats();
+  const lastUsedChatId = useLastUsedChatId(input.epicId);
+  const lastDriverChatId = useLastDriverChatId(
+    input.tileInstanceId,
+    input.driverChatId,
   );
-  const chats = useEpicChats();
-  const orderedChatIds = useSidebarChatOrder(input.epicId);
+  return useMemo(() => {
+    if (task === null) return NO_ROUTE;
+    const recipients = taskRecipients(task, input.browserHostId).filter(
+      (recipient) => recipient.canReceive,
+    );
+    const sendTo = preferredRecipient(recipients, [
+      lastDriverChatId,
+      lastDriverChatId === null ? null : botBehindChat(task, lastDriverChatId),
+      lastUsedChatId,
+    ]);
+    return {
+      targets: recipients.map((recipient) =>
+        annotationTarget(recipient, recipient.chatId === lastUsedChatId),
+      ),
+      defaultChatId: sendTo?.chatId ?? null,
+    };
+  }, [input.browserHostId, lastDriverChatId, lastUsedChatId, task]);
+}
+
+/**
+ * The open task's chats, or `null` outside a task: a Start Page browser tab
+ * belongs to none, and the tile reads its route there too.
+ */
+function useMaybeTaskChats(): TaskChatCensusState | null {
+  const handle = useMaybeOpenEpicHandle();
+  const select = useShallow((state: OpenEpicState): TaskChatCensusState => ({
+    chats: state.chats,
+    artifacts: state.artifacts,
+    deletedArtifacts: state.deletedArtifacts,
+    chatMigration: state.chatMigration,
+  }));
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      handle === null ? () => undefined : handle.store.subscribe(onChange),
+    [handle],
+  );
+  const getSnapshot = useCallback(
+    () => (handle === null ? null : select(handle.store.getState())),
+    [handle, select],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/**
+ * The chat that last drove this tile's browser. A driver that stops driving
+ * leaves the browser to the person, so the note still goes where that work
+ * was going.
+ */
+function useLastDriverChatId(
+  tileInstanceId: string,
+  driverChatId: string | null,
+): string | null {
   const [remembered, setRemembered] = useState({
-    tileInstanceId: input.tileInstanceId,
-    chatId: input.preferredChatId,
+    tileInstanceId,
+    chatId: driverChatId,
   });
   const rememberedChatId =
-    remembered.tileInstanceId === input.tileInstanceId
-      ? remembered.chatId
-      : null;
-  const nextRememberedChatId = input.preferredChatId ?? rememberedChatId;
+    remembered.tileInstanceId === tileInstanceId ? remembered.chatId : null;
+  const lastDriverChatId = driverChatId ?? rememberedChatId;
   if (
-    remembered.tileInstanceId !== input.tileInstanceId ||
-    remembered.chatId !== nextRememberedChatId
+    remembered.tileInstanceId !== tileInstanceId ||
+    remembered.chatId !== lastDriverChatId
   ) {
-    setRemembered({
-      tileInstanceId: input.tileInstanceId,
-      chatId: nextRememberedChatId,
-    });
+    setRemembered({ tileInstanceId, chatId: lastDriverChatId });
   }
-  const preferredChatId = nextRememberedChatId ?? input.fallbackChatId;
-  return resolveAnnotationRoute({
-    orderedChatIds,
-    chats,
-    browserHostId: input.browserHostId,
-    preferredChatId,
-    lastFocusedChatId,
-  });
+  return lastDriverChatId;
+}
+
+function annotationTarget(
+  recipient: Recipient,
+  lastUsed: boolean,
+): BrowserAnnotationTargetOption {
+  const { chatId, title: label } = recipient;
+  if (recipient.kind === "thread") {
+    return { kind: "thread", chatId, label, lastUsed };
+  }
+  return {
+    kind: "bot",
+    chatId,
+    label,
+    lastUsed,
+    // The size the other Send to lists draw a bot's mascot at.
+    mascot: drawMascotMark(
+      chatMascot(chatId, recipient.appearance),
+      16,
+      MASCOT_AT_REST,
+    ),
+  };
 }

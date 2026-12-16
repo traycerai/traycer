@@ -6,7 +6,10 @@
  * `boot()` wires collaborators: the chrome (DOM + stylesheet), the mark store
  * (live marks and their nodes), and the draft stroke (freehand ink).
  */
-import type { BrowserAnnotationTheme } from "../../../ipc-contracts/browser-annotation-types";
+import type {
+  BrowserAnnotationTargetOption,
+  BrowserAnnotationTheme,
+} from "../../../ipc-contracts/browser-annotation-types";
 import {
   createMarkStore,
   type LiveMark,
@@ -57,7 +60,7 @@ interface GuestHooks {
   __traycerAnnotationPrepareAttach: () => Record<string, unknown> | null;
   __traycerAnnotationSetTheme: (theme: BrowserAnnotationTheme) => void;
   __traycerAnnotationSetTargetChatLabel: (
-    targets: readonly { readonly chatId: string; readonly label: string }[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ) => void;
 }
@@ -722,7 +725,7 @@ function boot(): boolean {
   }
 
   function setTargetChatLabel(
-    targets: readonly { readonly chatId: string; readonly label: string }[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ): void {
     targetPicker.setTargets(targets, defaultChatId);
