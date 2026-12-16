@@ -2916,7 +2916,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   const FULL = { width: 373, height: 632 };
   const ROW = 38;
   const ALERT = 20;
-  const NOTICE = 28;
+  const NOTICE = 23;
   const PADDING = 48;
   const FIND_NODE = {
     instanceId: "find-tile",
@@ -2946,13 +2946,20 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   // whatever chrome is mounted above it.
   const layout: {
     width: number;
+    height: number;
     scroll: HTMLElement | null;
     surface: HTMLElement | null;
-    // Every commit's intrinsic widths, with a marker where a claim was sent.
+    // Track every guest layout, including intermediate commits between reports.
     log: Array<
-      "claim" | { guest: number | null; painted: number | null; frame: number }
+      | "claim"
+      | {
+          guest: number | null;
+          guestHeight: number | null;
+          painted: number | null;
+          frame: number;
+        }
     >;
-  } = { width: FULL.width, scroll: null, surface: null, log: [] };
+  } = { ...FULL, scroll: null, surface: null, log: [] };
 
   function chromeHeight(): number {
     const has = (selector: string): boolean =>
@@ -3019,10 +3026,11 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       layout.surface = surface.current;
     }, [scrollRef]);
     const guest = viewport.guestViewport?.width ?? null;
+    const guestHeight = viewport.guestViewport?.height ?? null;
     const painted = viewport.paintedSize?.width ?? null;
     useLayoutEffect(() => {
       const frame = parseFloat(surface.current?.style.width ?? "");
-      layout.log.push({ guest, painted, frame });
+      layout.log.push({ guest, guestHeight, painted, frame });
     });
     return (
       <TooltipProvider>
@@ -3217,6 +3225,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     layout.width = FULL.width;
+    layout.height = FULL.height;
     layout.scroll = null;
     layout.surface = null;
     layout.log = [];
@@ -3228,8 +3237,8 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
       function (this: HTMLElement): number {
         return this === layout.scroll
-          ? FULL.height - chromeHeight()
-          : FULL.height;
+          ? layout.height - chromeHeight()
+          : layout.height;
       },
     );
   });
@@ -3594,4 +3603,44 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       expect(widthsAfterClaim()).not.toContain(FULL.width);
     },
   );
+
+  it("keeps the guest at the full pane while Release appears after an opening claim", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const agent = { ...LOCAL, agentOpened: true };
+    const pane = { width: 317, height: 666 };
+    layout.width = pane.width;
+    layout.height = pane.height;
+    const unowned: BrowserViewportState = {
+      ...viewportState(),
+      applied: { width: 1280, height: 720, dpr: 1 },
+    };
+    const { calls, reports, rerender } = await mount(unowned, agent);
+
+    expect(reports()).toMatchObject([{ claim: true, geometry: pane }]);
+    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+
+    await rerender(
+      {
+        ...unowned,
+        applied: { ...pane, dpr: 1 },
+        fitOwnerId: VIEWER,
+        revision: 2,
+      },
+      1,
+      agent,
+    );
+
+    expect(screen.getByRole("button", { name: "Release" })).toBeTruthy();
+    expect(reports()).toHaveLength(1);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    for (const entry of layout.log) {
+      if (entry !== "claim" && entry.guest !== null)
+        expect(entry).toMatchObject({
+          guest: pane.width,
+          guestHeight: pane.height,
+        });
+    }
+    expect(screen.getByTestId("guest").textContent).toBe("317x666");
+    expect(scale()).toBeCloseTo((pane.height - NOTICE) / pane.height);
+  });
 });
