@@ -1401,6 +1401,8 @@ export function useLandingComposerActions(
                 seedRecovery.run?.();
                 placeLandedEpic(settlement);
               } else {
+                if (outcome === "deadline-absent")
+                  runtime.pendingTask.madeNothing(attempt);
                 if (createDispatched)
                   settleUnlandedLandingEpic({
                     epicId,
@@ -1885,6 +1887,8 @@ export function useLandingComposerActions(
                     if (verdict !== "exists") {
                       if (!leftToDeadline) {
                         finish();
+                        if (verdict === "absent")
+                          runtime.pendingTask.madeNothing(attempt);
                         toastCreateOutcomeUnknown(error);
                         settleUnlandedLandingEpic({
                           epicId,

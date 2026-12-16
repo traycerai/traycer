@@ -32,12 +32,19 @@ function queuedFollowUps(task: ReservedTask) {
     : [];
 }
 
+function addressOf(task: ReservedTask) {
+  return { epicId: task.ids.epicId, chatId: task.ids.chatId };
+}
+
 /** Takes the unfinished text out of the task's message box. */
-function takeTyped(task: ReservedTask): JsonContent[] {
-  const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
-  const typed = readComposerDraftSnapshot(address).content;
+function takeTyped(
+  task: ReservedTask,
+  held: JsonContent | null,
+): JsonContent[] {
+  const address = addressOf(task);
+  const typed = held ?? readComposerDraftSnapshot(address).content;
   if (!contentIsSubmittable(typed)) return [];
-  useComposerDraftStore.getState().clearDraft(address);
+  if (held === null) useComposerDraftStore.getState().clearDraft(address);
   return typed.content ?? [];
 }
 
@@ -63,7 +70,7 @@ export const pendingTaskStores: TaskReservationStores = {
     canvas.markChatTitlePending(ids.chatId, "");
     return claim.tab;
   },
-  takeBack: (task, taskMayExist) => {
+  takeBack: (task, taskMayExist, held) => {
     const queued = queuedFollowUps(task);
     const paragraphs = queued.flatMap((item) => plainTextParagraphs(item.text));
     try {
@@ -79,13 +86,13 @@ export const pendingTaskStores: TaskReservationStores = {
           );
       if (!taskMayExist) forgetTask(task);
     } finally {
-      paragraphs.push(...takeTyped(task));
+      paragraphs.push(...takeTyped(task, held));
     }
     return paragraphs;
   },
   moveTask: (task, ids) => {
     const queued = queuedFollowUps(task);
-    const typed = takeTyped(task);
+    const typed = takeTyped(task, null);
     if (queued.length > 0)
       useInitialChatHandoffStore
         .getState()
@@ -99,11 +106,17 @@ export const pendingTaskStores: TaskReservationStores = {
       useComposerDraftStore
         .getState()
         .replaceDraft(
-          { epicId: ids.epicId, chatId: ids.chatId },
+          addressOf({ ...task, ids }),
           { type: "doc", content: typed },
           null,
         );
     forgetTask(task);
+  },
+  keepTyped: (task, typed) => {
+    if (contentIsSubmittable(typed))
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(addressOf(task), typed, null);
   },
   retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>

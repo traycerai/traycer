@@ -316,6 +316,19 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
+/** `stored`, with each of `held`'s unsent records storage has no row for. */
+function withUnsentHandoffs(
+  stored: Readonly<Record<string, InitialChatHandoff>>,
+  held: Readonly<Record<string, InitialChatHandoff>>,
+): Readonly<Record<string, InitialChatHandoff>> {
+  const unsent = Object.entries(held).filter(
+    ([key, handoff]) => handoff.unsent === true && !Object.hasOwn(stored, key),
+  );
+  return unsent.length === 0
+    ? stored
+    : { ...stored, ...Object.fromEntries(unsent) };
+}
+
 let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
 
 const handoffState: StateCreator<
@@ -545,6 +558,16 @@ const handoffState: StateCreator<
           : localStorage,
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
+      // A rehydrate (another window wrote a record) brings what storage
+      // holds. This window's unsent records were never in storage and
+      // stay; what is not persisted (the openings) stays with them.
+      merge: (persisted, current) => ({
+        ...current,
+        handoffs: withUnsentHandoffs(
+          migrateInitialChatHandoffState(persisted).handoffs,
+          current.handoffs,
+        ),
+      }),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
       // handoff registered by this build is hash-only already — the composers
       // register the hash-only document and the resend resolves bytes through

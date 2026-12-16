@@ -46,7 +46,6 @@ import { ComposerRowLead } from "@/components/home/composer/composer-workspace-m
 import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
-import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 
 /**
  * Route-independent landing body. Its exact draft runtime remains the
@@ -106,12 +105,6 @@ export function LandingDraftSurface() {
     appearanceSurfaceRef,
     `${composerKey}:${layout.placement}`,
   );
-
-  // A Send shows its task in the frame after the press, so the task surface's
-  // code is loaded while the draft is written.
-  useEffect(() => {
-    preloadEpicSurface().catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     const surface = surfaceRef.current;

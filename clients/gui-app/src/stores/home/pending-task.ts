@@ -74,7 +74,10 @@ export interface TaskReservationStores {
   readonly takeBack: (
     task: ReservedTask,
     taskMayExist: boolean,
+    held: JsonContent | null,
   ) => JsonContent[];
+  /** Makes `typed`, held in the box until the answer, the chat's draft. */
+  readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
   /**
    * Moves what was typed in `task` meanwhile to the task under `ids`, whose
    * record is saved, and withdraws `task`'s record and its names' marks.
@@ -144,6 +147,7 @@ export function clearTaskReservations(): void {
   const releases = [...tabReleases.values()];
   tabReleases.clear();
   for (const release of releases) release();
+  heldTexts.clear();
   taskReservations.setState(new Map(), true);
 }
 
@@ -208,14 +212,53 @@ export function retireAdoptedTaskReservation(tabId: string): void {
  * names it to one.
  */
 export function useTaskCreatePending(epicId: string | null): boolean {
-  return useStore(taskReservations, (reservations) => {
-    if (epicId === null) return false;
-    for (const reservation of reservations.values()) {
-      if (reservation.epicId === epicId && reservation.state === "reserved")
-        return true;
-    }
-    return false;
-  });
+  return useStore(taskReservations, (reservations) =>
+    createPendingIn(reservations, epicId),
+  );
+}
+
+/** {@link useTaskCreatePending} outside React. */
+export function isTaskCreatePending(epicId: string): boolean {
+  return createPendingIn(taskReservations.getState(), epicId);
+}
+
+function createPendingIn(
+  reservations: ReadonlyMap<string, TaskReservation>,
+  epicId: string | null,
+): boolean {
+  if (epicId === null) return false;
+  for (const reservation of reservations.values()) {
+    if (reservation.epicId === epicId && reservation.state === "reserved")
+      return true;
+  }
+  return false;
+}
+
+/**
+ * What each pending task's message box holds, by epic id, in this window's
+ * memory only: nothing about the task is stored before its create is
+ * answered. The answer makes it the chat's draft; a Send that ends without
+ * the task returns it to the draft.
+ */
+const heldTexts = new Map<string, JsonContent>();
+
+/** Keeps the box's text while the task's create is pending. */
+export function holdPendingTaskText(
+  epicId: string,
+  content: JsonContent,
+): void {
+  if (isTaskCreatePending(epicId)) heldTexts.set(epicId, content);
+}
+
+/** The text a pending task's box holds, for a box that mounts meanwhile. */
+export function pendingTaskText(epicId: string): JsonContent | null {
+  return heldTexts.get(epicId) ?? null;
+}
+
+function takeHeldText(epicId: string): JsonContent | null {
+  const held = heldTexts.get(epicId) ?? null;
+  heldTexts.delete(epicId);
+  return held;
 }
 
 /** Why the draft's last Send ended unsent, and what retrying it is called. */
@@ -307,8 +350,11 @@ export class PendingTask {
     | null = null;
   /** The last task whose create certainly made nothing, its ids free again. */
   private unmade: SentTask | null = null;
-  /** The host refused this attempt's create: it made nothing. */
-  private refusedAttempt: DraftSubmissionAttempt | null = null;
+  /** The attempt whose create certainly made nothing, with what it sent. */
+  private nothingMade: {
+    readonly attempt: DraftSubmissionAttempt;
+    readonly sent: SentTask | null;
+  } | null = null;
   private retryPress: (() => void) | null = null;
 
   constructor(
@@ -401,7 +447,7 @@ export class PendingTask {
       return false;
     }
     this.unmade = null;
-    this.refusedAttempt = null;
+    this.nothingMade = null;
     this.shown = true;
     this.hold({
       ids,
@@ -474,6 +520,8 @@ export class PendingTask {
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
     from.stores.moveTask(from, ids);
+    const held = takeHeldText(from.ids.epicId);
+    if (held !== null) heldTexts.set(ids.epicId, held);
     this.unshow(from);
     this.hold({ ...from, ids, tab: from.stores.reserveTab(ids) });
     return true;
@@ -546,11 +594,19 @@ export class PendingTask {
     this.view.setState({ imageError });
   }
 
-  /** The host refused the create: it made nothing. */
+  /**
+   * The create certainly made nothing: the host refused it, or a lookup
+   * found no task.
+   */
+  madeNothing(attempt: DraftSubmissionAttempt): void {
+    if (this.attempt !== attempt) return;
+    this.nothingMade = { attempt, sent: this.issued };
+    this.issued = null;
+  }
+
   refused(attempt: DraftSubmissionAttempt, kind: string): void {
     if (this.attempt !== attempt) return;
-    this.issued = null;
-    this.refusedAttempt = attempt;
+    this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
   }
@@ -563,7 +619,9 @@ export class PendingTask {
       this.edit();
       return;
     }
-    this.giveBack(attempt.createStarted && this.refusedAttempt !== attempt);
+    this.giveBack(
+      attempt.createStarted && this.nothingMade?.attempt !== attempt,
+    );
     this.view.setState({ failed: true });
   }
 
@@ -605,12 +663,22 @@ export class PendingTask {
     this.shown = false;
     let paragraphs: JsonContent[] = [];
     try {
-      paragraphs = reservation.stores.takeBack(reservation, taskMayExist);
+      paragraphs = reservation.stores.takeBack(
+        reservation,
+        taskMayExist,
+        takeHeldText(reservation.ids.epicId),
+      );
     } finally {
       reservation.close();
       this.unshow(reservation);
     }
-    if (!taskMayExist) this.unmade = reservation;
+    // A retry takes these ids again when it repeats what went out, else what
+    // the attempt carried.
+    if (!taskMayExist)
+      this.unmade = this.nothingMade?.sent ?? {
+        ...reservation,
+        content: this.view.getState()?.content ?? reservation.content,
+      };
     // Edit hands the words back to the saved draft. They must survive a
     // close, and must never be queued automatically on a different computer.
     if (paragraphs.length > 0) this.restoreText(paragraphs);
@@ -627,6 +695,7 @@ export class PendingTask {
     this.attempt = null;
     this.issued = null;
     this.unmade = null;
+    this.nothingMade = null;
     this.billing = null;
     const reservation = this.reservation;
     this.hide();
@@ -647,11 +716,17 @@ export class PendingTask {
     const shown = this.shown;
     this.shown = false;
     reservation.close();
-    if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
-      publishReservation(this.publication(reservation, "adopted"));
-      releaseTab(reservation.stores, reservation.tab);
-    } else {
-      this.unshow(reservation);
+    const typed = takeHeldText(reservation.ids.epicId);
+    try {
+      // Before the box hears of the answer, so its draft is there to keep.
+      if (typed !== null) reservation.stores.keepTyped(reservation, typed);
+    } finally {
+      if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
+        publishReservation(this.publication(reservation, "adopted"));
+        releaseTab(reservation.stores, reservation.tab);
+      } else {
+        this.unshow(reservation);
+      }
     }
   }
 }
