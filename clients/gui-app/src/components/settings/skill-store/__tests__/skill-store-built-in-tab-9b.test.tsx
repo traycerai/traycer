@@ -14,6 +14,7 @@ import {
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -305,6 +306,46 @@ function mountBuiltInPageWithOptions(
   });
   mountedHarness = mounted.harness;
   return mounted.harness;
+}
+
+function pendingRemovedShell(): SkillStoreShell {
+  const first = waitingChange({
+    version: "first-v1",
+    name: "traycer-removed",
+    by: byBot("First agent"),
+    at: minutesAgo(20),
+  });
+  const second = waitingChange({
+    version: "second-v2",
+    name: "traycer-removed",
+    by: byPerson("Second submitter"),
+    at: minutesAgo(5),
+  });
+  const pending = listedSkill({
+    skillId: "copy-removed",
+    builtIn: { name: "traycer-removed", settled: "marker-v1" },
+    shared: "marker-v1",
+    frozen: true,
+    inUse: null,
+    waiting: [first, second],
+  });
+  const shell = shellWith(pending);
+  shell.addVersion(
+    "marker-v1",
+    { "SKILL.md": "Saved Traycer marker instructions.\n" },
+    { name: "traycer-removed" },
+  );
+  shell.addVersion(
+    "first-v1",
+    { "SKILL.md": "First proposal instructions.\n" },
+    { name: "traycer-removed" },
+  );
+  shell.addVersion(
+    "second-v2",
+    { "SKILL.md": "Second proposal instructions.\n" },
+    { name: "traycer-removed" },
+  );
+  return shell;
 }
 
 function hostQueryKey(harness: TeamPageHarness, method: string) {
@@ -876,42 +917,7 @@ describe("the Built-in tab", () => {
   ])(
     "opens the clicked waiting built-in comparison when $condition",
     async ({ options, holdDeleted }) => {
-      const first = waitingChange({
-        version: "first-v1",
-        name: "traycer-removed",
-        by: byBot("First agent"),
-        at: minutesAgo(20),
-      });
-      const second = waitingChange({
-        version: "second-v2",
-        name: "traycer-removed",
-        by: byPerson("Second submitter"),
-        at: minutesAgo(5),
-      });
-      const pending = listedSkill({
-        skillId: "copy-removed",
-        builtIn: { name: "traycer-removed", settled: "marker-v1" },
-        shared: "marker-v1",
-        frozen: true,
-        inUse: null,
-        waiting: [first, second],
-      });
-      const shell = shellWith(pending);
-      shell.addVersion(
-        "marker-v1",
-        { "SKILL.md": "Saved Traycer marker instructions.\n" },
-        { name: "traycer-removed" },
-      );
-      shell.addVersion(
-        "first-v1",
-        { "SKILL.md": "First proposal instructions.\n" },
-        { name: "traycer-removed" },
-      );
-      shell.addVersion(
-        "second-v2",
-        { "SKILL.md": "Second proposal instructions.\n" },
-        { name: "traycer-removed" },
-      );
+      const shell = pendingRemovedShell();
       const releaseDeleted = holdDeleted ? shell.hold("deleted") : null;
       const harness = mountBuiltInPageWithOptions(
         shell,
@@ -1063,6 +1069,73 @@ describe("the Built-in tab", () => {
       }
     },
   );
+
+  it("does not promote a cached Deleted answer to a settled review while its refetch is refused", async () => {
+    const shell = pendingRemovedShell();
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      listNotServed: true,
+    });
+    const user = userEvent.setup();
+    const deletedKey = skillStoreQueryKeys.deleted(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+    );
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
+    await screen.findByRole("region", { name: "Needs approval" });
+
+    const releaseDeleted = shell.hold("deleted");
+    try {
+      shell.failing.set("deleted", {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+      const refetching = whenQueryState(harness, deletedKey, () => {
+        const state = harness.queryClient.getQueryState(deletedKey);
+        return state?.fetchStatus === "fetching" && Array.isArray(state.data);
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await refetching;
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      const secondLine = within(strip)
+        .getByText(/Second submitter/)
+        .closest("div");
+      if (secondLine === null) throw new Error("No row for Second submitter");
+      await user.click(
+        within(secondLine).getByRole("button", { name: "traycer-removed" }),
+      );
+      const review = await screen.findByRole("dialog", {
+        name: "traycer-removed",
+      });
+      expect(
+        await within(review).findByText(/Change from Second submitter/),
+      ).toBeTruthy();
+
+      const refused = whenQueryState(harness, deletedKey, () => {
+        const state = harness.queryClient.getQueryState(deletedKey);
+        return state?.fetchStatus === "idle" && state.data === null;
+      });
+      await act(async () => {
+        releaseDeleted();
+        await refused;
+      });
+
+      expect(
+        await screen.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("dialog", { name: "traycer-removed" }),
+      ).toBeNull();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(retry.hasAttribute("disabled")).toBe(false);
+    } finally {
+      releaseDeleted();
+    }
+  });
 
   it("reports a refused preflight when removing a stored following copy", async () => {
     const following = listedSkill({
@@ -3561,6 +3634,152 @@ describe("the Built-in tab", () => {
     expect(
       (await screen.findByLabelText("Deleted skills")).textContent,
     ).toContain("traycer-changed");
+  });
+
+  it.each<{
+    readonly change: string;
+    readonly fields: Partial<ListedSkill>;
+    readonly expected: { readonly shared: string; readonly settled: string };
+  }>([
+    {
+      change: "marker",
+      fields: { builtIn: { name: "traycer-changed", settled: "marker-v2" } },
+      expected: { shared: "copy-v2", settled: "marker-v2" },
+    },
+    {
+      change: "base",
+      fields: { shared: "copy-v3" },
+      expected: { shared: "copy-v3", settled: "settled-v1" },
+    },
+  ])(
+    "refuses a Reset whose $change changed while its confirmation was open",
+    async ({ fields, expected }) => {
+      const shell = shellWith(changedSkill(undefined));
+      shell.addVersion(
+        "copy-v3",
+        { "SKILL.md": "Changed copy, newer.\n" },
+        { name: "traycer-changed" },
+      );
+      const harness = mountBuiltInPage(shell, true, "admin");
+      const user = userEvent.setup();
+      const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+      await openBuiltIn(user);
+      const dialog = await openShippedSkill(user, "traycer-changed");
+      await user.click(within(dialog).getByRole("button", { name: "More" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Reset" }));
+      const confirmation = await screen.findByRole("dialog", {
+        name: "Reset traycer-changed?",
+      });
+
+      shell.skills = [changedSkill(fields)];
+      const refreshed = whenQueryState(harness, listKey, () => {
+        const state = harness.queryClient.getQueryState<SkillList | null>(
+          listKey,
+        );
+        const skill = state?.data?.skills.find(
+          (entry) => entry.skillId === "copy-changed",
+        );
+        return (
+          state?.fetchStatus === "idle" &&
+          skill?.shared === expected.shared &&
+          skill.builtIn?.settled === expected.settled
+        );
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await refreshed;
+      expect(
+        screen.getByRole("dialog", { name: "Reset traycer-changed?" }),
+      ).toBeTruthy();
+
+      await user.click(
+        within(confirmation).getByRole("button", { name: "Reset" }),
+      );
+
+      expect(
+        await screen.findByText("This changed while you were looking."),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("dialog", { name: "Reset traycer-changed?" }),
+      ).toBeNull();
+      expect(shell.writes().map((operation) => operation.kind)).not.toContain(
+        "restore",
+      );
+    },
+  );
+
+  it("closes a changed built-in's detail when Deleted is refused and recovers its row through Retry", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const deletedKey = skillStoreQueryKeys.deleted(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+    );
+    await openBuiltIn(user);
+    await openShippedSkill(user, "traycer-changed");
+
+    shell.failing.set("deleted", {
+      kind: "answered",
+      status: 403,
+      text: JSON.stringify({ code: "environment_action_forbidden" }),
+    });
+    const refused = whenQueryState(harness, deletedKey, () => {
+      const state = harness.queryClient.getQueryState(deletedKey);
+      return state?.fetchStatus === "idle" && state.data === null;
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await refused;
+    });
+
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("dialog", { name: "traycer-changed" }),
+    ).toBeNull();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.hasAttribute("disabled")).toBe(false);
+
+    shell.failing.delete("deleted");
+    const recovered = whenQueryState(harness, deletedKey, () => {
+      const state = harness.queryClient.getQueryState(deletedKey);
+      return state?.fetchStatus === "idle" && Array.isArray(state.data);
+    });
+    await user.click(retry);
+    await recovered;
+    expect(
+      await screen.findByRole("button", { name: /^traycer-changed/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+  });
+
+  it("keeps a changed built-in's detail open when Deleted fails to answer", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const deletedKey = skillStoreQueryKeys.deleted(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+    );
+    await openBuiltIn(user);
+    await openShippedSkill(user, "traycer-changed");
+
+    shell.failing.set("deleted", { kind: "no_response" });
+    const failed = whenQueryState(harness, deletedKey, () => {
+      const state = harness.queryClient.getQueryState(deletedKey);
+      return state?.fetchStatus === "idle" && state.status === "error";
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await failed;
+    });
+
+    expect(
+      screen.getByRole("dialog", { name: "traycer-changed" }),
+    ).toBeTruthy();
   });
 
   it("lets a member remove a changed built-in without a reviewer-only control and queues that removal", async () => {

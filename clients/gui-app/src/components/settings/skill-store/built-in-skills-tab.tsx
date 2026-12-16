@@ -32,6 +32,7 @@ type BuiltInTabProps = {
   readonly deleted: UseQueryResult<readonly DeletedSkill[] | null>;
   readonly storeStatus: SkillListsStatus;
   readonly removedHere: readonly DeletedSkill[] | undefined;
+  readonly currentDeleted: readonly DeletedSkill[] | undefined;
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
@@ -100,20 +101,27 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     scope.viewingHost === null
       ? scope.hosts.isSuccess
       : shipped.data?.outcome === "not_served";
-  const { open, onSelectionChange } = props;
-  const deletedData = props.deleted.data;
+  const { open, onSelectionChange, currentDeleted } = props;
+  const deletedRefused = props.deleted.data === null;
   useLayoutEffect(() => {
-    if (!hostUnavailable || deletedData === null) return;
+    if (!hostUnavailable || deletedRefused) return;
     if (open?.kind === "built-in-waiting") {
       onSelectionChange({
-        kind: deletedData === undefined ? "built-in-waiting-review" : "review",
+        kind:
+          currentDeleted === undefined ? "built-in-waiting-review" : "review",
         skillId: open.skillId,
         version: open.version,
       });
     } else if (open?.kind === "built-in" && open.fallbackReview !== undefined) {
       onSelectionChange(open.fallbackReview);
     }
-  }, [hostUnavailable, deletedData, open, onSelectionChange]);
+  }, [
+    hostUnavailable,
+    deletedRefused,
+    currentDeleted,
+    open,
+    onSelectionChange,
+  ]);
 
   const failure = (
     <TeamReadFailed

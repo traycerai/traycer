@@ -35,6 +35,7 @@ import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
 import {
   shownWithConfirmed,
+  closedByRefusal,
   type ConfirmedReview,
   selectedSkillId,
   resolveWaitingSelection,
@@ -99,7 +100,7 @@ export function SkillsSettingsPage(props: {
   } = usePageSelection({
     environmentId: props.environmentId,
     listState,
-    deletedData: deletedState?.data,
+    deletedRefused: deletedState?.data === null,
     currentDeleted,
     setTab,
   });
@@ -154,6 +155,7 @@ export function SkillsSettingsPage(props: {
             deleted={deleted}
             storeStatus={status}
             removedHere={removedHere}
+            currentDeleted={currentDeleted}
             open={open}
             followingName={followingName(shown)}
             writePending={writing}
@@ -228,7 +230,7 @@ interface SkillListState {
 function usePageSelection(input: {
   readonly environmentId: string;
   readonly listState: SkillListState | undefined;
-  readonly deletedData: readonly DeletedSkill[] | null | undefined;
+  readonly deletedRefused: boolean;
   readonly currentDeleted: readonly DeletedSkill[] | undefined;
   readonly setTab: (tab: string) => void;
 }): {
@@ -240,7 +242,7 @@ function usePageSelection(input: {
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
-  const { environmentId, listState, deletedData, currentDeleted, setTab } =
+  const { environmentId, listState, deletedRefused, currentDeleted, setTab } =
     input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
@@ -259,7 +261,7 @@ function usePageSelection(input: {
   );
   const openSkillId = selectedSkillId(open);
   const writing = useSkillWriteOnItsWay(openSkillId);
-  if (list === null && open !== null) setOpen(null);
+  if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
   else if (
     list !== undefined &&
     list !== null &&
@@ -271,7 +273,7 @@ function usePageSelection(input: {
     const resolved =
       resolveChangedSelection(open, list) ??
       resolveWaitingSelection(open, list, currentDeleted) ??
-      resolveProvisionalReview(open, deletedData);
+      resolveProvisionalReview(open, deletedRefused, currentDeleted);
     if (resolved !== null) setOpen(resolved);
   }
   useEffect(() => {

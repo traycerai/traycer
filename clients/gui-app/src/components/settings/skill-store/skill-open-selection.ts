@@ -96,6 +96,24 @@ export function followingName(shown: ShownOverList | null): string | null {
   return shown?.kind === "following" ? shown.name : null;
 }
 
+/**
+ * The selection closes when the list is refused, or when Deleted is refused
+ * under a built-in's detail: its actions are off, and the tab's Retry must
+ * not sit under it.
+ */
+export function closedByRefusal(
+  open: OpenOverList | null,
+  list: SkillList | null | undefined,
+  shown: ShownOverList | null,
+  deletedRefused: boolean,
+): boolean {
+  if (open === null) return false;
+  return (
+    list === null ||
+    (deletedRefused && shown?.kind === "skill" && shown.skill.builtIn !== null)
+  );
+}
+
 export function selectedSkillId(open: OpenOverList | null): string | null {
   return open === null ||
     open.kind === "gone" ||
@@ -152,25 +170,23 @@ export function resolveChangedSelection(
 }
 
 /**
- * A comparison opened from `built-in-waiting` while Deleted had not answered
- * returns to `built-in-waiting` on an access refusal, or settles to a regular
- * review once Deleted answers with rows.
+ * A comparison opened from `built-in-waiting` while Deleted had no current
+ * answer returns to `built-in-waiting` on an access refusal, or settles to a
+ * regular review once Deleted is current.
  */
 export function resolveProvisionalReview(
   open: OpenOverList | null,
-  deleted: readonly DeletedSkill[] | null | undefined,
+  deletedRefused: boolean,
+  currentDeleted: readonly DeletedSkill[] | undefined,
 ): OpenOverList | null {
-  if (open?.kind !== "built-in-waiting-review" || deleted === undefined)
-    return null;
-  return deleted === null
-    ? {
-        kind: "built-in-waiting",
-        skillId: open.skillId,
-        version: open.version,
-      }
-    : {
-        kind: "review",
-        skillId: open.skillId,
-        version: open.version,
-      };
+  if (open?.kind !== "built-in-waiting-review") return null;
+  if (deletedRefused)
+    return {
+      kind: "built-in-waiting",
+      skillId: open.skillId,
+      version: open.version,
+    };
+  return currentDeleted === undefined
+    ? null
+    : { kind: "review", skillId: open.skillId, version: open.version };
 }
