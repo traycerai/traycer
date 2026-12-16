@@ -400,7 +400,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         hosts: [
           hostScopeOptionFixture({ hostId: "host-home", name: "Home Mac" }),
         ],
-        activeHostId: "host-home",
       }),
   };
 });
@@ -807,7 +806,7 @@ describe("landing workspace summary empty state", () => {
     queryClient.clear();
   });
 
-  it("reads Empty sandbox in the workspace slot while a sandbox is staged, keeping the host picker mounted", () => {
+  it("shows no folder control while a sandbox is staged, keeping the host picker mounted", () => {
     const surfaceKey = "landing:window-test";
     const stageSandbox = () =>
       useStagedSandboxStore.getState().stage(surfaceKey, {
@@ -854,14 +853,12 @@ describe("landing workspace summary empty state", () => {
     );
 
     const hostTrigger = screen.getByRole("button", { name: /^Host:/ });
+    expect(screen.getByTestId("folder-add")).toBeDefined();
 
     act(() => {
       stageSandbox();
     });
 
-    expect(
-      screen.getByTestId("workspace-summary-empty-sandbox").textContent,
-    ).toBe("Empty sandbox");
     expect(screen.queryByTestId("folder-add")).toBeNull();
     // The picker that staged is the same element: its focus is not lost.
     expect(screen.getByRole("button", { name: /^Host:/ })).toBe(hostTrigger);
@@ -1952,6 +1949,7 @@ function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };

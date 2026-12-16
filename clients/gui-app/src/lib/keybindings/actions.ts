@@ -727,7 +727,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.chat-search.open",
     label: "Search agents",
     description:
-      "Search agent titles and messages on the active host, in this task or across every task.",
+      "Search agent titles and messages on the connected computer, in this task or across all tasks.",
     category: "app",
     kind: "chord",
     // ⌘⇧F: "find everywhere" in most editors, the wide twin of the in-tile ⌘F

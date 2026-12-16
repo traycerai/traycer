@@ -161,7 +161,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         hosts: [
           hostScopeOptionFixture({ hostId: "host-test", name: "Test host" }),
         ],
-        activeHostId: "host-test",
       }),
   };
 });

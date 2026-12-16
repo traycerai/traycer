@@ -558,6 +558,33 @@ export function noticeIsShown(title: string): boolean {
   return noticeShowing(title) !== null;
 }
 
+/**
+ * Resolves once the query under `queryKey` is in the state `ready` accepts: at
+ * once when it already is, else on the cache event that puts it there.
+ */
+export function whenQueryState(
+  harness: TeamPageHarness,
+  queryKey: readonly unknown[],
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  const serializedKey = JSON.stringify(queryKey);
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => {};
+    let done = false;
+    const check = (): void => {
+      if (done || !ready()) return;
+      done = true;
+      unsubscribe();
+      resolve();
+    };
+    unsubscribe = harness.queryClient.getQueryCache().subscribe((event) => {
+      if (JSON.stringify(event.query.queryKey) === serializedKey) check();
+    });
+    check();
+  });
+}
+
 /** Takes the mounted page down and gives the next test the same start. */
 export function unmountSkillsPage(): void {
   stopHoldingDrawing();

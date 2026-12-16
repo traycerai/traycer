@@ -55,10 +55,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import {
-  hostScopeOptionFixture,
-  teamComputerOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -70,13 +67,6 @@ import {
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-
-/**
- * `HostIdentityCard`'s restructure (`host-identity-card.tsx`): `actions` moved
- * into a footer bar, the `via relay… / ws://… pid N` endpoint row is deleted,
- * a session-count chip replaced it, and `ThisWindowCard` no longer renders on
- * the Overview — its boolean now rides an `Active` tag plus a footer button.
- */
 
 afterEach(() => {
   cleanup();
@@ -125,7 +115,7 @@ function makeRunnerHost(): IRunnerHost {
   });
 }
 
-function mountInactiveWithUpdate(input: {
+function mountWithUpdate(input: {
   readonly hostId: string;
   readonly isLocalMachine: boolean;
   readonly kind: "personal" | "sandbox";
@@ -466,234 +456,9 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
   });
 });
 
-describe("<HostSettingsPanel /> Overview identity card — window binding", () => {
-  it("disables Activate for a remote team computer while keeping it available for the local team computer", async () => {
-    const remoteFixture = buildOverviewHostFixture({
-      hostId: "team-elsewhere",
-      isLocalMachine: false,
-    });
-    recordNegotiatedHostMethods("team-elsewhere", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: remoteFixture.client };
-    scopeOverrides.current = {
-      host: teamComputerOptionFixture("team-elsewhere", false),
-      hostId: "team-elsewhere",
-      status: "ready",
-      client: remoteFixture.client,
-    };
-    renderPanel(undefined);
-
-    const remoteActivate =
-      await screen.findByTestId<HTMLButtonElement>("host-make-active");
-    expect(remoteActivate.disabled).toBe(true);
-    const remoteTooltipTrigger = remoteActivate.parentElement;
-    if (remoteTooltipTrigger === null)
-      throw new Error("expected a tooltip trigger around Activate");
-    fireEvent.focus(remoteTooltipTrigger);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "A team's machine can't be the app's default.",
-    );
-
-    cleanup();
-    const localFixture = buildOverviewHostFixture({
-      hostId: "team-local",
-      isLocalMachine: true,
-    });
-    recordNegotiatedHostMethods("team-local", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: localFixture.client };
-    scopeOverrides.current = {
-      host: teamComputerOptionFixture("team-local", true),
-      hostId: "team-local",
-      status: "ready",
-      client: localFixture.client,
-    };
-    renderPanel(undefined);
-
-    expect(
-      (await screen.findByTestId<HTMLButtonElement>("host-make-active"))
-        .disabled,
-    ).toBe(false);
-  });
-
-  it("host.isActive: false renders 'Activate' in the header cluster and calls scope.makeActive with the scoped host id", async () => {
-    const fixture = buildOverviewHostFixture({
-      hostId: "host-a",
-      isLocalMachine: true,
-      effectiveName: "Studio Mac",
-    });
-    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: fixture.client };
-    const makeActive = vi.fn();
-    scopeOverrides.current = {
-      host: hostScopeOptionFixture({
-        hostId: "host-a",
-        isLocalMachine: true,
-        connectable: true,
-        // The scope fixture defaults `isActive: true`; this branch needs the
-        // other one.
-        isActive: false,
-      }),
-      hostId: "host-a",
-      status: "ready",
-      client: fixture.client,
-      makeActive,
-    };
-    renderPanel(undefined);
-
-    const button = await screen.findByTestId("host-make-active");
-    // "Activate", paired with the "Active" state it produces. The old label
-    // was "Use in this window" beside an "Active" badge — two vocabularies for
-    // one boolean, which is what made the badge and the button read as
-    // unrelated controls.
-    expect(button.textContent).toBe("Activate");
-    expect(screen.queryByTestId("host-active-in-window")).toBeNull();
-    fireEvent.click(button);
-    expect(makeActive).toHaveBeenCalledWith("host-a");
-  });
-
-  it.each([
-    ["the Automations pod", { kind: "automation" as const, burst: false }],
-    ["a burst sandbox", { kind: "agent" as const, burst: true }],
-  ])(
-    "offers no Activate on %s, which no picker offers either",
-    async (_label, summary) => {
-      const fixture = buildOverviewHostFixture({
-        hostId: "host-sbx",
-        isLocalMachine: false,
-        effectiveName: "Managed box",
-      });
-      recordNegotiatedHostMethods("host-sbx", ALL_OVERVIEW_METHODS);
-      hostBindingMock.current = { hostClient: fixture.client };
-      scopeOverrides.current = {
-        host: hostScopeOptionFixture({
-          hostId: "host-sbx",
-          kind: "sandbox",
-          connectable: true,
-          isActive: false,
-          sandbox: {
-            state: "awake",
-            frozen: false,
-            summary: sandboxSummaryFixture({ hostId: "host-sbx", ...summary }),
-            ownerKind: "unknown",
-            teamOwned: false,
-          },
-        }),
-        hostId: "host-sbx",
-        status: "ready",
-        client: fixture.client,
-      };
-      renderPanel(undefined);
-
-      fireEvent.pointerDown(await screen.findByTestId("host-overview-menu"), {
-        button: 0,
-      });
-      await screen.findByRole("menu");
-      expect(screen.queryByTestId("host-make-active")).toBeNull();
-    },
-  );
-
-  it("offers no Activate on a sandbox whose list row has not answered yet", async () => {
-    const fixture = buildOverviewHostFixture({
-      hostId: "host-sbx",
-      isLocalMachine: false,
-      effectiveName: "Managed box",
-    });
-    recordNegotiatedHostMethods("host-sbx", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: fixture.client };
-    scopeOverrides.current = {
-      host: hostScopeOptionFixture({
-        hostId: "host-sbx",
-        kind: "sandbox",
-        connectable: true,
-        isActive: false,
-        sandbox: {
-          state: "awake",
-          frozen: false,
-          summary: null,
-          ownerKind: "unknown",
-          teamOwned: false,
-        },
-      }),
-      hostId: "host-sbx",
-      status: "ready",
-      client: fixture.client,
-    };
-    renderPanel(undefined);
-
-    fireEvent.pointerDown(await screen.findByTestId("host-overview-menu"), {
-      button: 0,
-    });
-    await screen.findByRole("menu");
-    expect(screen.queryByTestId("host-make-active")).toBeNull();
-  });
-
-  it("activates the scoped sandbox from the header", async () => {
-    const fixture = buildOverviewHostFixture({
-      hostId: "host-sbx",
-      isLocalMachine: false,
-      effectiveName: "Managed box",
-    });
-    recordNegotiatedHostMethods("host-sbx", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: fixture.client };
-    scopeOverrides.current = {
-      host: hostScopeOptionFixture({
-        hostId: "host-sbx",
-        kind: "sandbox",
-        connectable: true,
-        isActive: false,
-        sandbox: {
-          state: "awake",
-          frozen: false,
-          summary: sandboxSummaryFixture({
-            hostId: "host-sbx",
-            kind: "agent",
-            burst: false,
-          }),
-          ownerKind: "unknown",
-          teamOwned: false,
-        },
-      }),
-      hostId: "host-sbx",
-      status: "ready",
-      client: fixture.client,
-    };
-    const makeActive = vi.fn(() => Promise.resolve());
-    scopeOverrides.current.makeActive = makeActive;
-    renderPanel(undefined);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Activate" }));
-    expect(makeActive).toHaveBeenCalledWith("host-sbx");
-  });
-
-  it("host.isActive: true shows Active in the header row and More has no Active item", async () => {
-    const fixture = buildOverviewHostFixture({
-      hostId: "host-a",
-      isLocalMachine: true,
-      effectiveName: "Studio Mac",
-    });
-    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: fixture.client };
-    // `scopeFrom` -> `hostScopeOptionFixture` defaults `isActive: true`.
-    scopeOverrides.current = scopeFrom("host-a", fixture);
-    renderPanel(undefined);
-
-    const card = await screen.findByTestId("host-identity-card");
-    const active = within(card).getByTestId("host-active-in-window");
-    expect(active.textContent).toBe("Active");
-    expect(active.getAttribute("data-slot")).toBe("badge");
-    expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
-    expect(screen.queryByTestId("host-make-active")).toBeNull();
-
-    fireEvent.pointerDown(within(card).getByTestId("host-overview-menu"), {
-      button: 0,
-    });
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).queryByText("Active")).toBeNull();
-    expect(within(menu).queryByTestId("host-active-in-window")).toBeNull();
-    expect(within(menu).getByTestId("host-overview-restart")).not.toBeNull();
-  });
-
-  it("keeps Activate and Update now in the header for computers and sandboxes", async () => {
-    mountInactiveWithUpdate({
+describe("<HostSettingsPanel /> Overview identity card actions", () => {
+  it("keeps Update now in the header for computers and sandboxes", async () => {
+    mountWithUpdate({
       hostId: "host-a",
       isLocalMachine: true,
       kind: "personal",
@@ -704,19 +469,16 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     const line = row.parentElement;
     if (line === null) throw new Error("the name row sits in no line");
     await within(line).findByRole("button", { name: "Update now" });
-    const activate = within(line).getByRole("button", { name: "Activate" });
-    expect(activate.getAttribute("data-testid")).toBe("host-make-active");
-
     await openHostOverviewMenu();
     const menu = screen.getByRole("menu");
-    expect(within(menu).queryByTestId("host-make-active")).toBeNull();
+    expect(within(menu).getByTestId("host-overview-restart")).not.toBeNull();
     expect(
       within(menu).queryByRole("menuitem", { name: "Activate" }),
     ).toBeNull();
 
     cleanup();
     resetNegotiatedManifests();
-    mountInactiveWithUpdate({
+    mountWithUpdate({
       hostId: "host-sbx",
       isLocalMachine: false,
       kind: "sandbox",
@@ -738,11 +500,13 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     if (sandboxLine === null) throw new Error("the name row sits in no line");
     await within(sandboxLine).findByRole("button", { name: "Update now" });
     expect(
-      within(sandboxLine).getByRole("button", { name: "Activate" }),
-    ).toBeDefined();
+      within(sandboxLine).queryByRole("button", { name: "Activate" }),
+    ).toBeNull();
     await openHostOverviewMenu();
     const sandboxMenu = screen.getByRole("menu");
-    expect(within(sandboxMenu).queryByTestId("host-make-active")).toBeNull();
+    expect(
+      within(sandboxMenu).getByTestId("host-overview-restart"),
+    ).not.toBeNull();
   });
 });
 

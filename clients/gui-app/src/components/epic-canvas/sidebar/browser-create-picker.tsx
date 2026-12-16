@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
@@ -15,6 +16,11 @@ import {
 } from "@/components/ui/popover";
 import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "@/components/settings/host-scope/host-picker-action-row";
 import { hostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import {
@@ -115,20 +121,23 @@ function creationFeedback(
   if (!loading && !failed) return null;
   return (
     <>
-      {loading ? <p role="status">Loading devices…</p> : null}
+      {loading ? (
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
+          Loading devices…
+        </p>
+      ) : null}
       {failed ? (
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
+          className={HOST_PICKER_ACTION_ROW}
           onClick={() => {
             if (options.listsFailed) options.retryLists();
             if (scopeFailed) catalog.refetch();
           }}
         >
-          <RotateCcw aria-hidden />
+          <RotateCcw aria-hidden className={HOST_PICKER_ACTION_ICON} />
           Retry loading devices
-        </Button>
+        </button>
       ) : null}
     </>
   );
@@ -141,6 +150,7 @@ export function BrowserCreatePicker(props: {
   readonly testId: string;
   readonly trigger: "icon" | "label";
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const options = useHostOptions();
   const onPool = useSelectionAuthorityStore(
     (state) => state.servingPeer?.kind === "pool",
@@ -280,12 +290,14 @@ export function BrowserCreatePicker(props: {
   );
   const adding = useIsMutatingOf({ mutationKey: key }) > 0;
   const hosts = creationDevices(options.hosts, scope, localSessions.hostId);
-  const canOpen = (poolServing: boolean): boolean =>
+  const hasCreateTarget = (poolServing: boolean): boolean =>
     scope !== "inaccessible" &&
     (!poolServing ||
       hosts.some((host) =>
         canCreateBrowserOn(host, poolServing, canDialOwner),
       ));
+  const creationAvailable = !adding && hasCreateTarget(onPool);
+  const awaitingSession = opening && creationAvailable;
   const readPoolServing = (): boolean =>
     useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
   const choices = open
@@ -356,8 +368,9 @@ export function BrowserCreatePicker(props: {
   function changeOpen(next: boolean): void {
     setOpen(
       next &&
+        !opening &&
         queryClient.isMutating({ mutationKey: key }) === 0 &&
-        canOpen(readPoolServing()),
+        hasCreateTarget(readPoolServing()),
     );
   }
   const feedback = creationFeedback(options, catalog, scope);
@@ -376,7 +389,8 @@ export function BrowserCreatePicker(props: {
             }
           }}
           data-testid={props.testId}
-          disabled={adding || !canOpen(onPool)}
+          disabled={opening || !creationAvailable}
+          retainEnabledAppearance={awaitingSession}
         >
           {adding ? (
             <AgentSpinningDots
@@ -403,8 +417,8 @@ export function BrowserCreatePicker(props: {
         data-testid="browser-create-device-picker"
       >
         {choices.length === 0 && feedback !== null ? (
-          <div className="grid gap-2 p-2">
-            <p className="font-medium">New browser on</p>
+          <div className="grid gap-1 p-1">
+            <p className="px-2 py-1 font-medium">New browser on</p>
             {feedback}
           </div>
         ) : (

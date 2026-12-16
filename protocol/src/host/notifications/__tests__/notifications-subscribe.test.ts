@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
+import {
+  BULK_QOS_BODY_THRESHOLD_BYTES,
+  encodeMuxMessageBody,
+} from "@traycer/protocol/host-transport/chunking";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   AGENT_ACTIVITY_AWARENESS_FIELD,
   AGENT_ACTIVITY_HOST_ID_AWARENESS_FIELD,
   HOST_RUNTIME_STATUS_AWARENESS_FIELD,
+  MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS,
+  MAX_NOTIFICATIONS_STATE_VECTOR_BYTES,
   notificationsSubscribeClientFrameSchema,
   notificationsSubscribeServerFrameSchema,
   notificationsSubscribeServerFrameSchemaV10,
   notificationsSubscribeServerFrameSchemaV11,
   notificationsSubscribeV10,
-  notificationsSubscribeV11,
   readHostRuntimeStatusAwareness,
 } from "@traycer/protocol/host/notifications/subscribe";
 
@@ -168,16 +173,7 @@ describe("notifications.subscribe@1.1 awareness frame", () => {
     ).toBe("pong");
   });
 
-  it("exposes @1.1 as the latest installed server-frame shape", () => {
-    expect(notificationsSubscribeServerFrameSchema).toBe(
-      notificationsSubscribeServerFrameSchemaV11,
-    );
-  });
-
   it("adds no client frame - the GUI only reads activity", () => {
-    expect(notificationsSubscribeV11.clientFrameSchema).toBe(
-      notificationsSubscribeClientFrameSchema,
-    );
     expect(() =>
       notificationsSubscribeClientFrameSchema.parse({
         kind: "awareness",
@@ -348,20 +344,79 @@ describe("readHostRuntimeStatusAwareness", () => {
   });
 });
 
-describe("notifications.subscribe registry membership", () => {
-  it("installs @1.0 and @1.1 on the stream registry at major 1", () => {
-    const entry = hostStreamRpcRegistry["notifications.subscribe"];
-    expect(entry).toBeDefined();
-    expect(entry[1].latestMinor).toBe(1);
-    expect(entry[1].versions[0].contract).toBe(notificationsSubscribeV10);
-    expect(entry[1].versions[1].contract).toBe(notificationsSubscribeV11);
-    expect(notificationsSubscribeV10.schemaVersion).toEqual({
-      major: 1,
-      minor: 0,
+describe("notifications.subscribe@1.2 delta reattach", () => {
+  const vector = "AQEB";
+  const line = hostStreamRpcRegistry["notifications.subscribe"][1];
+  const latest = line.versions[line.latestMinor].contract;
+  // Every installed minor, as the transport negotiates them.
+  const minors = [
+    { minor: 0, contract: line.versions[0].contract, carriesVector: false },
+    { minor: 1, contract: line.versions[1].contract, carriesVector: false },
+    { minor: 2, contract: line.versions[2].contract, carriesVector: true },
+  ];
+
+  it("carries the offered and the host vector only on the minor that negotiates them", () => {
+    for (const { minor, contract, carriesVector } of minors) {
+      const label = `@1.${minor}`;
+      expect(
+        contract.openRequestSchema.parse({ stateVectorBase64: vector }),
+        `${label} open request`,
+      ).toStrictEqual(carriesVector ? { stateVectorBase64: vector } : {});
+      expect(
+        contract.openRequestSchema.parse({}),
+        `${label} cold open request`,
+      ).toStrictEqual({});
+      const snapshot = contract.serverFrameSchema.parse({
+        kind: "snapshot",
+        meta: { schemaVersion: "1.0.0", hostStateVectorBase64: vector },
+        hasBinaryPayload: true,
+      });
+      expect(
+        snapshot.kind === "snapshot" && snapshot.meta,
+        `${label} diff snapshot`,
+      ).toStrictEqual(
+        carriesVector
+          ? { schemaVersion: "1.0.0", hostStateVectorBase64: vector }
+          : { schemaVersion: "1.0.0" },
+      );
+    }
+  });
+
+  it("bounds the offered and the host vector at the exported cap", () => {
+    const atCap = "A".repeat(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS);
+    const over = `${atCap}AAAA`;
+    const snapshotWith = (hostStateVectorBase64: string) => ({
+      kind: "snapshot",
+      meta: { schemaVersion: "1.0.0", hostStateVectorBase64 },
+      hasBinaryPayload: true,
     });
-    expect(notificationsSubscribeV11.schemaVersion).toEqual({
-      major: 1,
-      minor: 1,
-    });
+    const open = latest.openRequestSchema;
+    const frame = latest.serverFrameSchema;
+    expect(open.safeParse({ stateVectorBase64: atCap }).success).toBe(true);
+    expect(open.safeParse({ stateVectorBase64: over }).success).toBe(false);
+    expect(frame.safeParse(snapshotWith(atCap)).success).toBe(true);
+    expect(frame.safeParse(snapshotWith(over)).success).toBe(false);
+  });
+
+  it("sizes the cap so the whole latest subscribe request still rides below the bulk lane", () => {
+    expect(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS).toBe(
+      4 * Math.ceil(MAX_NOTIFICATIONS_STATE_VECTOR_BYTES / 3),
+    );
+    const requestBodyBytes = (chars: number): number =>
+      encodeMuxMessageBody(
+        {
+          method: "notifications.subscribe",
+          schemaVersion: latest.schemaVersion,
+          params: { stateVectorBase64: "A".repeat(chars) },
+        },
+        null,
+      ).length;
+    // The largest base64 string that fits, and the next group that does not.
+    expect(
+      requestBodyBytes(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS),
+    ).toBeLessThanOrEqual(BULK_QOS_BODY_THRESHOLD_BYTES);
+    expect(
+      requestBodyBytes(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS + 4),
+    ).toBeGreaterThan(BULK_QOS_BODY_THRESHOLD_BYTES);
   });
 });

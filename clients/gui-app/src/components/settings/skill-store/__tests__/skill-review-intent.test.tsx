@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +49,9 @@ const CHANGED = "This changed while you were looking.";
 const REFUSED = /^Couldn't read .+'s skills\.$/;
 const reviewConfirmation = vi.hoisted(() => ({
   answer: null as SkillListAnswer | null,
+  onConfirmation: null as
+    | ((answer: Promise<SkillListAnswer | undefined>) => void)
+    | null,
 }));
 
 vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
@@ -62,9 +66,12 @@ vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
       const confirm = actual.useConfirmedSkillList(environmentId);
       return (reviewId: number, stillAsked: () => boolean) => {
         const answer = reviewConfirmation.answer;
-        return answer === null
-          ? confirm(reviewId, stillAsked)
-          : Promise.resolve(stillAsked() ? answer : undefined);
+        const confirmation =
+          answer === null
+            ? confirm(reviewId, stillAsked)
+            : Promise.resolve(stillAsked() ? answer : undefined);
+        reviewConfirmation.onConfirmation?.(confirmation);
+        return confirmation;
       };
     },
   };
@@ -77,9 +84,92 @@ interface PendingList {
 
 const pendingLists: PendingList[] = [];
 let listGeneration = 0;
-let listCalls = 0;
 let holdLists = false;
 let refusing = false;
+const listRequestWaiters: Array<() => void> = [];
+
+function waitForListRequest(): Promise<void> {
+  return new Promise((resolve) => listRequestWaiters.push(resolve));
+}
+
+function signalListRequest(): void {
+  listRequestWaiters.shift()?.();
+}
+
+function observeListRequests(
+  harness: TeamPageHarness,
+  shell: SkillStoreShell,
+): void {
+  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
+  skillsRequest.mockImplementation(async (route, body) => {
+    if (route === "list") signalListRequest();
+    return shell.request(route, body);
+  });
+}
+
+function waitForQueryCache(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  const serializedKey = JSON.stringify(queryKey);
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => {};
+    let done = false;
+    const check = (): void => {
+      if (done || !ready()) return;
+      done = true;
+      unsubscribe();
+      resolve();
+    };
+    unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (JSON.stringify(event.query.queryKey) === serializedKey) check();
+    });
+    check();
+  });
+}
+
+function queryReadProgress(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+): { dataUpdateCount: number; errorUpdateCount: number } {
+  const state = queryClient.getQueryState(queryKey);
+  return {
+    dataUpdateCount: state?.dataUpdateCount ?? 0,
+    errorUpdateCount: state?.errorUpdateCount ?? 0,
+  };
+}
+
+function waitForQueryRead(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  previous: { dataUpdateCount: number; errorUpdateCount: number },
+): Promise<void> {
+  return waitForQueryCache(queryClient, queryKey, () => {
+    const state = queryClient.getQueryState(queryKey);
+    return (
+      state?.fetchStatus === "idle" &&
+      (state.dataUpdateCount > previous.dataUpdateCount ||
+        state.errorUpdateCount > previous.errorUpdateCount)
+    );
+  });
+}
+
+function waitForConfirmationRead(
+  queryClient: QueryClient,
+  reviewId: number,
+): Promise<void> {
+  const queryKey = skillStoreQueryKeys.reviewConfirmation(
+    SIGNED_IN_USER,
+    ENVIRONMENT_ID,
+    reviewId,
+  );
+  return waitForQueryRead(queryClient, queryKey, {
+    dataUpdateCount: 0,
+    errorUpdateCount: 0,
+  });
+}
 
 function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
   return listedSkill({
@@ -166,7 +256,7 @@ function holdSnapshots(harness: TeamPageHarness, shell: SkillStoreShell): void {
     }));
     const answer = refusing ? REFUSED_LIST : answeredList(skills);
     const generation = listGeneration;
-    listCalls += 1;
+    signalListRequest();
     if (!holdLists) return answer;
     return new Promise((resolve) => {
       pendingLists.push({ generation, release: () => resolve(answer) });
@@ -200,11 +290,12 @@ async function openDeleted(user: UserEvent): Promise<void> {
 
 afterEach(() => {
   reviewConfirmation.answer = null;
+  reviewConfirmation.onConfirmation = null;
   holdLists = false;
   refusing = false;
   for (const call of pendingLists.splice(0)) call.release();
+  for (const resolve of listRequestWaiters.splice(0)) resolve();
   listGeneration = 0;
-  listCalls = 0;
   unmountSkillsPage();
   resetSettingsOpenIntentForTests();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
@@ -239,8 +330,14 @@ async function decideDraftWhileNotesIsConfirmed(
   refusing = notes === "refused";
   holdSnapshots(mounted.harness, shell);
   holdLists = true;
+  const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+  const confirmationRead = waitForConfirmationRead(
+    mounted.harness.queryClient,
+    reviewId,
+  );
+  const requestArrived = waitForListRequest();
   act(() => armNotes());
-  await waitFor(() => expect(listCalls).toBe(1));
+  await requestArrived;
   shell.skills = [draftWith([]), skillWith([])];
   listGeneration = 1;
   releaseWrite();
@@ -250,6 +347,7 @@ async function decideDraftWhileNotesIsConfirmed(
     ).toHaveLength(1),
   );
   await releaseGeneration(0);
+  await confirmationRead;
 }
 
 describe("a review opened from the bell onto the Skills page", () => {
@@ -297,15 +395,18 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
     shell.failing.set("list", { kind: "no_response" });
-    const before = shell.callsTo("list").length;
+    const release = shell.hold("list");
+    observeListRequests(mounted.harness, shell);
+    const requestArrived = waitForListRequest();
+    const confirmation = Promise.withResolvers<SkillListAnswer | undefined>();
+    reviewConfirmation.onConfirmation = confirmation.resolve;
 
     act(() => armNotes());
-    await waitFor(() =>
-      expect(shell.callsTo("list").length).toBeGreaterThan(before),
-    );
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await requestArrived;
+    await act(async () => {
+      release();
+      await confirmation.promise;
+    });
 
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -331,11 +432,10 @@ describe("a review opened from the bell onto the Skills page", () => {
       const mounted = mountSkillsPage(shell, "team", "admin");
       const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
       await screen.findByRole("searchbox", { name: "Search skills" });
-      await waitFor(() =>
-        expect(
-          mounted.harness.queryClient.getQueryState(listKey)?.dataUpdateCount,
-        ).toBe(1),
-      );
+      await waitForQueryCache(mounted.harness.queryClient, listKey, () => {
+        const state = mounted.harness.queryClient.getQueryState(listKey);
+        return state?.status === "success" && state.dataUpdateCount === 1;
+      });
       const displayed =
         mounted.harness.queryClient.getQueryData<SkillListAnswer>(listKey);
       if (displayed === undefined || displayed === null)
@@ -370,12 +470,20 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const firstRequest = waitForListRequest();
+    const firstConfirmationId =
+      useSettingsOpenIntentStore.getState().lastId + 1;
+    const firstConfirmation = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      firstConfirmationId,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(1));
+    await firstRequest;
     shell.skills = [skillWith([])];
     listGeneration = 1;
+    const secondRequest = waitForListRequest();
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(listCalls).toBe(2));
+    await secondRequest;
 
     await releaseGeneration(1);
     await waitFor(() =>
@@ -384,6 +492,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       ).toBeNull(),
     );
     await releaseGeneration(0);
+    await firstConfirmation;
 
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -415,18 +524,22 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const requestArrived = waitForListRequest();
+    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      reviewId,
+    );
 
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(1));
+    await requestArrived;
     await user.click(await findListRow("other-skill"));
     const otherDialog = await screen.findByRole("dialog", {
       name: "other-skill",
     });
 
     await releaseGeneration(0);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await confirmationRead;
 
     expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(
       otherDialog,
@@ -479,8 +592,14 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const requestArrived = waitForListRequest();
+    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      reviewId,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(1));
+    await requestArrived;
 
     await user.click(within(detail).getByRole("button", { name: "Review" }));
     const review = await screen.findByRole("dialog", { name: "other-skill" });
@@ -490,9 +609,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     );
 
     await releaseGeneration(0);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await confirmationRead;
 
     expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(review);
     expect(within(review).getByTestId("diff-patch").textContent).toContain(
@@ -505,24 +622,35 @@ describe("a review opened from the bell onto the Skills page", () => {
     const shell = shellWith([CHANGE]);
     const mounted = mountSkillsPage(shell, "team", "admin");
     await screen.findByRole("searchbox", { name: "Search skills" });
+    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+    const listProgress = queryReadProgress(
+      mounted.harness.queryClient,
+      listKey,
+    );
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const firstRequest = waitForListRequest();
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(listCalls).toBe(1));
+    await firstRequest;
     refusing = true;
     listGeneration = 1;
 
+    const secondRequest = waitForListRequest();
+    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      reviewId,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(2));
+    await secondRequest;
     await releaseGeneration(1);
+    await confirmationRead;
 
     expect(await screen.findByText(REFUSED)).toBeTruthy();
     // The read from before the press, which the refusal dropped, answers
     // last.
     await releaseGeneration(0);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await waitForQueryRead(mounted.harness.queryClient, listKey, listProgress);
 
     expect(screen.getByText(REFUSED)).toBeTruthy();
     expect(
@@ -552,16 +680,29 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const firstRequest = waitForListRequest();
+    const firstReviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const firstConfirmation = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      firstReviewId,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(1));
+    await firstRequest;
     listGeneration = 1;
+    const secondRequest = waitForListRequest();
+    const secondConfirmation = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      firstReviewId + 1,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(listCalls).toBe(2));
+    await secondRequest;
 
     await releaseGeneration(0);
+    await firstConfirmation;
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(CHANGED)).toBeNull();
     await releaseGeneration(1);
+    await secondConfirmation;
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(screen.queryByText(CHANGED)).toBeNull();
@@ -573,22 +714,33 @@ describe("a review opened from the bell onto the Skills page", () => {
     const mounted = mountSkillsPage(shell, "team", "admin");
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
+    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+    const listProgress = queryReadProgress(
+      mounted.harness.queryClient,
+      listKey,
+    );
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const firstRequest = waitForListRequest();
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(listCalls).toBe(1));
+    await firstRequest;
     shell.skills = [skillWith([])];
     listGeneration = 1;
 
+    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const secondRequest = waitForListRequest();
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      confirmationId,
+    );
     act(() => armNotes());
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await secondRequest;
     await releaseGeneration(0);
+    await waitForQueryRead(mounted.harness.queryClient, listKey, listProgress);
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(listCalls).toBeGreaterThan(1);
     await releaseGeneration(1);
+    await confirmationRead;
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -600,21 +752,20 @@ describe("a review opened from the bell onto the Skills page", () => {
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
     const release = shell.hold("list");
-    const before = shell.callsTo("list").length;
+    observeListRequests(mounted.harness, shell);
+    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const requestArrived = waitForListRequest();
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      confirmationId,
+    );
 
     act(() => armNotes());
-    await waitFor(() =>
-      expect(shell.callsTo("list").length).toBeGreaterThan(before),
-    );
+    await requestArrived;
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     release();
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await confirmationRead;
     await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(CHANGED)).toBeNull();
@@ -669,6 +820,12 @@ describe("a review opened from the bell onto the Skills page", () => {
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
+    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const requestArrived = waitForListRequest();
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      reviewId,
+    );
 
     act(() =>
       armSkillReviewOpenIntent({
@@ -677,7 +834,7 @@ describe("a review opened from the bell onto the Skills page", () => {
         version: "built-in-w1",
       }),
     );
-    await waitFor(() => expect(listCalls).toBe(1));
+    await requestArrived;
     await user.click(
       within(strip).getByRole("button", { name: "traycer-review" }),
     );
@@ -693,9 +850,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       name: "traycer-review",
     });
     await releaseGeneration(0);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await confirmationRead;
 
     expect(
       screen
@@ -714,18 +869,28 @@ describe("a review opened from the bell onto the Skills page", () => {
     const mounted = mountSkillsPage(shell, "team", "admin");
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+    await waitForQueryCache(mounted.harness.queryClient, listKey, () => {
+      const state = mounted.harness.queryClient.getQueryState(listKey);
+      return state?.status === "success" && state.fetchStatus === "idle";
+    });
     holdSnapshots(mounted.harness, shell);
     holdLists = true;
 
+    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
+    const firstRequest = waitForListRequest();
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      confirmationId,
+    );
     act(() => armNotes());
-    await waitFor(() => expect(pendingLists).toHaveLength(1));
+    await firstRequest;
 
     listGeneration = 1;
     shell.skills = [skillWith([])];
     holdLists = false;
+    const newUserListKey = skillStoreQueryKeys.list("user-b", ENVIRONMENT_ID);
+    const newUserRequest = waitForListRequest();
     act(() => {
       useAuthStore.setState({
         status: "signed-in",
@@ -737,11 +902,13 @@ describe("a review opened from the bell onto the Skills page", () => {
         contextMetadata: { userId: "user-b", username: "b" },
       });
     });
-    await waitFor(() => expect(listCalls).toBeGreaterThan(1));
+    await newUserRequest;
+    await waitForQueryCache(mounted.harness.queryClient, newUserListKey, () => {
+      const state = mounted.harness.queryClient.getQueryState(newUserListKey);
+      return state?.status === "success" && state.fetchStatus === "idle";
+    });
     await releaseGeneration(0);
-    await waitFor(() =>
-      expect(mounted.harness.queryClient.isFetching()).toBe(0),
-    );
+    await confirmationRead;
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(CHANGED)).toBeNull();

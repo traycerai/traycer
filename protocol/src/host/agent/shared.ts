@@ -1049,6 +1049,16 @@ export const agentRunConfigSchemaV102 = lazySchema(() =>
     fastMode: z.boolean().nullable(),
   }),
 );
+/**
+ * The `agent.list@10.3` run config, frozen with that row when `@10.4` added
+ * the `screened` reach. Hand-frozen, so a key added to the head cannot reach
+ * it.
+ */
+export const agentRunConfigSchemaV103 = lazySchema(() =>
+  agentRunConfigSchemaV102.extend({
+    serviceTier: z.string().nullable(),
+  }),
+);
 /** `agent.list@10.3`: the concrete tier, or null when none is reported. */
 export const agentRunConfigSchema = lazySchema(() =>
   agentRunConfigSchemaV102.extend({
@@ -1199,6 +1209,28 @@ export const agentSummarySchemaV102 = lazySchema(() =>
   }),
 );
 
+/**
+ * Frozen `agent.list@10.3` row, before the `screened` reach: `reach` keeps the
+ * two values a 10.3 peer's enum accepts.
+ */
+export const agentSummarySchemaV103 = lazySchema(() =>
+  agentSummarySchemaV102.extend({
+    runConfig: agentRunConfigSchemaV103.nullable().default(null),
+  }),
+);
+
+/**
+ * `agent.list@10.4`'s reach: {@link agentReachSchema}'s two values, and
+ * `screened` for another team's bot that a message from this host reaches
+ * only through that team's review. A host answers `screened` to a `@10.4`
+ * caller only, and `other_principal` in its place to an older one, which can
+ * send it nothing either (`responseGrowthProjectionGated`).
+ */
+export const agentListReachSchema = lazySchema(() =>
+  z.enum(["same_principal", "other_principal", "screened"]),
+);
+export type AgentListReach = z.infer<typeof agentListReachSchema>;
+
 // THE CANONICAL NAME STAYS ON THE HEAD, which is the rule
 // `head-names-canonical-alias.test.ts` enforces: writing the new row under a
 // suffix would leave `agentSummarySchema` exported, structurally plausible and
@@ -1207,7 +1239,7 @@ export const agentSummarySchemaV102 = lazySchema(() =>
 // Built off the live base rather than `agentSummarySchemaV90`, which pins the
 // harness id major 9 shipped: this row is the head (major 10) and tracks the
 // live enum. It carries every key the frozen major-9 minors carry
-// (`runConfig`, the session facet, `archived`), so a 10.3 answer downgrades to
+// (`runConfig`, the session facet, `archived`), so a 10.4 answer downgrades to
 // 9.2 by dropping rows, the run tuple, the reach pair and the service tier.
 export const agentSummarySchema = lazySchema(() =>
   releasedAgentSummarySchema.extend({
@@ -1255,9 +1287,13 @@ export const agentSummarySchema = lazySchema(() =>
      * Whether a message from this host can reach the agent, or `null` when the
      * answering host predates the field. An `other_principal` agent is listed
      * and its transcript may be readable, but `agent.sendMessage` refuses it
-     * with `principal_mismatch`.
+     * with `principal_mismatch`. A `screened` agent is another team's bot: a
+     * message to it is held for that team's review, the bot never replies,
+     * and the sender receives the team's decision as a message from Traycer.
+     * Its `capabilities.sendMessage` is true only for a caller that can
+     * receive that decision (an agent with an inbox).
      */
-    reach: agentReachSchema.nullable(),
+    reach: agentListReachSchema.nullable(),
     /**
      * What the answering host last observed about the agent's host. `unknown`
      * unless a source this host is authorized to read said otherwise, and
@@ -1522,6 +1558,19 @@ export const listAgentsResponseSchemaV102 = lazySchema(() =>
 );
 
 /**
+ * The `agent.list@10.3` response, frozen when `@10.4` added the `screened`
+ * reach. See {@link agentSummarySchemaV103}.
+ */
+export const listAgentsResponseSchemaV103 = lazySchema(() =>
+  listAgentsResponseSchemaV101.extend({
+    agents: z.array(agentSummarySchemaV103),
+  }),
+);
+export type ListAgentsResponseV103 = z.infer<
+  typeof listAgentsResponseSchemaV103
+>;
+
+/**
  * `agent.sendMessage@1.0` - fire-and-forget enqueue from one agent to
  * another. Distinct from `chat.subscribe`'s `send` action: that surface
  * streams a turn back to a UI client; this surface hands a prompt off to
@@ -1601,9 +1650,40 @@ export type SendAgentMessageRequestV12 = z.infer<
  * `null` when no reply is expected (one-shot delivery or a final reply
  * that itself closes a thread).
  */
-export const sendAgentMessageResponseSchema = lazySchema(() =>
+/**
+ * The `agent.sendMessage@1.0`-`@1.2` response, frozen when `@1.3` added
+ * `screening`. A host never answers a caller below `@1.3` for a message it
+ * held for review: it refuses that send before anything is held, so an older
+ * caller cannot report a held message as sent.
+ */
+export const sendAgentMessageResponseSchemaV10 = lazySchema(() =>
   z.object({
     responseId: z.string().nullable(),
+  }),
+);
+export type SendAgentMessageResponseV10 = z.infer<
+  typeof sendAgentMessageResponseSchemaV10
+>;
+
+/**
+ * `agent.sendMessage@1.3`. `screening` is set when the message went to a bot
+ * in another environment, which only that team's review can release:
+ * `pending` while it is held, and `decided` when a retry finds the team has
+ * already decided it (an approval may already have released it). Traycer
+ * reports the decision to the sending agent separately, as a message from
+ * Traycer, so a `decided` replay can follow that report. The bot never
+ * replies. `null` for every other send.
+ */
+export const sendAgentMessageResponseSchema = lazySchema(() =>
+  sendAgentMessageResponseSchemaV10.extend({
+    screening: z
+      .object({
+        reviewId: z.string().min(1),
+        status: z.enum(["pending", "decided"]),
+        /** True when the sender is a terminal agent, whose decision arrives once it moves into a chat on this computer. */
+        decisionAfterConversion: z.boolean(),
+      })
+      .nullable(),
   }),
 );
 export type SendAgentMessageResponse = z.infer<

@@ -978,16 +978,15 @@ const DROP_OVERSHOOT = 18;
 
 /**
  * `railTerminals` ended up above the divider, however the gesture got it there.
- * Terminals heads a three-member stack, so dragging its icon carries the whole
- * stack (Terminals, Browsers, Simulators) above the divider together.
+ * Terminals stands alone in the shipped rail, so dragging its icon moves only
+ * Terminals above the divider.
  *
  * The shipped rail carries no dividers (L-155), so the rail plan puts one in
  * first through the product's own add-divider action - between Artifacts and
- * Terminals, so Terminals is the icon beside the divider and the measured
- * geometry the overshoot is tuned on is unchanged.
+ * Terminals. Terminals crosses on its own, leaving the divider before Browsers
+ * and the Browsers+Simulators stack.
  *
- * `stack:railBots+railArtifacts`,
- * `stack:railTerminals+railBrowsers+railSimulators` and
+ * `stack:railBots+railArtifacts`, `stack:railBrowsers+railSimulators` and
  * `stack:railGitDiff+railPullRequests` are the shipped rail's stack LINKS
  * (L-166), each named after the members it joins. A link is a member of the
  * order like any other entry, so they are named here; the rail draws each
@@ -998,10 +997,10 @@ const TERMINALS_ABOVE_THE_DIVIDER = [
   "stack:railBots+railArtifacts",
   "railArtifacts",
   "railTerminals",
-  "stack:railTerminals+railBrowsers+railSimulators",
-  "railBrowsers",
-  "railSimulators",
   "divider:1",
+  "railBrowsers",
+  "stack:railBrowsers+railSimulators",
+  "railSimulators",
   "railGitDiff",
   "stack:railGitDiff+railPullRequests",
   "railPullRequests",

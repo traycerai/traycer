@@ -9,9 +9,14 @@ import {
 
 const harness = vi.hoisted(() => ({
   scope: {} as Record<string, unknown>,
-  createSandbox:
-    vi.fn<(input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>>(),
-  authorityActivate: vi.fn<(hostId: string) => Promise<ActivateResult>>(),
+  auth: {
+    environmentCloud: () => ({ onOriginSignIn: () => true }),
+    createSandbox:
+      vi.fn<
+        (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
+      >(),
+    listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  },
   entry: null as HostDirectoryEntry | null,
   runnerHost: null as IRunnerHost | null,
 }));
@@ -33,10 +38,7 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  const auth = {
-    environmentCloud: () => ({ onOriginSignIn: () => true }),
-    createSandbox: harness.createSandbox,
-  };
+  const { auth } = harness;
   const directory = {
     knownHostIds: () => [],
     getLocalEntry: () => null,
@@ -97,19 +99,25 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => {
   return { useDurableStreamTransportFactory: () => open };
 });
 
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SandboxCreateRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { ActivateResult } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  SandboxCreateFetchResult,
+  SandboxListFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
@@ -121,6 +129,9 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 
 const NEW_HOST_ID = "sandbox-under-test";
 const SANDBOX = {
@@ -135,40 +146,36 @@ beforeEach(() => {
   authority = mountTestSelectionAuthority({ hosts: [], pool: "ready" });
   harness.scope = { host: null, status: "unreachable" };
   harness.entry = null;
-  harness.createSandbox.mockReset();
-  harness.authorityActivate.mockReset();
-  harness.authorityActivate.mockImplementation((hostId) =>
-    authority.activate(hostId),
-  );
+  harness.auth.createSandbox.mockReset();
+  harness.auth.listSandboxes.mockReset();
   harness.runnerHost = createFakeRunnerHost({
-    selectionAuthority: {
-      ...createInertSelectionAuthorityClient(),
-      activate: harness.authorityActivate,
-    },
+    selectionAuthority: createInertSelectionAuthorityClient(),
   });
 });
 
 afterEach(() => {
   cleanup();
+  closeSandboxDetails();
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSelectionAuthorityStore.getState().reset();
 });
 
-function renderOverview(): void {
+function renderOverview(): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
   if (harness.runnerHost === null) throw new Error("runner host not built");
   render(
     <RunnerHostProvider runnerHost={harness.runnerHost}>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={client}>
         <TooltipProvider>
           <HostSettingsPanel />
+          <SandboxDetailsDrawerHost />
         </TooltipProvider>
       </QueryClientProvider>
     </RunnerHostProvider>,
   );
+  return client;
 }
 
 describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reachable", () => {
@@ -285,41 +292,56 @@ describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reach
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it("Start a sandbox creates the Personal sandbox and makes it the app's computer once it is listed and ready", async () => {
+  it("shows the accepted sandbox in Details until a post-create list can establish its absence", async () => {
     authority.publishFleet([SANDBOX], null);
     authority.connectComputer(NEW_HOST_ID);
     harness.entry = sandboxHostEntry(NEW_HOST_ID, null);
-    harness.createSandbox.mockResolvedValue({
+    harness.auth.createSandbox.mockResolvedValue({
       kind: "ok",
       accepted: {
         sandboxId: "sbx_under_test",
         hostId: NEW_HOST_ID,
         sandbox: sandboxSummaryFixture({
           id: "sbx_under_test",
+          displayName: "Personal workbench",
           hostId: NEW_HOST_ID,
           state: "awake",
         }),
       },
     });
-    renderOverview();
-
+    const client = renderOverview();
+    const list = sandboxListQueryOptions(harness.auth, null, true);
+    harness.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: [] },
+      }),
+    );
+    await client.fetchQuery(list);
     fireEvent.click(screen.getByRole("button", { name: "Start a sandbox" }));
 
-    await waitFor(() =>
-      expect(harness.authorityActivate).toHaveBeenCalledExactlyOnceWith(
-        NEW_HOST_ID,
-      ),
-    );
-    expect(harness.createSandbox).toHaveBeenCalledOnce();
-    expect(harness.createSandbox.mock.calls[0]?.[0]).toMatchObject({
+    expect(
+      await screen.findByRole("heading", { name: "Personal workbench" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/it was destroyed/)).toBeNull();
+    harness.auth.listSandboxes.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await expect(client.fetchQuery(list)).rejects.toThrow("offline");
+    });
+    expect(
+      screen.getByRole("heading", { name: "Personal workbench" }),
+    ).toBeTruthy();
+    await act(async () => {
+      await client.fetchQuery(list);
+    });
+    expect(await screen.findByText(/it was destroyed/)).toBeTruthy();
+    expect(harness.auth.createSandbox).toHaveBeenCalledOnce();
+    expect(harness.auth.createSandbox.mock.calls[0]?.[0]).toMatchObject({
       environmentId: null,
       os: "linux",
     });
-    await waitFor(() =>
-      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-        kind: "computer",
-        hostId: NEW_HOST_ID,
-      }),
-    );
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "pool",
+    });
   });
 });

@@ -60,7 +60,6 @@ export function HostChoiceFilters(props: {
   readonly ownerKey: string | null;
   readonly onFilter: (type: HostTypeFilter) => void;
   readonly onOwner: (key: string | null) => void;
-  readonly countLabel: string;
 }): ReactNode {
   const options = useMemo(() => ownerOptions(props.choices), [props.choices]);
   const types: HostTypeFilter[] = ["all", "computers", "sandboxes", "offline"];
@@ -70,29 +69,39 @@ export function HostChoiceFilters(props: {
   ) {
     types.push("agent-sandboxes");
   }
+  const showOwners = options.length > 1 || props.ownerKey !== null;
   return (
-    <div className="shrink-0 space-y-1 px-2 py-1">
+    // The owner filter shares the chips' line while both fit, and takes the
+    // next line when they do not.
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
+      {/* One line at any width: a chip that does not fit scrolls into view. */}
       <div
         role="group"
         aria-label="Filter by type"
-        className="flex flex-wrap gap-0.5"
+        className="flex max-w-full gap-0.5 overflow-x-auto overscroll-contain [scrollbar-width:none]"
       >
         {types.map((type) => (
           <Button
             key={type}
             type="button"
-            size="xs"
+            size="segment"
             variant="ghost"
+            className="shrink-0"
             aria-pressed={props.filter === type}
-            onClick={() => props.onFilter(type)}
+            onClick={(event) => {
+              event.currentTarget.scrollIntoView({
+                block: "nearest",
+                inline: "nearest",
+              });
+              props.onFilter(type);
+            }}
           >
             {TYPE_LABELS[type]}
           </Button>
         ))}
       </div>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-ui-xs text-muted-foreground">
-        <span role="status">{props.countLabel}</span>
-        {options.length > 1 || props.ownerKey !== null ? (
+      {showOwners ? (
+        <div className="ms-auto flex min-w-0">
           <Select
             value={props.ownerKey === null ? "all" : `owner:${props.ownerKey}`}
             onValueChange={(value) =>
@@ -115,8 +124,8 @@ export function HostChoiceFilters(props: {
               ))}
             </SelectContent>
           </Select>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }

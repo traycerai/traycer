@@ -163,11 +163,13 @@ function sessionTileWithOptions(
     readonly viewports?: BrowserSessionsState["viewports"];
     readonly openTab?: BrowserSessionsState["openTab"];
     readonly attachTab?: BrowserSessionsState["attachTab"];
+    readonly unsupportedMessage?: string;
   },
 ) {
   const sessions: BrowserSessionsState = {
     hostId: session.hostId,
-    lifecycle: "live",
+    lifecycle:
+      options.unsupportedMessage === undefined ? "live" : "unsupported",
     inventoryReady: options.inventoryReady,
     retryCrashedTab: options.retryCrashedTab,
     supportsNativeBrowserShape: options.supportsNativeBrowserShape,
@@ -182,7 +184,7 @@ function sessionTileWithOptions(
     connectionGeneration: 1,
     items: [session],
     viewports: options.viewports ?? {},
-    errorMessage: null,
+    errorMessage: options.unsupportedMessage ?? null,
     retry: vi.fn(),
     openTab: options.openTab ?? vi.fn(),
     prepareOpenTab: vi.fn(),
@@ -563,6 +565,46 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   expect(screen.getByRole("textbox", { name: "Browser IME input" })).toBe(ime);
   expect(ime).toHaveProperty("disabled", false);
   expect(streamClient.sessions).toEqual([stream]);
+});
+
+it("replaces a held frame with the host's refusal once the browser stream turns unsupported", () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: AWAKE,
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
+  });
+  const view = renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: VIEWER,
+      inventoryReady: true,
+      supportsNativeBrowserShape: true,
+      viewports: ownedFixedViewport(SESSION_ID, "tab-1"),
+    }),
+  );
+  const stream = liveStream({ streamClient });
+  open(stream);
+  paintFrame(stream);
+  expect(screen.getByAltText("Browser screencast")).toBeTruthy();
+
+  view.rerender(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: VIEWER,
+      inventoryReady: false,
+      supportsNativeBrowserShape: false,
+      unsupportedMessage: "This host doesn't support browsers. Update it.",
+    }),
+  );
+
+  expect(screen.getByTestId("browser-tab-unsupported").textContent).toBe(
+    "This host doesn't support browsers. Update it.",
+  );
+  expect(screen.queryByAltText("Browser screencast")).toBeNull();
 });
 
 it("keeps a dormant placeholder scoped to its frame identity and cache generation", () => {

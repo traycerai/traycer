@@ -34,10 +34,6 @@ import {
   configWorktreesSetRequestSchema,
   configWorktreesSetRequestSchemaV10,
   configWorktreesSetResponseSchema,
-  configVisualizationGetRequestSchema,
-  configVisualizationResponseSchema,
-  configVisualizationSetRequestSchema,
-  configVisualizationSetResponseSchema,
   configSessionNamesGetRequestSchema,
   configSessionNamesResponseSchema,
   configSessionNamesSetRequestSchema,
@@ -268,22 +264,6 @@ export const configWorktreesSetUpgradeV10ToV11 = defineUpgradePath<
     recoverMissing: null,
   }),
   upgradeResponse: (response) => ({ ...response, recoverMissing: false }),
-});
-
-/** Reads whether agents get the page tools. */
-export const configVisualizationGetV10 = defineRpcContract({
-  method: "config.visualization.get",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configVisualizationGetRequestSchema,
-  responseSchema: configVisualizationResponseSchema,
-});
-
-/** Turns the page tools on or off for agents launched from now on. */
-export const configVisualizationSetV10 = defineRpcContract({
-  method: "config.visualization.set",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configVisualizationSetRequestSchema,
-  responseSchema: configVisualizationSetResponseSchema,
 });
 
 /** Reads the Claude terminal session name template. */

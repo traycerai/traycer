@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV210,
+  type HostNotificationCloudEntryV212,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -10,6 +10,7 @@ import {
   parseHostOperationCommonPayload,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatSender,
+  type HostOperationCommonPayload,
   type HostNotificationKnownPayload,
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
@@ -42,7 +43,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -53,6 +54,22 @@ export function formatHostNotificationPresentation(
     known === null || known.kind === "epic"
       ? null
       : parseHostNotificationChatSender(entry.payload);
+  const common =
+    entry.kind === "host.operation.finished"
+      ? parseHostOperationCommonPayload(entry.payload)
+      : null;
+  return formatKnownHostNotificationPresentation(entry, known, sender, common);
+}
+
+/** For feed readers that already validated this entry's payload against its
+ * kind. Use the same result for display and navigation, including null for
+ * unknown or malformed payloads. */
+export function formatKnownHostNotificationPresentation(
+  entry: HostNotificationCloudEntryV212,
+  known: HostNotificationKnownPayload | null,
+  sender: HostNotificationChatSender | null,
+  common: HostOperationCommonPayload | null,
+): HostNotificationPresentation {
   const { agentName, title, agentContext } = knownPresentationContext(
     known,
     sender,
@@ -117,11 +134,7 @@ export function formatHostNotificationPresentation(
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
     case "host.operation.finished":
-      return hostOperationFinishedPresentation(
-        entry.outcome,
-        entry.payload,
-        known,
-      );
+      return hostOperationFinishedPresentation(entry.outcome, common, known);
     // Host-composed title, agent-authored reason as the context. The reason is
     // the only thing that says WHICH wall was hit, so it leads the body; a
     // payload this build cannot parse still gets the title and the status.
@@ -132,12 +145,11 @@ export function formatHostNotificationPresentation(
       };
     // Host-composed titles. The subject is the secret's NAME (or, for a
     // request that names only a destination, the destination); the agent's
-    // reason stays in the payload for the approval card and is not put into
-    // copy that also reaches email and hooks.
+    // reason is never put into copy.
     case "secret.grant.requested":
       return {
         title: "Secret requested",
-        body: `${secretGrantRequestSubject(known) ?? "A sandbox agent"} • ${resolvableRequestStatus(entry.resolvedAt, "Waiting for your decision", secretGrantDecidedBy(known) ?? "Decided")}`,
+        body: `${secretGrantRequestSubject(known) ?? "A secret"} • Requested by a sandbox agent`,
       };
     case "secret.export.minted":
       return {
@@ -307,6 +319,50 @@ export function formatHostNotificationPresentation(
               )
             : "A comment thread was deleted",
       };
+    case "a2a.review.decided":
+      return {
+        title: a2aReviewDecidedTitle(known),
+        body: "Your agent's message to a team's bot",
+      };
+    case "a2a.review.pending":
+      return {
+        title: a2aReviewPendingTitle(
+          known?.kind === "a2a_review_pending" ? known.pendingCount : null,
+          "your team",
+        ),
+        body: "Open the review queue to approve or reject them",
+      };
+  }
+}
+
+/**
+ * The waiting count's title for `teamName` ("your team" when the reader
+ * cannot name it). A count this build cannot read says only that some wait.
+ */
+export function a2aReviewPendingTitle(
+  pendingCount: number | null,
+  teamName: string,
+): string {
+  if (pendingCount === null) {
+    return `Messages waiting for ${teamName}'s review`;
+  }
+  return pendingCount === 1
+    ? `1 message waiting for ${teamName}'s review`
+    : `${String(pendingCount)} messages waiting for ${teamName}'s review`;
+}
+
+/** Approval releases the message toward the bot; it never claims receipt. */
+function a2aReviewDecidedTitle(
+  known: HostNotificationKnownPayload | null,
+): string {
+  if (known?.kind !== "a2a_review_decided") return "Message reviewed";
+  switch (known.decision) {
+    case "approved":
+      return "Approved and released for delivery";
+    case "rejected":
+      return "Rejected and not released to the bot";
+    case "withheld":
+      return "Approved, but not released: access changed";
   }
 }
 
@@ -758,21 +814,6 @@ function secretGrantRequestSubject(
   return known.secretName ?? known.destination;
 }
 
-/**
- * "Approved by Ana" or "Declined by Ana" for a resolved request whose payload
- * names who answered (a team's other admins read it), else `null`.
- */
-function secretGrantDecidedBy(
-  known: HostNotificationKnownPayload | null,
-): string | null {
-  if (known?.kind !== "secret_grant_request") return null;
-  const decidedBy = known.decidedBy ?? null;
-  if (decidedBy === null) return null;
-  if (known.decision === "approved") return `Approved by ${decidedBy}`;
-  if (known.decision === "declined") return `Declined by ${decidedBy}`;
-  return null;
-}
-
 function secretExportMintedSubject(
   known: HostNotificationKnownPayload | null,
 ): string | null {
@@ -809,11 +850,10 @@ function browserHumanNeededReason(
  */
 function hostOperationFinishedPresentation(
   outcome: HostNotificationOutcome,
-  payload: Record<string, unknown>,
+  common: HostOperationCommonPayload | null,
   known: HostNotificationKnownPayload | null,
 ): HostNotificationPresentation {
   const operationCopy = known === null ? null : hostOperationKnownCopy(known);
-  const common = parseHostOperationCommonPayload(payload);
   return {
     title:
       operationCopy?.title ??
@@ -875,6 +915,8 @@ export function hostOperationKnownCopy(
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1024,6 +1066,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
   }
 }
@@ -1071,6 +1115,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
   }
 }
@@ -1118,6 +1164,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
   }
 }
@@ -1170,6 +1218,8 @@ function knownStoppedReason(
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
   }
 }
@@ -1221,6 +1271,8 @@ function knownProviderId(
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return null;
   }
 }
@@ -1291,6 +1343,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return false;
   }
 }
@@ -1344,6 +1398,8 @@ function knownAgentStoppedPending(
     case "collab_comment_added":
     case "collab_thread_resolved":
     case "collab_thread_deleted":
+    case "a2a_review_decided":
+    case "a2a_review_pending":
       return "none";
   }
 }

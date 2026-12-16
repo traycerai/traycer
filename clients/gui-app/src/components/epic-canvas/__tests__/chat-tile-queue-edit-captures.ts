@@ -46,3 +46,9 @@ interface CreateChatCall {
   readonly reply: PromiseWithResolvers<CreateChatResponseV12>;
 }
 export const createChatCapture: { calls: CreateChatCall[] } = { calls: [] };
+
+export const createChatMutationTestState: {
+  mutateAsync:
+    | ((request: CreateChatMutationInput) => Promise<CreateChatResponseV12>)
+    | null;
+} = { mutateAsync: null };

@@ -230,6 +230,7 @@ describe("RootDndProvider ends the drag even when commitSidebarReparentDrop thro
       nodeId: child,
       ownerUserId: null,
       mentionOnly: false,
+      chatRow: false,
     };
 
     const router = buildRouter(() => (

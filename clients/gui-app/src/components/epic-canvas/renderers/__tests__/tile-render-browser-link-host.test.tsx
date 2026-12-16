@@ -182,7 +182,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: pickerHarness.hosts,
     readHosts: () => pickerHarness.hosts,
-    activeHostId: sessionsHarness.canvasHostId,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,

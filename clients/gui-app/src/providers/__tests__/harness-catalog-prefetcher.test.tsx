@@ -119,7 +119,6 @@ describe("HarnessCatalogPrefetcher", () => {
     hostBindingMock.current = { hostClient: client };
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: mockLocalHostEntry.hostId,
       targetHostId: mockLocalHostEntry.hostId,
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
@@ -179,7 +178,6 @@ describe("HarnessCatalogPrefetcher", () => {
     hostBindingMock.current = { hostClient: client };
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: mockLocalHostEntry.hostId,
       targetHostId: mockLocalHostEntry.hostId,
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },

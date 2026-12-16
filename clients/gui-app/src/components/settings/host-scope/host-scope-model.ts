@@ -47,7 +47,7 @@ export interface HostScopeOption {
   readonly name: string;
   /** This client's own machine — the one whose service we can install/restart. */
   readonly isLocalMachine: boolean;
-  /** The app-wide active host: where new work lands, what the bell reads. */
+  /** Whether the authority currently resolves to this computer. */
   readonly isActive: boolean;
   /** In the runtime directory with a dialable URL — i.e. administrable. */
   readonly connectable: boolean;
@@ -335,7 +335,7 @@ function sandboxFactsOf(
  * (`transitDestinationOf`) or once it has left a `creating` the registry still
  * reads, or the row's when the registry has said nothing.
  */
-function sandboxStateOf(
+export function sandboxStateOf(
   knownState: HostSandboxState | null,
   summary: SandboxSummary | null,
 ): HostSandboxState | null {
@@ -485,14 +485,11 @@ export function resolveHostName(
 }
 
 /**
- * Stable ordering: this machine, then the active host, then everything else
- * alphabetically. Deliberately NOT sorted by health — a list that reorders
- * itself when a host blinks would move a row out from under the pointer mid-
- * click, and the registry keeps polling underneath it.
+ * Keep this machine first, then sort by name. Changes in connectivity must
+ * never move a row under the pointer while the registry is polling.
  */
 function compareHostOptions(a: HostScopeOption, b: HostScopeOption): number {
   if (a.isLocalMachine !== b.isLocalMachine) return a.isLocalMachine ? -1 : 1;
-  if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
   return a.name.localeCompare(b.name);
 }
 

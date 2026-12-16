@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
 import {
   useCallback,
@@ -25,6 +26,11 @@ import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-
 import { BrowserCreatePicker } from "./browser-create-picker";
 import { useBrowserListModel } from "./use-browser-list-model";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "@/components/settings/host-scope/host-picker-action-row";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useBrowserLinkHostChoices } from "./browser-link-host-choices";
@@ -66,6 +72,7 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
 
 /** The Browsers header's other controls: search, and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
   // Search waits for something to search. The filter stays: it also holds
@@ -79,6 +86,8 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label="Search browsers"
           data-testid="epic-browsers-panel-search"
           onClick={() => openSearch(props.tabId, BROWSERS_PANEL_ID, "")}
@@ -101,6 +110,7 @@ export function BrowserOfflineFilter(props: {
   readonly tabId: string;
   readonly mobile: boolean;
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const hostMenuTrigger = useRef<HTMLDivElement>(null);
   const hostMenuContent = useRef<HTMLDivElement>(null);
@@ -120,6 +130,7 @@ export function BrowserOfflineFilter(props: {
   );
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const placement = useColumnOverlayPlacement("row");
+  const showFilter = filterOpen && !opening;
   const label = preferences.showOffline
     ? "Filter browsers, 1 filter active"
     : "Filter browsers";
@@ -127,9 +138,9 @@ export function BrowserOfflineFilter(props: {
   return (
     <DropdownMenu
       modal={false}
-      open={filterOpen}
+      open={showFilter}
       onOpenChange={(open) =>
-        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open)
+        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open && !opening)
       }
     >
       <DropdownMenuTrigger asChild>
@@ -137,6 +148,8 @@ export function BrowserOfflineFilter(props: {
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
+          retainEnabledAppearance={opening}
           aria-label={label}
           data-testid={
             props.mobile
@@ -240,14 +253,14 @@ function BrowserHostFilterChoices(props: {
   const actions = (
     <>
       {missingPin ? (
-        <p role="status">The selected host is unavailable.</p>
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
+          The selected host is unavailable.
+        </p>
       ) : null}
-      <Button
+      <button
         type="button"
-        size="sm"
-        variant="ghost"
         aria-pressed={hostPin.selection === null}
-        className="w-full justify-start"
+        className={HOST_PICKER_ACTION_ROW}
         onClick={() => {
           hostPin.setSelection(null);
           props.onAccepted();
@@ -257,32 +270,33 @@ function BrowserHostFilterChoices(props: {
         <span className="min-w-0 flex-1 truncate text-end text-muted-foreground">
           {followingHostName}
         </span>
-        {hostPin.selection === null ? <Check aria-hidden /> : null}
-      </Button>
+        {hostPin.selection === null ? (
+          <Check aria-hidden className="size-4 shrink-0 text-primary" />
+        ) : null}
+      </button>
       {options.isLoading ? (
-        <p role="status">
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
           {choices.length === 0 ? "Loading hosts…" : "Loading more hosts…"}
         </p>
       ) : null}
       {options.listsFailed && !options.isLoading ? (
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
+          className={HOST_PICKER_ACTION_ROW}
           onClick={options.retryLists}
         >
-          <RotateCcw aria-hidden />
+          <RotateCcw aria-hidden className={HOST_PICKER_ACTION_ICON} />
           {choices.length === 0
             ? "Try loading hosts again"
             : "Retry loading missing hosts"}
-        </Button>
+        </button>
       ) : null}
     </>
   );
   if (choices.length === 0 && (options.isLoading || options.listsFailed)) {
     return (
       <>
-        <DropdownMenuLabel>Open links on</DropdownMenuLabel>
+        <DropdownMenuLabel className="ms-0.5">Open links on</DropdownMenuLabel>
         {actions}
       </>
     );

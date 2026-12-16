@@ -518,6 +518,19 @@ function paneStyleFor(
   return width === null ? undefined : { width, maxWidth: "100%", flex: "none" };
 }
 
+const DOCK_PANE_HEIGHT = queryPositiveInt(
+  new URLSearchParams(window.location.search),
+  "paneHeight",
+);
+
+function paneHeightStyle():
+  | { readonly height: number; readonly flex: "none" }
+  | undefined {
+  return DOCK_PANE_HEIGHT === null
+    ? undefined
+    : { height: DOCK_PANE_HEIGHT, flex: "none" };
+}
+
 function attachmentScopeFor(count: number): ChatAttachmentScopeValue | null {
   return count > 0 ? ATTACHMENT_SCOPE : null;
 }
@@ -568,6 +581,7 @@ function acquireFixtureChatSession(
             requestsProtocolSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         }),
@@ -1047,7 +1061,7 @@ export function LowerDockRowFixture(): ReactElement {
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
-        style={keyboardRow ? { height: 194, flex: "none" } : undefined}
+        style={keyboardRow ? { height: 194, flex: "none" } : paneHeightStyle()}
       >
         <div
           ref={transcript}

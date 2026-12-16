@@ -79,6 +79,11 @@ vi.mock("../logger", () => ({
 
 const LOADER = "traycer-sandbox://page/index.html";
 const APP_URL = "app://renderer/index.html";
+const ARTIFACT_SITE_PAGE =
+  "traycer-sandbox://artifact-myart/m/abc123/index.html";
+const ARTIFACT_MOUNT_HOST_PAGE =
+  "traycer-sandbox://artifact-myart--abc123/index.html";
+const ARTIFACT_SITE_NO_MOUNT = "traycer-sandbox://artifact-myart/page.html";
 
 function isRequestHandler(value: unknown): value is RequestHandler {
   return typeof value === "function";
@@ -228,6 +233,7 @@ describe("permission handlers", () => {
       mediaTypes: ["audio"],
     };
     expect(requestPermission("clipboard-read", details)).toBe(false);
+    expect(requestPermission("fullscreen", details)).toBe(false);
     expect(requestPermission("media", details)).toBe(false);
     expect(
       checkPermission("media", {
@@ -236,6 +242,56 @@ describe("permission handlers", () => {
         mediaType: "audio",
       }),
     ).toBe(false);
+    expect(
+      checkPermission("fullscreen", {
+        isMainFrame: false,
+        requestingUrl: "https://example.com/embed",
+      }),
+    ).toBe(false);
+  });
+
+  // The two shapes `parseSandboxArtifactUrl` accepts. The fullscreen grant
+  // lets a `<video>` on a served artifact page go fullscreen, and must not
+  // widen what such a page may ask the person's device for.
+  it.each([
+    ["a site URL naming its mount", ARTIFACT_SITE_PAGE],
+    ["a per-mount host URL", ARTIFACT_MOUNT_HOST_PAGE],
+  ])(
+    "grants an artifact page at %s fullscreen and nothing else",
+    (_shape, requestingUrl) => {
+      const subframe = { isMainFrame: false, requestingUrl };
+      expect(requestPermission("fullscreen", subframe)).toBe(true);
+      expect(checkPermission("fullscreen", subframe)).toBe(true);
+      for (const permission of [
+        "clipboard-read",
+        "clipboard-sanitized-write",
+        "geolocation",
+      ]) {
+        expect(requestPermission(permission, subframe)).toBe(false);
+        expect(checkPermission(permission, subframe)).toBe(false);
+      }
+      expect(
+        requestPermission("media", { ...subframe, mediaTypes: ["video"] }),
+      ).toBe(false);
+      expect(
+        checkPermission("media", { ...subframe, mediaType: "audio" }),
+      ).toBe(false);
+    },
+  );
+
+  // Only a served artifact page gets fullscreen: a loader keeps the app's own
+  // fullscreen through the overlay owner, whatever it declares in `?perm=`.
+  it.each([
+    ["the loader", LOADER],
+    [
+      "the loader declaring every permission",
+      `${LOADER}?perm=camera,microphone,geolocation,clipboard-write`,
+    ],
+    ["an artifact site URL naming no mount", ARTIFACT_SITE_NO_MOUNT],
+  ])("refuses fullscreen to %s", (_url, requestingUrl) => {
+    const subframe = { isMainFrame: false, requestingUrl };
+    expect(requestPermission("fullscreen", subframe)).toBe(false);
+    expect(checkPermission("fullscreen", subframe)).toBe(false);
   });
 
   it("keeps the main-frame grants: dictation mic, clipboard, fullscreen", () => {

@@ -29,10 +29,9 @@ import {
   releasePointer,
 } from "../support/layout-editor/input.ts";
 import {
-  HOST_ROWS,
   collapsedReadingsProblems,
-  hostMenuProblems,
-  openHostMenu,
+  accountMenuProblems,
+  openAccountMenu,
   readReadings,
   readingPopoverProblems,
   readingsRowProblems,
@@ -2204,9 +2203,8 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   await waitForFiniteAnimations(page);
   const violations = violationLog();
   const rail = await page.evaluate<RailGroupRead | null>(RAIL_GROUP_PROBE);
-  // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
-  // (and Simulators where a task has one): the case is about the group that
-  // holds Artifacts, whichever others the rail draws.
+  // The shipped rail stacks Bots with Artifacts and Browsers with Simulators.
+  // This case is about the group that holds Artifacts.
   checkArtifactsGroupCount(violations, rail);
 
   // Opening a row's disclosure selects its region (`toggleRow`), and the
@@ -2858,32 +2856,16 @@ test.describe("the shell with the panel loaded on the left", () => {
     await assertDividerRowDrags(getPage());
   });
 
-  test("the account menu opens on one click toward the content, inside the window and no wider than 256px, and a long offline host name is readable in full from its tooltip", async () => {
+  test("the account menu opens on one click toward the content, inside the window and no wider than 256px", async () => {
     const page = getPage();
-    await openHostMenu(page);
+    await openAccountMenu(page);
     expect(
-      await hostMenuProblems(page, "right"),
+      await accountMenuProblems(page, "right"),
       "G4: the account menu on a left strip",
     ).toEqual([]);
-    // The disabled offline row still exposes its truncated name on hover.
-    const offline = HOST_ROWS[1];
-    const row = page.getByTestId(`user-menu-host-option-${offline.hostId}`);
-    await expect(row).toHaveAttribute("aria-disabled", "true");
-    await expect(row.getByText("offline", { exact: true })).toBeVisible();
-    await row.hover();
-    await expect(
-      page.getByRole("tooltip").filter({ hasText: offline.fullName }),
-    ).toHaveText(offline.fullName);
-    const online = HOST_ROWS[0];
-    await page.getByTestId(`user-menu-host-option-${online.hostId}`).hover();
-    await expect(
-      page.getByRole("tooltip").filter({ hasText: online.fullName }),
-    ).toContainText(online.fullName);
-    await moveTo(page, 1, 1);
-    await waitUntil(
-      page,
-      `document.querySelector('[role="tooltip"]') === null`,
-    );
+    const menu = page.getByTestId("user-menu-content");
+    await expect(menu.getByTestId("user-menu-manage-hosts")).toBeVisible();
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(0);
     await pressKey(page, "Escape");
     await waitUntil(
       page,
@@ -3021,9 +3003,9 @@ test.describe("the shell with the panel loaded on the right", () => {
       sidebar: "right",
       collapsed: false,
     });
-    await openHostMenu(page);
+    await openAccountMenu(page);
     expect(
-      await hostMenuProblems(page, "left"),
+      await accountMenuProblems(page, "left"),
       "G4: the account menu on a right strip",
     ).toEqual([]);
     await waitUntil(

@@ -22,14 +22,7 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  * cap matches the drag-time cap of half the layout row, so a persisted
  * width never starves the canvas on a small window.
  */
-import {
-  memo,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,7 +39,11 @@ import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sideba
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentation";
-import { TaskPanelMoreMenu } from "@/components/task-bots/task-panel/task-panel";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import {
+  OpeningTaskMore,
+  TaskPanelMoreMenu,
+} from "@/components/task-bots/task-panel/task-panel";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
@@ -142,6 +139,8 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const { epicId, tabId, side } = props;
   const mainCollapsed = useMainPanelCollapsed(tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handoff = useNewTaskHandoff(epicId);
+  const showPanels = sessionReady || handoff !== null;
   const sidebarWidthPx = useSidebarWidthPx();
   // Widened past the persisted preference when this (or another open) tab's
   // rail currently needs more room than that (`sidebar-rail-width-store.ts`).
@@ -156,18 +155,18 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   // warning about the task's sync, and its actions stay one press away.
   const collapsedRail = mainCollapsed ? (
     <div className="flex shrink-0 flex-col overflow-clip bg-background">
-      {sessionReady ? (
+      {showPanels ? (
         <div
           data-testid="epic-sidebar-collapsed-menu"
           className="flex w-12 shrink-0 justify-center pt-2"
         >
-          <SidebarSnapshotScope>
-            <TaskPanelMoreMenu
-              epicId={epicId}
-              tabId={tabId}
-              inColumnHeader={false}
-            />
-          </SidebarSnapshotScope>
+          {sessionReady ? (
+            <SidebarSnapshotScope>
+              <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+            </SidebarSnapshotScope>
+          ) : (
+            <OpeningTaskMore />
+          )}
         </div>
       ) : null}
       <div className="min-h-0 flex-1">
@@ -175,7 +174,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           epicId={epicId}
           tabId={tabId}
           orientation="vertical"
-          sessionReady={sessionReady}
+          showPanels={showPanels}
         />
       </div>
     </div>
@@ -199,28 +198,25 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         {/* The task's name heads the column, over the rail of its panels.
             It sits outside the session's scopes below so the rail keeps its
             own place in the tree. */}
-        {!mainCollapsed &&
-          (sessionReady ? (
-            <SidebarSnapshotScope>
-              <ColumnTaskHeader epicId={epicId} tabId={tabId} sessionReady />
-            </SidebarSnapshotScope>
-          ) : (
+        {!mainCollapsed && (
+          <SidebarSnapshotScope>
             <ColumnTaskHeader
               epicId={epicId}
               tabId={tabId}
-              sessionReady={false}
+              sessionReady={sessionReady}
             />
-          ))}
+          </SidebarSnapshotScope>
+        )}
         {mainCollapsed ? null : (
           <ColumnRail
             epicId={epicId}
             tabId={tabId}
             orientation="horizontal"
-            sessionReady={sessionReady}
+            showPanels={showPanels}
           />
         )}
         <SidebarKeybindingBridge tabId={tabId} />
-        {sessionReady ? (
+        {showPanels ? (
           <SidebarSnapshotScope>
             <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
               <div className="min-h-0 flex-1">
@@ -273,8 +269,8 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
 }
 
 /**
- * Live rail when the session handle is available, static rail (no
- * session-bound selectors) while it is not. The vertical and horizontal
+ * A fresh Send already knows which panels to show. Other task opens
+ * use the static rail until the session arrives. The vertical and horizontal
  * variants are never mounted together: both register the same dnd-kit
  * droppable ids.
  */
@@ -282,9 +278,9 @@ function ColumnRail(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly orientation: "vertical" | "horizontal";
-  readonly sessionReady: boolean;
+  readonly showPanels: boolean;
 }) {
-  if (props.sessionReady) {
+  if (props.showPanels) {
     return (
       <EpicLeftPanelRail
         epicId={props.epicId}
@@ -304,10 +300,8 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's upkeep (once its session is open), as icons where the row
- * has room for them and as one menu where it does not; the row is the
- * container that decides. The column collapses to its strip of icons from the
- * lit rail icon, its shortcut or the palette.
+ * then the task's menu once its session is open. The column collapses to its
+ * strip of icons from the lit rail icon, its shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -315,17 +309,16 @@ function ColumnTaskHeader(props: {
   readonly sessionReady: boolean;
 }) {
   const { epicId, tabId } = props;
+  const handoff = useNewTaskHandoff(epicId);
   return (
-    <div
-      data-column-task-header=""
-      className="@container flex min-w-0 shrink-0 items-center gap-0.5 pe-2 has-[[data-column-header-rename]]:[--header-rename:2rem]"
-    >
+    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} inColumnHeader />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
       ) : null}
+      {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
     </div>
   );
 }
@@ -353,23 +346,29 @@ function PanelTaskHeaderRow(props: {
   const { resolvedTabName, displayName } = useHeaderTabTitle(props.tab);
   const rename = usePanelTaskTitleRename(props.epicId, resolvedTabName);
   const titleGenerating = useRegisteredEpicTitleGenerating(props.epicId);
+  const handoff = useNewTaskHandoff(props.epicId);
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const permissionRole = useRegisteredEpicPermissionRole(props.epicId);
+  // The role can arrive after the snapshot.
+  const opening =
+    handoff !== null && (!snapshotLoaded || permissionRole === null);
+  const awaitingRenamePermission = opening && !rename.titleBusy;
   const teamId = useEpicOwningTeamId(props.epicId);
   const appearance = tabAppearance(props.tab);
   const Icon = props.tab.icon;
   const tile = sideTabTileOf({
-    appearance,
     title: resolvedTabName,
     titleGenerating,
     fallback: Icon === null ? null : <Icon className="size-3.5" />,
   });
   return (
     <PanelTaskHeaderBody
-      teamChip={teamId === null ? null : <HeaderTeamChip teamId={teamId} />}
+      teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
         <MonogramChip
           tile={tile}
-          tint={appearance?.color ?? tabAutoTint(props.epicId)}
+          tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
           tinted={tile.kind !== "generating"}
         />
       }
@@ -389,15 +388,15 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
       titleAction={
-        rename.canEdit ? (
+        rename.canEdit || opening ? (
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
             aria-label="Rename task"
             data-testid="epic-sidebar-task-header-rename"
-            data-column-header-rename=""
-            disabled={rename.titleBusy}
+            disabled={!rename.canEdit || rename.titleBusy}
+            retainEnabledAppearance={awaitingRenamePermission}
             onClick={rename.startEditing}
           >
             <Pencil />
@@ -405,39 +404,6 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
     />
-  );
-}
-
-/**
- * The team's chip in the task's header. In the column's header row its width,
- * with the gap before it, is the row's `--header-team`, which the row's tools
- * leave the task's name room beside (`TaskPanelMoreMenu`). Measured only
- * when the chip's own size changes, never while the column is dragged.
- */
-function HeaderTeamChip(props: { readonly teamId: string }) {
-  const chipRef = useRef<HTMLSpanElement | null>(null);
-  useLayoutEffect(() => {
-    const chip = chipRef.current;
-    const row = chip?.closest<HTMLElement>("[data-column-task-header]") ?? null;
-    if (chip === null || row === null) return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries.at(-1);
-      if (entry === undefined) return;
-      row.style.setProperty(
-        "--header-team",
-        `calc(${String(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width)}px + 0.5rem)`,
-      );
-    });
-    observer.observe(chip);
-    return () => {
-      observer.disconnect();
-      row.style.removeProperty("--header-team");
-    };
-  }, []);
-  return (
-    <span ref={chipRef} className="flex shrink-0">
-      <TeamTaskChip teamId={props.teamId} />
-    </span>
   );
 }
 
@@ -518,8 +484,7 @@ function usePanelTaskTitleRename(
 
 /**
  * Panel bodies gate on snapshot state via `SnapshotGate`; this scope feeds
- * them the same context the canvas side provides in `epic-shell.tsx`. Only
- * rendered while the session handle is non-null (the selectors require it).
+ * them the same snapshot and error state as the canvas in `epic-shell.tsx`.
  */
 function SidebarSnapshotScope(props: { readonly children: ReactNode }) {
   const snapshotLoaded = useEpicSnapshotLoaded();

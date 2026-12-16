@@ -61,6 +61,7 @@ import {
   buildPublishDesktopSlotCommand,
 } from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
+import { buildLinuxImageCheck } from "./commands/linux-image-check";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
 import { buildAgentArchiveCommand } from "./commands/agent-archive";
 import { buildAgentRenameCommand } from "./commands/agent-rename";
@@ -91,6 +92,10 @@ import {
 import { buildWorkspaceListCommand } from "./commands/workspace-list";
 import { buildWorktreeCreateCommand } from "./commands/worktree-create";
 import { buildTaskCreateCommand } from "./commands/task-create";
+import {
+  buildMetricsPublishCommand,
+  readMetricsPublishStdin,
+} from "./commands/metrics-publish";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -1133,6 +1138,7 @@ function registerCommands(program: Command): void {
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
   registerTaskCommands(program);
+  registerMetricsCommands(program);
   registerAgentCommands(program);
 }
 
@@ -1768,7 +1774,6 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
-      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1849,7 +1854,6 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -2897,6 +2901,28 @@ function registerCliCommands(program: Command): void {
       "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
   );
 
+  if (config.environment === "staging") {
+    withRunner(
+      cli
+        .command("check-linux-image", { hidden: true })
+        .description(
+          "Boot one paid staging Linux image, check its version and remove it.",
+        )
+        .requiredOption("--task <uuid>", "Empty staging task for this check")
+        .requiredOption("--receipt <path>", "Reviewed Linux upload receipt")
+        .requiredOption(
+          "--receipt-sha256 <digest>",
+          "Approved SHA-256 of the versioned receipt",
+        ),
+      (opts) =>
+        buildLinuxImageCheck({
+          task: opts.task,
+          receipt: opts.receipt,
+          receiptSha256: opts.receiptSha256,
+        }),
+    );
+  }
+
   withRunner(
     cli
       .command("upgrade")
@@ -3634,6 +3660,116 @@ function registerTaskCommands(program: Command): void {
           typeof opts.idempotencyKey === "string" ? opts.idempotencyKey : null,
       }),
   );
+}
+
+// A Monitor script's way to chart what it watches, as the person signed in:
+// the Task comes from the shell the host started (`TRAYCER_SHELL_EPIC_ID`).
+// An agent publishes with its tool instead.
+function registerMetricsCommands(program: Command): void {
+  const metrics = program
+    .command("metrics")
+    .description("Publish to this Task's or Factory's custom metrics");
+
+  withRunner(
+    metrics
+      .command("publish")
+      .description(
+        "Record observations of a custom metric. Give one with flags, or up to 100 as JSON with --stdin. The same --key for the same metric version counts once, so it is safe to publish again; a different value under a used key is refused.",
+      )
+      .option(
+        "--stdin",
+        'Read the observations from stdin as JSON: one object, an array, or { "observations": [...] }. Use instead of the flags below.',
+      )
+      .option("--metric <name>", "Metric name, as the Bot defined it")
+      .option(
+        "--metric-version <number>",
+        "Metric version the observation is recorded against",
+      )
+      .option(
+        "--key <key>",
+        "Stable key for this observation, such as PAY-123/triage. Up to 191 characters.",
+      )
+      .option("--value <number>", "The value. For a ratio, the numerator.")
+      .option(
+        "--denominator <number>",
+        "For a ratio metric only: the denominator, greater than 0.",
+      )
+      .option(
+        "--label <key=value>",
+        "A label under one of the metric's dimensions. Repeatable.",
+        collectRepeatedOption,
+        [],
+      )
+      .option(
+        "--occurred-at <time>",
+        "When it happened: epoch milliseconds or an ISO 8601 time. Give the same time when publishing the same key again.",
+      ),
+    (opts) =>
+      buildMetricsPublishCommand({
+        input:
+          opts.stdin === true
+            ? metricsStdinInput(opts)
+            : {
+                kind: "flags",
+                flags: {
+                  metric: requiredStringOption(opts.metric, "--metric"),
+                  metricVersion: requiredStringOption(
+                    opts.metricVersion,
+                    "--metric-version",
+                  ),
+                  key: requiredStringOption(opts.key, "--key"),
+                  value: requiredStringOption(opts.value, "--value"),
+                  denominator:
+                    typeof opts.denominator === "string"
+                      ? opts.denominator
+                      : null,
+                  labels: stringValues(opts.label),
+                  occurredAt: requiredStringOption(
+                    opts.occurredAt,
+                    "--occurred-at",
+                  ),
+                },
+              },
+      }),
+  );
+}
+
+/** `--stdin` replaces the observation flags rather than combining with them. */
+function metricsStdinInput(opts: Record<string, unknown>): {
+  readonly kind: "stdin";
+  readonly readStdin: () => Promise<string>;
+} {
+  const flagValues: readonly (readonly [string, unknown])[] = [
+    ["--metric", opts.metric],
+    ["--metric-version", opts.metricVersion],
+    ["--key", opts.key],
+    ["--value", opts.value],
+    ["--denominator", opts.denominator],
+    ["--occurred-at", opts.occurredAt],
+  ];
+  const given = flagValues.flatMap(([flag, value]) =>
+    value === undefined ? [] : [flag],
+  );
+  if (stringValues(opts.label).length > 0) given.push("--label");
+  if (given.length > 0) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `metrics publish: --stdin cannot be combined with ${given.join(", ")}.`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return { kind: "stdin", readStdin: readMetricsPublishStdin };
+}
+
+function requiredStringOption(value: unknown, flag: string): string {
+  if (typeof value === "string") return value;
+  throw cliError({
+    code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+    message: `metrics publish: ${flag} is required without --stdin.`,
+    details: null,
+    exitCode: 1,
+  });
 }
 
 function stringValues(value: unknown): string[] {

@@ -453,3 +453,28 @@ for (const [style, display, width] of [
     expect(await inside(text, chip)).toBe(true);
   });
 }
+
+test("phone search results stay above the keyboard overlay", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "");
+  const search = page.getByRole("textbox", { name: /^Search/ });
+  await search.click();
+  await page.evaluate(() => {
+    document.documentElement.classList.add("traycer-native-keyboard");
+    document.documentElement.style.setProperty("--keyboard-inset", "336px");
+  });
+  await search.fill("opus");
+  const picker = await pickerSurface(page);
+  const result = picker.getByRole("option", { name: /Opus/ });
+  await expect(result).toBeVisible();
+  await settled(picker);
+  expect((await box(result)).bottom).toBeLessThanOrEqual(844 - 336);
+  await result.click();
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty("--keyboard-inset");
+  });
+  await settled(picker);
+  expect((await box(picker)).bottom).toBe(844);
+});

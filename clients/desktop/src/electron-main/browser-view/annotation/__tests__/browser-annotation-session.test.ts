@@ -968,8 +968,18 @@ describe("BrowserAnnotationSession annotation overlay", () => {
     await harness.session.start();
     await harness.session.setTargetChatLabel(
       [
-        { chatId: TARGET_CHAT_ID, label: "Plan" },
-        { chatId: "chat-other", label: "Other" },
+        {
+          kind: "thread",
+          chatId: TARGET_CHAT_ID,
+          label: "Plan",
+          lastUsed: false,
+        },
+        {
+          kind: "thread",
+          chatId: "chat-other",
+          label: "Other",
+          lastUsed: false,
+        },
       ],
       TARGET_CHAT_ID,
     );

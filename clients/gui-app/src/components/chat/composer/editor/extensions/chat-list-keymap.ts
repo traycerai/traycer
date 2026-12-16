@@ -45,11 +45,19 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         return true;
       },
       "Shift-Enter": ({ editor }) => {
+        if (takesTextOnly(pickerStore)) return insertPlainLine(editor);
         if (handleOpeningCodeFence(editor)) return true;
         return insertSoftNewline(editor);
       },
       Backspace: ({ editor }) => handleQuoteBackspaceUnwrap(editor),
       Enter: ({ editor }) => {
+        // A line is only ever a line in a box that takes text only: no fence,
+        // list or quote is made of it.
+        if (takesTextOnly(pickerStore)) {
+          if (enterInsertsNewline()) return insertPlainLine(editor);
+          onSubmit.current("enter");
+          return true;
+        }
         if (handlePickerEnter(pickerStore)) return true;
         if (handleOpeningCodeFence(editor)) return true;
         // On a phone the return key is the only way to break a line — there
@@ -132,6 +140,15 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
 function enterInsertsNewline(): boolean {
   if (isPhoneLayoutOnly()) return true;
   return isMobileViewport() && isCoarsePointer();
+}
+
+function takesTextOnly(pickerStore: ComposerPickerStore | null): boolean {
+  return pickerStore?.getState().textOnly === true;
+}
+
+/** A new line in a box that takes text only. */
+function insertPlainLine(editor: Editor): boolean {
+  return editor.chain().splitBlock().scrollIntoView().run();
 }
 
 /**

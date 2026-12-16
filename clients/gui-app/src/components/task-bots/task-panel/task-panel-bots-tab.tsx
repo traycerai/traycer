@@ -53,7 +53,7 @@ import {
 import { openThread } from "@/lib/bots-in-tasks";
 import {
   CHAT_POWERS_ROW_LINE,
-  SET_ASIDE_REPORT_CONTEXT,
+  setAsideReportContext,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -66,6 +66,9 @@ import {
 } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
@@ -107,7 +110,6 @@ import {
 import {
   botActivityParts,
   needsYouAsk,
-  type BotActivityParts,
   inMyThreads,
   threadUnread,
   newestStartedFirst,
@@ -989,8 +991,9 @@ function TaskBotFlatRow(props: {
  * control opens the bot. Every other control comes after the name and is
  * positioned, so it paints above that overlay and keeps its own press.
  *
- * The row drags to a message box to mention the bot. The "…" keeps its press
- * from starting it.
+ * The row drags to a message box to mention the bot, and onto the canvas to
+ * open it there as an artifact row does. The "…" keeps its press from
+ * starting it.
  *
  * While the task's chats are updated, a bot that carries a reason says so in
  * its state line, working or not. One set aside does not open and has no
@@ -1007,9 +1010,6 @@ function TaskBotRow(props: {
   readonly revealed: boolean;
 }): ReactNode {
   const { epicId, bot, startsThreads, revealed } = props;
-  const now = useSampledNow();
-  const byChatId = useThreadReadStore((state) => state.byChatId);
-  const activity = botActivityParts(bot.state, bot.chat, { byChatId }, now);
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
@@ -1049,6 +1049,9 @@ function TaskBotRow(props: {
     sessionHostId: props.sessionHostId,
     chat: bot.chat,
     rowKind: "bot",
+    // As its title button: a set-aside bot shows none, and `openBotTab`
+    // opens nothing for a bot the host is still moving.
+    opens: !setAside && !bot.chat.pendingMove,
   });
   return (
     <SidebarRowMenuHost
@@ -1116,7 +1119,7 @@ function TaskBotRow(props: {
               </NeedsYouRowTooltip>
             )}
           </div>
-          <TaskBotRowLine bot={bot} activity={activity} powers={powers} />
+          <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
         </div>
         {/* Shown by opacity, never by display: a dialog its menu opens gives
             focus back to the "…" on close, which a hidden "…" cannot take. */}
@@ -1126,7 +1129,7 @@ function TaskBotRow(props: {
         >
           {setAside ? (
             <ReportIssueAction
-              context={SET_ASIDE_REPORT_CONTEXT}
+              context={setAsideReportContext("bot")}
               presentation="icon"
               variant="muted"
               className={undefined}
@@ -1268,9 +1271,10 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
     chat: thread.chat,
     rowKind: "thread",
+    opens: powers !== "set-aside",
   });
   // Set aside: it does not open, and Report is all it offers. It still drags
-  // onto a message box, as the @-menu still offers it.
+  // onto a message box, as the @-menu still offers it, and nowhere else.
   if (powers === "set-aside") {
     return (
       <div
@@ -1293,7 +1297,7 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <span className="contents" onPointerDown={stopRowDrag}>
           <ReportIssueAction
-            context={SET_ASIDE_REPORT_CONTEXT}
+            context={setAsideReportContext("thread")}
             presentation="icon"
             variant="muted"
             className={undefined}
@@ -1447,7 +1451,7 @@ function ArchivedThreadRow(props: {
         <Lock className="size-3 shrink-0" aria-hidden />
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <ReportIssueAction
-          context={SET_ASIDE_REPORT_CONTEXT}
+          context={setAsideReportContext("thread")}
           presentation="icon"
           variant="muted"
           className={undefined}
@@ -1530,6 +1534,33 @@ const THREAD_ROW_BODY_CLASS =
 const THREAD_ROW_MENU_ROOM_CLASS =
   "pointer-coarse:pe-10 group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8";
 
+const subscribeToNothing = () => () => undefined;
+
+/** The bot record can arrive before the chat, and the chat before the
+ * task's activity feed. Use the same turn as the message box in that gap. */
+function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
+  const { chat, state } = bot;
+  const opening = useNewTaskHandoff(epicId);
+  const handle = useExistingChatSessionHandle(epicId, chat.id, chat.hostId);
+  const inTurn = useSyncExternalStore(
+    handle?.store.subscribe ?? subscribeToNothing,
+    () =>
+      handle !== null &&
+      chatActivityIndicator(handle.store.getState()) === "turn",
+  );
+  const firstMessage =
+    opening?.chatId === chat.id && opening.hostId === chat.hostId;
+  if (
+    state.activity !== "idle" ||
+    state.needsYou !== null ||
+    state.failed ||
+    !chat.ownedByViewer ||
+    !(firstMessage || inTurn)
+  )
+    return state;
+  return { ...state, activity: "working" };
+}
+
 /**
  * A bot row's second line: why it is read-only or set aside while the task's
  * chats are updated, which a bot still working says too, else its marks:
@@ -1538,15 +1569,19 @@ const THREAD_ROW_MENU_ROOM_CLASS =
  */
 function TaskBotRowLine(props: {
   readonly bot: TaskBotSummary;
-  readonly activity: BotActivityParts;
+  readonly epicId: string;
   readonly powers: ChatPowers;
 }): ReactNode {
   const { bot, powers } = props;
-  if (powers !== "full") return <ChatPowersLine powers={powers} />;
+  const state = useBotRowState(props.epicId, bot);
+  const now = useSampledNow();
+  const byChatId = useThreadReadStore((store) => store.byChatId);
+  if (powers !== "full" && !(powers === "unknown" && bot.opening === true))
+    return <ChatPowersLine powers={powers} />;
   return (
     <BotStateMarks
-      state={bot.state}
-      activity={props.activity}
+      state={state}
+      activity={botActivityParts(state, bot.chat, { byChatId }, now)}
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.

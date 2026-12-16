@@ -8,12 +8,25 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly reactions: () => ReadonlyArray<{
+        readonly onMessageId: string;
+        readonly onBlockId: string;
+        readonly emoji: string | null;
+      }>;
       readonly appendSend: () => void;
+      /** Replaces the running turn's latest send while its row stays mounted. */
+      readonly setRunningText: (text: string) => void;
+      /** Appends a bot row while the test keeps focus on a prior action. */
+      readonly appendBotMessage: () => void;
       readonly replyText: () => string | null;
       readonly setEditable: (editable: boolean) => void;
       readonly bindScope: () => void;
+      /** Removes the chat scope while leaving the transcript mounted. */
+      readonly unbindScope: () => void;
       readonly setOwnActions: (mode: "copy-only" | "four" | "five") => void;
+      readonly setOwnText: (text: string) => void;
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }
@@ -42,6 +55,11 @@ export function groupOf(page: Page, text: string): Locator {
     return page.locator(`[data-message-id="${id}"] .group\\/courier-bubble`);
   }
   return groups.filter({ hasText: text });
+}
+
+/** The actions line belonging to this message. */
+export function capsuleOf(group: Locator): Locator {
+  return group.locator('[data-testid="courier-bubble-line"]');
 }
 
 export interface Box {
@@ -169,62 +187,73 @@ export async function contentUnder(
   group: Locator,
   box: Box,
 ): Promise<ContentUnder> {
-  return group.evaluate((el, l) => {
-    const meets = (r: DOMRect): boolean =>
-      r.width > 0 &&
-      r.height > 0 &&
-      r.right > l.left + 0.5 &&
-      r.left < l.right - 0.5 &&
-      r.bottom > l.top + 0.5 &&
-      r.top < l.bottom - 0.5;
-    const row = el.closest("[data-row-key]") ?? el;
-    const strips = Array.from(
-      document.querySelectorAll('[data-testid="courier-bubble-line"]'),
-    );
-    const texts: DOMRect[] = [];
-    const hits: string[] = [];
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-      if (
-        (t.textContent ?? "").trim() === "" ||
-        strips.some((strip) => strip.contains(t))
-      ) {
-        continue;
-      }
-      const range = document.createRange();
-      range.selectNodeContents(t);
-      const cut = (rect: DOMRect): DOMRect | null => {
-        let bottom = rect.bottom;
-        let top = rect.top;
-        for (
-          let up: Element | null = t.parentElement;
-          up !== null && up !== row;
-          up = up.parentElement
+  return contentUnderRoot(group, box);
+}
+
+async function contentUnderRoot(
+  target: Locator,
+  box: Box,
+): Promise<ContentUnder> {
+  return target.evaluate(
+    (el, args) => {
+      const { l } = args;
+      const meets = (r: DOMRect): boolean =>
+        r.width > 0 &&
+        r.height > 0 &&
+        r.right > l.left + 0.5 &&
+        r.left < l.right - 0.5 &&
+        r.bottom > l.top + 0.5 &&
+        r.top < l.bottom - 0.5;
+      const row = el.closest("[data-row-key]") ?? el;
+      const strips = Array.from(
+        document.querySelectorAll('[data-testid="courier-bubble-line"]'),
+      );
+      const texts: DOMRect[] = [];
+      const hits: string[] = [];
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+        if (
+          (t.textContent ?? "").trim() === "" ||
+          strips.some((strip) => strip.contains(t))
         ) {
-          if (getComputedStyle(up).overflowY === "visible") continue;
-          const clip = up.getBoundingClientRect();
-          top = Math.max(top, clip.top);
-          bottom = Math.min(bottom, clip.bottom);
+          continue;
         }
-        return bottom - top > 0.5
-          ? new DOMRect(rect.x, top, rect.width, bottom - top)
-          : null;
-      };
-      for (const raw of Array.from(range.getClientRects())) {
-        const rect = cut(raw);
-        if (rect === null) continue;
-        texts.push(rect);
-        if (meets(rect)) {
-          hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const cut = (rect: DOMRect): DOMRect | null => {
+          let bottom = rect.bottom;
+          let top = rect.top;
+          for (
+            let up: Element | null = t.parentElement;
+            up !== null && up !== row;
+            up = up.parentElement
+          ) {
+            if (getComputedStyle(up).overflowY === "visible") continue;
+            const clip = up.getBoundingClientRect();
+            top = Math.max(top, clip.top);
+            bottom = Math.min(bottom, clip.bottom);
+          }
+          return bottom - top > 0.5
+            ? new DOMRect(rect.x, top, rect.width, bottom - top)
+            : null;
+        };
+        for (const raw of Array.from(range.getClientRects())) {
+          const rect = cut(raw);
+          if (rect === null) continue;
+          texts.push(rect);
+          if (meets(rect)) {
+            hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
+          }
         }
       }
-    }
-    const times = Array.from(
-      row.querySelectorAll("[data-courier-bubble-stamp], time"),
-    ).map((time) => time.getBoundingClientRect());
-    for (const rect of times) {
-      if (meets(rect)) hits.push("time");
-    }
-    return { textBoxes: texts.length, timeBoxes: times.length, hits };
-  }, box);
+      const times = Array.from(
+        row.querySelectorAll("[data-courier-bubble-stamp], time"),
+      ).map((time) => time.getBoundingClientRect());
+      for (const rect of times) {
+        if (meets(rect)) hits.push("time");
+      }
+      return { textBoxes: texts.length, timeBoxes: times.length, hits };
+    },
+    { l: box },
+  );
 }

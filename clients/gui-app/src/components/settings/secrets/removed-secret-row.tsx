@@ -24,16 +24,13 @@ export function RemovedSecretRow(props: {
     readonly removal: EnvironmentSecretRemovalV12;
   };
   readonly client: HostClient<HostRpcRegistry>;
-  readonly hostId: string | null;
   readonly hostName: (hostId: string) => string;
-  readonly onChanged: () => void;
 }): ReactNode {
   const { removed } = props;
   const actions = useSecretRowActions({
     client: props.client,
     secret: { secretId: removed.id, currentVersionId: null },
     removing: true,
-    onChanged: props.onChanged,
   });
   const environmentId = useDetailsEnvironmentId();
   const retry = useSecretRemovalRetry();

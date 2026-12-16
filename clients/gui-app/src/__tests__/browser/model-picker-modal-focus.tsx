@@ -130,6 +130,7 @@ export function ModalFixture() {
               </HarnessModelPickerTriggerTooltip>
             </PopoverTrigger>
             <HarnessModelPickerPanel
+              sandboxPicker={null}
               trimmedQuery={query.trim()}
               hasQuery={query.trim().length > 0}
               listboxId="fixture-model-listbox"

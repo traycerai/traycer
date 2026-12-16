@@ -166,6 +166,7 @@ function renderPage(harness: TeamPageHarness): void {
       hostId={client.getActiveHostId()}
       emptyText={SECRETS_EMPTY_TEXT}
       hostName={(hostId) => hostId}
+      onHeaderActionChange={() => undefined}
     />,
     { wrapper: harness.Wrapper },
   );

@@ -139,7 +139,6 @@ function holdLeaseOnAway(): void {
       },
     ],
     localHostId: WINDOW_HOST_ID,
-    savedPick: WINDOW_HOST_ID,
     readyComputers: [WINDOW_HOST_ID, AWAY_HOST_ID],
     pool: "disabled",
   });
@@ -163,7 +162,6 @@ function mountAuthorityWithoutLeaseOnAway() {
       },
     ],
     localHostId: WINDOW_HOST_ID,
-    savedPick: WINDOW_HOST_ID,
     readyComputers: [WINDOW_HOST_ID],
     pool: "disabled",
   });

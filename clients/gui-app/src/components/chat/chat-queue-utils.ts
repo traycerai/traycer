@@ -6,6 +6,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -122,6 +124,19 @@ export function splitWaitingPersonSends(
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
 
 /**
+ * Prefixes the queue row of a message a new task queued behind its first one,
+ * drawn before the chat's own queue holds it. No host knows this id, so
+ * nothing in the panel may act while one is listed.
+ */
+export const OPENING_QUEUE_ITEM_ID_PREFIX = "opening-follow-up:";
+
+export function isOpeningQueueItem(
+  item: Pick<OpenChatQueuedItem, "queueItemId">,
+): boolean {
+  return item.queueItemId.startsWith(OPENING_QUEUE_ITEM_ID_PREFIX);
+}
+
+/**
  * Prompt ids the host still holds in the queue.
  *
  * While one of these ids is queued, that queue row is the prompt's only
@@ -136,6 +151,20 @@ export function queuedPromptMessageIds(
     if (item.kind === "prompt") ids.add(item.messageId);
   }
   return ids;
+}
+
+/**
+ * Prompt ids whose local copy of a send is not drawn: every prompt the host's
+ * queue lists, one a pending cancel hides from the panel included, and every
+ * copy of one the host has taken out to start (`drainingQueueItems`), which
+ * is drawn until its stored row replaces it. Without the draining copies, a
+ * send whose queue item drains while this device still holds its copy would
+ * be drawn twice.
+ */
+export function localSendHiddenPromptIds(
+  state: Pick<ChatSessionState, "queue" | "drainingQueueItems">,
+): ReadonlySet<string> {
+  return queuedPromptMessageIds(queueWithDrainingPrompts(state).items);
 }
 
 /**

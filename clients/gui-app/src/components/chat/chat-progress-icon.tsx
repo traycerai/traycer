@@ -12,6 +12,8 @@ import { useAgentActivityCoverage } from "@/stores/agent-activity-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -185,21 +187,11 @@ function ChatProgressPresentation(props: {
   let idleIcon: ReactNode;
   if (props.isReadOnly) {
     idleIcon = (
-      <TooltipWrapper
-        label="Read-only agent"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <span
-          role="status"
-          aria-label="Read-only agent"
-          className={icon.className}
-          style={icon.style}
-        >
-          <MessageSquareLock aria-hidden className="size-3.5" />
-        </span>
-      </TooltipWrapper>
+      <ReadOnlyChatIcon
+        chatId={props.subjectId}
+        className={icon.className}
+        style={icon.style}
+      />
     );
   } else if (props.defaultIcon !== undefined) {
     idleIcon = props.defaultIcon;
@@ -223,6 +215,32 @@ function ChatProgressPresentation(props: {
       defaultIcon={idleIcon}
       agentSurface="gui"
     />
+  );
+}
+
+/** The lock a chat shows the person who cannot write in it, naming its kind. */
+function ReadOnlyChatIcon(props: {
+  readonly chatId: string;
+  readonly className: string;
+  readonly style: { color: string | undefined } | undefined;
+}) {
+  const label = `Read-only ${chatNoun(useChatTitleKind(props.chatId))}`;
+  return (
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span
+        role="status"
+        aria-label={label}
+        className={props.className}
+        style={props.style}
+      >
+        <MessageSquareLock aria-hidden className="size-3.5" />
+      </span>
+    </TooltipWrapper>
   );
 }
 

@@ -19,7 +19,14 @@ import {
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
 import * as m from "motion/react-m";
-import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
+import {
+  Bot,
+  Box,
+  FileDiff,
+  GitPullRequest,
+  ListChecks,
+  type LucideIcon,
+} from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
 import {
   ChatDockChipArrival,
@@ -28,7 +35,7 @@ import {
 } from "@/components/chat/chat-dock-compact-chip";
 import {
   CHAT_DOCK_SECTION_NAME,
-  type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
@@ -70,6 +77,7 @@ export function ChatDockCompactStripProvider(props: {
 
 const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   filesChanged: FileDiff,
+  pullRequests: GitPullRequest,
   activeAgents: Bot,
   // The section's own mark, resting and working alike - the same
   // chat-with-a-clock `StatusGlyph` draws for background-only
@@ -249,7 +257,7 @@ function ChatDockCompactPill(props: {
       ref={hotspotRef}
     >
       <ChatDockCompactChip
-        tone="default"
+        tone={props.chip.tone ?? "default"}
         variant="segment"
         more={0}
         icon={
@@ -316,7 +324,7 @@ function ChatDockCompactPillItem(props: {
   readonly controls: string | null;
   readonly motionEnabled: boolean;
   readonly settled: boolean;
-  readonly onToggle: (section: ChatDockSection) => void;
+  readonly onToggle: (section: ChatDockPanel) => void;
 }): ReactNode {
   const { chip, expanded, onToggle } = props;
   const itemRef = useRef<HTMLSpanElement | null>(null);
@@ -438,7 +446,7 @@ function lineSectionChip(
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
  * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, background work, sandboxes and the todo.
+ * agents), then changed files, pull requests, background work, sandboxes and the todo.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
@@ -446,6 +454,7 @@ const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "working",
   "activeAgents",
   "filesChanged",
+  "pullRequests",
   "background",
   "sandboxes",
   "todo",
@@ -470,7 +479,7 @@ function chipLineSection(
     name: CHAT_DOCK_SECTION_NAME[chip.section],
     text: chip.text,
     words: null,
-    tone: "default",
+    tone: chip.tone ?? "default",
     working: chip.working,
     lineDeltas: chip.lineDeltas,
     awake: chip.awake,

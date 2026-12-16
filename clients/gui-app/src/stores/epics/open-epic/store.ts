@@ -167,6 +167,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
+import { markTaskGate } from "@/lib/perf/open-timing";
 import { createMainProjectionAccount } from "@/stores/replica-memory/main-projection-account";
 // The read seam's own word for "this client has no body to give you", raised
 // HERE because this is the layer that sees the grant say so. The edge back is
@@ -589,6 +590,8 @@ export interface OpenEpicState {
    * older host's doc projection is its authoritative record table.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /** Tabs reading this session's list, including answers awaiting projection. */
+  readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
   /** Opaque revision observed on this session host's latest record-list answer. */
@@ -2405,7 +2408,7 @@ export function createOpenEpicStore(
 
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch"
+    "bindingEpoch" | "externalFactsEpoch" | "snapshotAppliedAt"
   >;
 
   function applyAcknowledgedCommentDeletions(
@@ -2634,10 +2637,9 @@ export function createOpenEpicStore(
   }
 
   function applyProjection(
-    patch: Partial<EpicRuntimeProjection>,
+    patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
   ): void {
-    if (disposed) return;
     const api = storeApi;
     if (api === null) {
       // UNREACHABLE, and thrown rather than assumed away.
@@ -2715,6 +2717,9 @@ export function createOpenEpicStore(
       projected,
     );
     retireNewTaskBotsListedIn(projected);
+    // Store subscribers run synchronously inside setState. Exclude their work.
+    if (projected.snapshotLoaded)
+      markTaskGate(epicId, store, "snapshotLoadedMs", performance.now());
     api.setState({
       ...projected,
       displayedWriterByArtifactId,
@@ -6012,6 +6017,7 @@ export function createOpenEpicStore(
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
@@ -7294,7 +7300,20 @@ export function createOpenEpicStore(
       // already agreed on.
       accept: (value) => (isProjectionPatch(value) ? value : null),
       apply: (value, revision) => {
-        applyProjection(value, revision);
+        if (disposed) return;
+        if (value.snapshotAppliedAt === undefined) {
+          applyProjection(value, revision);
+          return;
+        }
+        const { snapshotAppliedAt, ...patch } = value;
+        markTaskGate(
+          epicId,
+          store,
+          "workerAppliedMs",
+          snapshotAppliedAt - performance.timeOrigin,
+        );
+        markTaskGate(epicId, store, "projectionReceivedMs", performance.now());
+        applyProjection(patch, revision);
       },
       reject: (reason, revision) => {
         appLogger.warn("[open-epic] dropped a projection publication", {

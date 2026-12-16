@@ -28,12 +28,14 @@ import { ComputerNeededActions } from "@/components/host/computer-needed-actions
 export interface HostOverviewNoticesProps {
   readonly previousAccount?: ReactNode;
   /**
-   * The offline notice's sentence, or `null`. Set only while the host can't be
-   * reached for a reason other than a restart, and then it is the strip's only
-   * unreachable wording: the update card is withheld, and the notice carries
-   * the phase that card would have retained.
+   * A local membership refusal offers Switch account even on a reachable
+   * computer. Otherwise an offline notice carries the last update phase
+   * while the computer is unreachable for a reason other than a restart.
    */
-  readonly offlineNotice: string | null;
+  readonly offlineNotice:
+    | string
+    | { readonly message: string; readonly onSwitchAccount: () => void }
+    | null;
   /**
    * Reads the host's status again, drawn beside the offline notice, while a
    * failed status read is why Settings shows the host from its row alone.
@@ -76,27 +78,14 @@ export function HostOverviewNotices(
   ) {
     return null;
   }
-  const retry =
-    props.offlineRetry === null ? null : (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={props.offlineRetry}
-        aria-busy={props.offlineRetryPending}
-        data-testid="host-overview-offline-retry"
-      >
-        {props.offlineRetryPending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId="host-overview-offline-retry-pending"
-            variant={undefined}
-            tone="muted"
-          />
-        ) : null}
-        Try again
-      </Button>
-    );
+  const notice = props.offlineNotice;
+  const action = (
+    <OfflineNoticeAction
+      offlineNotice={notice}
+      offlineRetry={props.offlineRetry}
+      offlineRetryPending={props.offlineRetryPending}
+    />
+  );
   return (
     // `shrink-0`: on desktop it is pinned with the header rather than scrolled
     // away with a tab body, since its controls (Restart, Force update…, Apply
@@ -107,16 +96,18 @@ export function HostOverviewNotices(
       data-testid="host-overview-notices"
     >
       {props.previousAccount}
-      {props.offlineNotice === null ? (
-        retry
+      {notice === null ? (
+        action
       ) : (
         <div
           className="flex items-start gap-2 rounded-md border border-border/60 bg-foreground/3 px-3 py-2.5 text-ui-sm text-muted-foreground"
           data-testid="host-overview-offline-notice"
         >
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1">{props.offlineNotice}</span>
-          {retry}
+          <span className="min-w-0 flex-1">
+            {typeof notice === "string" ? notice : notice.message}
+          </span>
+          {action}
         </div>
       )}
       {props.computerNeeded && props.offlineNotice !== null ? (
@@ -129,5 +120,47 @@ export function HostOverviewNotices(
         <HostUpdateDrainGateRow {...props.drainGate} />
       )}
     </div>
+  );
+}
+
+function OfflineNoticeAction(
+  props: Pick<
+    HostOverviewNoticesProps,
+    "offlineNotice" | "offlineRetry" | "offlineRetryPending"
+  >,
+): ReactNode {
+  const notice = props.offlineNotice;
+  if (notice !== null && typeof notice !== "string") {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={notice.onSwitchAccount}
+      >
+        Switch account
+      </Button>
+    );
+  }
+  if (props.offlineRetry === null) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={props.offlineRetry}
+      aria-busy={props.offlineRetryPending}
+      data-testid="host-overview-offline-retry"
+    >
+      {props.offlineRetryPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="host-overview-offline-retry-pending"
+          variant={undefined}
+          tone="muted"
+        />
+      ) : null}
+      Try again
+    </Button>
   );
 }

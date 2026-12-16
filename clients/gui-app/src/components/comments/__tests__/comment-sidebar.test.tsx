@@ -8,6 +8,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { setMobileApp } from "@/lib/mobile-app";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -30,7 +34,10 @@ import {
   type CommentSidebarProps,
 } from "@/components/comments/comment-sidebar";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   type EpicStreamClientFactory,
   type OpenEpicStoreHandle,
@@ -221,6 +228,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useNewConversationModalOpenStore.getState().close();
+  useNewConversationModalStore.getState().resetForTests();
   vi.restoreAllMocks();
   setMobileApp(false);
   useAuthStore.getState().setSignedOut();
@@ -1883,6 +1892,153 @@ describe("<CommentSidebar /> host scope", () => {
     expect(keys[0]).toContain(mockLocalHostEntry.hostId);
     expect(keys[0]).not.toContain(mockRemoteHostEntry.hostId);
   });
+});
+
+/** The task holds one bot, so Send to names it. */
+function holdHelperBot(handle: OpenEpicStoreHandle): void {
+  handleHostIds.set(handle, mockLocalHostEntry.hostId);
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1"],
+        byId: {
+          "bot-1": chatProjection("bot-1", {
+            chatKind: "bot",
+            title: "Helper",
+          }),
+        },
+      },
+    });
+  });
+}
+
+const CHOOSE_WHO = { name: "Choose who to send to" };
+
+function shareableThreads(threads: readonly CommentThreadWire[]) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={defaultEpicHandle}>
+        <EpicViewTabContext value="tab-1">
+          <CommentSidebarWithRealAvailability
+            epicId={EPIC_ID}
+            hostClient={hostClientRef.current}
+            artifactType="html"
+            artifactId={ARTIFACT_ID}
+            laneThreads={threads}
+            laneDroppedAt={null}
+            anchorPositions={{ positions: new Map() }}
+            currentUserId="user-2"
+            canModerate={false}
+            onActivateThread={() => undefined}
+          />
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+it("quotes the saved HTML discussion as it was when the list opened", async () => {
+  holdHelperBot(defaultEpicHandle);
+  const thread = threadFixture();
+  const comments = ["Looks cluttered", "Group the controls"].map(
+    (text, index) => ({
+      ...thread.comments[0],
+      commentId: String(index),
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    }),
+  );
+  const view = render(shareableThreads([{ ...thread, comments }]));
+  fireEvent.click(await screen.findByText(QUOTED_TEXT));
+  expect(
+    screen.getByRole("button", { name: /^Send to\s*Helper$/ }),
+  ).toBeTruthy();
+  fireEvent.pointerDown(screen.getByRole("button", CHOOSE_WHO), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
+  view.rerender(
+    shareableThreads([{ ...thread, comments: comments.slice(0, 1) }]),
+  );
+  expect(screen.queryByText("Group the controls")).toBeNull();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New bot" }));
+  expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
+    epicId: EPIC_ID,
+    tabId: "tab-1",
+  });
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+  expect(draft?.content).toMatchObject({
+    content: [
+      {
+        type: "sourcedQuote",
+        attrs: { sourceType: "html", sourceId: ARTIFACT_ID },
+        content: [
+          `Comments on ${QUOTED_TEXT}`,
+          "someone: Looks cluttered",
+          "someone: Group the controls",
+          "Thread: .comments/thread-1.md",
+        ].map((text) => ({ content: [{ text }] })),
+      },
+      {
+        type: "paragraph",
+        content: [
+          { type: "mention", attrs: { artifactId: ARTIFACT_ID } },
+          { type: "text", text: " " },
+        ],
+      },
+    ],
+  });
+});
+
+it("selects only visible threads and appends the checked discussions together with one citation", async () => {
+  holdHelperBot(defaultEpicHandle);
+  render(
+    shareableThreads([
+      threadFixtureWith("a", "Header"),
+      threadFixtureWith("b", "Navigation"),
+      { ...threadFixtureWith("c", "Footer"), resolved: true },
+    ]),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
+  expect(
+    screen.getByRole("button", { name: /^Send 2 to\s*Helper$/ }),
+  ).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "All" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Select thread: Navigation" }),
+  );
+  fireEvent.pointerDown(screen.getByRole("button", CHOOSE_WHO), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New bot" }));
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
+  expect(draft?.content?.content).toMatchObject([
+    { type: "sourcedQuote" },
+    {
+      type: "paragraph",
+      content: [
+        { type: "mention", attrs: { artifactId: ARTIFACT_ID } },
+        { type: "text", text: " " },
+      ],
+    },
+  ]);
+  const quote = JSON.stringify(draft?.content?.content?.[0]);
+  expect(quote).toContain(".comments/a.md");
+  expect(quote).toContain(".comments/c.md");
+  expect(quote).not.toContain(".comments/b.md");
+  expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(3);
 });
 
 // The list RPC is the released floor - every host serves it - and the state

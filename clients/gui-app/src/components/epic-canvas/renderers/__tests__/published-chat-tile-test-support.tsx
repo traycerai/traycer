@@ -756,9 +756,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           cloneTargetLabel={cloneTargetLabel}
           environmentOwned={ownership.environmentOwned}
           showsPublishedCopy={props.showsPublishedCopy}
-          onClone={() => undefined}
+          onAction={() => undefined}
           continueTargetLabel={null}
-          cloning={false}
+          actionPending={false}
           className={undefined}
           testId={props.testId}
         />
@@ -1636,6 +1636,7 @@ export function mountPublishedChatCanvas() {
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   }
@@ -1733,7 +1734,7 @@ export function mountPublishedChatCanvas() {
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
-      serveFromB: async () => {
+      serveFromB: () => {
         authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
           kind: "session",
           hostId: "host-1",
@@ -1742,15 +1743,9 @@ export function mountPublishedChatCanvas() {
           transportKind: "remote-relay",
           at: authority.clock.now(),
         });
-        expect(
-          await authority.engine.activate(
-            reporterId,
-            attach.incarnationId,
-            "host-1",
-          ),
-        ).toEqual({ ok: true });
         authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
         publishTestSelectionAuthority(authority.engine);
+        return Promise.resolve();
       },
     };
     handleHostIds.set(

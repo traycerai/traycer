@@ -57,9 +57,6 @@ const STRIP_ROWS: readonly StripRow[] = ITEMS.map((item, index) => ({
   itemId: item.id,
   stripIndex: index,
   memberOffset: index,
-  groupStart: null,
-  group: null,
-  hidden: false,
 }));
 
 function rowsWith(activeItemId: string | null) {
@@ -135,9 +132,6 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
           itemId: "item-split",
           stripIndex: 0,
           memberOffset: 0,
-          groupStart: null,
-          group: null,
-          hidden: false,
         },
       ],
       items: [split],

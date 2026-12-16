@@ -193,7 +193,7 @@ export async function openHostOverviewMenu(): Promise<void> {
  * Mounts nothing and fires one host-restart mutation on demand, under the
  * SAME mutation key the Overview's own restart button uses.
  *
- * Shared by the doctor-fixes and local-maintenance-fallback suites: both pin
+ * Shared by the doctor-fixes and local-bridge-routes suites: both pin
  * how the panel reacts to a restart that some OTHER surface started (the
  * pending flag, the disabled states), so the trigger has to be an outside
  * component publishing on `runnerMutationKeys.hostRestart()` rather than a
@@ -505,14 +505,6 @@ export function buildOverviewManagement(
       }),
     ),
     cliManifest: vi.fn(() => Promise.resolve(null)),
-    maintenanceUpdateCheck: vi.fn(notImplemented("maintenanceUpdateCheck")),
-    maintenanceDoctor: vi.fn(notImplemented("maintenanceDoctor")),
-    maintenanceInstallationInfo: vi.fn(
-      notImplemented("maintenanceInstallationInfo"),
-    ),
-    maintenanceInstallVersion: vi.fn(
-      notImplemented("maintenanceInstallVersion"),
-    ),
     restartHostIfIdle: vi.fn(notImplemented("restartHostIfIdle")),
     restartHostServiceIfHostIdle: vi.fn(
       notImplemented("restartHostServiceIfHostIdle"),

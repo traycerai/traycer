@@ -8,6 +8,7 @@ import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { extractText } from "./extract-react-node-text";
 import { WebLinkContextMenu } from "@/markdown/components/web-link-context-menu";
 
 const MARKDOWN_LINK_REPORT_CONTEXT = createReportIssueContext({
@@ -130,6 +131,9 @@ export function MarkdownAnchor({
     <a
       href={navigableHref}
       className={className}
+      data-single-token={
+        /^[!-~]+$/.test(extractText(children).trim()) || undefined
+      }
       title={title}
       onClick={routeLinkClick}
       onAuxClick={onMiddleClick(routeLinkClick)}

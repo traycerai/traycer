@@ -24,7 +24,7 @@ import {
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
-  type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -85,7 +85,7 @@ const ChatDockPanelLeavingContext = createContext(false);
  * third state nobody asked for.
  */
 function ChatDockAttachedPanelSection(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly leaving: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -309,7 +309,7 @@ type PanelMove = "ease" | "instant";
  * that matters goes instant.
  */
 interface PanelEaseState {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly height: number;
   readonly armed: boolean;
   /**
@@ -345,7 +345,7 @@ interface PanelEaseState {
  * second region or a second drag with it.
  */
 export function ChatDockAttachedPanelBody(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly testId: string;
   readonly children: ReactNode;
 }): ReactNode {
@@ -395,7 +395,7 @@ export function ChatDockAttachedPanelBody(props: {
  * apart without waiting on a frame.
  */
 function ChatDockAttachedPanelContent(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly motionEnabled: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -430,7 +430,7 @@ function ChatDockAttachedPanelContent(props: {
  * motion the new value, and an effect would spend a second commit to say so.
  */
 function usePanelEase(
-  section: ChatDockSection,
+  section: ChatDockPanel,
   height: number,
   motionEnabled: boolean,
 ): { readonly applied: PanelMove; readonly lastMove: PanelMove } {
@@ -511,7 +511,7 @@ function panelNaming(
  * already ruled out by name.
  */
 export function ChatDockAttachedPanelSlot(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly panelId: string;
   /**
    * A full dock row follows this panel inside the frame, so the panel draws

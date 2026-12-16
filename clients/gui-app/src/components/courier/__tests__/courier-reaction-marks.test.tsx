@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -20,10 +19,7 @@ import {
   CourierSendReactions,
 } from "@/components/courier/courier-reaction-marks";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import {
-  PERSON_REACTION_EMOJI,
-  personReactionContent,
-} from "@traycer/protocol/host/courier/person-reaction";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { ChatRowSendRecordContext } from "@/components/chat/chat-row-turn-context";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
@@ -637,10 +633,7 @@ describe("CourierBotReactionCallLine: whose message", () => {
 });
 
 function openPicker(): void {
-  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-  fireEvent.pointerDown(screen.getByRole("button", { name: "React" }), {
-    button: 0,
-  });
+  fireEvent.click(screen.getByRole("button", { name: "React" }));
 }
 
 function renderPicker(
@@ -669,150 +662,54 @@ const NAMES = [
 ];
 
 describe("CourierReactionPicker", () => {
-  it("lists the six reactions as radio items, each named", () => {
+  it("lists the six named reaction keys in order", () => {
     renderPicker(null, vi.fn());
-
-    const items = screen.getAllByRole("menuitemradio");
-    expect(items).toHaveLength(6);
-    expect(items.map((item) => item.textContent)).toEqual(
-      COURIER_REACTION_EMOJI.map((emoji, index) => `${emoji}${NAMES[index]}`),
-    );
-    for (const name of NAMES) {
-      expect(
-        screen.getByRole("menuitemradio", { name: new RegExp(name, "u") }),
-      ).not.toBeNull();
-    }
-  });
-
-  it("offers exactly the six a reaction is written with, in order", () => {
-    renderPicker(null, vi.fn());
-
-    expect(COURIER_REACTION_EMOJI).toEqual(PERSON_REACTION_EMOJI);
+    const items = screen.getAllByTestId("courier-reaction-choice");
+    expect(items.map((item) => item.getAttribute("aria-label"))).toEqual(NAMES);
     expect(
-      screen
-        .getAllByTestId("courier-reaction-choice")
-        .map((item) => item.querySelector("span[aria-hidden]")?.textContent),
-    ).toEqual([...PERSON_REACTION_EMOJI]);
+      items.map((item) => item.querySelector("span[aria-hidden]")?.textContent),
+    ).toEqual([...COURIER_REACTION_EMOJI]);
+    expect(screen.getByTestId("courier-reaction-row")).not.toBeNull();
   });
 
-  it("marks none checked, and offers no Remove, with no current reaction", () => {
-    renderPicker(null, vi.fn());
-
-    for (const item of screen.getAllByRole("menuitemradio")) {
-      expect(item.getAttribute("aria-checked")).toBe("false");
-    }
-    expect(screen.queryByText("Remove reaction")).toBeNull();
-  });
-
-  it("marks the current reaction checked, and only it", () => {
+  it("marks only the viewer's reaction pressed with a removal label", () => {
     renderPicker("🎉", vi.fn());
-
-    const checked = screen
-      .getAllByRole("menuitemradio")
-      .filter((item) => item.getAttribute("aria-checked") === "true");
-    expect(checked.map((item) => item.textContent)).toEqual(["🎉Party popper"]);
+    const pressed = screen
+      .getAllByTestId("courier-reaction-choice")
+      .filter((item) => item.getAttribute("aria-pressed") === "true");
+    expect(pressed.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "You reacted with party popper. Remove",
+    ]);
   });
 
-  it("picks another reaction with onPick(emoji)", () => {
+  it("picks another reaction", () => {
     const onPick = vi.fn();
     renderPicker("🎉", onPick);
-
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Heart/u }));
-
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick).toHaveBeenCalledWith("❤️");
+    fireEvent.click(screen.getByRole("button", { name: "Heart" }));
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("❤️");
   });
 
-  it("takes the reaction back when the current one is picked again", () => {
-    const onPick = vi.fn();
-    renderPicker("🎉", onPick);
-
-    fireEvent.click(
-      screen.getByRole("menuitemradio", { name: /Party popper/u }),
-    );
-
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick).toHaveBeenCalledWith(null);
-  });
-
-  it("offers Remove reaction only with a current one, and takes it back with onPick(null)", () => {
+  it("takes back the current reaction when its pressed key is picked", () => {
     const onPick = vi.fn();
     renderPicker("👍", onPick);
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Remove reaction" }));
-
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick).toHaveBeenCalledWith(null);
-  });
-
-  it("hands the focus back to React after a pick, without opening its label", async () => {
-    renderPicker(null, vi.fn());
-
-    // The press that opened the menu has ended, as a mouse click's does.
-    fireEvent.pointerUp(document);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Heart/u }));
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "React" }),
-      );
-    });
-    expect(screen.queryByRole("tooltip")).toBeNull();
-  });
-
-  it("hands the focus back to React after Remove reaction, without opening its label", async () => {
-    renderPicker("👍", vi.fn());
-
-    // The press that opened the menu has ended, as a mouse click's does.
-    fireEvent.pointerUp(document);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Remove reaction" }));
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "React" }),
-      );
-    });
-    expect(screen.queryByRole("tooltip")).toBeNull();
-  });
-
-  it("returns the focus to React when the menu is closed with Escape and nothing is picked", async () => {
-    const onPick = vi.fn();
-    renderPicker(null, onPick);
-
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "React" }),
-      );
-    });
-    expect(onPick).not.toHaveBeenCalled();
-  });
-
-  it("sends once for one opening of the menu, however many rows are selected as it closes, and again for the next opening", async () => {
-    const onPick = vi.fn();
-    renderPicker(null, onPick);
-    const heart = screen.getByRole("menuitemradio", { name: /Heart/u });
-    const smile = screen.getByRole("menuitemradio", { name: /Smile/u });
-
-    // Both land before the menu has left the page, as a double click does.
-    act(() => {
-      fireEvent.click(heart);
-      fireEvent.click(smile);
-    });
-
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick).toHaveBeenCalledWith("❤️");
-    await waitFor(() => {
-      expect(screen.queryByRole("menu")).toBeNull();
-    });
-
-    openPicker();
     fireEvent.click(
-      await screen.findByRole("menuitemradio", { name: /Smile/u }),
+      screen.getByRole("button", {
+        name: "You reacted with thumbs up. Remove",
+      }),
     );
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(null);
+  });
 
-    expect(onPick).toHaveBeenCalledTimes(2);
-    expect(onPick).toHaveBeenLastCalledWith("😄");
+  it("returns focus to React on Escape and after a pick", async () => {
+    renderPicker(null, vi.fn());
+    fireEvent.keyDown(screen.getByTestId("courier-reaction-row"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "React" }),
+      ),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

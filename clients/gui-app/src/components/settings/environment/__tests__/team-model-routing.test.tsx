@@ -430,27 +430,24 @@ describe("TeamModelRouting", () => {
       "providers.fallbackPolicy.get": { major: 1, minor: 1 },
       "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
     });
-    const authority = mountTestSelectionAuthority({
+    mountTestSelectionAuthority({
       hosts: [
         {
-          hostId: localHostId,
-          kind: "local",
+          hostId: host.hostId,
+          kind: "remote",
           teamOwned: false,
           route: "direct",
         },
         {
-          hostId: host.hostId,
+          hostId: localHostId,
           kind: "remote",
           teamOwned: false,
           route: "relay",
         },
       ],
-      localHostId,
-      savedPick: host.hostId,
-      readyComputers: [localHostId, host.hostId],
+      localHostId: null,
+      readyComputers: [host.hostId],
     });
-    authority.connectComputer(host.hostId);
-    expect(await authority.activate(host.hostId)).toEqual({ ok: true });
     let physicalListed = false;
     let statusGeneration = 1;
     const bindingFor = (

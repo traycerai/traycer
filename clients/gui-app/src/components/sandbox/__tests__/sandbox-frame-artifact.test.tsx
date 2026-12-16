@@ -221,6 +221,21 @@ describe("<SandboxFrame /> artifact source, with a runner host that serves artif
     );
   });
 
+  it("delegates fullscreen to the served page and nothing else", async () => {
+    render(
+      <RunnerHostContext.Provider value={hostWith(desktopFakeBridge())}>
+        {artifactFrame({
+          source: artifactSource("myart", "", "index.html"),
+          title: "Artifact page",
+          onBridge: null,
+        })}
+      </RunnerHostContext.Provider>,
+    );
+
+    const iframe = await screen.findByTitle("Artifact page");
+    expect(iframe.getAttribute("allow")).toBe("fullscreen *");
+  });
+
   it("hands over a live bridge once the mount is ready, not before", async () => {
     // Registration deliberately never resolves until the test says so, so
     // this can actually fail if the frame navigated (or handed over a

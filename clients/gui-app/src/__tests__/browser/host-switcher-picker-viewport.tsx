@@ -83,12 +83,48 @@ const DEMO_HOSTS: readonly HostScopeOption[] = [
   }),
 ];
 
+/** A Settings-sized account: enough sandboxes, agent ones among them, to show every filter. */
+const MANY_HOSTS: readonly HostScopeOption[] = [
+  DEMO_HOSTS[1],
+  DEMO_HOSTS[0],
+  DEMO_HOSTS[3],
+  ...Array.from({ length: 277 }, (_, index) => {
+    const id = `many-sandbox-${String(index)}`;
+    const state = index % 3 === 0 ? "awake" : "suspended";
+    return hostScopeOptionFixture({
+      hostId: id,
+      name: `a2-${String(index)} pending-stop hooks`,
+      isLocalMachine: false,
+      isActive: false,
+      kind: "sandbox",
+      sandbox: {
+        state,
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          id: `${id}-summary`,
+          hostId: id,
+          kind: "agent",
+          burst: index % 2 === 0,
+          displayName: `a2-${String(index)} pending-stop hooks`,
+          state,
+          frozen: false,
+          priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+        }),
+        teamOwned: false,
+        ownerKind: "user",
+      },
+    });
+  }),
+];
+
 /** A real HostSwitcher with enough long rows to force a bounded, scrollable menu. */
 export function Fixture(): ReactElement {
   const params = new URLSearchParams(window.location.search);
   const demo = params.has("demo");
   const rightAligned = params.has("right");
-  const hosts = demo ? DEMO_HOSTS : HOSTS;
+  const many = params.has("many");
+  let hosts = demo ? DEMO_HOSTS : HOSTS;
+  if (many) hosts = MANY_HOSTS;
   const [selected, setSelected] = useState<HostScopeOption>(hosts[0]);
   const [lastAction, setLastAction] = useState("none");
 
@@ -97,26 +133,31 @@ export function Fixture(): ReactElement {
       <main className="p-3">
         <div
           data-testid="host-switcher-picker-stage"
-          className={cn("w-full max-w-sm", rightAligned && "ms-auto")}
+          className={cn(
+            "w-full",
+            many ? "max-w-60" : "max-w-sm",
+            rightAligned && "ms-auto",
+          )}
         >
           <HostSwitcher
             refusalByHostId={NO_HOST_OPTION_REFUSALS}
             inertExceptHostId={null}
             hosts={hosts}
             selected={selected}
-            activeHostId={demo ? null : "picker-host-01"}
             onSelect={(hostId) => {
               const next = hosts.find((host) => host.hostId === hostId);
               if (next !== undefined) setSelected(next);
               setLastAction(`selected:${hostId}`);
             }}
             action={{
-              kind: "manage-hosts",
+              kind: many ? "add-host" : "manage-hosts",
               onSelect: () => setLastAction("manage-hosts"),
             }}
-            surface="field"
+            surface={many ? "rail" : "field"}
             intent={demo ? "bind" : "view"}
-            consequence={null}
+            consequence={
+              many ? { heading: "Hosts in Personal", hint: "" } : null
+            }
             disabled={false}
             isLoading={false}
             listsFailed={false}

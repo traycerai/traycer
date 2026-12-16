@@ -8,6 +8,7 @@ import {
   type DeliveredNoticeTracker,
 } from "@/stores/chats/chat-session-store";
 import { showErrorNoticeToast } from "@/lib/toast/chat-error-notice-toast";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
   noticeCarriesOnlyCopy,
   noticeMustSurviveUnfocus,
@@ -21,6 +22,7 @@ export function ChatTileErrorNoticeToasts(
   props: ChatTileErrorNoticeToastsProps,
 ) {
   const { handle } = props;
+  const chatKind = useTileChatTitleKind();
   const syncErrorNotices = useCallback(() => {
     const tracker = handle.deliveredNotices;
     // Mount-time replay: `error` toasts that arrived while the toaster was
@@ -49,7 +51,11 @@ export function ChatTileErrorNoticeToasts(
       if (notice.severity !== "error" && !noticeMustSurviveUnfocus(notice)) {
         return;
       }
-      showErrorNoticeToast(notice, handle.lineBreakNotices.has(notice));
+      showErrorNoticeToast(
+        notice,
+        handle.lineBreakNotices.has(notice),
+        chatKind,
+      );
       markDelivered(handle, notice);
     });
 
@@ -57,11 +63,15 @@ export function ChatTileErrorNoticeToasts(
       if (state.errorNotices === previousState.errorNotices) return;
       state.errorNotices.forEach((notice) => {
         if (!rememberErrorNotice(notice, tracker)) return;
-        showErrorNoticeToast(notice, handle.lineBreakNotices.has(notice));
+        showErrorNoticeToast(
+          notice,
+          handle.lineBreakNotices.has(notice),
+          chatKind,
+        );
         markDelivered(handle, notice);
       });
     });
-  }, [handle]);
+  }, [handle, chatKind]);
   useActivePaneEffect(syncErrorNotices);
 
   return null;

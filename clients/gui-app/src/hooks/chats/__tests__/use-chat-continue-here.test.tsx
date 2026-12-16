@@ -1,4 +1,7 @@
-import { LiveChatMove } from "@/components/epic-canvas/renderers/live-chat-move";
+import {
+  LiveChatMove,
+  OfflineChatMove,
+} from "@/components/epic-canvas/renderers/live-chat-move";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -237,6 +240,8 @@ describe("continuing a live chat", () => {
     epicId: "epic-1",
     chatId: "chat-1",
     name: "Agent",
+    targetHostId: PERSONAL_HOST_ID,
+    onClose: vi.fn(),
     sourceHostId: SOURCE_HOST_ID,
   };
   const owner = { kind: "user", id: VIEWER_ID } as const;
@@ -254,32 +259,80 @@ describe("continuing a live chat", () => {
     recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]);
   });
 
-  it("requires confirmation in staging and opens the destination even if the source closes", async () => {
+  it("updates the open host picker as destinations negotiate support for moving chats", () => {
+    resetNegotiatedManifests();
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    const destination = () => ui.queryByRole("button", { name: "This Mac" });
+    expect(destination()).not.toBeNull();
+    act(() => recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["host.status"]));
+    expect(destination()).toBeNull();
+    expect(
+      ui.getByText("No other computers are available for this chat."),
+    ).toBeTruthy();
+    act(() =>
+      recordNegotiatedHostMethods(PERSONAL_HOST_ID, ["chat.continueHere"]),
+    );
+    expect(destination()).not.toBeNull();
+  });
+
+  it("withholds destinations until a known incompatible source gains Give support", () => {
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["host.status"]);
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    expect(ui.queryByRole("button", { name: "This Mac" })).toBeNull();
+    act(() => recordNegotiatedHostMethods(SOURCE_HOST_ID, ["chat.give"]));
+    expect(ui.getByRole("button", { name: "This Mac" })).toBeTruthy();
+  });
+
+  it("moves an offline chat without a source handshake after selecting a compatible destination", async () => {
+    resetNegotiatedManifests();
+    harness.directory = [
+      { ...source, transportDialability: "not-dialable" },
+      target,
+      {
+        ...remoteEntry(TARGET_HOST_ID, null),
+        owner: { kind: "user", id: "another" },
+      },
+    ];
+    const client = clientAnswering({
+      kind: "ready",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
+    const request = vi.spyOn(client, "request");
+    harness.client.mockReturnValue(client);
+    const ui = render(<OfflineChatMove {...args} />, { wrapper });
+    expect(ui.queryByText("label-" + TARGET_HOST_ID)).toBeNull();
+    fireEvent.click(ui.getByRole("button", { name: "This Mac" }));
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(ui.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0].slice(0, 2)).toEqual([
+      "chat.continueHere",
+      expect.objectContaining({ chatId: args.chatId, force: false }),
+    ]);
+    expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+      id: args.chatId,
+      hostId: PERSONAL_HOST_ID,
+    });
+  });
+
+  it("requires confirmation and opens the destination even if the source closes", async () => {
     const reply = Promise.withResolvers<ChatContinueHereResponse>();
     const client = Object.assign({} as HostClient<HostRpcRegistry>, {
       request: () => reply.promise,
     });
     const request = vi.spyOn(client, "request");
     harness.client.mockReturnValue(client);
-    vi.stubEnv("VITE_APP_VERSION", "2.0.0");
-    const tile = (canAct: boolean) => (
-      <LiveChatMove {...args} live visible canAct={canAct} />
-    );
-    const ui = render(tile(true), { wrapper });
+    const ui = render(<LiveChatMove {...args} enabled targetHostId={null} />, {
+      wrapper,
+    });
     expect(ui.queryByRole("button")).toBeNull();
-    vi.stubEnv("VITE_APP_VERSION", "2.0.0-staging.483.gb59e13f");
-    ui.rerender(tile(false));
-    expect(ui.queryByRole("button")).toBeNull();
-    ui.rerender(tile(true));
-    fireEvent.click(ui.getByRole("button", { name: "Continue on This Mac" }));
+    ui.rerender(<LiveChatMove {...args} enabled />);
     expect(request).not.toHaveBeenCalled();
-    fireEvent.click(ui.getByRole("button", { name: "Move to This Mac" }));
-    await ui.findByTestId("chat-move-spinner");
-    expect(
-      ui
-        .getByRole("button", { name: "Move to This Mac" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    fireEvent.click(ui.getByRole("button", { name: "Move" }));
+    const pending = await ui.findByRole("button", { name: "Move", busy: true });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.contains(ui.getByTestId("chat-move-spinner"))).toBe(true);
     ui.unmount();
     reply.resolve({
       kind: "accepted",
@@ -297,9 +350,12 @@ describe("continuing a live chat", () => {
       { ...awakeTeamSandbox(TARGET_HOST_ID), owner: team },
     ];
     recordNegotiatedHostMethods(TARGET_HOST_ID, ["chat.continueHere"]);
-    const { result } = renderHook(() => useLiveChatContinueHere(args), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useLiveChatContinueHere({ ...args, targetHostId: TARGET_HOST_ID }),
+      {
+        wrapper,
+      },
+    );
     expect(result.current.targetHostId).toBe(TARGET_HOST_ID);
   });
 
@@ -327,6 +383,40 @@ describe("continuing a live chat", () => {
     });
   });
 
+  it("sends a refused transfer only to the picked computer and leaves the original open", async () => {
+    harness.directory = [
+      source,
+      target,
+      { ...remoteEntry(TARGET_HOST_ID, null), owner },
+    ];
+    recordNegotiatedHostMethods(TARGET_HOST_ID, ["chat.continueHere"]);
+    const client = clientAnswering({
+      kind: "refused",
+      reason: "other-environment",
+      ownerHostId: null,
+    });
+    harness.client.mockReturnValue(client);
+    const closed = Promise.withResolvers<void>();
+    const { result } = renderHook(
+      () =>
+        useLiveChatContinueHere({
+          ...args,
+          targetHostId: TARGET_HOST_ID,
+          onClose: () => closed.resolve(),
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      result.current.continueHere();
+      await closed.promise;
+    });
+    expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This chat can't move to that computer right now.",
+    );
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
   it("waits for the registry to identify the local computer's owner", () => {
     harness.directory = [source, { ...target, owner: null }];
     const { result, rerender } = renderHook(
@@ -339,7 +429,7 @@ describe("continuing a live chat", () => {
     expect(result.current.targetHostId).toBe(PERSONAL_HOST_ID);
   });
 
-  it("hides an unrelated computer and waits for the target to advertise support", () => {
+  it("rejects unrelated and incompatible computers", () => {
     harness.directory = [
       source,
       { ...target, owner: { kind: "user", id: "another" } },
@@ -465,7 +555,6 @@ describe("useChatContinueHere answers", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: SOURCE_HOST_ID,
       readyComputers: [TARGET_HOST_ID],
     });
     await pressContinue({

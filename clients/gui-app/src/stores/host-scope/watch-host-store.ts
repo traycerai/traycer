@@ -11,10 +11,8 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 interface WatchHostStoreState {
   /**
-   * Which host every usage/resource surface is READING — never which host the
-   * window runs on. Picking here swaps a transient client and the stream
-   * transport those surfaces are opened against, and nothing else; where new
-   * work lands is still `HostDirectoryService.selectById`'s answer alone.
+   * Usage and Resources share a viewing choice. It changes only their
+   * client and stream transport.
    *
    * `null` means "follow the active host", which is not the same as "no host":
    * keeping the unset case distinct is what lets a single-host user never see a

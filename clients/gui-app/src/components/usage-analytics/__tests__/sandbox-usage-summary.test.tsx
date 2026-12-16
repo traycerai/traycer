@@ -50,7 +50,14 @@ const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
 describe("SandboxUsageSummary", () => {
   it("does not treat an unresolved account sandbox list as confirmed empty", () => {
     data.listSucceeded = false;
-    render(<SandboxUsageSummary summary={null} model={null} onSelect={null} />);
+    render(
+      <SandboxUsageSummary
+        scope="account"
+        summary={null}
+        model={null}
+        onSelect={null}
+      />,
+    );
 
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
@@ -63,6 +70,7 @@ describe("SandboxUsageSummary", () => {
     });
     render(
       <SandboxUsageSummary
+        scope="account"
         summary={summary({ sandboxes: [row] })}
         model={model}
         onSelect={null}
@@ -120,6 +128,7 @@ describe("SandboxUsageSummary", () => {
     ];
     const { rerender } = render(
       <SandboxUsageSummary
+        scope="account"
         summary={cases[0].summary}
         model={cases[0].model}
         onSelect={null}
@@ -128,6 +137,7 @@ describe("SandboxUsageSummary", () => {
     for (const entry of cases) {
       rerender(
         <SandboxUsageSummary
+          scope="account"
           summary={entry.summary}
           model={entry.model}
           onSelect={null}
@@ -151,6 +161,7 @@ describe("SandboxUsageSummary", () => {
     });
     render(
       <SandboxUsageSummary
+        scope="account"
         model={model}
         summary={summary({ sandboxes: [{ ...row, settledAmountMc: 12345 }] })}
         onSelect={null}
@@ -171,6 +182,7 @@ describe("SandboxUsageSummary", () => {
     ];
     render(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         summary={summary({
           coverage: "partial",
@@ -212,6 +224,7 @@ describe("SandboxUsageSummary", () => {
     });
     render(
       <SandboxUsageSummary
+        scope="account"
         model={model}
         summary={summary({
           coverage: "partial",
@@ -248,6 +261,7 @@ describe("SandboxUsageSummary", () => {
     ];
     render(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         summary={summary({ coverage: "unavailable", sandboxes: [row] })}
         onSelect={null}
@@ -267,6 +281,7 @@ describe("SandboxUsageSummary", () => {
     ];
     render(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         onSelect={null}
         summary={summary({
@@ -314,6 +329,7 @@ describe("SandboxUsageSummary", () => {
     const onSelect = vi.fn();
     render(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         summary={summary({ sandboxes: [row] })}
         onSelect={onSelect}
@@ -338,6 +354,7 @@ describe("SandboxUsageSummary", () => {
     const onSelect = vi.fn();
     const { rerender } = render(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         summary={summary({ sandboxes: [row] })}
         onSelect={onSelect}
@@ -351,6 +368,7 @@ describe("SandboxUsageSummary", () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("sandbox-a", "Alpha");
     rerender(
       <SandboxUsageSummary
+        scope="account"
         model={null}
         summary={summary({
           window: { fromAtMs: 200, toAtMs: 300 },

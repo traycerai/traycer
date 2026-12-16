@@ -22,12 +22,10 @@ import {
   SelectionAuthorityEngineImpl,
   type AuthorityClock,
   type AuthorityLog,
-  type PreferredHostStore,
 } from "../selection-authority-engine";
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "../in-process-selection-authority";
@@ -140,7 +138,6 @@ export interface TestAuthority {
   readonly engine: SelectionAuthorityEngineImpl;
   readonly fleet: InMemoryHostFleetSource;
   readonly identity: InMemoryAuthorityIdentitySource;
-  readonly preferredStore: PreferredHostStore;
   readonly clock: FakeAuthorityClock;
   readonly events: RecordedEngineEvent[];
   dispose(): void;
@@ -162,8 +159,6 @@ export function createTestAuthority(input: {
   readonly clock: FakeAuthorityClock;
   readonly localHostEnsure?: LocalHostEnsurePort;
   readonly localHostOutage?: LocalHostOutageSignal;
-  readonly preferredStore?: PreferredHostStore;
-  readonly seedPreferred?: string | null;
   readonly poolConfigured?: boolean;
   /** Defaults to the silent log; pass a recorder to assert on diagnostics. */
   readonly log?: AuthorityLog;
@@ -177,18 +172,11 @@ export function createTestAuthority(input: {
   const identity = new InMemoryAuthorityIdentitySource(
     input.initialIdentityKey,
   );
-  const preferredStore =
-    input.preferredStore ?? new InMemoryPreferredHostStore();
-  const seedPreferred = input.seedPreferred;
-  if (seedPreferred !== undefined && seedPreferred !== null) {
-    preferredStore.save(input.initialIdentityKey, seedPreferred);
-  }
   const engine = new SelectionAuthorityEngineImpl({
     fleet,
     identity,
     localHostEnsure: input.localHostEnsure ?? unavailableLocalHostEnsurePort,
     localOutage: input.localHostOutage ?? inertLocalHostOutageSignal,
-    preferredStore,
     clock: input.clock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: input.log ?? silentAuthorityLog,
@@ -199,7 +187,6 @@ export function createTestAuthority(input: {
     engine,
     fleet,
     identity,
-    preferredStore,
     clock: input.clock,
     events,
     dispose: () => {

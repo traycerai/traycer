@@ -450,7 +450,6 @@ const PROMPT_NOTIFICATION: MergedNotificationRow = {
     sessionId: undefined,
     artifactId: undefined,
   },
-  secrets: null,
   hostKind: "approval.requested",
   appLocalKind: null,
   globalEntry: null,
@@ -926,7 +925,6 @@ function ArchiveBotModal(): ReactNode {
             epicId={EPIC_ID}
             bot={bot}
             hostId={HOST_ID}
-            last={false}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
             returnFocusTo={null}

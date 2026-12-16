@@ -4,6 +4,7 @@ import {
   preloadDraftSurfaceProvider,
   preloadLandingDraftSurface,
 } from "@/stores/tabs/kinds/draft";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 
 /**
  * Eagerly warm the heavy epic route component chunks shortly after startup so
@@ -50,18 +51,18 @@ const EPIC_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
     load: () => import("@/routes/epic-tab-route-components"),
   },
   // The top-level tab host reaches every surface through
-  // `tabSurfaceDescriptor(kind).render()`, which returns a `lazy()`
-  // component - so NOTHING statically imports these modules and the route
-  // adapters above no longer pull them in. Each one must be warmed by name
-  // or the first open of that tab kind pays the cold dynamic import behind
-  // `Suspense fallback={null}`, i.e. a blank pane. `epic-surface` is the
-  // expensive one: it owns `EpicRouteSessionBody` + `EpicSidebarColumn` +
+  // `tabSurfaceDescriptor(kind).render()`, which returns a `lazy()` or
+  // `deferredComponent()` component - so NOTHING statically imports these
+  // modules and the route adapters above no longer pull them in. Each one
+  // must be warmed by name or the first open of that tab kind pays the cold
+  // dynamic import as a blank pane. `epic-surface` is the expensive one: it
+  // owns `EpicRouteSessionBody` + `EpicSidebarColumn` +
   // `EpicSessionProvider`, which the epic route adapter used to import
   // directly and warm for free. `surface-modules-are-warmed.test.ts` keeps
-  // this list in sync with the `lazy()` calls in `stores/tabs/kinds/`.
+  // this list in sync with the surface imports in `stores/tabs/kinds/`.
   {
     module: "@/components/epic-tabs/epic-surface",
-    load: () => import("@/components/epic-tabs/epic-surface"),
+    load: () => preloadEpicSurface(),
   },
 ];
 

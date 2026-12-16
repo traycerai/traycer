@@ -1,3 +1,4 @@
+import { use } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -7,6 +8,8 @@ import {
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { AppMessageDraftPill } from "@/components/chat/composer/app-message-draft-pill";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
+import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import { QueueEditDraftPill } from "@/components/chat/composer/queue-edit-draft-pill";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
@@ -41,6 +44,7 @@ export function ChatComposerAttachmentsStrip(
   const fetcher = useChatImageFetcher(props.memoryOnly !== true);
   const annotationImageFetcher = useLandingImageFetcher();
   const draftAddress = props.draftAddress;
+  const queueEditReplyQuote = use(QueueEditReplyQuoteContext);
   const browserAnnotations = useComposerDraftStore(
     (state) =>
       (draftAddress === null
@@ -64,6 +68,13 @@ export function ChatComposerAttachmentsStrip(
       />
       {draftAddress === null || props.editingQueueItemId !== null ? null : (
         <CourierReplyBar hostId={props.hostId} chatId={draftAddress.chatId} />
+      )}
+      {props.editingQueueItemId === null ||
+      queueEditReplyQuote === null ? null : (
+        <ReplyQuoteEditCard
+          quote={queueEditReplyQuote}
+          chatId={draftAddress?.chatId ?? null}
+        />
       )}
       {draftAddress === null ? null : (
         <AppMessageDraftPill draftAddress={draftAddress} />

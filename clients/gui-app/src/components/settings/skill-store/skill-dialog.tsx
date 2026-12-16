@@ -26,6 +26,7 @@ import {
   useSkillRemove,
   useSkillRestore,
   useSkillWriteOnItsWay,
+  type SkillRestore,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   SkillWithCopy,
@@ -35,6 +36,7 @@ import {
   FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
   authorName,
+  sayChangedWhileLooking,
 } from "@/lib/skill-store/skill-store-words";
 import { InfoTip } from "./info-tip";
 import {
@@ -98,14 +100,22 @@ export function SkillDialog(props: {
     changeable !== null && skill.reviewer
       ? (skill.builtIn?.settled ?? null)
       : null;
-  const reset =
+  const reset: ResetChoice | null =
     resetVersion === null
       ? null
-      : (done: () => void): void => {
-          restore.mutate(
-            { base: target.base, version: resetVersion },
-            { onSuccess: done },
-          );
+      : {
+          shown: { base: target.base, version: resetVersion },
+          onConfirm: (confirmed, done) => {
+            if (
+              confirmed.base !== target.base ||
+              confirmed.version !== resetVersion
+            ) {
+              sayChangedWhileLooking();
+              done();
+              return;
+            }
+            restore.mutate(confirmed, { onSuccess: done });
+          },
         };
   const status =
     skill.builtIn === null ? (
@@ -168,21 +178,32 @@ export function SkillDialog(props: {
           },
         });
       }}
-      onReset={reset}
+      reset={reset}
     />
   );
 }
 
+/**
+ * Reset as its prompt offers it: the pair the prompt shows is the pair it
+ * confirms, so a change to either while it is open is reported, not sent.
+ */
+type ResetChoice = {
+  readonly shown: SkillRestore;
+  readonly onConfirm: (confirmed: SkillRestore, done: () => void) => void;
+};
+
 /** Presentation and controls shared by in-use and following copies. */
 type Confirmation =
   | { readonly kind: "remove"; readonly base: string | null }
-  | { readonly kind: "reset" };
+  | { readonly kind: "reset"; readonly pair: SkillRestore };
 
 function confirmationFor(
   choice: "remove" | "reset",
   base: string | null,
-): Confirmation {
-  return choice === "remove" ? { kind: "remove", base } : { kind: "reset" };
+  reset: ResetChoice | null,
+): Confirmation | null {
+  if (choice === "remove") return { kind: "remove", base };
+  return reset === null ? null : { kind: "reset", pair: reset.shown };
 }
 
 type SkillDialogViewProps = {
@@ -208,7 +229,7 @@ type SkillDialogViewProps = {
     base: string | null,
     done: (written: boolean) => void,
   ) => void;
-  readonly onReset: ((done: () => void) => void) | null;
+  readonly reset: ResetChoice | null;
 };
 
 export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
@@ -220,7 +241,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     props.canAct &&
     props.canRemove;
   const showReset =
-    confirm?.kind === "reset" && eligible && props.onReset !== null;
+    confirm?.kind === "reset" && eligible && props.reset !== null;
   if (confirm !== null && !showRemoval && !showReset) setConfirm(null);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {
@@ -266,7 +287,9 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
             <SkillDialogMenu
               {...props}
               onConfirm={(choice) =>
-                setConfirm(confirmationFor(choice, props.removalBase))
+                setConfirm(
+                  confirmationFor(choice, props.removalBase, props.reset),
+                )
               }
               remove={() => remove(props.removalBase)}
             />
@@ -327,8 +350,12 @@ function SkillConfirmation(props: {
       blockedReason={props.view.canChange ? null : ""}
       onConfirm={() => {
         if (!props.view.canChange) return;
-        if (props.showReset && props.view.onReset !== null)
-          props.view.onReset(props.onDismiss);
+        if (
+          props.showReset &&
+          props.view.reset !== null &&
+          props.confirm?.kind === "reset"
+        )
+          props.view.reset.onConfirm(props.confirm.pair, props.onDismiss);
         else if (props.showRemoval && props.confirm?.kind === "remove")
           props.onRemove(props.confirm.base);
       }}
@@ -350,7 +377,7 @@ function SkillDialogMenu(
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {props.onReset !== null ? (
+        {props.reset !== null ? (
           <DropdownMenuItem
             disabled={props.pending || !props.canAct || !props.canChange}
             onSelect={() => props.onConfirm("reset")}

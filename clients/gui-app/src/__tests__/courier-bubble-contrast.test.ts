@@ -15,10 +15,9 @@ import {
 
 /**
  * A bot's bubble has no fill of its own, so its text, the person's fill, the
- * quote and inline-code tints, the reveal highlight, the tap ring and the
- * bot's outline all stand on the task's ground. Each colour, alpha and token
- * is read out of source, so a change to any of them is measured against every
- * preset.
+ * quote and inline-code tints, the reveal highlight and the bot's outline all
+ * stand on the task's ground. Each colour, alpha and token is read out of
+ * source, so a change to any of them is measured against every preset.
  */
 
 const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,11 +57,6 @@ const OUTLINE = matchSource(
   CARDS,
   /COURIER_BOT_OUTLINE\s*=\s*"border border-([a-z-]+)"/,
   'COURIER_BOT_OUTLINE as "border border-<token>"',
-);
-const TAP = matchSource(
-  "components/courier/use-courier-touch-line.ts",
-  /COURIER_TAP_RING\s*=\s*cn\(\s*"[^"]*ring-([a-z-]+)\/(\d+)"/,
-  "COURIER_TAP_RING opening with the selection ring, ring-<token>/<alpha>",
 );
 const QUOTE = matchSource(
   "components/courier/courier-quote-strip.tsx",
@@ -112,7 +106,6 @@ const PERSON_ALPHA: Record<ResolvedThemeMode, number> = {
   dark: percent(FILL[2]),
 };
 const BOT_OUTLINE_TOKEN = `--${OUTLINE[1]}`;
-const TAP_RING: Tint = { token: `--${TAP[1]}`, alpha: percent(TAP[2]) };
 const QUOTE_TINT: Tint = { token: `--${QUOTE[1]}`, alpha: percent(QUOTE[2]) };
 // `currentColor` inside the bubble is the foreground.
 const CODE_TINT: Tint = { token: "--foreground", alpha: percent(CODE[1]) };
@@ -232,13 +225,6 @@ function pairsFor(
       bg: person,
     },
     {
-      group: "indicator",
-      name: "tap ring on ground",
-      floor: NON_TEXT,
-      fg: over(TAP_RING, ground),
-      bg: ground,
-    },
-    {
       group: "surface",
       name: `bot outline (${BOT_OUTLINE_TOKEN}) on ground`,
       floor: OUTLINE_FLOOR,
@@ -284,7 +270,7 @@ describe("a bot's conversation on its task's ground", () => {
   );
 
   it.each(["light", "dark"] as const)(
-    "keeps the reveal ring and the tap ring at 3:1 against what they sit on, mode=%s",
+    "keeps the reveal ring at 3:1 against what it sits on, mode=%s",
     (mode) => {
       expect(violationsFor(mode, "indicator")).toEqual([]);
     },

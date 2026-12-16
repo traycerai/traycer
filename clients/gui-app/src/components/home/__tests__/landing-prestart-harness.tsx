@@ -83,6 +83,7 @@ interface PrestartHarnessHandle {
 }
 
 export interface MountedPrestartHarness {
+  readonly composerCommits: () => number;
   readonly view: RenderResult;
   readonly queryClient: QueryClient;
   readonly edit: () => void;
@@ -98,11 +99,15 @@ export interface MountedPrestartHarness {
 export function mountPrestartHarness(
   initial: PrestartHarnessProps,
 ): MountedPrestartHarness {
+  let commits = 0;
   function PrestartHarness(
     props: PrestartHarnessProps & {
       readonly onHandle: (handle: PrestartHarnessHandle) => void;
     },
   ) {
+    useEffect(() => {
+      commits += 1;
+    });
     const { onHandle } = props;
     const prestart = useLandingNewChatPrestart({
       draftKey: props.draftId,
@@ -140,6 +145,7 @@ export function mountPrestartHarness(
   const view = render(element(initial));
   let latest = initial;
   return {
+    composerCommits: () => commits,
     view,
     queryClient,
     edit: () => {

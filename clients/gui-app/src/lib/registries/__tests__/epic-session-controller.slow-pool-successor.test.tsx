@@ -39,7 +39,6 @@ async function openSeededTask(hostId: string, title: string) {
       ? { hosts: [] }
       : {
           hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
-          savedPick: hostId,
           readyComputers: [hostId],
         },
   );

@@ -14,6 +14,7 @@ import {
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 
 /** Same-task titles stay live; historical cross-task cards resolve on their host. */
 export function useA2AMessagePeer(
@@ -53,13 +54,15 @@ export function useA2AMessagePeer(
       epicId,
       agentId: local.id,
       hostId: local.hostId ?? hostId,
-      title: local.title.trim().length > 0 ? local.title : null,
+      title: peerSenderTitle(
+        local.title.trim().length > 0 ? local.title : null,
+      ),
       surface: "gui",
       bot: null,
     };
   }
   if (peer === null) return null;
-  return { ...peer, title: peerTitle(peer, live?.title) };
+  return { ...peer, title: peerSenderTitle(peerTitle(peer, live?.title)) };
 }
 
 /**

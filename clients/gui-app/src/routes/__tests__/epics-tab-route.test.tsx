@@ -39,7 +39,7 @@ import {
   openTestEpicTab,
   type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   fakeDurableStreamTransports,
@@ -333,20 +333,7 @@ describe("/epics/$epicId/$tabId route", () => {
         hostId === COMPUTER_HOST_ID ? requester : null,
     });
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    serveComputer(COMPUTER_HOST_ID);
     act(() => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Loop Test Epic");
       controller.attachSurface(EPIC_ID, TAB_ID);

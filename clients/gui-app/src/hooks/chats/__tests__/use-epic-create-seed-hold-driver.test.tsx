@@ -66,6 +66,7 @@ function createHandle(chatId: string) {
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

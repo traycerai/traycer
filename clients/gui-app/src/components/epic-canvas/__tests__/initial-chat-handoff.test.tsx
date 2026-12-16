@@ -136,9 +136,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => HOST_ID,
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_ID,
   useDerivedEffectiveHostId: () => HOST_ID,
@@ -202,10 +200,8 @@ function registerPendingHandoff(): void {
 }
 
 /**
- * `createdAt` is load-bearing: the coordinator gives up on a chat that never
- * projects at `createdAt + CHAT_PROJECTION_DEADLINE_MS`. A live handoff is
- * registered "now" so that deadline stays far outside every test below; the
- * give-up path is exercised by registering one whose deadline already passed.
+ * This fixture registers directly at dispatch. Backdating the registration
+ * exercises the timeout of a chat that never projects.
  */
 function registerPendingHandoffCreatedAt(createdAt: number): void {
   useInitialChatHandoffStore.getState().register({
@@ -707,9 +703,75 @@ describe("initial chat handoff route coordinator", () => {
     queryClient.clear();
   });
 
+  it("measures the projection deadline from the create dispatch, not from a press that waited on an upload", async () => {
+    // A new task's record is saved at its press (`unsent`) and again at its
+    // create, after the deferred upload settles. The host cannot project the
+    // chat before the create goes out, so the 60s budget starts there.
+    vi.useFakeTimers();
+    const pressedAt = Date.now();
+    const handoff = {
+      ...HANDOFF_SCOPE,
+      chatId: CHAT_ID,
+      content: HANDOFF_CONTENT,
+      settings: HANDOFF_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-test",
+      clientActionId: "cai-test",
+    };
+    useInitialChatHandoffStore
+      .getState()
+      .register({ ...handoff, createdAt: pressedAt, unsent: true });
+    const queryClient = renderWithProviders(
+      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
+        <EpicSessionGate fallback={null}>
+          <CoordinatorOnly epicId={EPIC_ID} tabId={EPIC_ID} />
+        </EpicSessionGate>
+      </TestEpicSessionTab>,
+    );
+    if (callbacks === null) throw new Error("expected epic callbacks");
+    const epicCallbacks = callbacks;
+    act(() => {
+      epicCallbacks.onSnapshot(
+        makeMeta("owner"),
+        Y.encodeStateAsUpdate(new Y.Doc()),
+      );
+      epicCallbacks.onConnectionStatus("open", null, true, null);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
+      1,
+    );
+
+    // Ready the whole unsent interval: the budget has not started.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(handoffStatus()).toBe("pending");
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .register({ ...handoff, createdAt: Date.now() });
+    });
+    expect(handoffStatus()).toBe("pending");
+
+    act(() => {
+      vi.advanceTimersByTime(59_000);
+    });
+    expect(handoffStatus()).toBe("pending");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(handoffStatus()).toBe("failed");
+    queryClient.clear();
+  });
+
   it("releases the pending-create mark when the handoff leaves this scope", async () => {
     // The handoff can vanish from {host,user,epic} without ever going
-    // terminal - consumed elsewhere, signed-out user, active-host swap. The
+    // terminal - consumed elsewhere, signed-out user, a change of serving computer. The
     // mark is this hook's to release; nobody else knows the tile is still
     // exempt from the sweep.
     registerPendingHandoff();

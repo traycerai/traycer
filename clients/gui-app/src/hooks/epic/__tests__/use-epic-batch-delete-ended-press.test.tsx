@@ -229,7 +229,6 @@ beforeEach(() => {
         route: "relay",
       },
     ],
-    savedPick: "computer-1",
     readyComputers: ["computer-1"],
     pool: "disabled",
   });

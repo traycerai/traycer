@@ -332,10 +332,23 @@ export function findPaneTabForRef(
   state: EpicCanvasState,
   node: TileIdentity,
 ): PaneTabLocation | null {
+  return findPaneTabForRefExcept(state, node, null);
+}
+
+/**
+ * {@link findPaneTabForRef} skipping one instance: a tile about to be replaced
+ * is not a copy of what replaces it, even when the two share an identity.
+ */
+export function findPaneTabForRefExcept(
+  state: EpicCanvasState,
+  node: TileIdentity,
+  exceptInstanceId: string | null,
+): PaneTabLocation | null {
   const hostId = tileHostId(node);
   for (const pane of collectPanes(state.root)) {
     for (let index = 0; index < pane.tabInstanceIds.length; index += 1) {
       const instanceId = pane.tabInstanceIds[index];
+      if (instanceId === exceptInstanceId) continue;
       const ref = state.tilesByInstanceId[instanceId];
       if (ref === undefined) continue;
       if (
@@ -1452,7 +1465,10 @@ export function replaceTab(
   if (state.root === null) return state;
   const pane = findPaneById(state.root, paneId);
   if (pane === null || !pane.tabInstanceIds.includes(instanceId)) return state;
-  if (findPaneTabForRef(state, node) !== null) {
+  // Another tab already holding `node` takes over; the outgoing tab itself,
+  // which may share `node`'s identity (a terminal giving way to the chat it
+  // became), is swapped in place, keeping its pane, split and position.
+  if (findPaneTabForRefExcept(state, node, instanceId) !== null) {
     return openTile(closeTab(state, paneId, instanceId), node, false, null);
   }
   const rename = (id: string): string =>

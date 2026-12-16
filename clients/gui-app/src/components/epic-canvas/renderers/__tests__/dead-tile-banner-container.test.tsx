@@ -621,14 +621,13 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
   it("disables and ignores Clone while the pool has no usable computer target", async () => {
     mountTestSelectionAuthority({
       hosts: [WINDOW_COMPUTER],
-      savedPick: WINDOW_COMPUTER.hostId,
     });
     const user = userEvent.setup();
     renderContainer({
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -650,7 +649,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: false,
-      reason: "host-offline",
+      reason: "chat-not-visible",
     });
     await settleEpicSession();
 
@@ -834,7 +833,7 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
 
     await waitFor(() =>
       expect(cloneTargetState.toast).toHaveBeenCalledWith(
-        "Pick an active host before cloning this agent.",
+        "Connect a computer before cloning this agent.",
       ),
     );
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
@@ -1001,14 +1000,22 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     });
     await settleEpicSession();
 
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Change host" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Change host" }),
+    ).toBeTruthy();
+    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain(
-      'Clone this bot to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this bot on another computer while "owner-host-1" is offline.',
     );
     expect(text).not.toContain("belongs to another collaborator");
   });
 
-  it("says the active host when nothing names the host a clone lands on", async () => {
+  it("says the connected computer when nothing names the host a clone lands on", async () => {
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,
       providedOwnerUserId: COLLABORATOR_USER_ID,
@@ -1018,11 +1025,11 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "Cloning creates your own bot on the active host.",
+      "Cloning creates your own bot on the connected computer.",
     );
   });
 
-  it("names the active host a clone lands on once the directory labels it", async () => {
+  it("names the connected computer a clone lands on once the directory labels it", async () => {
     directoryList.rows = [remoteEntry("host-test", null)];
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,
@@ -1104,7 +1111,7 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).not.toContain("belongs to another collaborator");
     expect(text).toContain(
-      'Clone this agent to continue while "owner-host-1" is offline; the original stays there.',
+      'Continue this agent on another computer while "owner-host-1" is offline.',
     );
   });
 

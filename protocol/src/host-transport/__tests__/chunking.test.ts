@@ -598,14 +598,9 @@ describe("body compression round-trip (T5)", () => {
       }
     });
 
-    it("classifies a stored block landing past the bounded buffer as over-expansion, not a per-stream decode fault", () => {
-      // fflate's Huffman path drops writes past a caller-supplied buffer, but
-      // a STORED block copies with `buf.set`, which throws `RangeError` once
-      // the output position is already past the end. A sync flush after a
-      // run of zeros is the minimal stream with that shape: a Huffman block
-      // that over-expands, then an empty stored block. Without the
-      // classification this surfaced as "failed to inflate" - a plain
-      // `MuxFrameDecodeError`, routed per-stream and repeatable.
+    it("classifies a sync-flushed stream that exceeds the bounded buffer as over-expansion", () => {
+      // A sync flush can put a stored block after the compressed data.
+      // fflate 0.8.4 clamps output where earlier versions threw RangeError.
       const parts: Uint8Array[] = [];
       const deflater = new Deflate({ level: 6 });
       deflater.ondata = (chunk) => {
@@ -616,11 +611,8 @@ describe("body compression round-trip (T5)", () => {
       deflater.push(new Uint8Array(0), true);
       const deflated = concatBytes(...parts);
       const declaredPlainLength = 4 + deflated.length + 1;
-      // Positive control on the fixture itself: fflate DOES throw a
-      // RangeError for it, so the test below is exercising the catch.
-      expect(() =>
-        inflateSync(deflated, { out: new Uint8Array(declaredPlainLength + 1) }),
-      ).toThrow(RangeError);
+      const out = new Uint8Array(declaredPlainLength + 1);
+      expect(inflateSync(deflated, { out })).toHaveLength(out.length);
       const header = new Uint8Array(4);
       new DataView(header.buffer).setUint32(0, declaredPlainLength);
       const frame = decodeMuxFrame(
@@ -637,9 +629,14 @@ describe("body compression round-trip (T5)", () => {
           binary: concatBytes(header, deflated),
         }),
       );
-      expect(() => new ChunkReassembler(undefined).accept(frame)).toThrow(
-        MuxFrameOverExpansionError,
-      );
+      const accept = () => new ChunkReassembler(undefined).accept(frame);
+      expect(accept).toThrow(MuxFrameOverExpansionError);
+
+      // Keep the legacy decoder's exception on the same session-level route.
+      vi.mocked(inflateSync).mockImplementationOnce(() => {
+        throw new RangeError("offset is out of bounds");
+      });
+      expect(accept).toThrow(MuxFrameOverExpansionError);
     });
 
     it("keeps a garbage compressed payload a per-stream decode fault, not over-expansion", () => {

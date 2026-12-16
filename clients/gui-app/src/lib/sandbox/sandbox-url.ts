@@ -22,9 +22,10 @@ export function sandboxLoaderBaseUrl(runnerHost: IRunnerHost | null): string {
 }
 
 /**
- * The permissions an MCP App may declare. The iframe `allow` attribute and
- * the desktop permission handler are both built from this enum and nothing
- * else.
+ * The permissions an MCP App may declare. A loader frame's `allow` attribute
+ * and the desktop's grants to its loader URL are both built from this enum and
+ * nothing else. A served artifact page delegates `fullscreen` alone
+ * (`sandboxAllowAttribute`).
  */
 export const SANDBOX_PERMISSIONS = [
   "camera",
@@ -56,14 +57,23 @@ export function sandboxLoaderUrl(
 }
 
 /**
- * The iframe `allow` attribute for the declared permissions. Each feature is
- * delegated to `*`: the default allowlist, `'src'`, names the loader URL's
- * origin, which never matches the opaque origin a sandboxed frame actually
- * has, so the feature would stay off. `*` reaches only this frame's document;
- * a page's own iframes need an `allow` of their own.
+ * The iframe `allow` attribute for one frame. A loader frame delegates exactly
+ * the permissions its MCP App declared. A served artifact page (an HTML
+ * artifact's page or a canvas board) delegates `fullscreen` alone: a `<video>`
+ * there offers fullscreen, and Chromium greys that button out unless the frame
+ * delegates the feature. The desktop grants that request to artifact page URLs
+ * only, so a loader page or an MCP App keeps the app's own fullscreen
+ * (`overlay-owner.ts`).
+ *
+ * Each feature is delegated to `*`: the default allowlist, `'src'`, names the
+ * frame URL's origin, which never matches the opaque origin a sandboxed frame
+ * actually has, so the feature would stay off. `*` reaches only this frame's
+ * document; a page's own iframes need an `allow` of their own.
  */
 export function sandboxAllowAttribute(
-  permissions: readonly SandboxPermission[],
+  servedArtifact: boolean,
+  declared: readonly SandboxPermission[],
 ): string {
-  return [...new Set(permissions)].map((name) => `${name} *`).join("; ");
+  const features = servedArtifact ? ["fullscreen"] : [...new Set(declared)];
+  return features.map((name) => `${name} *`).join("; ");
 }

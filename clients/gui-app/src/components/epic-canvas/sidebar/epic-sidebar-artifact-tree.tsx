@@ -507,6 +507,18 @@ export function ArtifactReadLifecycleBridge(props: {
   return null;
 }
 
+export function EmptyArtifacts() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts yet."
+      description={null}
+      action={null}
+      testId="epic-artifact-sidebar-empty"
+    />
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
@@ -686,15 +698,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
 
   let panelContent: ReactNode;
   if (showEmptyState) {
-    panelContent = (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts yet."
-        description={null}
-        action={null}
-        testId="epic-artifact-sidebar-empty"
-      />
-    );
+    panelContent = <EmptyArtifacts />;
   } else if (filteredTreeEmpty) {
     panelContent = (
       <SidebarPanelEmptyState
@@ -1590,6 +1594,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
             hostId: activeHostId,
             nodeId,
             ownerUserId: null,
+            chatRow: false,
             mentionOnly: false,
           },
     [activeHostId, epicId, nodeId, viewTabId],

@@ -550,6 +550,7 @@ function ImageFetcherProbe(props: {
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openEpicKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -567,7 +568,6 @@ import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-ep
 import type {
   DesktopOwnershipClaimResult,
   DesktopPerWindowStatePatch,
-  DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -603,14 +603,6 @@ function deliverSnapshot(stream: ControlledEpicStream, roomId: string): void {
   stream.callbacks.onConnectionStatus("open", null, false, null);
   stream.callbacks.onSnapshot(snapshotMeta(roomId), new Uint8Array([0, 0]));
 }
-
-type DesktopOwnershipClaimForTests =
-  | DesktopOwnershipClaimResult
-  | ((
-      tabId: string,
-      epicId: string,
-      ownership: Map<string, string>,
-    ) => Promise<DesktopOwnershipClaimResult>);
 
 function resetAuth(
   status: "signed-out" | "signing-in" | "signed-in",
@@ -689,90 +681,6 @@ function PresentationProbe(props: {
     onPresentation(presentation);
   }, [onPresentation, presentation]);
   return null;
-}
-
-function createDesktopWindowsBridgeForTests(
-  calls: {
-    readonly claims: string[];
-    readonly releases: string[];
-    readonly focusRequests: string[];
-    readonly perWindowUpdates: DesktopPerWindowStatePatch[];
-  },
-  claimForTests: DesktopOwnershipClaimForTests,
-): DesktopWindowsBridge {
-  const ownership = new Map<string, string>();
-  return {
-    windowId: "window-a",
-    list: () => Promise.resolve([]),
-    onChange: (_handler) => ({ dispose: () => undefined }),
-    requestNew: () => Promise.resolve(),
-    requestFocus: (windowId) => {
-      calls.focusRequests.push(windowId);
-      return Promise.resolve();
-    },
-    requestClose: () => Promise.resolve(),
-    requestOpenEpicInNewWindow: () =>
-      Promise.resolve({
-        result: "moved" as const,
-        windowId: "window-b",
-      }),
-    ownership: {
-      snapshot: () =>
-        Promise.resolve(
-          Array.from(ownership.entries()).map(([tabId, epicId]) => ({
-            tabId,
-            epicId,
-            windowId: "window-a",
-          })),
-        ),
-      claim: (tabId, epicId) => {
-        calls.claims.push(`${tabId}:${epicId}`);
-        const claim =
-          typeof claimForTests === "function"
-            ? claimForTests(tabId, epicId, ownership)
-            : Promise.resolve(claimForTests);
-        return claim.then((result) => {
-          if (result.ok) {
-            ownership.set(tabId, epicId);
-          }
-          return result;
-        });
-      },
-      release: (tabId) => {
-        ownership.delete(tabId);
-        calls.releases.push(tabId);
-        return Promise.resolve();
-      },
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-    perWindowState: {
-      get: () =>
-        Promise.resolve({
-          epicTabs: [],
-          activeTabId: null,
-          canvasByTabId: {},
-          landingDrafts: [],
-          activeLandingDraftId: null,
-        }),
-      update: (patch) => {
-        calls.perWindowUpdates.push(patch);
-        return Promise.resolve();
-      },
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-    authSession: {
-      get: () =>
-        Promise.resolve({
-          status: "signed-out" as const,
-          token: null,
-          profile: null,
-          credentialVersion: 0,
-        }),
-      set: () =>
-        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
-      onChange: (_handler) => ({ dispose: () => undefined }),
-    },
-  };
 }
 
 function resetCanvasStore(): void {
@@ -3994,12 +3902,7 @@ describe("<TestEpicSessionTab />", () => {
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
-    /**
-     * The failover shape. A transport-death failover reaches this provider
-     * with input BYTE-IDENTICAL to a manual Activate, so the ∅ transit is not
-     * a mitigation - and it is the worse case, because the host that would
-     * have acknowledged the pending edits is the one that died.
-     */
+    // The failed computer cannot acknowledge the pending edits.
     it("keeps the merged document across an A -> null -> B transit", async () => {
       const streams: ControlledEpicStream[] = [];
       installControlledFactory(streams);

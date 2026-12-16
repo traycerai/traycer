@@ -61,6 +61,8 @@ import {
   toolCallBlockSchema,
   toolCallBlockSchemaPreExternalReply,
   toolCallBlockSchemaPreConnectorProposal,
+  toolCallBlockSchemaPreNextSteps,
+  toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -355,6 +357,28 @@ const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreConnectorProposal,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.58` ships: the connector proposal, no next steps. */
+const openContentBlockSchemaPreNextSteps = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreNextSteps,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.59` and `@1.60` ship: the next steps, no skill change. */
+const openContentBlockSchemaPreSkillChange = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreSkillChange,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
@@ -706,6 +730,24 @@ export const openMessageSchemaPreConnectorProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreConnectorProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openMessageSchemaPreNextSteps = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreNextSteps),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.59` and `@1.60` ship: the next steps, and no skill change. */
+export const openMessageSchemaPreSkillChange = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSkillChange),
     }),
   ]),
 );

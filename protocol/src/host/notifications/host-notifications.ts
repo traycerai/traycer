@@ -14,7 +14,6 @@ import {
 } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -74,6 +73,8 @@ export const hostNotificationKindSchema = lazySchema(() =>
     "collab.comment.added",
     "collab.thread.resolved",
     "collab.thread.deleted",
+    "a2a.review.decided",
+    "a2a.review.pending",
   ]),
 );
 export type HostNotificationKind = z.infer<typeof hostNotificationKindSchema>;
@@ -289,16 +290,7 @@ export type HostNotificationEntryV22 = z.infer<
   typeof hostNotificationEntrySchemaV22
 >;
 
-/**
- * An agent on a sandbox asked for a secret the sandbox has no grant for
- * (`traycer_secret_request`): the secret, the destination and protocol it
- * would be bound to, and the agent's reason. Only the user can decide, so the
- * row carries the approval card and the agent's tool long-polls the decision.
- *
- * Shaped exactly like the released `needs_action` arms (`outcome: null` plus a
- * `resolvedAt` lifecycle), as `browser.human.needed` is: the generic prompt
- * branch already carries it, and recording the decision resolves it.
- */
+/** `secret.grant.requested`: The server no longer writes this kind; readers drop it. */
 const secretGrantRequestedEntryArm = lazySchema(() =>
   z.object({
     ...hostNotificationEntryBaseFields,
@@ -771,8 +763,7 @@ export type HostNotificationEntryV28 = z.infer<
   typeof hostNotificationEntrySchemaV28
 >;
 
-/** Latest cloud entry union: cloudFeed `@1.9`'s arms plus `request.opened`;
- * cloudFeed `@1.10`. */
+/** CloudFeed `@1.10`: `@1.9`'s arms plus `request.opened`. FROZEN. */
 export const hostNotificationCloudEntrySchemaV210 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationCloudEntrySchemaV29.options,
@@ -784,6 +775,57 @@ export type HostNotificationCloudEntryV210 = z.infer<
 >;
 
 /**
+ * A team's reviewer decided a message the person's agent sent to that team's
+ * bot. Server-written, cloud feed only.
+ */
+const a2aReviewDecidedEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("a2a.review.decided"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** CloudFeed `@1.11`: `@1.10`'s arms plus `a2a.review.decided`. FROZEN. */
+export const hostNotificationCloudEntrySchemaV211 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV210.options,
+    a2aReviewDecidedEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV211 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV211
+>;
+
+/**
+ * How many messages wait for a team's review, told to its Admins.
+ * Server-written, cloud feed only. Each change of the count is a new entry
+ * under the queue's coalesce key, so the newest supersedes the rest; a born
+ * cleared newest hides the group.
+ */
+const a2aReviewPendingEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("a2a.review.pending"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** Latest cloud entry union: cloudFeed `@1.11`'s arms plus
+ * `a2a.review.pending`; cloudFeed `@1.12`. */
+export const hostNotificationCloudEntrySchemaV212 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV211.options,
+    a2aReviewPendingEntryArm,
+  ]),
+);
+export type HostNotificationCloudEntryV212 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV212
+>;
+
+/**
  * Narrows a widest-union entry to the released union. Derived from
  * {@link RELEASED_HOST_NOTIFICATION_KINDS} rather than listing the exclusions:
  * this predicate is the downgrade bridge's last guard against an
@@ -791,7 +833,7 @@ export type HostNotificationCloudEntryV210 = z.infer<
  * excluded by DEFAULT, not by remembering to name it here.
  */
 export function isReleasedHostNotificationEntry(
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): entry is HostNotificationEntry {
   return RELEASED_HOST_NOTIFICATION_KINDS.includes(entry.kind);
 }
@@ -810,7 +852,6 @@ export const HOST_NOTIFICATION_PENDING_PROMPT_KINDS: readonly HostNotificationKi
     "approval.requested",
     "interview.requested",
     "browser.human.needed",
-    "secret.grant.requested",
     "feedback.drafted",
     "request.opened",
   ];
@@ -939,10 +980,20 @@ export const V29_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "collab.thread.resolved",
   "collab.thread.deleted",
 ];
-/** Every kind this build can carry, on the newest version of each surface. */
-export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+/** Frozen cloudFeed @1.10 vocabulary. */
+export const V210_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V29_CLOUD_NOTIFICATION_KINDS,
   "request.opened",
+];
+/** Frozen cloudFeed @1.11 vocabulary. */
+export const V211_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V210_CLOUD_NOTIFICATION_KINDS,
+  "a2a.review.decided",
+];
+/** Every kind this build can carry, on the newest version of each surface. */
+export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V211_CLOUD_NOTIFICATION_KINDS,
+  "a2a.review.pending",
 ];
 
 /**
@@ -1017,7 +1068,9 @@ export function visibleHostNotificationKinds(
     // compatibility buckets from here rather than re-deciding `minor >= 1`.
     case "host.notifications.cloudFeed.subscribe":
       if (schemaVersion.major === 1) {
-        if (schemaVersion.minor >= 10) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor >= 12) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 11) return V211_CLOUD_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 10) return V210_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 9) return V29_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 8) return V28_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 7) return V27_CLOUD_NOTIFICATION_KINDS;
@@ -1090,6 +1143,7 @@ export const RETIRED_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] =
     "team.installing_admin.gone",
     "team.plan.unlinked",
     "team.host.returned",
+    "secret.grant.requested",
     "secret.export.minted",
     "secret.rotated",
     "secret.removed",
@@ -1464,50 +1518,6 @@ export const hostNotificationsMarkReadResponseSchema = lazySchema(() =>
 );
 export type HostNotificationsMarkReadResponse = z.infer<
   typeof hostNotificationsMarkReadResponseSchema
->;
-
-/**
- * Explicit dismiss of unresolved `needs_action` rows (the blocking Attention
- * tier - approvals/interviews). Unlike `markRead`, this stamps `resolvedAt`,
- * which is the only thing that removes a `needs_action` row from Attention
- * (its membership is keyed on `resolvedAt`, not `readAt`). The underlying
- * interview/approval question is left open on the agent side; the host only
- * clears the row from the user's Attention view. Rows already resolved (or
- * that were never `needs_action`) are a no-op.
- *
- * Each target is an immutable OCCURRENCE token `(id, updatedAt, sourceRef)`,
- * not a bare id. Approval/interview row ids are stable per chat
- * (`approval.requested:<chatId>`), so a bare id would let an in-flight dismiss
- * of an old prompt resolve a NEWER prompt that reopened the same row. The host
- * guards the write on all three fields and no-ops when the occurrence has moved
- * on. `sourceRef` (the approval/interview id) is required alongside `updatedAt`
- * because prompt timestamps are millisecond `Date.now()` and a later occurrence
- * can reopen the row with an EQUAL `updatedAt` but a different `sourceRef`;
- * `updatedAt` alone would still match. `sourceRef` is nullable and matched
- * NULL-safely (a null token only matches a null-sourceRef row).
- */
-export const hostNotificationsResolveRequestSchema = lazySchema(() =>
-  z.object({
-    occurrences: z
-      .array(
-        z.object({
-          id: z.string(),
-          updatedAt: z.number().int().nonnegative(),
-          sourceRef: z.string().nullable(),
-        }),
-      )
-      .min(1),
-  }),
-);
-export type HostNotificationsResolveRequest = z.infer<
-  typeof hostNotificationsResolveRequestSchema
->;
-
-export const hostNotificationsResolveResponseSchema = lazySchema(() =>
-  z.object({}),
-);
-export type HostNotificationsResolveResponse = z.infer<
-  typeof hostNotificationsResolveResponseSchema
 >;
 
 export const hostNotificationsMarkAllReadRequestSchema = lazySchema(() =>
@@ -2723,96 +2733,6 @@ export type HostNotificationsIndicatorStateResponse = z.infer<
   typeof hostNotificationsIndicatorStateResponseSchema
 >;
 
-export const hostNotificationsChannelMatrixSchema = lazySchema(() =>
-  z.record(
-    hostNotificationSeveritySchema,
-    z.record(hostNotificationChannelIdSchema, z.boolean()),
-  ),
-);
-export type HostNotificationsChannelMatrix = z.infer<
-  typeof hostNotificationsChannelMatrixSchema
->;
-
-export const hostNotificationsSecretWriteSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("leaveUnchanged"),
-    }),
-    z.object({
-      kind: z.literal("clear"),
-    }),
-    z.object({
-      kind: z.literal("set"),
-      value: z.string().min(1),
-    }),
-  ]),
-);
-export type HostNotificationsSecretWrite = z.infer<
-  typeof hostNotificationsSecretWriteSchema
->;
-
-export const hostNotificationsEmailSetConfigSchema = lazySchema(() =>
-  z.object({
-    host: z.string().nullable(),
-    port: z.number().int().min(1).max(65_535).nullable(),
-    user: z.string().nullable(),
-    password: hostNotificationsSecretWriteSchema,
-    from: z.string().nullable(),
-  }),
-);
-export type HostNotificationsEmailSetConfig = z.infer<
-  typeof hostNotificationsEmailSetConfigSchema
->;
-
-export const hostNotificationsConfigRequestSchema = lazySchema(() =>
-  z.object({}),
-);
-export type HostNotificationsConfigRequest = z.infer<
-  typeof hostNotificationsConfigRequestSchema
->;
-
-export const hostNotificationsSetConfigRequestSchema = lazySchema(() =>
-  z.object({
-    matrix: hostNotificationsChannelMatrixSchema,
-    channels: z.object({
-      renderer: z.object({}),
-      email: hostNotificationsEmailSetConfigSchema,
-    }),
-  }),
-);
-export type HostNotificationsSetConfigRequest = z.infer<
-  typeof hostNotificationsSetConfigRequestSchema
->;
-
-export const hostNotificationsEmailConfigStateSchema = lazySchema(() =>
-  z.object({
-    host: z.string().nullable(),
-    port: z.number().int().min(1).max(65_535).nullable(),
-    user: z.string().nullable(),
-    from: z.string().nullable(),
-    credentialConfigured: z.boolean(),
-    lastError: z.string().nullable(),
-  }),
-);
-export type HostNotificationsEmailConfigState = z.infer<
-  typeof hostNotificationsEmailConfigStateSchema
->;
-
-export const hostNotificationsConfigResponseSchema = lazySchema(() =>
-  z.object({
-    matrix: hostNotificationsChannelMatrixSchema,
-    channels: z.object({
-      renderer: z.object({
-        lastError: z.string().nullable(),
-      }),
-      email: hostNotificationsEmailConfigStateSchema,
-    }),
-  }),
-);
-export type HostNotificationsConfigResponse = z.infer<
-  typeof hostNotificationsConfigResponseSchema
->;
-
 export const hostNotificationsListV10 = defineRpcContract({
   method: "host.notifications.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -3202,13 +3122,6 @@ export const hostNotificationsMarkRead = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostNotificationsMarkReadRequestSchema,
   responseSchema: hostNotificationsMarkReadResponseSchema,
-});
-
-export const hostNotificationsResolve = defineRpcContract({
-  method: "host.notifications.resolve",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: hostNotificationsResolveRequestSchema,
-  responseSchema: hostNotificationsResolveResponseSchema,
 });
 
 export const hostNotificationsMarkAllRead = defineRpcContract({
@@ -3916,6 +3829,104 @@ export const hostNotificationsCloudFeedSubscribeV110 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
 });
 
+export const hostNotificationsCloudFeedRowSchemaV111 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV211,
+  }),
+);
+export type HostNotificationsCloudFeedRowV111 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV111
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV111 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV111),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV111 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV111.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV111 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV111,
+      hostNotificationsCloudFeedSnapshotSchemaV111,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV111 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV111
+>;
+
+/** Additive minor: `@1.10`'s open request and client frames; the entry union
+ * widens by `a2a.review.decided`. */
+export const hostNotificationsCloudFeedSubscribeV111 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV112 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV212,
+  }),
+);
+export type HostNotificationsCloudFeedRowV112 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV112
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV112 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV112),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV112 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV112.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV112 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV112,
+      hostNotificationsCloudFeedSnapshotSchemaV112,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV112 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV112
+>;
+
+/** Additive minor: `@1.11`'s open request and client frames; the entry union
+ * widens by `a2a.review.pending`. */
+export const hostNotificationsCloudFeedSubscribeV112 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
 /**
  * The whole of a per-entry mutation: WHICH entry.
  *
@@ -4167,20 +4178,6 @@ export const hostNotificationsFeedSubscribeV111 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
 
-export const hostNotificationsGetConfig = defineRpcContract({
-  method: "host.notifications.getConfig",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: hostNotificationsConfigRequestSchema,
-  responseSchema: hostNotificationsConfigResponseSchema,
-});
-
-export const hostNotificationsSetConfig = defineRpcContract({
-  method: "host.notifications.setConfig",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: hostNotificationsSetConfigRequestSchema,
-  responseSchema: hostNotificationsConfigResponseSchema,
-});
-
 export const hostNotificationsIndicatorStateV10 = defineRpcContract({
   method: "host.notifications.indicatorState",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -4291,371 +4288,3 @@ function addUnknownUnreadCount(
     ]),
   );
 }
-
-/**
- * `host.notificationHooks.*@1.0` - status, test, and whole-file save surface
- * for the host's notification hooks. The host's `notification-hooks.json`
- * stays the single source of truth and remains hand-editable; `save` rewrites
- * that file from the client's full hook list (last write wins - the form and
- * hand-edits are two equal editors over one file).
- *
- * `configPath` is the one deliberate filesystem-path disclosure on this
- * surface: it is the user's own hand-editable config file location, not a
- * diagnostic leak. Header VALUES never appear here - only hook identity,
- * filters, and a redacted last-result summary.
- */
-export const notificationHookLastResultSchema = lazySchema(() =>
-  z
-    .object({
-      at: z.number(),
-      ok: z.boolean(),
-      detail: z.string(),
-    })
-    .strict(),
-);
-export type NotificationHookLastResult = z.infer<
-  typeof notificationHookLastResultSchema
->;
-
-/**
- * One hook exactly as the config file holds it. The same shape is read back
- * on `status` and written on `save`, so the settings form is a plain editor
- * over the file rather than a second source of truth.
- *
- * Hooks filter on SEVERITY only - the same vocabulary the in-app
- * interruptions matrix uses. Severity already groups the event kinds
- * (`needs_action` = approvals/interviews, `failure` = stalls and errored
- * agents, `done` = completed or stopped agents), so a second event-kind
- * filter would be a parallel way to say the same thing. The delivered
- * payload still names the exact `event`, so a receiver that wants finer
- * granularity can branch on it.
- *
- * `headers` carries the file's own header TEMPLATES (`Bearer $TOKEN`) - the
- * variable names, never the resolved values. Env values are read only on the
- * host at delivery time and never cross this wire.
- */
-export const notificationHookConfigSchema = lazySchema(() =>
-  z
-    .object({
-      id: z.string().min(1),
-      name: z.string().min(1).nullable(),
-      enabled: z.boolean(),
-      /** `null` = every severity. */
-      severities: z.array(hostNotificationSeveritySchema).min(1).nullable(),
-      action: z.discriminatedUnion("type", [
-        z
-          .object({
-            type: z.literal("http"),
-            url: z.string().min(1),
-            headers: z.record(z.string().min(1), z.string()),
-          })
-          .strict(),
-        z
-          .object({
-            type: z.literal("command"),
-            command: z.string().min(1),
-            args: z.array(z.string()),
-          })
-          .strict(),
-      ]),
-    })
-    .strict(),
-);
-export type NotificationHookConfig = z.infer<
-  typeof notificationHookConfigSchema
->;
-
-export const notificationHookStatusEntrySchemaV10 = lazySchema(() =>
-  notificationHookConfigSchema
-    .extend({
-      lastResult: notificationHookLastResultSchema.nullable(),
-    })
-    .strict(),
-);
-export type NotificationHookStatusEntryV10 = z.infer<
-  typeof notificationHookStatusEntrySchemaV10
->;
-
-/** The v1.0 request, FROZEN as released (`host-v1.5.1`). */
-export const notificationHooksSaveRequestSchemaV10 = lazySchema(() =>
-  z.object({ hooks: z.array(notificationHookConfigSchema) }).strict(),
-);
-export type NotificationHooksSaveRequestV10 = z.infer<
-  typeof notificationHooksSaveRequestSchemaV10
->;
-
-/**
- * Frozen @2 request: the inert carrier preserves its strict released shape
- * and major boundary. Current callers send `null`; no host reads it.
- */
-export const notificationHooksSaveRequestSchemaV20 = lazySchema(() =>
-  z
-    .object({
-      hooks: z.array(notificationHookConfigSchema),
-      executableWriteGrant: releasedExecutableWriteGrantSchema,
-    })
-    .strict(),
-);
-export type NotificationHooksSaveRequestV20 = z.infer<
-  typeof notificationHooksSaveRequestSchemaV20
->;
-
-export const notificationHooksStatusRequestSchema = lazySchema(() =>
-  z.object({}).strict(),
-);
-export type NotificationHooksStatusRequest = z.infer<
-  typeof notificationHooksStatusRequestSchema
->;
-
-export const notificationHooksStatusResponseSchemaV10 = lazySchema(() =>
-  z
-    .object({
-      configPath: z.string().min(1),
-      configError: z.string().nullable(),
-      hooks: z.array(notificationHookStatusEntrySchemaV10),
-    })
-    .strict(),
-);
-export type NotificationHooksStatusResponseV10 = z.infer<
-  typeof notificationHooksStatusResponseSchemaV10
->;
-
-export const notificationHooksTestRequestSchema = lazySchema(() =>
-  z.object({ hookId: z.string().min(1) }).strict(),
-);
-export type NotificationHooksTestRequest = z.infer<
-  typeof notificationHooksTestRequestSchema
->;
-
-export const notificationHooksTestResponseSchema = lazySchema(() =>
-  z
-    .object({
-      outcome: z.enum(["ok", "failed", "not-found", "disabled"]),
-      detail: z.string(),
-    })
-    .strict(),
-);
-export type NotificationHooksTestResponse = z.infer<
-  typeof notificationHooksTestResponseSchema
->;
-
-export const hostNotificationHooksStatus = defineRpcContract({
-  method: "host.notificationHooks.status",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: notificationHooksStatusRequestSchema,
-  responseSchema: notificationHooksStatusResponseSchemaV10,
-});
-
-export const hostNotificationHooksTest = defineRpcContract({
-  method: "host.notificationHooks.test",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: notificationHooksTestRequestSchema,
-  responseSchema: notificationHooksTestResponseSchema,
-});
-
-/**
- * Rewrites the whole hooks file from the given list and returns the fresh
- * status. Last write wins: the file is the single source of truth and the
- * form is one of two equal editors over it, so a save made against a stale
- * read replaces whatever is on disk.
- */
-export const hostNotificationHooksSave = defineRpcContract({
-  method: "host.notificationHooks.save",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: notificationHooksSaveRequestSchemaV10,
-  responseSchema: notificationHooksStatusResponseSchemaV10,
-});
-
-/**
- * `host.notificationHooks.save@2.0`: the executable-write grant.
- * A MAJOR, not a minor: within a major the client re-parses a newer request
- * with the host's own minor schema, and v1.0's request is `.strict()`, so a
- * v1.1 request carrying the grant would fail `DOWNGRADE_UNSUPPORTED` against
- * every released host and no hook could be saved there. Across a major the
- * downgrade below strips the grant (a v1.0 host checks none), and a v1.0
- * caller's request is upgraded with `null`. The response is unchanged.
- */
-export const hostNotificationHooksSaveV20 = defineRpcContract({
-  method: "host.notificationHooks.save",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: notificationHooksSaveRequestSchemaV20,
-  responseSchema: notificationHooksStatusResponseSchemaV10,
-});
-
-export const hostNotificationHooksSaveUpgradeV1ToV2 = defineUpgradePath<
-  typeof hostNotificationHooksSave,
-  typeof hostNotificationHooksSaveV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => ({ ...request, executableWriteGrant: null }),
-  upgradeResponse: (response) => response,
-});
-
-export const hostNotificationHooksSaveDowngradeV20ToV10 = defineDowngradePath<
-  typeof hostNotificationHooksSaveV20,
-  typeof hostNotificationHooksSave
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: { hooks: request.hooks },
-  }),
-  downgradeResponse: (response) => ({ ok: true, value: response }),
-});
-
-/** Unknown fields on upgraded responses mean the peer predates local evidence. */
-export const notificationHookStatusEntrySchema = lazySchema(() =>
-  notificationHookStatusEntrySchemaV10
-    .extend({ localOnly: z.boolean().nullable() })
-    .strict(),
-);
-export type NotificationHookStatusEntry = z.infer<
-  typeof notificationHookStatusEntrySchema
->;
-
-export const notificationHooksRemovalNoticeSchema = lazySchema(() =>
-  z
-    .object({
-      id: z.string().min(1),
-      hostId: z.string().min(1),
-      hostName: z.string(),
-      count: z.number().int().positive(),
-      occurredAt: z.number().int().nonnegative(),
-    })
-    .strict(),
-);
-export type NotificationHooksRemovalNotice = z.infer<
-  typeof notificationHooksRemovalNoticeSchema
->;
-
-export const notificationHooksStatusResponseSchema = lazySchema(() =>
-  z
-    .object({
-      configPath: z.string().min(1),
-      configError: z.string().nullable(),
-      hooks: z.array(notificationHookStatusEntrySchema),
-      configurationRevision: z.string().min(1).nullable(),
-      pendingRemovalNotices: z.array(notificationHooksRemovalNoticeSchema),
-    })
-    .strict(),
-);
-export type NotificationHooksStatusResponse = z.infer<
-  typeof notificationHooksStatusResponseSchema
->;
-
-/** @3.0 as released: strict, so the inert grant field stays on it. */
-export const notificationHooksSaveRequestSchema = lazySchema(() =>
-  notificationHooksSaveRequestSchemaV20
-    .extend({
-      // Null represents a released caller's absent revision, never a fresh read.
-      // The host rejects null from a direct @3 caller using ctx.schemaVersion.
-      configurationRevision: z.string().min(1).nullable(),
-    })
-    .strict(),
-);
-export type NotificationHooksSaveRequest = z.infer<
-  typeof notificationHooksSaveRequestSchema
->;
-
-function upgradeHooksStatus(
-  response: NotificationHooksStatusResponseV10,
-): NotificationHooksStatusResponse {
-  return {
-    ...response,
-    hooks: response.hooks.map((hook) => ({ ...hook, localOnly: null })),
-    configurationRevision: null,
-    pendingRemovalNotices: [],
-  };
-}
-function downgradeHooksStatus(
-  response: NotificationHooksStatusResponse,
-): NotificationHooksStatusResponseV10 {
-  return {
-    configPath: response.configPath,
-    configError: response.configError,
-    hooks: response.hooks.map(({ localOnly: _localOnly, ...hook }) => hook),
-  };
-}
-
-export const hostNotificationHooksStatusV20 = defineRpcContract({
-  method: "host.notificationHooks.status",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: notificationHooksStatusRequestSchema,
-  responseSchema: notificationHooksStatusResponseSchema,
-});
-export const hostNotificationHooksStatusUpgradeV1ToV2 = defineUpgradePath<
-  typeof hostNotificationHooksStatus,
-  typeof hostNotificationHooksStatusV20
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: upgradeHooksStatus,
-});
-export const hostNotificationHooksStatusDowngradeV20ToV10 = defineDowngradePath<
-  typeof hostNotificationHooksStatusV20,
-  typeof hostNotificationHooksStatus
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: downgradeHooksStatus(response),
-  }),
-});
-
-export const hostNotificationHooksSaveV30 = defineRpcContract({
-  method: "host.notificationHooks.save",
-  schemaVersion: { major: 3, minor: 0 } as const,
-  requestSchema: notificationHooksSaveRequestSchema,
-  responseSchema: notificationHooksStatusResponseSchema,
-});
-export const hostNotificationHooksSaveUpgradeV2ToV3 = defineUpgradePath<
-  typeof hostNotificationHooksSaveV20,
-  typeof hostNotificationHooksSaveV30
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 3, minor: 0 },
-  upgradeRequest: (request) => ({
-    hooks: request.hooks,
-    executableWriteGrant: null,
-    configurationRevision: null,
-  }),
-  upgradeResponse: upgradeHooksStatus,
-});
-export const hostNotificationHooksSaveDowngradeV30ToV20 = defineDowngradePath<
-  typeof hostNotificationHooksSaveV30,
-  typeof hostNotificationHooksSaveV20
->({
-  from: { major: 3, minor: 0 },
-  to: { major: 2, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: {
-      hooks: request.hooks,
-      executableWriteGrant: null,
-    },
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: downgradeHooksStatus(response),
-  }),
-});
-export const hostNotificationHooksSaveDowngradeV30ToV10 = defineDowngradePath<
-  typeof hostNotificationHooksSaveV30,
-  typeof hostNotificationHooksSave
->({
-  from: { major: 3, minor: 0 },
-  to: { major: 1, minor: 0 },
-  downgradeRequest: (request) => ({
-    ok: true,
-    value: { hooks: request.hooks },
-  }),
-  downgradeResponse: (response) => ({
-    ok: true,
-    value: downgradeHooksStatus(response),
-  }),
-});

@@ -1506,12 +1506,12 @@ describe("FallbackManualRungActions", () => {
       { kind: "routing_active", text: null, left: [] },
       {
         kind: "worktree_missing",
-        text: "This agent's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
+        text: "This agent's worktree no longer exists on Surya's MacBook. Start a new bot from this task.",
         left: [],
       },
       {
         kind: "no_workspace",
-        text: "This agent has no folder to run in any more. Start a new agent from this task.",
+        text: "This agent has no folder to run in any more. Start a new bot from this task.",
         left: [],
       },
       {
@@ -1674,7 +1674,7 @@ describe("FallbackManualRungActions", () => {
         label: "Some other machine",
       });
       expect(screen.getByTestId("failed-turn-refusal").textContent).toBe(
-        "This agent's worktree no longer exists on its host. Start a new agent from this task.",
+        "This agent's worktree no longer exists on its host. Start a new bot from this task.",
       );
     });
 

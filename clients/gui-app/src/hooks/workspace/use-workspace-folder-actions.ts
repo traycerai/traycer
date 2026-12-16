@@ -222,7 +222,7 @@ export function useWorkspaceFolderActionsForClient(
           undefined,
           {
             title: "Could not add folders",
-            message: "The active host changed while choosing folders.",
+            message: "The connected computer changed while choosing folders.",
             code: null,
             source: "Folders",
           },
@@ -259,7 +259,7 @@ export function useWorkspaceFolderActionsForClient(
           undefined,
           {
             title: "Could not add folders",
-            message: "The active host changed while adding folders.",
+            message: "The connected computer changed while adding folders.",
             code: null,
             source: "Folders",
           },

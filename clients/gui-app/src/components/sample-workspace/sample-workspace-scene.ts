@@ -794,9 +794,7 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
-export const SAMPLE_DOCK: ReadonlyArray<
-  Omit<ChatDockCompactChipModel, "hotspotRef">
-> = [
+export const SAMPLE_DOCK = [
   {
     section: "filesChanged",
     glyph: "filesChanged",
@@ -852,7 +850,7 @@ export const SAMPLE_DOCK: ReadonlyArray<
     detail: "2 sandboxes, 1 awake",
     pulseToken: null,
   },
-];
+] satisfies ReadonlyArray<Omit<ChatDockCompactChipModel, "hotspotRef">>;
 export function sampleNoop(): void {}
 
 /**

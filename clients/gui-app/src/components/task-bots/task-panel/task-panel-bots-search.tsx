@@ -32,7 +32,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
@@ -233,7 +233,7 @@ export function TaskBotsSearchList(props: {
   const total = inBots.length + other.length;
   const groups = [
     { label: "Results", results: inBots },
-    { label: "Other chats in this task", results: other },
+    { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
   const waiting = messages.kind === "loading";
   const rows: PanelVirtualRow[] = [];
@@ -482,7 +482,7 @@ function opensFromList(
   }
 }
 
-const NO_MATCHES = "No bots or chats match your search.";
+const NO_MATCHES = "No bots or threads match your search.";
 
 function searchStatusLine(total: number, waiting: boolean): string {
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
@@ -497,8 +497,8 @@ function searchStatusLine(total: number, waiting: boolean): string {
  */
 function KeyboardSpacer(): ReactNode {
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const inset = useVirtualKeyboardInset();
-  if (!inDrawer || isMobileApp() || inset === 0) return null;
+  const inset = useVirtualKeyboardInsetWhen(inDrawer && !isMobileApp());
+  if (inset === 0) return null;
   return <div aria-hidden style={{ height: inset }} className="shrink-0" />;
 }
 

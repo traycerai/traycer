@@ -361,6 +361,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     dismissActiveSuggestion: () => testState.dismissSuggestion(),
     draftGeneration: () => 0,
   };
@@ -1668,8 +1669,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   });
 
   it("hands the send to this task and closes, though this host's workspace folder is unresolved", async () => {
-    // The sandbox starts empty: the chip reads Empty sandbox and the
-    // workspace controls are hidden.
+    // The sandbox starts empty, so the workspace controls are hidden.
     testState.workspaceReady = false;
     renderModal(null);
     act(() => {

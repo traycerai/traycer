@@ -14,7 +14,6 @@ import {
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -92,8 +91,7 @@ function continueTargetHostId(
     ) {
       return false;
     }
-    const methods = getNegotiatedHostMethods(entry.hostId);
-    return methods === null || methods.has(CONTINUE_METHOD);
+    return canReceiveChat(entry.hostId);
   });
   return target === undefined ? null : target.hostId;
 }
@@ -176,7 +174,7 @@ export function useChatContinueHere(args: {
     [directory, targetHostId],
   );
   const sourceEntry = useHostDirectoryEntry(args.sourceHostId);
-  const action = useContinueMutation(args, targetHostId);
+  const action = useContinueMutation(args, targetHostId, null);
   return {
     eligible: targetHostId !== null && sourceIsRemoved(sourceEntry),
     targetLabel,
@@ -184,48 +182,99 @@ export function useChatContinueHere(args: {
   };
 }
 
+function sameTransferOwner(
+  source: HostDirectoryEntry,
+  target: HostDirectoryEntry,
+): boolean {
+  if (
+    !source.owner ||
+    !target.owner ||
+    source.owner.kind !== target.owner.kind ||
+    source.owner.id !== target.owner.id
+  )
+    return false;
+  return (
+    source.owner.kind === "user" ||
+    (isRemoteHostDirectoryEntry(target) &&
+      target.sandbox?.state === "awake" &&
+      !target.sandbox.frozen)
+  );
+}
+
+// A first pick can precede the destination's first handshake.
+function canReceiveChat(hostId: string): boolean {
+  return getNegotiatedHostMethods(hostId)?.has(CONTINUE_METHOD) !== false;
+}
+
+function moveCandidate(
+  source: HostDirectoryEntry | null,
+  target: HostDirectoryEntry,
+  offline: boolean,
+): boolean {
+  if (source === null || sourceIsRemoved(source)) return false;
+  // An offline source may have no handshake yet. The destination still
+  // asks for a Give before taking over from the saved transcript.
+  const gives = getNegotiatedHostMethods(source.hostId)?.has("chat.give");
+  return (
+    (gives ?? offline) &&
+    target.hostId !== source.hostId &&
+    target.transportDialability === "dialable" &&
+    sameTransferOwner(source, target) &&
+    canReceiveChat(target.hostId)
+  );
+}
+
+export function useOfflineMoveTargets(sourceHostId: string) {
+  const source = useHostDirectoryEntry(sourceHostId);
+  const directory = useHostDirectoryList();
+  const entries = directory.data ?? NO_ENTRIES;
+  // One flag per directory row keeps the snapshot stable across unrelated handshakes.
+  const readSupport = useCallback(
+    () =>
+      entries
+        .map((entry) => (moveCandidate(source, entry, true) ? "1" : "0"))
+        .join(""),
+    [entries, source],
+  );
+  const support = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    readSupport,
+    readSupport,
+  );
+  return {
+    loading: directory.isLoading,
+    targets: entries.filter((_, index) => support[index] === "1"),
+  };
+}
+
 export function useLiveChatContinueHere(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly offline?: boolean;
   readonly name: string;
+  readonly onClose: () => void;
 }) {
-  const selected = useEffectiveHostId();
   const source = useHostDirectoryEntry(args.sourceHostId);
-  const directory = useHostDirectoryList().data ?? NO_ENTRIES;
+  const target = useHostDirectoryEntry(args.targetHostId);
   const readTarget = useCallback(() => {
-    if (
-      !source?.owner ||
-      sourceIsRemoved(source) ||
-      !getNegotiatedHostMethods(args.sourceHostId)?.has("chat.give")
-    )
-      return null;
-    const owner = source.owner;
-    return (
-      directory.find(
-        (entry) =>
-          entry.hostId !== args.sourceHostId &&
-          entry.transportDialability === "dialable" &&
-          entry.owner?.kind === owner.kind &&
-          entry.owner.id === owner.id &&
-          (owner.kind === "user"
-            ? entry.hostId === selected
-            : isRemoteHostDirectoryEntry(entry) &&
-              entry.sandbox?.state === "awake" &&
-              !entry.sandbox.frozen) &&
-          getNegotiatedHostMethods(entry.hostId)?.has(CONTINUE_METHOD),
-      )?.hostId ?? null
-    );
-  }, [args.sourceHostId, source, directory, selected]);
+    return target !== null &&
+      moveCandidate(source, target, args.offline === true)
+      ? target.hostId
+      : null;
+  }, [args.offline, source, target]);
   const targetHostId = useSyncExternalStore(
     subscribeNegotiatedManifests,
     readTarget,
     readTarget,
   );
-  const targetLabel = directory.find(
-    (entry) => entry.hostId === targetHostId,
-  )?.label;
-  const action = useContinueMutation({ ...args, fallback: null }, targetHostId);
+  const targetLabel = target?.label;
+  const action = useContinueMutation(
+    { ...args, fallback: null },
+    targetHostId,
+    args.onClose,
+  );
   return { targetHostId, targetLabel, ...action };
 }
 
@@ -241,6 +290,7 @@ function useContinueMutation(
     readonly fallback: (() => void) | null;
   },
   targetHostId: string | null,
+  onClose: (() => void) | null,
 ) {
   const namedClient = useHostClientForHostId(targetHostId);
   const targetClient = targetHostId === null ? null : namedClient;
@@ -328,7 +378,10 @@ function useContinueMutation(
     if (targetHostId === null) return;
     // One id per press: the mutation's own retry (and a lost answer) reuses
     // it, so the server moves the chat at most once for this press.
-    mutate({ operationId: crypto.randomUUID() });
-  }, [targetHostId, mutate]);
+    mutate(
+      { operationId: crypto.randomUUID() },
+      onClose === null ? undefined : { onSettled: onClose },
+    );
+  }, [targetHostId, mutate, onClose]);
   return { continueHere, continuing: isPending };
 }

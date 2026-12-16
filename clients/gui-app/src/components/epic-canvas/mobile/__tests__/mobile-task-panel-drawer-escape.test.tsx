@@ -33,7 +33,16 @@ import {
   setCourierDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  registerInitialChatHandoff,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
@@ -50,25 +59,34 @@ vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
 }));
 
 // The panel's connection status reads host runtimes this test does not mount.
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionStatusDot: () => null,
-  // The menu's first row is always the status line.
-  EpicConnectionStatusLine: () => <div>Connected</div>,
-  EpicConnectionStatusReader: (props: {
-    readonly children: (status: {
-      readonly text: string;
-      readonly sentences: ReadonlyArray<string>;
-      readonly severity: "steady";
-      readonly announcement: null;
-    }) => ReactNode;
-  }) =>
-    props.children({
-      text: "Connected",
-      sentences: [],
-      severity: "steady",
-      announcement: null,
-    }),
-}));
+vi.mock(
+  "@/components/epic-canvas/panels/epic-connection-pill",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/panels/epic-connection-pill")
+      >();
+    return {
+      ...actual,
+      // The menu's first row is always the status line.
+      EpicConnectionStatusLine: () => <div>Connected</div>,
+      EpicConnectionStatusReader: (props: {
+        readonly children: (status: {
+          readonly text: string;
+          readonly sentences: ReadonlyArray<string>;
+          readonly severity: "steady";
+          readonly announcement: null;
+        }) => ReactNode;
+      }) =>
+        props.children({
+          text: "Connected",
+          sentences: [],
+          severity: "steady",
+          announcement: null,
+        }),
+    };
+  },
+);
 
 // The footer asks the task list whether this task is a factory.
 vi.mock("@/components/task-bots/listed-task", () => ({
@@ -122,14 +140,17 @@ function warmTask(): void {
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
           <EpicViewTabContext.Provider value={tabId}>
             <SnapshotLoadingProvider
-              value={{ snapshotLoaded: true, snapshotFetchError: null }}
+              value={{
+                snapshotLoaded:
+                  handle?.store.getState().snapshotLoaded === true,
+                snapshotFetchError: null,
+              }}
             >
               {props.children}
             </SnapshotLoadingProvider>
@@ -184,6 +205,11 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useMobileTaskPanelStore.setState({ openTabId: null });
+  useInitialChatHandoffStore.setState(
+    useInitialChatHandoffStore.getInitialState(),
+    true,
+  );
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   taskPanelLayout.reset();
 });
 
@@ -223,6 +249,22 @@ describe("the phone's task drawer with the Bots search box", () => {
 });
 
 describe("the phone's task drawer menu for the chat behind it", () => {
+  it("draws the switch with a shut eye while the chat is in Focused view", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      setCourierDetailedView(BOT_ID, false);
+    });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    const item = await screen.findByRole("menuitem", { name: "Detailed view" });
+    expect(item.querySelector("svg.lucide-eye-closed")).not.toBeNull();
+    expect(item.querySelector("svg.lucide-eye")).toBeNull();
+  });
+
   it("switches the chat to Detailed view and closes the drawer", async () => {
     const user = userEvent.setup();
     const detailed = renderHook(() => useCourierDetailedView(BOT_ID));
@@ -311,6 +353,31 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     });
     await expectMenuWithoutDetailedView();
   });
+
+  it("shows no grey dot and keeps the accessible name More when the task holds failed moves", async () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({
+        poolReplacementReparentFailures: [
+          {
+            state: "abandoned",
+            commandId: "cmd-reparent-1",
+            intent: {
+              kind: "reparent-artifact",
+              artifactId: "spec-1",
+              parentId: null,
+            },
+          },
+        ],
+      });
+    });
+    renderOpenDrawer(null);
+
+    const more = await screen.findByTestId("task-panel-more");
+    expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
+    expect(more.getAttribute("aria-label")).toBe("More");
+  });
 });
 
 describe("the phone's task drawer while its task reconnects", () => {
@@ -353,5 +420,127 @@ describe("the phone's task drawer while its task reconnects", () => {
     expect(
       screen.getByTestId("mobile-task-panel-drawer").hasAttribute("inert"),
     ).toBe(false);
+  });
+});
+
+const SENT_USER = "drawer-escape-user";
+const FIRST_CHAT_ID = "drawer-escape-first-chat";
+
+function signIn(): void {
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: SENT_USER,
+      userName: "Drawer User",
+      email: "drawer@example.invalid",
+    },
+    { userId: SENT_USER, username: "Drawer User" },
+    [],
+  );
+}
+
+/** The Send's own registration: it marks the record as this session's. */
+function sendFirstMessage(): void {
+  expect(
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: SENT_USER,
+      epicId: EPIC_ID,
+      chatId: FIRST_CHAT_ID,
+      content: { type: "doc", content: [] },
+      settings: PICKED_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "drawer-escape-message",
+      clientActionId: "drawer-escape-action",
+      createdAt: 1,
+    }),
+  ).toBe(true);
+}
+
+/** The drawer of a task with no session handle and no snapshot yet. */
+function renderDrawerBeforeSession(): void {
+  useMobileTaskPanelStore.getState().setOpen(tabId, true);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={null}>
+          <EpicViewTabContext.Provider value={tabId}>
+            <SnapshotLoadingProvider
+              value={{ snapshotLoaded: false, snapshotFetchError: null }}
+            >
+              <MobileTaskPanelDrawer
+                epicId={EPIC_ID}
+                tabId={tabId}
+                frontInstanceId={null}
+                frontChat={null}
+              />
+            </SnapshotLoadingProvider>
+          </EpicViewTabContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function drawer(): HTMLElement {
+  return screen.getByTestId("mobile-task-panel-drawer");
+}
+
+/** The usual opening state: no bot row, a busy placeholder. */
+function expectUsualLoadingDrawer(): void {
+  expect(screen.queryByTestId("task-panel-bot-row")).toBeNull();
+  expect(within(drawer()).queryByText("New bot")).toBeNull();
+  expect(drawer().querySelector('[aria-busy="true"]')).not.toBeNull();
+}
+
+describe("the phone's task drawer for a task just sent, before its session opens", () => {
+  it("lists the one New bot, then shows Artifacts empty", async () => {
+    const user = userEvent.setup();
+    signIn();
+    sendFirstMessage();
+    renderDrawerBeforeSession();
+
+    await user.click(await screen.findByRole("tab", { name: /bots/i }));
+    const rows = await screen.findAllByTestId("task-panel-bot-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("New bot");
+
+    await user.click(screen.getByRole("tab", { name: /artifacts/i }));
+    expect(await screen.findByText("No artifacts yet.")).toBeTruthy();
+    expect(
+      drawer().querySelector('[aria-busy="true"], [data-slot="skeleton"]'),
+    ).toBeNull();
+  });
+});
+
+describe("the phone's task drawer for an older task whose first message is still stored", () => {
+  it("shows no seeded bot in another renderer that reads the stored record", async () => {
+    signIn();
+    sendFirstMessage();
+    const storageKey = persistKey(STORE_KEYS.initialChatHandoff);
+    const stored = localStorage.getItem(storageKey);
+    expect(stored).not.toBeNull();
+    // Another renderer: empty memory, the same storage, then its own read.
+    useInitialChatHandoffStore.setState(
+      useInitialChatHandoffStore.getInitialState(),
+      true,
+    );
+    localStorage.setItem(storageKey, stored ?? "");
+    await useInitialChatHandoffStore.persist.rehydrate();
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), {
+        hostId: null,
+        userId: SENT_USER,
+        epicId: EPIC_ID,
+      })?.chatId,
+    ).toBe(FIRST_CHAT_ID);
+
+    renderDrawerBeforeSession();
+
+    expectUsualLoadingDrawer();
+    expect(
+      renderHook(() => useNewTaskHandoff(EPIC_ID)).result.current,
+    ).toBeNull();
   });
 });

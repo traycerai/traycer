@@ -40,6 +40,7 @@ interface ChatFollowDriver {
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly acceptNow: (messageId: string) => void;
+    readonly incomingAgentMessage: (text: string) => string;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
     readonly agentQueueAdded: (messageId: string) => void;
@@ -80,5 +81,8 @@ interface Window {
   /** Mounts of the queue block a MutationObserver has seen. */
   __queueBlockAppearances?: number;
   /** `?waiting`: the queue items the steer dialog's answers sent. */
-  __waitingDialog?: { readonly steered: string[] };
+  __waitingDialog?: {
+    readonly steered: string[];
+    readonly opened: string[];
+  };
 }

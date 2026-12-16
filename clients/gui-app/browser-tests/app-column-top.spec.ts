@@ -15,8 +15,16 @@ declare global {
     __appColumnTopErrors?: string[];
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly openTabsAcrossSections: (
+        count: number,
+        teamTaskCount: number,
+      ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
+      readonly setSwitcherSelection: (
+        selection: "all" | "pair" | "personal" | "team",
+      ) => void;
+      readonly setTeamLabel: (teamLabel: string) => Promise<void>;
     };
   }
 }
@@ -1597,17 +1605,14 @@ for (const scheme of ["dark", "light"] as const) {
     test("pictures", async ({ page }, testInfo) => {
       const picture = (name: string): Promise<void> =>
         pictureTop(page, testInfo, `${name}-${scheme}`);
-      const show = async (
-        layout: Layout,
-        query: string,
-        widthPx: number | null,
-      ): Promise<void> => {
-        await openLayout(page, layout, query, 3);
-        await setRootFontSize(page, 15);
-        if (widthPx !== null) await setStripWidth(page, widthPx);
-      };
+      const select = (selection: "all" | "pair" | "personal" | "team") =>
+        page.evaluate((next) => {
+          window.__appColumnTopProbe?.setSwitcherSelection(next);
+        }, selection);
+      const teamQuery = "&host=1&listing=1";
 
-      await show("band", SEVERAL_SECTIONS, null);
+      await openLayout(page, "band", teamQuery, 3);
+      await setRootFontSize(page, 15);
       await expect(page.locator("html")).toHaveClass(
         scheme === "dark" ? /\bdark\b/ : /^(?!.*\bdark\b)/,
       );
@@ -1615,31 +1620,33 @@ for (const scheme of ["dark", "light"] as const) {
       await setStripWidth(page, 400);
       await picture("mac-wide-400-all");
 
-      await show("band", SOME_TICKED, null);
+      await select("pair");
+      await setStripWidth(page, 240);
       await picture("mac-default-some");
 
-      await show("band", ONE_SECTION, null);
+      await select("personal");
+      await expect(
+        page
+          .getByTestId("side-strip-list-controls-below-band")
+          .getByTestId("task-list-switcher-row-new"),
+      ).toBeVisible();
       await picture("mac-default-one-split");
-
-      await show("plain", SEVERAL_SECTIONS, null);
-      await picture("nomac-240-all");
-      await setStripWidth(page, 192);
-      await picture("nomac-192-wrapped");
-
-      await show("plain", ONE_SECTION, null);
-      await picture("nomac-240-one");
 
       // One team with a long name: the icon is all the row holds, and the name
       // is in full in the tooltip.
       const longName = "Platform Infrastructure and Reliability";
-      const teamQuery = `&host=1&listing=1&ticked=team&teamlabel=${encodeURIComponent(longName)}`;
       const switcher = topControls(page).switcher;
       const expectNameInTooltip = async (): Promise<void> => {
         await switcher.focus();
         await expect(page.getByRole("tooltip")).toHaveText(longName);
       };
 
-      await show("band", teamQuery, 400);
+      await select("team");
+      await page.evaluate(
+        (label) => window.__appColumnTopProbe?.setTeamLabel(label),
+        longName,
+      );
+      await setStripWidth(page, 400);
       await expect(switcher).toHaveAttribute("data-form", "icon");
       const band = await boxOf(page.getByTestId("side-strip-title-row"));
       const button = await boxOf(switcher);
@@ -1653,12 +1660,30 @@ for (const scheme of ["dark", "light"] as const) {
       await expectNameInTooltip();
       await picture("mac-wide-400-long-name");
 
-      await show("band", teamQuery, null);
+      await switcher.evaluate((node) => node.blur());
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await setStripWidth(page, 240);
       await expect(switcher).toHaveAttribute("data-form", "icon");
       await expectNameInTooltip();
       await picture("mac-default-long-name");
 
-      await show("plain", teamQuery, null);
+      await openLayout(page, "plain", teamQuery, 3);
+      await setRootFontSize(page, 15);
+      await select("all");
+      await setStripWidth(page, 240);
+      await picture("nomac-240-all");
+      await setStripWidth(page, 192);
+      await picture("nomac-192-wrapped");
+
+      await select("personal");
+      await setStripWidth(page, 240);
+      await picture("nomac-240-one");
+
+      await select("team");
+      await page.evaluate(
+        (label) => window.__appColumnTopProbe?.setTeamLabel(label),
+        longName,
+      );
       await expectNameInTooltip();
       await picture("nomac-240-long-name");
     });

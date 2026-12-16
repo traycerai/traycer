@@ -47,7 +47,7 @@ export function useHostNegotiatedMethodVersion(
     },
     [client],
   );
-  const serving = useAppServingDecision();
+  const serving = useAppServingDecision(method);
   const getSnapshot = useCallback((): NegotiatedMethodVersion => {
     // The answering peer's manifest: for an account-wide method, the serving
     // computer when it answers it, else the pool, wherever the client points.

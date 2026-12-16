@@ -78,7 +78,6 @@ function propsOf(
     isActive,
     dropIndicator: null,
     variant: "expanded",
-    inBlock: false,
     lane: "idle",
     members,
     handlers: HANDLERS,

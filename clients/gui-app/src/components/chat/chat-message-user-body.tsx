@@ -13,8 +13,11 @@ import {
   X,
 } from "lucide-react";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
+import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
   courierPersonName,
@@ -99,7 +102,10 @@ import {
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
-import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
+import {
+  CourierStampedBubble,
+  type CourierBubbleWaiting,
+} from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
@@ -137,9 +143,13 @@ import type {
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
-import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
+import {
+  userRowStatus,
+  userRowStatusLabel,
+  type UserRowStatus,
+} from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useExplainWaitingSend } from "./waiting-send-context";
+import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -181,6 +191,7 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
   useComposerHashPaste,
@@ -399,7 +410,7 @@ function RequestAnswerBubble(props: {
         <UserMessageBubble>
           <UserMessageStamp
             messageId={props.messageId}
-            faded={false}
+            status={null}
             waitingQueueItemId={null}
           >
             {recorded === null ? (
@@ -577,10 +588,14 @@ function AgentMessageDisplayView({
     direction: "received",
     messageId,
   });
+  // Every name a peer can be shown under passes the reserved-name rule: the
+  // live one (`useA2AMessagePeer` applies it) and the ones the message stored,
+  // which a host that predates the rule may have kept. Only Traycer's own
+  // messages, rendered above, read as Traycer.
   const senderName =
     sender?.title ??
-    agentMessage?.senderTitle ??
-    agentSenderInfo.senderTitle ??
+    peerSenderTitle(agentMessage?.senderTitle ?? null) ??
+    peerSenderTitle(agentSenderInfo.senderTitle ?? null) ??
     `${agentSenderInfo.agentId.slice(0, 8)}…`;
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
@@ -858,7 +873,8 @@ function UserMessageDisplayView({
   // text is clamped: measured again whenever it can change, with the setting.
   const timesShown = useTimestampsShown();
   // On its way to the model until the bot takes it: drawn with the thin bar
-  // on the bubble's edge, and fainter until the host has it.
+  // on the bubble's edge, fainter until the host has it, and "Waiting" in
+  // place of its time from then until the bot takes it.
   const status = userRowStatus(message, actions);
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -956,10 +972,11 @@ function UserMessageDisplayView({
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
             messageId={message.id}
-            faded={status === "sending"}
+            status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
             <UserMessageAttachmentGallery
+              messageId={message.id}
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
               align="start"
@@ -1124,39 +1141,57 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/** The name and tooltip of "Waiting", by the step a tap on it opens. */
+const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
+  {
+    send_now: "Waiting. Send now",
+    end_turn: "Waiting. End the turn and send",
+  };
+
 /**
  * In a bot's conversation, the bubble's content with its time in the corner,
  * drawn as a bot's bubble draws its own, from the first paint and whatever
  * the message's way to the model; the content alone anywhere else. Until the
- * host has the message its content is drawn fainter there (`faded`). One that
- * must wait for the running turn reads "Waiting" there too, which asks
- * whether to end the turn.
+ * host has the message its content is drawn fainter there (`faded`). While
+ * the host holds it and the bot has not taken it, whatever the reason, it
+ * reads "Waiting" there in place of its time. One that must wait for the
+ * running turn makes the word a button, named by what its question offers,
+ * where this chat can answer it now.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
-  readonly faded: boolean;
+  readonly status: UserRowStatus | null;
   /** The queue item of a message that must wait, else `null`. */
   readonly waitingQueueItemId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
-  const explainWaiting = useExplainWaitingSend();
-  const { waitingQueueItemId } = props;
-  const onWaiting = useMemo(
-    () =>
-      waitingQueueItemId === null || explainWaiting === null
-        ? null
-        : () => explainWaiting(waitingQueueItemId),
-    [explainWaiting, waitingQueueItemId],
-  );
+  const waitingSend = useWaitingSend();
+  const { status, waitingQueueItemId } = props;
+  const waiting = useMemo((): CourierBubbleWaiting | null => {
+    if (status !== "waiting") return null;
+    const offer =
+      waitingQueueItemId === null
+        ? undefined
+        : waitingSend?.offers.get(waitingQueueItemId);
+    if (waitingSend === null || offer === undefined) return { step: null };
+    const { open } = waitingSend;
+    return {
+      step: {
+        label: WAITING_STEP_LABEL[offer.action],
+        pending: offer.pending,
+        onOpen: () => open(offer.queueItemId),
+      },
+    };
+  }, [status, waitingQueueItemId, waitingSend]);
   if (!courierSkin) return props.children;
   return (
     <CourierStampedBubble
       side="person"
       time={time ?? null}
-      faded={props.faded}
-      waiting={onWaiting}
+      faded={status === "sending"}
+      waiting={waiting}
     >
       {props.children}
     </CourierStampedBubble>
@@ -1249,6 +1284,7 @@ function CourierUserMessageActionsLine(props: {
   const { copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
+    useCourierCopiedToast(),
   );
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
@@ -1274,7 +1310,7 @@ function userMessageCourierLineActions(
   if (props.unstored) {
     return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
-  const actions = (
+  return (
     <CourierBubbleActions
       scope={scope}
       author={props.author}
@@ -1285,6 +1321,11 @@ function userMessageCourierLineActions(
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
       react={null}
+      edit={
+        props.onEdit === null ? null : (
+          <CourierUserMessageEditButton onEdit={props.onEdit} />
+        )
+      }
       details={
         <CourierMessageDetailsButton
           details={{
@@ -1298,13 +1339,6 @@ function userMessageCourierLineActions(
       }
       more={more}
     />
-  );
-  if (props.onEdit === null) return actions;
-  return (
-    <>
-      {actions}
-      <CourierUserMessageEditButton onEdit={props.onEdit} />
-    </>
   );
 }
 
@@ -1577,11 +1611,10 @@ function CourierUserMessageEditor({
   );
 }
 
-function InlineUserMessageEditor({
-  editing,
-}: {
+function InlineUserMessageEditor(props: {
   editing: ChatMessageEditing;
 }): ReactNode {
+  const { editing, quote } = useReplyQuoteEdit(props.editing);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const paneFocused = usePaneFocused();
@@ -1791,6 +1824,11 @@ function InlineUserMessageEditor({
         isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
+        // The reply's card is text beside the editor, so the editor says
+        // whose message it answers.
+        accessibleName={
+          quote === null ? "Edit message" : `Edit reply to ${quote.author}`
+        }
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
         stabilizeImageAttachmentCaret={false}
         onDocumentChange={onDocumentChange}
@@ -1817,6 +1855,7 @@ function InlineUserMessageEditor({
       onSelectionChange,
       pickerStore,
       hasPastedImageBytes,
+      quote,
       reingestPendingImages,
       submit,
     ],
@@ -1824,6 +1863,9 @@ function InlineUserMessageEditor({
   const editorSlot = useMemo(
     () => (
       <>
+        {quote === null ? null : (
+          <ReplyQuoteEditCard quote={quote} chatId={editing.currentChatId} />
+        )}
         <ChatComposerAttachmentsStrip
           draftAddress={null}
           hostId={null}
@@ -1836,7 +1878,13 @@ function InlineUserMessageEditor({
         {editor}
       </>
     ),
-    [editing.currentContent, editor, removeImageAttachment],
+    [
+      editing.currentChatId,
+      editing.currentContent,
+      editor,
+      quote,
+      removeImageAttachment,
+    ],
   );
   const toolbar = useMemo(
     () => (
@@ -2106,10 +2154,11 @@ function useSentImageBytesResolver(): (
 function useUserMessageCopy(
   text: string,
   structuredContent: JsonContent | null,
+  onCopied: (() => void) | null,
 ): { readonly copied: boolean; readonly onCopy: () => void } {
   const { copied, copy, copyWith } = useClipboardCopy({
     resetMs: COPIED_RESET_MS,
-    onSuccess: null,
+    onSuccess: onCopied,
     onError: handleCopyError,
   });
   const resolveAttachmentBytes = useSentImageBytesResolver();
@@ -2169,7 +2218,7 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent);
+  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
 
   return (
     <MessageActionButton
@@ -2220,7 +2269,7 @@ function UserMessageTouchMenu({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
-  const { onCopy } = useUserMessageCopy(copyText, structuredContent);
+  const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
   const canModify = actions !== null && actions.enabled;
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;

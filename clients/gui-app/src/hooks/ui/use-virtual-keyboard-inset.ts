@@ -55,10 +55,19 @@ function readServerSnapshot(): number {
   return 0;
 }
 
+function skipViewportSubscription(): () => void {
+  return () => undefined;
+}
+
 export function useVirtualKeyboardInset(): number {
+  return useVirtualKeyboardInsetWhen(true);
+}
+
+/** A hidden keyboard accessory needs neither layout reads nor viewport events. */
+export function useVirtualKeyboardInsetWhen(active: boolean): number {
   return React.useSyncExternalStore(
-    subscribeToViewportChanges,
-    readVirtualKeyboardInset,
+    active ? subscribeToViewportChanges : skipViewportSubscription,
+    active ? readVirtualKeyboardInset : readServerSnapshot,
     readServerSnapshot,
   );
 }

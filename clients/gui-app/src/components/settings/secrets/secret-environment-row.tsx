@@ -1,0 +1,874 @@
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  Check,
+  MoreHorizontal,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
+import { SecretInlineAccessEditor } from "@/components/settings/secrets/secret-inline-access-editor";
+import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
+import {
+  secretKeyRowModel,
+  type SecretKeyRowAction,
+} from "@/components/settings/secrets/secret-key-row-model";
+import { SecretRotationStatus } from "@/components/settings/secrets/secret-rotation-status";
+import { SecretRowReplaceForm } from "@/components/settings/secrets/secret-row-replace-form";
+import {
+  SecretsListRow,
+  SecretsListRowDate,
+  SecretsListRowMenu,
+  SecretsListRowOpener,
+  SecretsListRowState,
+  SecretsListRowUnder,
+} from "@/components/settings/secrets/secrets-list-layout";
+import {
+  useInlineSecretReplace,
+  type InlineReplaceAnswer,
+} from "@/components/settings/secrets/use-inline-secret-replace";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import {
+  latestCurrentVersionId,
+  useSecretRemove,
+  useSecretVersions,
+} from "@/components/settings/secrets/use-secret-row-actions";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  useEnvironmentSecretAccessSaveMutation,
+  type SecretAccessFields,
+} from "@/hooks/environment/team/use-environment-secret-access";
+import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import type { HostRpcRegistry } from "@/lib/host";
+import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
+import {
+  SECRET_ACCESS_CONFLICT_MESSAGE,
+  SECRET_APPLYING_LABEL,
+  SECRET_DELIVERY_FAILED_LINE,
+  SECRET_REMOVE_NOT_CURRENT,
+  SECRET_REPLACED_LABEL,
+  formatSecretUpdatedDate,
+  secretRemoveConnectorsLine,
+  secretRemoveImpactLine,
+} from "@/lib/sandboxes/secrets-page-copy";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
+
+type RowPanel = null | "access" | "replace" | "delete";
+
+interface SecretEnvironmentRowProps {
+  readonly secret: EnvironmentSecret;
+  /** Null while no successful read names this key's mode. */
+  readonly access: SecretAccessFields | null;
+  /** A read is in flight or the latest failed: limits may be stale. */
+  readonly accessStale: boolean;
+  readonly onRefreshAccess: () => void;
+  /** A viewer who cannot change the list: the row opens, and has no menu. */
+  readonly readOnly: boolean;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly configurationName: string;
+  readonly deliveryFailed: boolean;
+  readonly onDelivery: (
+    secretId: string,
+    delivery: SandboxSecretDelivery,
+  ) => void;
+  /** The limits a failed push carried are no longer current: drop its Failed line. */
+  readonly onDeliverySuperseded: (secretId: string) => void;
+  /** Replaces of this key accepted from Add, which this row reports too. */
+  readonly replacedFromAdd: number;
+  readonly onRowPanelOpenChange: (secretId: string, open: boolean) => void;
+}
+
+interface RowMenuItem {
+  readonly testId: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly onSelect: () => void;
+}
+
+type SecretVersionsAnswer = ResponseOfMethod<
+  HostRpcRegistry,
+  "environment.secrets.versions"
+>;
+
+function currentVersionId(
+  answer: SecretVersionsAnswer | undefined,
+): string | null {
+  return answer?.versions.find((version) => version.current)?.versionId ?? null;
+}
+
+interface ReplaceTarget {
+  readonly versionId: string | null;
+  readonly problem: string | null;
+  readonly anyway: boolean;
+}
+
+const NOT_REPLACING: ReplaceTarget = {
+  versionId: null,
+  problem: null,
+  anyway: false,
+};
+
+/**
+ * A refused Replace keeps its draft and its target. A stale answer names the
+ * value now current, which Save targets only as "Replace anyway".
+ */
+function refusedRowReplace(
+  prior: ReplaceTarget,
+  answer: Extract<InlineReplaceAnswer, { readonly kind: "refused" }>,
+): ReplaceTarget {
+  if (answer.stale === null) return { ...prior, problem: answer.message };
+  return {
+    versionId: answer.stale.currentVersionId,
+    problem: answer.message,
+    anyway: true,
+  };
+}
+
+function removeBlockedReason(
+  error: Error | null,
+  fetching: boolean,
+  pinnedVersionId: string | null,
+): string | null {
+  if (error !== null) return error.message;
+  if (fetching) return "Checking the current version.";
+  return pinnedVersionId === null
+    ? "There is no current version to remove."
+    : null;
+}
+
+/** Only `revoked` removed the key: an older value's deletion leaves it saved. */
+function removeErrorText(
+  answer:
+    | ResponseOfMethod<HostRpcRegistry, "environment.secrets.destroy">
+    | undefined,
+  error: Error | null,
+): string | null {
+  if (error !== null) return error.message;
+  if (answer?.outcome === "refused") {
+    return (
+      secretChangeRefusalLine("destroy", answer.code) ??
+      "That didn't go through."
+    );
+  }
+  return answer?.outcome === "destroyed" ? SECRET_REMOVE_NOT_CURRENT : null;
+}
+
+/**
+ * Reports an open panel in the commit that opens or closes it, or unmounts
+ * the row, so the page's "Add secret" is drawn in that same commit.
+ */
+function usePanelReport(
+  report: (secretId: string, open: boolean) => void,
+  secretId: string,
+  open: boolean,
+): void {
+  useLayoutEffect(() => {
+    report(secretId, open);
+    return () => report(secretId, false);
+  }, [report, secretId, open]);
+}
+
+/** Keys that open a menu; a busy "⋯" keeps its focus but does not open. */
+const MENU_OPENING_KEYS = new Set(["Enter", " ", "ArrowDown", "ArrowUp"]);
+
+function holdBusyMenu(event: KeyboardEvent<HTMLButtonElement>): void {
+  if (MENU_OPENING_KEYS.has(event.key)) event.preventDefault();
+}
+
+function rowAttributes(
+  secret: EnvironmentSecret,
+  mode: "unknown" | SecretAccessFields["accessMode"],
+): Readonly<Record<`data-${string}`, string>> {
+  return {
+    "data-testid": "secret-environment-row",
+    "data-secret-name": secret.name,
+    "data-secret-mode": mode,
+  };
+}
+
+/**
+ * "⋯", absent for a viewer who cannot change the list, and waiting while any write on the row is in flight: inert by
+ * `aria-disabled`, so it keeps the focus the list hands it. A choice opens a
+ * panel in the row, which takes focus only from here: once the menu has
+ * closed, focus that has not moved since goes to the panel's
+ * `data-row-panel-focus` control, or to "⋯" when the panel names none.
+ */
+function RowMenu(props: {
+  readonly secretName: string;
+  /** The viewer cannot change the list. */
+  readonly hidden: boolean;
+  readonly busy: boolean;
+  readonly items: readonly RowMenuItem[];
+}): ReactNode {
+  const chose = useRef(false);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  if (props.hidden) return null;
+  return (
+    <SecretsListRowMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) chose.current = false;
+        }}
+      >
+        <DropdownMenuTrigger
+          asChild
+          onPointerDown={
+            props.busy ? (event) => event.preventDefault() : undefined
+          }
+          onKeyDown={props.busy ? holdBusyMenu : undefined}
+        >
+          <Button
+            ref={trigger}
+            type="button"
+            variant="muted"
+            size="icon"
+            aria-disabled={props.busy || undefined}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            aria-label={`Actions for ${props.secretName}`}
+            data-row-menu=""
+            data-testid="secret-row-menu"
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          className="w-max"
+          onCloseAutoFocus={(event) => {
+            if (!chose.current) return;
+            event.preventDefault();
+            const row = trigger.current?.closest("li") ?? null;
+            const active = document.activeElement;
+            // Focus already moved, into the row or anywhere else, stays;
+            // only focus still in this closing menu is handed on.
+            const menu = event.currentTarget;
+            const free =
+              active === null ||
+              active === document.body ||
+              (menu instanceof Node && menu.contains(active));
+            if (row === null || !free) return;
+            const target =
+              row.querySelector<HTMLElement>("[data-row-panel-focus]") ??
+              trigger.current;
+            target?.focus({ preventScroll: true });
+          }}
+        >
+          {props.items.map((item) => (
+            <DropdownMenuItem
+              key={item.testId}
+              onSelect={() => {
+                chose.current = true;
+                item.onSelect();
+              }}
+              data-testid={item.testId}
+            >
+              {item.icon}
+              {item.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SecretsListRowMenu>
+  );
+}
+
+/**
+ * The state beside the date: a write in flight, a push that missed some
+ * sandboxes with Retry, or a replace this row made. Nothing at rest.
+ */
+function SecretRowState(props: {
+  readonly secretName: string;
+  readonly applying: boolean;
+  readonly deliveryFailed: boolean;
+  readonly retryDisabled: boolean;
+  /** Null where the viewer cannot push again: no Retry is drawn. */
+  readonly onRetry: (() => void) | null;
+  readonly replaced: boolean;
+}): ReactNode {
+  if (props.applying) {
+    return (
+      <SecretsListRowState subject={props.secretName} tone="muted">
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+        {SECRET_APPLYING_LABEL}
+      </SecretsListRowState>
+    );
+  }
+  if (props.deliveryFailed) {
+    return (
+      <SecretsListRowState subject={props.secretName} tone="foreground">
+        <span
+          className="inline-flex items-center gap-1.5 text-warning-foreground"
+          data-testid="secret-row-delivery-failed"
+        >
+          <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+          {SECRET_DELIVERY_FAILED_LINE}
+        </span>
+        {props.onRetry === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="ml-1"
+            disabled={props.retryDisabled}
+            aria-label={`Retry ${props.secretName}`}
+            onClick={props.onRetry}
+            data-testid="secret-row-delivery-retry"
+          >
+            Retry
+          </Button>
+        )}
+      </SecretsListRowState>
+    );
+  }
+  if (props.replaced) {
+    return (
+      <SecretsListRowState subject={props.secretName} tone="success">
+        <Check className="size-3.5 shrink-0" aria-hidden />
+        {SECRET_REPLACED_LABEL}
+      </SecretsListRowState>
+    );
+  }
+  return null;
+}
+
+/** The row's one line: name, state, date and "⋯". */
+function RowHeader(props: {
+  readonly name: string;
+  readonly expanded: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+  readonly state: ReactNode;
+  readonly updatedAt: number;
+  readonly menu: ReactNode;
+}): ReactNode {
+  return (
+    <>
+      <SecretsListRowOpener
+        name={props.name}
+        code
+        muted={false}
+        expanded={props.expanded}
+        disabled={props.disabled}
+        ariaLabel={`Details for ${props.name}`}
+        pendingFocus={false}
+        testId="secret-row-name"
+        onToggle={props.onToggle}
+      />
+      {props.state}
+      <SecretsListRowDate>
+        <span className="sr-only">Updated </span>
+        {formatSecretUpdatedDate(props.updatedAt)}
+      </SecretsListRowDate>
+      {props.menu}
+    </>
+  );
+}
+
+/**
+ * No successful read names this key's mode: its name, a failed delivery that
+ * must stay visible, and nothing to act on until a read succeeds.
+ */
+function UnknownModeRow(props: {
+  readonly row: SecretEnvironmentRowProps;
+}): ReactNode {
+  const { row } = props;
+  return (
+    <SecretsListRow
+      tinted={false}
+      className={undefined}
+      attributes={rowAttributes(row.secret, "unknown")}
+    >
+      <RowHeader
+        name={row.secret.name}
+        expanded={false}
+        disabled
+        onToggle={() => undefined}
+        state={
+          <SecretRowState
+            secretName={row.secret.name}
+            applying={false}
+            deliveryFailed={row.deliveryFailed}
+            retryDisabled
+            onRetry={row.readOnly ? null : () => undefined}
+            replaced={false}
+          />
+        }
+        updatedAt={row.secret.updatedAt}
+        menu={
+          <RowMenu
+            secretName={row.secret.name}
+            hidden={row.readOnly}
+            busy
+            items={[]}
+          />
+        }
+      />
+    </SecretsListRow>
+  );
+}
+
+/**
+ * A refused Retry's reason above an open Replace or Remove; the limits
+ * editor shows it itself.
+ */
+function RetryRefusal(props: { readonly error: string | null }): ReactNode {
+  if (props.error === null) return null;
+  return (
+    <p
+      role="alert"
+      className="pb-2 text-ui-xs text-destructive"
+      data-testid="secret-row-retry-refused"
+    >
+      {props.error}
+    </p>
+  );
+}
+
+/**
+ * Under a row without a panel: a refused Retry's reason, and, opened, where
+ * the key is sent and how far a replace made here has reached.
+ */
+function RowUnderLines(props: {
+  readonly expanded: boolean;
+  readonly line: string | null;
+  readonly replacements: number;
+  readonly error: string | null;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly secret: EnvironmentSecret;
+}): ReactNode {
+  if (!props.expanded && props.error === null) return null;
+  return (
+    <SecretsListRowUnder
+      testId={
+        props.expanded ? "secret-row-expanded" : "secret-row-retry-refused"
+      }
+      panel={false}
+    >
+      <div className="-mt-1.5 flex flex-col gap-1.5">
+        {props.error === null ? null : (
+          <p role="alert" className="text-ui-xs text-destructive">
+            {props.error}
+          </p>
+        )}
+        {props.expanded && props.line !== null ? (
+          <p
+            className="max-w-[72ch] text-ui-sm wrap-anywhere text-muted-foreground"
+            data-testid="secret-row-usage"
+          >
+            {props.line}
+          </p>
+        ) : null}
+        {props.expanded && props.replacements > 0 ? (
+          <SecretRotationStatus
+            key={props.replacements}
+            client={props.client}
+            secretId={props.secret.secretId}
+            kind={props.secret.kind}
+          />
+        ) : null}
+      </div>
+    </SecretsListRowUnder>
+  );
+}
+
+const ACTION_ITEMS: Readonly<
+  Record<SecretKeyRowAction, Omit<RowMenuItem, "onSelect">>
+> = {
+  replace: {
+    testId: "secret-row-replace",
+    label: "Replace value",
+    icon: <RefreshCw className="size-3.5" aria-hidden />,
+  },
+  limits: {
+    testId: "secret-row-domain-limits",
+    label: "Domain limits",
+    icon: <ShieldCheck className="size-3.5" aria-hidden />,
+  },
+  remove: {
+    testId: "secret-row-remove",
+    label: "Remove",
+    icon: <Trash2 className="size-3.5" aria-hidden />,
+  },
+};
+
+/**
+ * A key whose mode a read named. Opened, it says where the key is sent; its
+ * menu's Replace value, Domain limits and Remove open inside the row itself.
+ * The state slot carries Applying, a missed push with Retry, and Replaced;
+ * a Retry the server refuses says why under the row.
+ * One write slot, taken at the press and held until the write settles,
+ * covers every write: the menu, the name, Retry and each panel's submit wait
+ * on it, so a settling write never closes a panel it did not open and no two
+ * writes overlap, however quickly the presses come. A viewer who can no
+ * longer change the list keeps an open panel with only Cancel working, and
+ * gets no Retry. Each write asks again, just before it is sent, whether the
+ * row is still writable and mounted; whether the key or its value is still
+ * there is the server's to answer.
+ */
+function KeyRow(props: {
+  readonly row: SecretEnvironmentRowProps;
+  readonly access: SecretAccessFields;
+  /** The access the row shows is the last one read, not a current answer. */
+  readonly accessStale: boolean;
+}): ReactNode {
+  const { row, access } = props;
+  const { secret } = row;
+  const [panel, setPanel] = useState<RowPanel>(null);
+  const [expanded, setExpanded] = useState(false);
+  // Each accepted replace remounts the rotation status under the opened row.
+  const [replacements, setReplacements] = useState(0);
+  const [pinnedRemoveVersionId, setPinnedRemoveVersionId] = useState<
+    string | null
+  >(null);
+  // The version Replace compares against, its last answer's line, and
+  // whether that version is the one a stale answer named.
+  const [replacing, setReplacing] = useState<ReplaceTarget>(NOT_REPLACING);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  // A conflict remounts the editor, so it drafts from the server's limits.
+  const [accessDrafts, setAccessDrafts] = useState(0);
+  const write = useWriteSlot<"limits" | "replace" | "remove">();
+  const actions = useSecretVersions({
+    client: row.client,
+    secret,
+    removing: false,
+  });
+  const remove = useSecretRemove();
+  const accessSave = useEnvironmentSecretAccessSaveMutation(row.client);
+  const replace = useInlineSecretReplace(row.client);
+  // A fixed key's opened line names its connectors; Remove names them for both.
+  const servers = useSecretMcpServerNames(
+    actions,
+    secret.secretId,
+    [access.accessMode === "fixed", panel === "delete"].some(Boolean),
+  );
+  // Replace follows the newer of the list and the versions read.
+  const replaceVersionId = latestCurrentVersionId(
+    secret,
+    actions.versions.data,
+  );
+  const replaceVersion = actions.versions.data?.versions.find(
+    (version) => version.versionId === replaceVersionId,
+  );
+  const model = secretKeyRowModel({
+    secret: { ...secret, currentVersionId: replaceVersionId },
+    access,
+    configurationName: row.configurationName,
+    servers,
+    currentValueSavedAt: replaceVersion?.createdAt ?? null,
+  });
+  usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
+  const writable = !row.readOnly;
+  const writableNow = useLiveFlag(writable);
+  const busy = write.holder !== null;
+
+  // A Retry's refusal stays with Replace or Remove open. The limits editor
+  // shows the same field as its own error, so it opens clean and its error
+  // closes with it.
+  const closePanel = (): void => {
+    if (panel === "access") setAccessError(null);
+    setPanel(null);
+    setPinnedRemoveVersionId(null);
+    setReplacing(NOT_REPLACING);
+    remove.reset();
+  };
+
+  const openPanel = (next: RowPanel): void => {
+    closePanel();
+    setPanel(next);
+    setExpanded(false);
+  };
+
+  /** Domain limits drafts from the access read's next answer, never an older one. */
+  const openAccess = (): void => {
+    row.onRefreshAccess();
+    openPanel("access");
+    setAccessError(null);
+  };
+
+  /** Remove confirms the value a fresh versions read names current. */
+  const openRemove = (): void => {
+    openPanel("delete");
+    void actions.versions.refetch().then((result) => {
+      setPinnedRemoveVersionId(currentVersionId(result.data));
+    });
+  };
+
+  /**
+   * A limits edit from the editor, sent with the revision its draft started
+   * from, or Retry, sent with the current one: the same PUT pushes again.
+   * A conflict starts a fresh access read. A Retry answered 409 retried
+   * limits that are no longer current, so the row drops its Failed line
+   * instead of warning a closed editor; any other refusal keeps the Failed
+   * line and its Retry, and says why under the row.
+   */
+  const saveLimits = (
+    patterns: readonly string[],
+    accessRevision: number,
+    fromEditor: boolean,
+  ): void => {
+    const release = writableNow() ? write.take("limits") : null;
+    if (release === null) return;
+    setAccessError(null);
+    void accessSave
+      .mutateAsync({
+        secretId: secret.secretId,
+        accessRevision,
+        destinationPatterns: patterns,
+      })
+      .then(
+        (outcome) => {
+          if (outcome.kind === "conflict") {
+            if (!fromEditor) {
+              row.onDeliverySuperseded(secret.secretId);
+              return;
+            }
+            setAccessError(
+              SECRET_ACCESS_CONFLICT_MESSAGE[outcome.conflict.code],
+            );
+            setAccessDrafts((count) => count + 1);
+            return;
+          }
+          if (outcome.kind !== "saved") {
+            setAccessError(outcome.message);
+            return;
+          }
+          row.onDelivery(secret.secretId, outcome.delivery);
+          if (fromEditor) closePanel();
+        },
+        () => setAccessError("Couldn't save domain limits."),
+      )
+      .finally(release);
+  };
+
+  /**
+   * Removes the version the panel was opened on. Only `revoked` ends the
+   * removal; a value replaced meanwhile answers that only the older one went,
+   * and the panel then only closes: Remove again pins the current value.
+   */
+  const confirmRemove = (): void => {
+    const pinned = pinnedRemoveVersionId;
+    if (pinned === null) return;
+    const release = writableNow() ? write.take("remove") : null;
+    if (release === null) return;
+    // A failed destroy is drawn from the mutation's own error.
+    void remove
+      .mutateAsync({
+        secretId: secret.secretId,
+        versionId: pinned,
+        environmentId: actions.environmentId,
+      })
+      .then((answer) => {
+        if (answer.outcome === "revoked") closePanel();
+      })
+      .catch(() => undefined)
+      .finally(release);
+  };
+
+  const onAction: Readonly<Record<SecretKeyRowAction, () => void>> = {
+    replace: () => {
+      openPanel("replace");
+      setReplacing({
+        versionId: replaceVersionId,
+        problem: null,
+        anyway: false,
+      });
+    },
+    limits: openAccess,
+    remove: openRemove,
+  };
+
+  const replaced = replacements + row.replacedFromAdd;
+  const expandable = model.openedLine !== null || replaced > 0;
+  const opened = expanded || panel !== null;
+  const submitLocked = busy || !writable;
+  return (
+    <SecretsListRow
+      tinted={opened}
+      className={undefined}
+      attributes={rowAttributes(secret, access.accessMode)}
+    >
+      <RowHeader
+        name={secret.name}
+        expanded={opened}
+        disabled={!expandable && panel === null}
+        onToggle={() => {
+          if (panel !== null) {
+            if (!busy) closePanel();
+            return;
+          }
+          setExpanded((open) => !open);
+        }}
+        state={
+          <SecretRowState
+            secretName={secret.name}
+            applying={write.holder === "limits"}
+            deliveryFailed={row.deliveryFailed}
+            retryDisabled={busy || props.accessStale}
+            onRetry={
+              writable
+                ? () =>
+                    saveLimits(
+                      access.destinationPatterns,
+                      access.accessRevision,
+                      false,
+                    )
+                : null
+            }
+            replaced={replaced > 0}
+          />
+        }
+        updatedAt={model.updatedAt}
+        menu={
+          <RowMenu
+            secretName={secret.name}
+            hidden={!writable}
+            busy={busy}
+            items={model.actions.map((action) => ({
+              ...ACTION_ITEMS[action],
+              onSelect: onAction[action],
+            }))}
+          />
+        }
+      />
+      {panel === null ? (
+        <RowUnderLines
+          expanded={expanded}
+          line={model.openedLine}
+          replacements={replaced}
+          error={accessError}
+          client={row.client}
+          secret={secret}
+        />
+      ) : null}
+      {panel === "access" ? (
+        <SecretsListRowUnder testId="secret-row-access-panel" panel>
+          <SecretInlineAccessEditor
+            key={accessDrafts}
+            secretName={secret.name}
+            savedPatterns={access.destinationPatterns}
+            savedRevision={access.accessRevision}
+            isLoadingAccess={props.accessStale}
+            isSaving={write.holder === "limits"}
+            locked={submitLocked}
+            errorText={accessError}
+            onSave={(patterns, revision) =>
+              saveLimits(patterns, revision, true)
+            }
+            onCancel={closePanel}
+          />
+        </SecretsListRowUnder>
+      ) : null}
+      {panel === "replace" ? (
+        <SecretsListRowUnder testId="secret-row-replace-panel" panel>
+          <RetryRefusal error={accessError} />
+          <SecretRowReplaceForm
+            secretName={secret.name}
+            expectedVersionId={replacing.versionId}
+            anyway={replacing.anyway}
+            isPending={write.holder === "replace"}
+            locked={submitLocked}
+            problem={replacing.problem}
+            onClearProblem={() =>
+              setReplacing((prior) => ({ ...prior, problem: null }))
+            }
+            onReplace={(value, expectedVersionId) => {
+              const release = writableNow() ? write.take("replace") : null;
+              if (release === null) return;
+              void replace({
+                secretId: secret.secretId,
+                expectedVersionId,
+                value,
+              })
+                .then((answer) => {
+                  if (answer.kind === "accepted") {
+                    setReplacements((count) => count + 1);
+                    closePanel();
+                    return;
+                  }
+                  setReplacing((prior) => refusedRowReplace(prior, answer));
+                })
+                .finally(release);
+            }}
+            onCancel={closePanel}
+          />
+        </SecretsListRowUnder>
+      ) : null}
+      {panel === "delete" ? (
+        <SecretsListRowUnder testId="secret-row-delete-panel" panel>
+          <RetryRefusal error={accessError} />
+          <SecretInlineDeletePanel
+            secretName={secret.name}
+            impactLine={secretRemoveImpactLine(
+              row.configurationName,
+              access.accessMode,
+            )}
+            usedBy={secretRemoveConnectorsLine(servers)}
+            onOpenConnectors={() => {
+              closePanel();
+              navigateToSettingsSection("mcp-servers");
+            }}
+            blockedReason={removeBlockedReason(
+              actions.versions.error,
+              actions.versions.isFetching,
+              pinnedRemoveVersionId,
+            )}
+            errorText={removeErrorText(remove.data, remove.error)}
+            finished={remove.data?.outcome === "destroyed"}
+            isPending={write.holder === "remove"}
+            locked={submitLocked}
+            onCancel={closePanel}
+            onConfirm={confirmRemove}
+          />
+        </SecretsListRowUnder>
+      ) : null}
+    </SecretsListRow>
+  );
+}
+
+/**
+ * One key on the environment's Secrets page. Its mode never changes: once a
+ * read has named it, a later answer without the key's access (an older
+ * server's, or one taken before the key was covered) keeps the row and any
+ * panel open on what was last read, as stale. Until a read names it, the row
+ * is neutral.
+ */
+export function SecretEnvironmentRow(
+  props: SecretEnvironmentRowProps,
+): ReactNode {
+  const { access } = props;
+  const [known, setKnown] = useState(access);
+  if (access !== null && access !== known) setKnown(access);
+  const shown = access ?? known;
+  return shown === null ? (
+    <UnknownModeRow row={props} />
+  ) : (
+    <KeyRow
+      row={props}
+      access={shown}
+      accessStale={props.accessStale || access === null}
+    />
+  );
+}

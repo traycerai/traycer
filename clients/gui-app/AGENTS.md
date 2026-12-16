@@ -202,17 +202,18 @@ delivered to every window — and `null` while Traycer cloud serves
 connecting while the cloud or another computer serves. Computer work on such a
 surface does not wait for a host: a host query returns `computerNeeded`
 (`HostQueryResult`), a task panel's pin carries it, and the surface draws
-`ComputerNeededState` in place. Only a reader of the derivation itself (window
-narration, a door cover, the boot and readiness cards, the account menu's
-checked row) reads the authority's pick, `useDerivedEffectiveHostId()`, and
-so does the landing drafts' home host (the draft mirror, under an honoured
-composer pin): a failover alone must not make the pick's drafts foreign.
-Settings ▸ Activate and the account menu's Host section are the only UI
-gestures that change the pick,
-both through the one seam (`useMakeActiveHost`); no other picker writes it, and
-`HostDirectoryService.selectById` is lint-restricted to the one authority
-bridge. Surface pickers write a per-surface pin (`useSurfaceHostPin`), and a
-surface with no usable pin resolves its default before `useEffectiveHostId()`.
+`ComputerNeededState` in place. Window narration, door covers and readiness
+cards read `useDerivedEffectiveHostId()` when they need the computer that is
+connecting. The landing draft mirror also uses that ID under an honoured
+composer pin so a failover alone cannot make the drafts foreign.
+
+The authority connects automatically, trying this computer first, then
+eligible remote computers in stable order, then Traycer Cloud when available.
+Only the runtime provider connects the renderer to `runnerHost.selectionAuthority`.
+Settings chooses a computer to inspect or configure. The account menu's
+**Manage hosts** opens Settings. Other pickers write a per-surface pin
+(`useSurfaceHostPin`). A surface with no usable pin resolves its default
+before `useEffectiveHostId()`.
 Task panels (git diff, file tree, browsers, new terminal) first default to
 the sole known host across the task's agents. Zero or
 multiple agent hosts fall back to `effective`. This derived default never
@@ -225,17 +226,10 @@ can arrive before agent records. Explicit workspace picks still latch.
 Palette browser and new-terminal flows read the target task projection and
 share their sidebar's surface pin through `useActiveEpicSurfaceHostPin`.
 
-**A pin is a preference, not a binding** — the same two-tier shape as
-preferred/effective, one tier down. `resolvedHostId` is the pin while its host
-can serve and its usable default or `effective` while it cannot, so a surface
-whose pinned host dies AUTO-FOLLOWS and returns on its own when the host is
-usable again. The pin is
-never cleared by death; that is what makes the return sticky. Only deliberate
-deregistration clears it (the host left the account — a pointer to nothing),
-mirroring the authority's own `clearPreferredOutsideFleet`, empty-fleet guard
-included. Death is `lease.status === "dead"` and deliberately NOT
-`!isUsableForSelection`: `restarting-expected` is a hold, and an incumbent
-holds through an expected restart exactly as the app-wide failover does.
+**Surface pins survive outages.** `resolvedHostId` follows the pin while its
+host can serve. If the lease is `dead`, the surface follows its usable default
+or `effective` until the pin recovers. An expected restart holds the pin.
+Deregistration clears it once membership confirms the host has left.
 Read `honoredSelection`, never `selection`, when resolving a client — the raw
 pin still names the dead host. There is no dead-state banner: the chip renders
 the RESOLVED host, and the dead host's own picker row says `offline`.
@@ -344,11 +338,9 @@ unresolved-host bucket. Anything that parses a serialized key (the
 persistability filter, the purge) counts segments from that layout — add a
 segment and both must move with it.
 
-**Deliberate exception — dictation.** `useDictationAvailability` /
-`useVoiceDictation` stay on the person's selected host (the effective host,
-resolved explicitly, never a scoped subtree's or an Epic tab's ambient stream)
-even inside a host-pinned composer, and refuse a selected host that is a
-sandbox. The routing table's `selected-host` route
+**Deliberate exception — dictation.** `useDictationAvailability` and
+`useVoiceDictation` use the computer serving the app, even in a composer
+pinned elsewhere. They refuse a sandbox. The routing table's `selected-host` route
 (`clients/shared/host-client/host-rpc-routing.ts`) enforces the unary half
 for every requester. They describe the person at the keyboard, not the run:
 `speech.dictate` streams live microphone audio and `speech.ensureModel`
@@ -391,7 +383,11 @@ allow-forms"`, never `allow-same-origin`, on the loader's own origin
   scheme from an opaque frame, so a script or font file there never loads.
   `lib/sandbox/__tests__/sandbox-index.test.ts` holds this.
 - **Policies.** An app's CSP is built deny-by-default from normalized metadata (`lib/sandbox/mcp-csp.ts`);
-  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum.
+  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum. A served
+  artifact page's frame delegates `fullscreen` and nothing else
+  (`sandboxAllowAttribute`), and the desktop grants it to artifact
+  page URLs only, so a `<video>` on the page can go fullscreen. That is the
+  browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
 frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   nonce; any later document disposes the bridge. App methods go to
@@ -403,6 +399,11 @@ frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   artifacts tree opens in an app tile without the confirm. The app cannot prove
   that click either, so the path must never reach anything outside the tree (no
   workspace file, no other Epic, no URL). Every other frame link keeps it.
+- **Picture-in-picture.** The bootstrap reports a video entering its
+  floating window and, when it plays on after leaving it, the leave; on
+  desktop the app then brings its window forward on the tile that holds the
+  frame. The page can send that report with no window ever floating, so it
+  must never do more than that.
 - **Fullscreen** (`lib/sandbox/overlay-owner.ts`). One TOP-LAYER SURFACE per
   window, counting both a fullscreen app and an expanded artifact
   (`components/artifacts/artifact-expansion.tsx`), so the two are mutually

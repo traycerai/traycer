@@ -3,11 +3,11 @@
  * row path.
  *
  * Path strings are NOT parsed, normalized, resolved, or inspected here -
- * the host (`workspace.listFileTree`) owns path canonicalization and
- * supplies both the `path` token and its display `name`. The renderer
- * treats `treePath` as an opaque, host-canonical token. The caller is
- * responsible for passing only real file rows (it filters directory
- * rows via the host's file list, not by inspecting the string).
+ * the host owns path canonicalization and supplies both the `path` token
+ * and its display `name`. The renderer treats `treePath` as an opaque,
+ * host-canonical token. The caller is responsible for passing only real file
+ * rows (it filters directory rows via the host's file list, not by
+ * inspecting the string).
  */
 import { v4 as uuidv4 } from "uuid";
 import {

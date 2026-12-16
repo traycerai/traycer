@@ -39,6 +39,7 @@ const SIDEBAR_NODE_SOURCE_DATA = {
   nodeId: "node-a",
   ownerUserId: null,
   mentionOnly: false,
+  chatRow: false,
 } as const;
 
 const TERMINAL_TILE_SOURCE_DATA = {

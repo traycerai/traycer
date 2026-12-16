@@ -1,5 +1,5 @@
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -8,25 +8,19 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BOT_ID,
+  MARK_HOST_ID,
+  THREAD_ID,
+  warmMarkTask,
+  WORKER_ID,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 
-/**
- * Regression for `chat-fork-dialog.tsx`: the dialog used to pass
- * `hostScope={{ kind: "active" }}` to `ActiveHostWorkspaceControls`, which
- * lets its host picker call `selectById` - a window-global host rebind. A
- * chat fork dialog is tab-bound (its `createChat` call always targets the
- * TAB's host via `useTabHostId()`/`useTabHostClient()`), so picking a
- * "different" host from a fork dialog must never move the tab, or any other
- * tab, onto that host. The fix passes
- * `buildFixedHostWorkspaceControlsScope({ hostId: tabHostId, hostClient:
- * tabHostClient })` instead, matching `new-conversation-modal.tsx`'s
- * tab-bound pickers.
- *
- * `host-workspace-selector.tsx`'s `handleSelectHost` only ever reaches
- * `binding.directory.selectById` when `hostScope.kind !== "fixed"` - so
- * proving the dialog always hands the picker a `"fixed"` scope, pinned to the
- * tab's own host and host client, is a complete proof that this dialog's
- * picker can never fire that global rebind.
- */
+// The dialog owns its fork destination. Each opening starts on the tab's host
+// and must leave the window's composer pin alone. Its title and its title
+// field name the kind of the chat it forks.
 
 const dialogMocks = vi.hoisted(() => ({
   createMutate: vi.fn(),
@@ -241,12 +235,8 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   return spine.createRequester(entry);
 }
 
-// The tab's own host client (`useTabHostClient()`'s mocked result) - the
-// only client the dialog is allowed to thread into a "fixed" scope.
+// Distinct clients make the fork's initial destination observable.
 const TAB_HOST_CLIENT = buildHostClient(TAB_HOST_ID);
-
-// The app-wide client (`useHostClient()`), on a host of its own so nothing
-// the dialog threads into its fixed scope can be mistaken for it.
 const APP_WIDE_HOST_CLIENT = buildHostClient("app-wide-host-id");
 
 function forkTarget(): ChatForkDialogTarget {
@@ -287,7 +277,7 @@ describe("<ChatForkDialog /> host/workspace picker scope", () => {
     cleanup();
   });
 
-  it("pins the picker to the tab's own host - never the app-wide active-host scope", () => {
+  it("starts the dialog's own picker on the tab's host", () => {
     render(
       <ChatForkDialog
         open
@@ -299,20 +289,14 @@ describe("<ChatForkDialog /> host/workspace picker scope", () => {
       { wrapper: WithTestQueryClient },
     );
 
-    // #1227 made the scope dialog-local (`selected`): the picker owns its
-    // target and the DEFAULT is the tab's own host. The protected property is
-    // unchanged - the dialog never hands the picker the app-wide scope.
     expect(dialogMocks.capturedHostScope).toMatchObject({
       kind: "selected",
       hostId: TAB_HOST_ID,
     });
-    // The regressed shape - `{ kind: "active" }` - is what let the picker
-    // call `selectById` and rebind the app-wide active host. Guard against a
-    // partial revert as much as against the original bug.
     expect(dialogMocks.capturedHostScope?.kind).not.toBe("active");
   });
 
-  it("keeps the picker pinned to the tab host across an open/close/reopen cycle", () => {
+  it("starts the picker on the tab's host again when the dialog reopens", () => {
     const view = render(
       <ChatForkDialog
         open
@@ -348,5 +332,53 @@ describe("<ChatForkDialog /> host/workspace picker scope", () => {
       kind: "selected",
       hostId: TAB_HOST_ID,
     });
+  });
+});
+
+describe("<ChatForkDialog /> names the chat it forks", () => {
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+  });
+
+  function forkInTask(sourceChatId: string, sourceChatTitle: string): void {
+    render(
+      <MarkTask handle={warmMarkTask("epic-test", MARK_HOST_ID)}>
+        <ChatForkDialog
+          open
+          target={{ ...forkTarget(), sourceChatId, sourceChatTitle }}
+          epicId="epic-test"
+          tabId="tab-test"
+          onOpenChange={() => undefined}
+        />
+      </MarkTask>,
+      { wrapper: WithTestQueryClient },
+    );
+  }
+
+  it.each([
+    [BOT_ID, "bot"],
+    [THREAD_ID, "thread"],
+    [WORKER_ID, "worker"],
+    ["chat-the-task-does-not-hold", "agent"],
+  ])("by its kind for %s: a %s", (sourceChatId, noun) => {
+    forkInTask(sourceChatId, "Source chat");
+
+    expect(screen.getByRole("dialog", { name: `Fork ${noun}` })).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: `Fork ${noun} title` }),
+    ).toBeDefined();
+  });
+
+  // The fork is a bot whatever it forks, so an untitled source's title field
+  // promises a new bot, not the source's own untitled name.
+  it("promises a new bot in the title field of an untitled worker's fork", () => {
+    forkInTask(WORKER_ID, "");
+
+    expect(
+      screen
+        .getByRole("textbox", { name: "Fork worker title" })
+        .getAttribute("placeholder"),
+    ).toBe("New bot");
   });
 });

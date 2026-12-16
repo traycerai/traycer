@@ -178,7 +178,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
                 isLocalMachine: false,
               }),
             ],
-        activeHostId: mocks.effectiveHostId.current,
       }),
   };
 });

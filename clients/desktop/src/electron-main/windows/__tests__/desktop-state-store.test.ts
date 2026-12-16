@@ -7,6 +7,7 @@ import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal"
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type {
+  JsonValue,
   PerWindowLandingDraft,
   PerWindowSnapshot,
 } from "../../../ipc-contracts/window-types";
@@ -552,6 +553,82 @@ describe("DesktopStateStore across an account switch", () => {
     ).toEqual(["alice-draft"]);
     asAlice.stop();
     await asAlice.store.flush();
+  });
+
+  it("drops the groups another account saved in an older tab layout, from what a window is served, the next save and an archived copy", async () => {
+    const items: readonly JsonValue[] = [
+      {
+        kind: "tab",
+        id: "tab:epic:tab-c",
+        ref: { kind: "epic", id: "tab-c" },
+      },
+      {
+        kind: "split",
+        id: "split-1",
+        left: { kind: "tab", ref: { kind: "epic", id: "tab-a" } },
+        right: { kind: "tab", ref: { kind: "epic", id: "tab-b" } },
+        focusedSide: "left",
+        routeBackingSide: "left",
+        leftRatio: 0.4,
+      },
+    ];
+    const keptLayout = {
+      version: 2,
+      items,
+      activeItemId: "split-1",
+      systemTabs: { history: null, settings: null },
+    } satisfies JsonValue;
+    const olderLayout = {
+      ...keptLayout,
+      customizations: {
+        "epic:tab-a": { color: "#8ab4f8", icon: null, groupId: "alices-group" },
+      },
+      groups: {
+        "alices-group": {
+          name: "Alice's private group",
+          color: "#8ab4f8",
+          collapsed: false,
+        },
+      },
+    } satisfies JsonValue;
+    const retiredText = [
+      '"groups"',
+      '"customizations"',
+      "Alice's private group",
+    ];
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        tabStripLayout: olderLayout,
+      }),
+    );
+    const olderFile = await readFile(filePath, "utf8");
+    for (const text of retiredText) expect(olderFile).toContain(text);
+    const archivePath = join(tempDir, "desktop-windows.unreadable-1.json");
+    await writeFile(archivePath, olderFile);
+
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const state = new PerWindowState(store);
+    expect(state.get("window-a").tabStripLayout).toEqual(keptLayout);
+
+    await afterBatch(
+      state.update("window-a", { activeRoute: "/epics/epic-a/tab-a" }),
+    );
+    const saved = await readFile(filePath, "utf8");
+    for (const text of retiredText) expect(saved).not.toContain(text);
+    expect(JSON.parse(saved)).toMatchObject({
+      windows: { "window-a": { tabStripLayout: keptLayout } },
+    });
+
+    await afterBatch(store.retireAccount(credentialAccountHash("alice")));
+    const archive = await readFile(archivePath, "utf8");
+    for (const text of retiredText) expect(archive).not.toContain(text);
+    expect(JSON.parse(archive)).toMatchObject({
+      windows: { "window-a": { tabStripLayout: keptLayout } },
+    });
   });
 });
 

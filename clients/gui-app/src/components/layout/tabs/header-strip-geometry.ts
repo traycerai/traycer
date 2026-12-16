@@ -2,9 +2,9 @@
  * DOM measurement for the header strip drag model. Kept apart from the model
  * itself so the model stays a pure function testable without a browser.
  *
- * Slots and extents are re-measured while dragging so layout changes cannot
- * stale the model. The strip's content origin is also re-read every frame:
- * dnd-kit's autoScroll can move it without pointer input. Render transforms are
+ * Slots are re-measured while dragging so layout changes cannot stale the
+ * model. The strip's content origin is also re-read every frame: dnd-kit's
+ * autoScroll can move it without pointer input. Render transforms are
  * subtracted from slot measurements to recover stable layout-space geometry.
  */
 import { cssEscape } from "@/lib/dom/css-escape";
@@ -21,12 +21,8 @@ import {
   laneSlotsOf,
   otherLaneSlotsOf,
   type StripDragGeometry,
-  type StripGroupExtent,
   type StripSlot,
 } from "@/components/epic-canvas/dnd/strip-drag-model";
-import { useTabsStore } from "@/stores/tabs/store";
-import { flattenStripItemRefs } from "@/stores/tabs/layout";
-import { drawnTabGroup, stripItemGroupId } from "@/stores/tabs/tab-groups";
 
 export const HEADER_STRIP_SCROLL_TEST_ID = "header-tab-strip-scroll";
 
@@ -62,9 +58,7 @@ export function readHeaderStripLayoutRect(
   axis: StripAxis,
 ): HeaderStripLayoutRect {
   const rect = element.getBoundingClientRect();
-  const frame = element.closest<HTMLElement>(
-    "[data-strip-item-id], [data-strip-group-chip-frame]",
-  );
+  const frame = element.closest<HTMLElement>("[data-strip-item-id]");
   const translate = frame === null ? 0 : readTranslate(frame, axis);
   return {
     start: axis.mainStart(rect) - translate,
@@ -126,14 +120,6 @@ export function readHeaderStripContentOrigin(axis: StripAxis): number | null {
   );
 }
 
-/** The tab group each strip item is in, read from the live tabs store. */
-function stripItemGroupIds(): ReadonlyMap<string, string | null> {
-  const { items, customizations } = useTabsStore.getState();
-  return new Map(
-    items.map((item) => [item.id, stripItemGroupId(item, customizations)]),
-  );
-}
-
 export function readHeaderStripSlots(
   axis: StripAxis,
 ): ReadonlyArray<StripSlot> {
@@ -141,14 +127,12 @@ export function readHeaderStripSlots(
   if (strip === null) return [];
   const origin =
     axis.mainStart(strip.getBoundingClientRect()) - axis.scrollOffset(strip);
-  const groupIds = stripItemGroupIds();
   const measured: Array<{
     readonly itemId: string;
     readonly extent: number;
     readonly contentStart: number;
     readonly isMergeTarget: boolean;
     readonly lane: string | null;
-    readonly groupId: string | null;
   }> = [];
   for (const child of strip.querySelectorAll<HTMLElement>(
     "[data-strip-item-id]",
@@ -162,7 +146,6 @@ export function readHeaderStripSlots(
       contentStart: rect.start - origin,
       isMergeTarget: child.dataset.stripItemMergeable !== "false",
       lane: child.dataset.stripLane ?? null,
-      groupId: groupIds.get(itemId) ?? null,
     });
   }
   // `order` reorders the flex row visually but not in the DOM, so at drag start
@@ -181,94 +164,6 @@ export function readHeaderStripSlots(
         ? sorted[index + 1].contentStart - slot.contentStart
         : slot.extent,
   }));
-}
-
-/** The main-axis gap a flex container lays its children out with, in px. */
-function mainAxisGap(element: HTMLElement, axis: StripAxis): number {
-  const style = getComputedStyle(element);
-  return (
-    Number.parseFloat(axis.id === "y" ? style.rowGap : style.columnGap) || 0
-  );
-}
-
-/** Whether every tab of a strip item is a task, open or still being composed. */
-function stripItemIsTasks(itemId: string): boolean {
-  const item = useTabsStore
-    .getState()
-    .items.find((candidate) => candidate.id === itemId);
-  return (
-    item !== undefined &&
-    flattenStripItemRefs(item).every(
-      (ref) => ref.kind === "epic" || ref.kind === "draft",
-    )
-  );
-}
-
-/**
- * Whether dragging `sourceItemId` may not change this group's membership.
- *
- * Groups belong to the account and hold tasks, so a strip item that is not
- * all tasks has nothing to join one with. A group the account does not have
- * is closed to every drop: it is residual data from the machine-local
- * grouping this build retired, and joining it would write a membership
- * nowhere else can see.
- */
-function groupIsLocked(groupId: string, sourceItemId: string): boolean {
-  const group = drawnTabGroup(useTabsStore.getState().groups, groupId);
-  return group === undefined || !stripItemIsTasks(sourceItemId);
-}
-
-/**
- * Where each tab group is drawn. A sidebar block or rail column marks itself
- * (`data-strip-group-extent`) and spans its header and rows. The top bar's
- * group has no box of its own: its chip frame (`data-strip-group-chip-frame`,
- * the chip and its margins) and its tabs, which follow the chip, are the
- * extent, and a collapsed group's is its chip. A block's rect carries no drag
- * displacement (only the fill and header inside it move); a chip frame's does,
- * and it is removed, as a tab's is.
- */
-export function readHeaderStripGroups(
-  axis: StripAxis,
-  slots: ReadonlyArray<StripSlot>,
-  sourceItemId: string,
-): ReadonlyArray<StripGroupExtent> {
-  const strip = stripElement();
-  if (strip === null) return [];
-  const origin =
-    axis.mainStart(strip.getBoundingClientRect()) - axis.scrollOffset(strip);
-  const extents: StripGroupExtent[] = [];
-  for (const block of strip.querySelectorAll<HTMLElement>(
-    "[data-strip-group-extent]",
-  )) {
-    const rect = block.getBoundingClientRect();
-    const groupId = block.dataset.stripGroupExtent ?? "";
-    extents.push({
-      groupId,
-      start: axis.mainStart(rect) - origin,
-      end: axis.mainEnd(rect) - origin,
-      lane: block.dataset.stripLane ?? null,
-      rowGap: mainAxisGap(block, axis),
-      locked: groupIsLocked(groupId, sourceItemId),
-    });
-  }
-  for (const frame of strip.querySelectorAll<HTMLElement>(
-    "[data-strip-group-chip-frame]",
-  )) {
-    const groupId = frame.dataset.stripGroupChipFrame ?? "";
-    const rect = readHeaderStripLayoutRect(frame, axis);
-    const membersEnd = slots
-      .filter((slot) => slot.groupId === groupId)
-      .map((slot) => slot.contentStart + slot.extent);
-    extents.push({
-      groupId,
-      start: rect.start - origin,
-      end: Math.max(rect.end - origin, ...membersEnd),
-      lane: null,
-      rowGap: 0,
-      locked: groupIsLocked(groupId, sourceItemId),
-    });
-  }
-  return extents;
 }
 
 /**
@@ -316,8 +211,6 @@ export function measureHeaderStripGeometry(input: {
   return {
     slots,
     otherLaneSlots: otherLaneSlotsOf(stripSlots, input.stripItemId),
-    groups: readHeaderStripGroups(axis, stripSlots, input.stripItemId),
-    runGap: mainAxisGap(strip, axis),
     sourceIndex,
     grabOffset: input.pointer - (origin + source.contentStart),
     sourceInitialStart: origin + source.contentStart,

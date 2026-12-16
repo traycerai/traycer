@@ -100,12 +100,8 @@ export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
  * named by their task's agents, when one exists and can serve. Empty or
  * multi-host tasks keep the existing fallback. This never persists a pin.
  *
- * A pinned surface whose host dies follows its defaults and returns to
- * its pin when the host's lease is usable again - the same shape, one tier
- * down, as the app-wide preferred/effective pair, and deliberately as silent
- * as the app-wide failover is. The pin survives the death; only the resolution
- * moves. See {@link resolvedSurfaceHostId} for why the death test is what it
- * is.
+ * A pinned surface follows its defaults while its host is down and
+ * returns to the pin when the lease recovers. See {@link resolvedSurfaceHostId}.
  */
 export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
   return useSurfaceHostPinResolved(surfaceKey, null);

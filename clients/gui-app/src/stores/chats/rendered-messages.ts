@@ -29,6 +29,7 @@ import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
   ChatPendingInterviewState,
+  OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
   ChatRunStatus,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -244,12 +245,25 @@ export interface RenderedMessagesInput {
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
+   * The host's queue, as the chat projects it. A new task's first message
+   * the host holds there is drawn from its item once its handoff is over.
+   * Absent: none.
+   */
+  readonly queueItems?: ReadonlyArray<OpenChatQueuedItem>;
+  /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
    * not drawn: the prompt is back in the composer, and the host's own removal
    * can trail the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * A new task's first message while it is on its way (`selectOpeningHandoff`),
+   * and the messages queued behind it, or `null`. Each is drawn until a copy
+   * of it is here, keyed by its message id. The first message and every copy
+   * of it are drawn as sent, never "Sending"; the queued ones wait for the bot.
+   */
+  readonly opening?: OpeningRows | null;
   readonly liveAssistantMessage: LiveAssistantMessage | null;
   readonly activeTurn: ChatActiveTurn | null;
   readonly pendingApprovals?: ReadonlyArray<ChatApprovalState>;
@@ -1581,13 +1595,6 @@ export function useRenderedMessages(
     ],
   );
 
-  const pending = useMemo(
-    () =>
-      input.pendingUserMessages.map((message) =>
-        renderPendingUserMessage(message, displayContext),
-      ),
-    [input.pendingUserMessages, displayContext],
-  );
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
     () =>
@@ -1600,6 +1607,23 @@ export function useRenderedMessages(
         ),
       ),
     [waitingPersonSends, unansweredSendIds, turnRunning, displayContext],
+  );
+  const { opening, openingId } = useKeptOpening({
+    handed: input.opening,
+    pending: input.pendingUserMessages,
+    hostRows: [persisted, activeTurn, waiting],
+    queue: input.queueItems,
+    withdrawnMessageId,
+  });
+  const pending = useMemo(
+    () =>
+      renderPendingRows(
+        input.pendingUserMessages,
+        opening,
+        openingId,
+        displayContext,
+      ),
+    [input.pendingUserMessages, opening, openingId, displayContext],
   );
 
   const live = useMemo(
@@ -1697,17 +1721,23 @@ export function useRenderedMessages(
     const persistedIds = new Set(
       [...shownPersisted, ...shownActiveTurn].map((message) => message.id),
     );
-    const dedupedPending = shownPending.filter(
-      (message) =>
-        !persistedIds.has(message.id) &&
-        !queuedPromptMessageIds.has(message.id),
-    );
     // A waiting message's transcript row is its copy once the host has
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
       waiting,
       withdrawnMessageId,
     ).filter((message) => !persistedIds.has(message.id));
+    // A new task's first message yields to a queue item only where the queue
+    // item is drawn as a row.
+    const openingQueuedUndrawn =
+      openingId !== null &&
+      !shownWaiting.some((message) => message.id === openingId);
+    const dedupedPending = shownPending.filter(
+      (message) =>
+        !persistedIds.has(message.id) &&
+        (!queuedPromptMessageIds.has(message.id) ||
+          (message.id === openingId && openingQueuedUndrawn)),
+    );
 
     // `baseRows` = everything that sorts by `createdAt`. Assembled before the
     // cards so the common case can early-out without the anchor machinery. The
@@ -1716,7 +1746,11 @@ export function useRenderedMessages(
     const baseRows = [
       ...shownPersisted,
       ...shownActiveTurn,
-      ...dedupedPending,
+      ...placeOpeningFollowUps(opening, dedupedPending, [
+        shownPersisted,
+        shownActiveTurn,
+        shownWaiting,
+      ]),
       ...shownWaiting,
       ...live,
       ...stoppedWithoutAssistantRecords,
@@ -1820,6 +1854,8 @@ export function useRenderedMessages(
     setupCardRows,
     setupCardEntries,
     queuedPromptMessageIds,
+    opening,
+    openingId,
     withdrawnMessageId,
     activeRunState,
     activeTurnId,
@@ -4290,6 +4326,201 @@ function senderUserIdField(
 }
 
 /**
+ * A new task's opening as the chat draws it: as handed while its handoff
+ * lives, with its first message from the host's queue item once the host
+ * holds one, so an edit there shows. Acceptance can retire the handoff
+ * before the local copy is replaced. Keep its identity until neither the
+ * pending list nor the queue needs it, or the transcript takes over.
+ */
+function useKeptOpening(input: {
+  readonly handed: OpeningRows | null | undefined;
+  readonly pending: ReadonlyArray<PendingUserMessage>;
+  readonly hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>;
+  readonly queue: ReadonlyArray<OpenChatQueuedItem> | undefined;
+  readonly withdrawnMessageId: string | null;
+}): {
+  readonly opening: OpeningRows | null;
+  readonly openingId: string | null;
+} {
+  const { hostRows, withdrawnMessageId } = input;
+  const handed = input.handed ?? null;
+  const queue = input.queue ?? NO_WAITING_SENDS;
+  const [kept, setKept] = useState<OpeningUserRow | null>(null);
+  if (handed !== null && handed.message !== kept) setKept(handed.message);
+  const first = handed?.message ?? kept;
+  const openingId = first === null ? null : first.messageId;
+  const queued = queuedUserMessage(queue, openingId);
+  const fromQueue = useQueuedOpening(kept, queued, handed);
+  if (handed !== null) return { opening: fromQueue ?? handed, openingId };
+  const held =
+    openingId !== null &&
+    (queued !== undefined ||
+      input.pending.some((message) => message.messageId === openingId)) &&
+    !drawnElsewhere(openingId, withdrawnMessageId, hostRows);
+  if (kept !== null && !held) setKept(null);
+  return held
+    ? { opening: fromQueue, openingId }
+    : { opening: null, openingId: null };
+}
+
+/** The first message is withdrawn, or drawn from the host's own rows. */
+function drawnElsewhere(
+  openingId: string | null,
+  withdrawnMessageId: string | null,
+  hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>,
+): boolean {
+  return (
+    openingId === withdrawnMessageId ||
+    hostRows.some((rows) => rows.some((row) => row.id === openingId))
+  );
+}
+
+/**
+ * The opening with its first message as the host's queue item for it holds
+ * it now, edits included, while the handoff lives or after; `null` while
+ * the host holds no such item.
+ */
+function useQueuedOpening(
+  first: OpeningUserRow | null,
+  queued: QueuedUserMessage | undefined,
+  handed: OpeningRows | null,
+): OpeningRows | null {
+  const followUps = handed === null ? NO_OPENING_FOLLOW_UPS : handed.followUps;
+  return useMemo(
+    () =>
+      first === null || queued === undefined
+        ? null
+        : { message: queuedOpeningRow(first, queued), followUps },
+    [first, queued, followUps],
+  );
+}
+
+const NO_OPENING_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
+
+type QueuedUserMessage = Extract<
+  OpenChatQueuedPromptItem["message"],
+  { readonly kind: "user" }
+>;
+
+function queuedUserMessage(
+  queue: ReadonlyArray<OpenChatQueuedItem>,
+  messageId: string | null,
+): QueuedUserMessage | undefined {
+  for (const item of queue) {
+    if (
+      item.kind === "prompt" &&
+      item.messageId === messageId &&
+      item.message.kind === "user"
+    )
+      return item.message;
+  }
+  return undefined;
+}
+
+/** A new task's first message as the host's queue item for it now holds it. */
+function queuedOpeningRow(
+  first: OpeningUserRow,
+  message: QueuedUserMessage,
+): OpeningUserRow {
+  return {
+    ...first,
+    content: message.content,
+    attachments: [
+      ...buildAttachmentsFromJSONContent(message.content),
+      ...message.browserAnnotations,
+    ],
+  };
+}
+
+/**
+ * A new task's opening rows where no chat is drawn yet, as the chat draws them
+ * before it has a copy of any.
+ */
+export function renderOpeningRows(
+  opening: OpeningRows,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel[] {
+  return renderPendingRows([], opening, opening.message.messageId, ctx);
+}
+
+/**
+ * The host can timestamp the first prompt after the person queued its replies.
+ * Only the temporary rows move. Keep the host's own timestamps untouched.
+ */
+function placeOpeningFollowUps(
+  opening: OpeningRows | null,
+  pending: readonly ChatMessageModel[],
+  hostRows: readonly (readonly ChatMessageModel[])[],
+): readonly ChatMessageModel[] {
+  if (opening === null || opening.followUps.length === 0) return pending;
+  const times = new Map<string, number>();
+  for (const rows of hostRows) {
+    for (const row of rows) times.set(row.id, row.createdAt);
+  }
+  let previous =
+    times.get(opening.message.messageId) ?? opening.message.timestamp;
+  for (const followUp of opening.followUps) {
+    previous =
+      times.get(followUp.messageId) ??
+      Math.max(previous + 1, followUp.timestamp);
+    times.set(followUp.messageId, previous);
+  }
+  return pending.map((row) => {
+    const time = times.get(row.id);
+    return time === undefined || time === row.createdAt
+      ? row
+      : { ...row, createdAt: time };
+  });
+}
+
+/**
+ * This device's copies of its sends, and a new task's opening messages that
+ * have no copy here yet, each keyed by its message id.
+ */
+function renderPendingRows(
+  pendingUserMessages: ReadonlyArray<PendingUserMessage>,
+  opening: OpeningRows | null,
+  openingId: string | null,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel[] {
+  // Dispatch may be much later than the press. A pending copy keeps its
+  // position among the messages already drawn while the host was opening.
+  if (opening === null && openingId === null)
+    return pendingUserMessages.map((message) =>
+      renderPendingUserMessage(message, ctx),
+    );
+  const timestamps = new Map<string, number>();
+  if (opening !== null) {
+    for (const row of opening.followUps)
+      timestamps.set(row.messageId, row.timestamp);
+  }
+  const rows = pendingUserMessages.map((message) => {
+    // The host can edit the queued prompt while the local copy still has
+    // its original text and attachments.
+    if (message.messageId === openingId)
+      return renderUnstoredUserRow(opening?.message ?? message, null, ctx);
+    const timestamp = timestamps.get(message.messageId);
+    return renderPendingUserMessage(
+      timestamp === undefined ? message : { ...message, timestamp },
+      ctx,
+    );
+  });
+  if (opening === null) return rows;
+  const drawn = new Set(rows.map((row) => row.id));
+  const undrawn = [
+    ...(drawn.has(opening.message.messageId)
+      ? []
+      : [renderUnstoredUserRow(opening.message, null, ctx)]),
+    ...opening.followUps
+      .filter((message) => !drawn.has(message.messageId))
+      .map((message) =>
+        renderUnstoredUserRow(message, WAITING_STATUS_LABEL, ctx),
+      ),
+  ];
+  return undrawn.length === 0 ? rows : [...rows, ...undrawn];
+}
+
+/**
  * This device's copy of a send: "Sending" until the host acknowledges it,
  * then waiting for the bot like the host's own queued copy, until the stored
  * message replaces it. The receipt is the row's own, so nothing that retires
@@ -4367,16 +4598,29 @@ function awaitsHostAnswer(
   return clientActionId !== null && unansweredSendIds.has(clientActionId);
 }
 
+/** A message of a new task's opening, drawn before its chat has it. */
+export type OpeningUserRow = Pick<
+  PendingUserMessage,
+  "messageId" | "content" | "attachments" | "settings" | "timestamp" | "sender"
+>;
+
+/** A new task's first message and the messages queued behind it. */
+export interface OpeningRows {
+  readonly message: OpeningUserRow;
+  readonly followUps: ReadonlyArray<OpeningUserRow>;
+}
+
 /**
  * A user row the host has stored no message for yet: a local copy
- * ("Sending") or a message in the host's queue (`WAITING_STATUS_LABEL`).
+ * ("Sending"), a message in the host's queue (`WAITING_STATUS_LABEL`), or a
+ * new task's first message, drawn as sent (`null`).
  */
 function renderUnstoredUserRow(
   message: Pick<
     PendingUserMessage,
     "messageId" | "content" | "attachments" | "settings" | "timestamp"
   > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
-  statusLabel: "Sending" | typeof WAITING_STATUS_LABEL,
+  statusLabel: "Sending" | typeof WAITING_STATUS_LABEL | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
   const text = extractPlainTextFromComposerJSONContent(message.content);
@@ -5813,6 +6057,9 @@ const BLOCK_HANDLERS: {
     ...(block.quotedPersonMessage === undefined
       ? {}
       : { quotedPersonMessage: block.quotedPersonMessage }),
+    ...(block.nextSteps === undefined || block.nextSteps.length === 0
+      ? {}
+      : { nextSteps: block.nextSteps }),
     ...(block.personReaction === undefined
       ? {}
       : { personReaction: block.personReaction }),

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
   ChatBlockNavigationAnchor,
+  chatBlockCenteredScrollTop,
   NavigationHighlightStoreContext,
   createNavigationHighlightStore,
   scrollChatBlockIntoView,
@@ -11,6 +12,11 @@ import {
   useRowNavigationHighlightGeneration,
 } from "@/components/chat/chat-navigation-highlight";
 
+const index = new Map([
+  ["assistant:turn", 0],
+  ["assistant:other", 1],
+]);
+const rowIndexByKeyRef = { current: index };
 const pendingFrames = new Map<number, FrameRequestCallback>();
 let nextFrameId = 1;
 
@@ -29,6 +35,7 @@ describe("scrollChatBlockIntoView", () => {
     const scroller = document.createElement("div");
     const otherRow = document.createElement("div");
     otherRow.dataset.messageId = "assistant:other";
+    otherRow.dataset.rowKey = "assistant:other";
     const otherBlock = document.createElement("div");
     otherBlock.dataset.blockId = "block-1";
     const otherBlockScrollIntoView = vi.fn();
@@ -36,6 +43,7 @@ describe("scrollChatBlockIntoView", () => {
     otherRow.append(otherBlock);
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     const block = document.createElement("div");
     block.dataset.blockId = "block-1";
     const blockScrollIntoView = vi.fn();
@@ -44,21 +52,21 @@ describe("scrollChatBlockIntoView", () => {
     scroller.append(otherRow);
     scroller.append(row);
 
-    expect(scrollChatBlockIntoView(scroller, "assistant:turn", "block-1")).toBe(
-      "scrolled",
-    );
+    expect(
+      scrollChatBlockIntoView(scroller, "assistant:turn", "block-1", index),
+    ).toBe("scrolled");
     expect(blockScrollIntoView).toHaveBeenCalledWith({
       block: "center",
       inline: "nearest",
       behavior: "auto",
     });
     expect(otherBlockScrollIntoView).not.toHaveBeenCalled();
-    expect(scrollChatBlockIntoView(scroller, "assistant:turn", "missing")).toBe(
-      "block-absent",
-    );
-    expect(scrollChatBlockIntoView(scroller, "missing-row", "block-1")).toBe(
-      "row-absent",
-    );
+    expect(
+      scrollChatBlockIntoView(scroller, "assistant:turn", "missing", index),
+    ).toBe("block-absent");
+    expect(
+      scrollChatBlockIntoView(scroller, "missing-row", "block-1", index),
+    ).toBe("row-absent");
   });
 });
 
@@ -87,7 +95,7 @@ describe("useChatNavigationBlockReveal", () => {
     const scrollIntoView = vi.fn();
     const getScroller = (): HTMLElement | null => scroller;
     const { result } = renderHook(() =>
-      useChatNavigationBlockReveal({ getScroller }),
+      useChatNavigationBlockReveal({ rowIndexByKeyRef, getScroller }),
     );
 
     act(() => {
@@ -99,6 +107,7 @@ describe("useChatNavigationBlockReveal", () => {
 
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     const block = document.createElement("div");
     block.dataset.blockId = "block-1";
     block.scrollIntoView = scrollIntoView;
@@ -119,9 +128,13 @@ describe("useChatNavigationBlockReveal", () => {
     const scroller = document.createElement("div");
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     scroller.append(row);
     const { result } = renderHook(() =>
-      useChatNavigationBlockReveal({ getScroller: () => scroller }),
+      useChatNavigationBlockReveal({
+        rowIndexByKeyRef,
+        getScroller: () => scroller,
+      }),
     );
 
     act(() => {
@@ -140,15 +153,51 @@ describe("useChatNavigationBlockReveal", () => {
     expect(lateScrollIntoView).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores a mounted split part that leaves the index before the reveal frame", () => {
+    const scroller = document.createElement("div");
+    const part = document.createElement("div");
+    part.dataset.messageId = "assistant:turn";
+    part.dataset.rowKey = "assistant:turn#later";
+    const block = document.createElement("div");
+    block.dataset.blockId = "block-1";
+    const scrollIntoView = vi.fn();
+    block.scrollIntoView = scrollIntoView;
+    part.append(block);
+    scroller.append(part);
+    const movingIndex = {
+      current: new Map(index).set("assistant:turn#later", 2),
+    };
+    const { result } = renderHook(() =>
+      useChatNavigationBlockReveal({
+        rowIndexByKeyRef: movingIndex,
+        getScroller: () => scroller,
+      }),
+    );
+    act(() => {
+      result.current.requestReveal("assistant:turn", "block-1");
+    });
+    movingIndex.current = index;
+    flushAnimationFrames(1);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(
+      chatBlockCenteredScrollTop(scroller, "assistant:turn", "block-1", index),
+    ).toBeNull();
+    expect(pendingFrames.size).toBe(0);
+  });
+
   it("does not revive a reveal after the flash deadline", () => {
     let now = 0;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const scroller = document.createElement("div");
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     scroller.append(row);
     const { result } = renderHook(() =>
-      useChatNavigationBlockReveal({ getScroller: () => scroller }),
+      useChatNavigationBlockReveal({
+        rowIndexByKeyRef,
+        getScroller: () => scroller,
+      }),
     );
 
     act(() => {
@@ -174,6 +223,7 @@ describe("useChatNavigationBlockReveal", () => {
     const scroller = document.createElement("div");
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     const block = document.createElement("div");
     block.dataset.blockId = "block-1";
     const clearedScrollIntoView = vi.fn();
@@ -181,7 +231,10 @@ describe("useChatNavigationBlockReveal", () => {
     row.append(block);
     scroller.append(row);
     const { result } = renderHook(() =>
-      useChatNavigationBlockReveal({ getScroller: () => scroller }),
+      useChatNavigationBlockReveal({
+        rowIndexByKeyRef,
+        getScroller: () => scroller,
+      }),
     );
 
     act(() => {
@@ -202,6 +255,7 @@ describe("useChatNavigationBlockReveal", () => {
     const scroller = document.createElement("div");
     const row = document.createElement("div");
     row.dataset.messageId = "assistant:turn";
+    row.dataset.rowKey = "assistant:turn";
     const block = document.createElement("div");
     block.dataset.blockId = "block-1";
     const missingScrollerScrollIntoView = vi.fn();
@@ -211,7 +265,10 @@ describe("useChatNavigationBlockReveal", () => {
 
     let current: HTMLElement | null = null;
     const { result } = renderHook(() =>
-      useChatNavigationBlockReveal({ getScroller: () => current }),
+      useChatNavigationBlockReveal({
+        rowIndexByKeyRef,
+        getScroller: () => current,
+      }),
     );
 
     act(() => {

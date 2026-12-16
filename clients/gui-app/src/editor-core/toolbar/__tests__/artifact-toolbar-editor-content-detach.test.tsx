@@ -58,7 +58,7 @@ function DetachableEditorHarness(props: { readonly editor: Editor }) {
         className={undefined}
         scrollTarget={scrollTarget}
         commentAction={null}
-        quoteAction={null}
+        sendToAction={null}
         suppressBubbleMenu={false}
       />
       <button type="button" onClick={() => setContentAttached(false)}>

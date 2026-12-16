@@ -43,7 +43,6 @@ import { tabSourceRefs } from "@/stores/tabs/source-refs";
 import {
   peekStripEntrance,
   resetStripMotionForTesting,
-  stripGroupMarkKey,
   subscribeClosingTabs,
   takeReopenGlow,
 } from "@/stores/tabs/strip-motion";
@@ -66,8 +65,6 @@ function resetStores(): void {
     stripOrder: [],
     activationHistory: [],
     systemTabs: { history: null, settings: null },
-    customizations: undefined,
-    groups: undefined,
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -794,136 +791,6 @@ describe("tab recovery through the command coordinator", () => {
     },
   );
 
-  it("restores group metadata and per-tab appearance after a bulk group close", () => {
-    const taskA = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-group-a", "A");
-    const taskB = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-group-b", "B");
-    const taskC = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-group-c", "C");
-    const refA: TabRef = { kind: "epic", id: taskA };
-    const refB: TabRef = { kind: "epic", id: taskB };
-    const refC: TabRef = { kind: "epic", id: taskC };
-    const group = {
-      name: "Review tabs",
-      color: "#8ab4f8",
-      collapsed: true,
-    };
-    seedLayout({
-      version: 2,
-      items: [tabItem(refA), tabItem(refB), tabItem(refC)],
-      activeItemId: tabItemId(refC),
-      systemTabs: { history: null, settings: null },
-      customizations: {
-        [tabRefKey(refA)]: {
-          color: "#f28b82",
-          icon: "A",
-          groupId: "group-recover",
-        },
-        [tabRefKey(refB)]: {
-          color: "#81c995",
-          icon: "B",
-          groupId: "group-recover",
-        },
-      },
-      groups: { "group-recover": group },
-      activationHistory: [refC],
-    });
-
-    batchHeaderTabRecovery(() => {
-      expect(tabCommandCoordinator.closeRefAfterConfirmed(refA)).toBe(true);
-      expect(tabCommandCoordinator.closeRefAfterConfirmed(refB)).toBe(true);
-    }, readTabStripLayout());
-    const entry = useTabRecoveryHistory.getState().entries.at(0);
-    if (entry === undefined) {
-      throw new Error("expected a bulk group recovery entry");
-    }
-    expect(entry.items.map((item) => item.index)).toEqual([0, 1]);
-    expect(entry.items[0]).toMatchObject({
-      placement: {
-        customization: {
-          color: "#f28b82",
-          icon: "A",
-          groupId: "group-recover",
-        },
-        group,
-      },
-    });
-
-    tabCommandCoordinator.restoreClosedHeaderTabs(entry.items, null);
-
-    expect(useTabsStore.getState().groups).toEqual({ "group-recover": group });
-    expect(useTabsStore.getState().customizations).toMatchObject({
-      [tabRefKey(refA)]: {
-        color: "#f28b82",
-        icon: "A",
-        groupId: "group-recover",
-      },
-      [tabRefKey(refB)]: {
-        color: "#81c995",
-        icon: "B",
-        groupId: "group-recover",
-      },
-    });
-    expect(stripRefs().map(tabRefKey)).toEqual([
-      tabRefKey(refA),
-      tabRefKey(refB),
-      tabRefKey(refC),
-    ]);
-  });
-
-  it("uses the renamed current group while recovering an older group member", () => {
-    const taskA = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-renamed-a", "A");
-    const taskB = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-renamed-b", "B");
-    const refA: TabRef = { kind: "epic", id: taskA };
-    const refB: TabRef = { kind: "epic", id: taskB };
-    const oldGroup = { name: "Before", color: "#fdd663", collapsed: false };
-    seedLayout({
-      version: 2,
-      items: [tabItem(refA), tabItem(refB)],
-      activeItemId: tabItemId(refB),
-      systemTabs: { history: null, settings: null },
-      customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "renamed-group" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "renamed-group" },
-      },
-      groups: { "renamed-group": oldGroup },
-    });
-
-    expect(tabCommandCoordinator.closeRefAfterConfirmed(refA)).toBe(true);
-    // The organization projection is what renames a group now, and it writes
-    // the store directly; this stands in for one of its frames.
-    useTabsStore.setState({
-      groups: {
-        "renamed-group": { name: "After", color: "#c58af9", collapsed: false },
-      },
-    });
-    useTabsStore.getState().repair();
-    const entry = useTabRecoveryHistory.getState().entries.at(0);
-    if (entry === undefined) {
-      throw new Error("expected a renamed-group recovery entry");
-    }
-
-    tabCommandCoordinator.restoreClosedHeaderTabs(entry.items, null);
-
-    expect(useTabsStore.getState().groups?.["renamed-group"]).toEqual({
-      name: "After",
-      color: "#c58af9",
-      collapsed: false,
-    });
-    expect(useTabsStore.getState().customizations).toMatchObject({
-      [tabRefKey(refA)]: { groupId: "renamed-group" },
-      [tabRefKey(refB)]: { groupId: "renamed-group" },
-    });
-  });
-
   it("keeps original top-level indices for a mixed split and standalone batch", () => {
     const taskA = useEpicCanvasStore
       .getState()
@@ -1042,69 +909,6 @@ describe("tab recovery through the command coordinator", () => {
 
     expect(useTabsStore.getState().items).toEqual([newSplit, tabItem(refA)]);
     expect(useTabsStore.getState().items[0]).toEqual(newSplit);
-  });
-
-  it("keeps the recovered tab standalone when its former survivor changes group", () => {
-    const taskA = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-new-group-a", "A");
-    const taskB = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-new-group-b", "B");
-    const refA: TabRef = { kind: "epic", id: taskA };
-    const refB: TabRef = { kind: "epic", id: taskB };
-    const split = splitItem("split-new-group", refA, refB, 0.5);
-    seedLayout({
-      version: 2,
-      items: [split],
-      activeItemId: split.id,
-      systemTabs: { history: null, settings: null },
-      customizations: {
-        [tabRefKey(refA)]: {
-          color: "#f28b82",
-          icon: "A",
-          groupId: "old-group",
-        },
-        [tabRefKey(refB)]: {
-          color: "#81c995",
-          icon: "B",
-          groupId: "old-group",
-        },
-      },
-      groups: {
-        "old-group": { name: "Old", color: "#8ab4f8", collapsed: false },
-      },
-    });
-
-    expect(tabCommandCoordinator.closeRefAfterConfirmed(refA)).toBe(true);
-    const newGroupId = "new-group";
-    useTabsStore.setState({
-      groups: {
-        ...useTabsStore.getState().groups,
-        [newGroupId]: { name: "New", color: "#81c995", collapsed: false },
-      },
-    });
-    useTabsStore.getState().setTabGroup(refB, newGroupId);
-    const entry = useTabRecoveryHistory.getState().entries.at(0);
-    if (entry === undefined) {
-      throw new Error("expected a changed-group recovery entry");
-    }
-
-    tabCommandCoordinator.restoreClosedHeaderTabs(entry.items, null);
-
-    expect(useTabsStore.getState().items).toEqual([
-      tabItem(refA),
-      tabItem(refB),
-    ]);
-    expect(useTabsStore.getState().customizations).toMatchObject({
-      [tabRefKey(refA)]: { groupId: "old-group" },
-      [tabRefKey(refB)]: { groupId: newGroupId },
-    });
-    expect(useTabsStore.getState().groups?.["old-group"]).toEqual({
-      name: "Old",
-      color: "#8ab4f8",
-      collapsed: false,
-    });
   });
 
   it("restores an empty opposite split side", () => {
@@ -1429,60 +1233,6 @@ describe("strip motion marks from the command coordinator", () => {
     tabCommandCoordinator.restoreClosedHeaderTabs(closed, null);
 
     expect(takeReopenGlow([tabRefKey(refA), tabRefKey(refB)])).toBe(false);
-  });
-
-  it("opens a recreated group's chip first and holds its tabs back", () => {
-    const refA = openTaskRef("epic-motion-group-a");
-    const refB = openTaskRef("epic-motion-group-b");
-    const refC = openTaskRef("epic-motion-group-c");
-    seedLayout({
-      version: 2,
-      items: [tabItem(refA), tabItem(refB), tabItem(refC)],
-      activeItemId: tabItemId(refC),
-      systemTabs: { history: null, settings: null },
-      customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "group-motion" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "group-motion" },
-      },
-      groups: {
-        "group-motion": { name: "Motion", color: "#8ab4f8", collapsed: false },
-      },
-      activationHistory: [refC],
-    });
-    const closed = closeTogether([refA, refB]);
-    expect(useTabsStore.getState().groups?.["group-motion"]).toBeUndefined();
-
-    tabCommandCoordinator.restoreClosedHeaderTabs(closed, null);
-
-    expect(peekStripEntrance([stripGroupMarkKey("group-motion")])).toEqual({
-      delayMs: 0,
-    });
-    expect(stripMotionDelayFor(refA)).toBe(60);
-    expect(stripMotionDelayFor(refB)).toBe(90);
-  });
-
-  it("leaves a surviving group's chip alone and does not hold its returning tab back", () => {
-    const refA = openTaskRef("epic-motion-kept-a");
-    const refB = openTaskRef("epic-motion-kept-b");
-    seedLayout({
-      version: 2,
-      items: [tabItem(refA), tabItem(refB)],
-      activeItemId: tabItemId(refB),
-      systemTabs: { history: null, settings: null },
-      customizations: {
-        [tabRefKey(refA)]: { color: null, icon: "A", groupId: "group-kept" },
-        [tabRefKey(refB)]: { color: null, icon: "B", groupId: "group-kept" },
-      },
-      groups: {
-        "group-kept": { name: "Kept", color: "#8ab4f8", collapsed: false },
-      },
-    });
-    expect(tabCommandCoordinator.closeRefAfterConfirmed(refA)).toBe(true);
-
-    tabCommandCoordinator.restoreClosedHeaderTabs(latestRecoveryItems(), null);
-
-    expect(peekStripEntrance([stripGroupMarkKey("group-kept")])).toBeNull();
-    expect(stripMotionDelayFor(refA)).toBe(0);
   });
 
   it("tells the strip about a close when a reopen replaces the empty start page", () => {

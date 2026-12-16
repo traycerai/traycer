@@ -203,6 +203,7 @@ export function openRequestSession(requestsSupported: boolean): RequestSession {
         requestsProtocolSupported: () => requestsSupported,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

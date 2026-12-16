@@ -12,6 +12,11 @@ import {
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
+  CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  useChatDockListFit,
+} from "@/components/chat/chat-dock-overlay-list";
+import {
   ChatDockLineSegment,
   ChatDockPhoneChip,
   ChatDockPhoneRowLine,
@@ -77,8 +82,11 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
-  /** That chat's own agent, which the working list's Stop all stops. */
-  readonly self: AgentRow;
+  /**
+   * That chat's own agent, which the working list's Stop all stops; `null`
+   * before it is known, when nothing is listed.
+   */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
@@ -93,6 +101,7 @@ export function CourierWorkingLine(props: {
   const [card, setCard] = useState<HTMLDivElement | null>(null);
   useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
+  const { self } = props;
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   const sections = courierWorkerSections({
@@ -137,7 +146,7 @@ export function CourierWorkingLine(props: {
           )}
         </span>
       )}
-      {shownList === null ? null : (
+      {shownList === null || self === null ? null : (
         // A card of its own, with the phone's switcher over the two lists at
         // its top, no taller than the room its pane has left.
         <div
@@ -152,7 +161,7 @@ export function CourierWorkingLine(props: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={props.stopTargets}
-            self={props.self}
+            self={self}
           />
         </div>
       )}
@@ -292,6 +301,7 @@ export function CourierWorkerList(props: {
   const tab = phoneLine === null ? null : phoneLine.tab;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -334,8 +344,9 @@ export function CourierWorkerList(props: {
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own. One grid whose columns every row
+      // Capped, and in the dock fitted to the room the pane has left, so a
+      // long list leaves the conversation, its chip and the message box in
+      // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
       // taking what is left; the state, as wide as the widest state up to
       // 40% of the row, so every state starts at one x; and, in the working
@@ -344,7 +355,8 @@ export function CourierWorkerList(props: {
       // a row's own padding counts as a margin on its first and last cells,
       // and a fixed column would let it run into the gap.
       className={cn(
-        "pointer-events-auto grid max-h-[40vh] content-start gap-x-2.5 overflow-y-auto p-1.25",
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25",
+        CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",

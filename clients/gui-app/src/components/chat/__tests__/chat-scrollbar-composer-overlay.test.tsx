@@ -442,7 +442,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       // Main composer: outer edge-lane only (no vertical padding / bg-canvas),
       // its gutter from the same frame as the centered child's block padding.
       expect(source).toMatch(
-        /data-chat-composer=""\s+\{\.\.\.KEYBOARD_FOCUS_OWNER_PROPS\}\s+className=\{cn\("pointer-events-none", frame\.gutter\)\}/,
+        /data-chat-composer=""\s+\{\.\.\.KEYBOARD_FOCUS_OWNER_PROPS\}\s+\{\.\.\.textOnlyBox\.boxProps\}\s+className=\{cn\("pointer-events-none", frame\.gutter\)\}/,
       );
       // Centered backplate: relative, paint, pointer-free 1px seal with
       // after:content-[''] so the pseudo-element actually renders.

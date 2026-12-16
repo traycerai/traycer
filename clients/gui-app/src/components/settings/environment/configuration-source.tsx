@@ -1,4 +1,10 @@
-import { createContext, useContext } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import type {
   EnvironmentDescriptorV11,
   GrantedEnvironmentRole,
@@ -70,6 +76,27 @@ export function useCanEditConfiguration(): boolean {
     source.kind === "host" ||
     (!source.transportReadOnly && mayChangeConfiguration(source.effectiveRole))
   );
+}
+
+/**
+ * `value` as it is when asked, for a write about to be sent: false once the
+ * caller has unmounted, so a continuation that outlived its owner sends
+ * nothing.
+ */
+export function useLiveFlag(value: boolean): () => boolean {
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+    return () => {
+      latest.current = false;
+    };
+  }, [value]);
+  return useCallback(() => latest.current, []);
+}
+
+/** `useCanEditConfiguration` as it is when asked, false once unmounted. */
+export function useCanEditConfigurationNow(): () => boolean {
+  return useLiveFlag(useCanEditConfiguration());
 }
 
 /** Team account edits use the person's session, independent of the serving computer. */

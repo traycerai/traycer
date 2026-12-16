@@ -503,8 +503,8 @@ describe("PublishedChatTile - clicked owner identity", () => {
   });
 });
 
-describe("PublishedChatTile - dead-tile clone banner", () => {
-  it("mounts the clone banner above the transcript when the owner is unreachable and not this host", () => {
+describe("PublishedChatTile - dead-tile host banner", () => {
+  it("mounts the host banner above the transcript when the owner is unreachable and not this host", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
 
@@ -520,8 +520,8 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
 
     const banner = screen.getByTestId("published-chat-dead-tile-chat-1");
     expect(banner).not.toBeNull();
-    // The genuine Clone affordance, not just the banner chrome.
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    // The Change host affordance, not just the banner chrome.
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     // The banner sits ABOVE the transcript, not under it.
     const view = screen.getByTestId("chat-tile-session-view");
     expect(
@@ -605,7 +605,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
     ).toBeNull();
     expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
   });
@@ -636,7 +636,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
   // The canvas no longer draws a banner over this tile for an unreachable
   // owner, so the tile's own has to be there on every branch - a reader
   // stuck on the load state or a refused read still needs the host sentence
-  // and the Clone way out (PR #1818). Neither branch has a copy on
+  // and the Change host action (PR #1818). Neither branch has a copy on
   // screen, so neither may claim one.
   it("keeps the banner above the load state before the first copy", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
@@ -655,7 +655,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     expect(
       screen.queryByTestId(`published-chat-tile-load-${NODE.id}`),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -675,7 +675,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     );
 
     expect(screen.queryByTestId("published-chat-notice")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -738,7 +738,7 @@ describe("PublishedChatTile - Team cloud creator projection", () => {
         "This agent's host isn't available — showing the last published copy.",
       );
     });
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
     ).toContain("This agent's host isn't available.");
@@ -1010,7 +1010,7 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
     ).toContain(
-      'Clone this agent to continue while "windows-test-machine" is offline; the original stays there.',
+      'Continue this agent on another computer while "windows-test-machine" is offline.',
     );
     expect(view.container.textContent).not.toContain("owner-host-1");
   });
@@ -1041,7 +1041,9 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
     // The first frame, before any refetch: the cached answer is user-1's.
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-    ).toContain("Clone this agent to continue while the host is offline");
+    ).toContain(
+      "Continue this agent on another computer while the host is offline",
+    );
     await settled();
     expect(second.container.textContent).not.toContain("windows-test-machine");
   });
@@ -1084,7 +1086,7 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
       expect(
         screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
       ).toContain(
-        'Clone this agent to continue while "windows-test-machine" is offline',
+        'Continue this agent on another computer while "windows-test-machine" is offline',
       );
       expect(view.container.textContent).not.toContain("owner-host-1");
     });
@@ -1102,7 +1104,9 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
       ).toContain("This agent lives on the host, which is offline");
       expect(
         screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-      ).toContain("Clone this agent to continue while the host is offline");
+      ).toContain(
+        "Continue this agent on another computer while the host is offline",
+      );
       expect(view.container.textContent).not.toContain("owner-host-1");
     });
   });
@@ -1119,7 +1123,9 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
     );
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-    ).toContain("Clone this agent to continue while the host is offline");
+    ).toContain(
+      "Continue this agent on another computer while the host is offline",
+    );
     expect(view.container.textContent).not.toContain("owner-host-1");
     expect(hostListCalls()).toHaveLength(1);
   });
@@ -1179,7 +1185,7 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
         expect(
           screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
         ).toContain(
-          'Clone this agent to continue while "windows-test-machine" is offline; the original stays there.',
+          'Continue this agent on another computer while "windows-test-machine" is offline.',
         );
       });
       expect(view.container.textContent).not.toContain("owner-host-1");
@@ -1193,7 +1199,9 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
 
       expect(
         screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-      ).toContain("Clone this agent to continue while the host is offline");
+      ).toContain(
+        "Continue this agent on another computer while the host is offline",
+      );
       expect(view.container.textContent).not.toContain("owner-host-1");
     });
   });
@@ -1361,7 +1369,7 @@ describe("PublishedChatTile - footer ownership", () => {
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
     expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
+      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
     );
   });
 
@@ -1491,7 +1499,7 @@ describe("PublishedChatTile - footer ownership", () => {
     expect(bannerText()).not.toContain("user-1");
   });
 
-  it("names the host a clone lands on when the active host has a name", async () => {
+  it("names the host a clone lands on when the connected computer has a name", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: "host-1",
       servingPeer: { kind: "computer", hostId: "host-1" },
@@ -1932,7 +1940,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   });
 
-  it("shows no clone banner for a sandbox that is awake but cannot be reached; its footer says so", () => {
+  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so", () => {
     sandboxSurface.state = {
       kind: "unreachable",
       sandbox: ROW,
@@ -1989,7 +1997,7 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
     );
   }
 
-  it("draws no offline banner, no Clone and no offline footer while the sandbox is stopping", () => {
+  it("draws no offline banner, no recovery action and no offline footer while the sandbox is stopping", () => {
     sandboxSurface.sources = {
       taskHosts: { kind: "hosts", hosts: [TASK_ROW] },
       sandboxes: [
@@ -2009,7 +2017,7 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(
-      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
     ).toBeNull();
     // A known move says what it is, once, never the generic unknown line.
     const text = screen.getByTestId("chat-tile-session-view").textContent;

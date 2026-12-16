@@ -1070,7 +1070,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 
-  it("turns the default into Personal on a page that kept its computer when the app's active computer changed", () => {
+  it("defaults to Personal on a page that kept its computer after the serving computer changed", () => {
     answer("old", awaiting, V11);
     runningOn(["old"], {});
     showMacUnderPersonal();

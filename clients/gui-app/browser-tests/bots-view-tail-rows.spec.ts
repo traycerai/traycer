@@ -597,14 +597,6 @@ for (const view of ["bots", "detailed"] as const) {
   });
 }
 
-/** The pill's label while the reader is away from the end. */
-async function pillText(page: Page): Promise<string> {
-  return (
-    (await page.getByRole("button", { name: "Scroll to end" }).textContent()) ??
-    ""
-  );
-}
-
 async function scrollAwayFromEnd(page: Page): Promise<void> {
   await pointAtTranscript(page);
   await wheel(
@@ -631,7 +623,12 @@ test("scrolled up in the bots view, a turn that sends the person a message finis
 
   await runBurst(page, TURN("A reply for the person"));
 
-  await expect.poll(() => pillText(page)).toMatch(/new reply/i);
+  await expect(
+    page.getByRole("button", { name: "New reply, jump to latest" }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("scroll-to-end-pill-new-reply-dot"),
+  ).toBeVisible();
 });
 
 test("scrolled up in the bots view, a turn it hides finishing raises no New reply", async ({
@@ -653,7 +650,12 @@ test("scrolled up in the bots view, a turn it hides finishing raises no New repl
     .toBe(true);
   await nextFrames(page, 20);
 
-  expect(await pillText(page)).not.toMatch(/new reply/i);
+  await expect(
+    page.getByRole("button", { name: "Jump to latest" }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("scroll-to-end-pill-new-reply-dot"),
+  ).toHaveCount(0);
 });
 
 test("following a loaded bot chat, an index-only tool turn keeps the visible tail still without a loading slot", async ({

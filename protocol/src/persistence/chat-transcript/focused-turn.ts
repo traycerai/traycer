@@ -12,7 +12,6 @@ import {
   type FocusedSegment,
 } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import { placeArtifactCards } from "@traycer/protocol/persistence/chat-transcript/focused-placement";
-import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import type {
   OpenChatEvent,
   OpenContentBlock,
@@ -273,14 +272,8 @@ function sliceModelOf(
       switch (segment.kind) {
         case "tool":
           if (block.type !== "tool_call") break;
-          // The bots view pairs a reaction stamp, and places a pull request's
-          // card, by any top-level call, drawn or not; drawing still decides
-          // the class first.
           if (toolDraws(block)) drawnIds.push(segment.id);
-          if (
-            (block.personReaction ?? null) !== null ||
-            pullRequestCallOf(block) !== null
-          ) {
+          if ((block.personReaction ?? null) !== null) {
             decorationIds.push(segment.id);
           }
           break;
@@ -326,16 +319,12 @@ function sliceModelOf(
             drawnIds.push(segment.id);
           }
           break;
-        case "command":
-          // The bots view places a pull request's card by the call that
-          // opened it, among the turn's top-level segments.
-          if (pullRequestCallOf(block) !== null) decorationIds.push(segment.id);
-          break;
         case "text":
           if (block.type === "text" && block.externalReply !== undefined) {
             wholeRow = true;
           }
           break;
+        case "command":
         case "reasoning":
         case "todo":
         case "plan":
@@ -400,13 +389,13 @@ function toolDraws(block: ToolCallBlock): boolean {
   if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
     return block.status === "completed" && block.error === null;
   }
-  return (block.artifact ?? null) !== null;
+  return (block.artifact ?? null) !== null || block.skillChange !== undefined;
 }
 
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact.
+ * call stamped with an artifact or a skill change.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {
@@ -416,7 +405,10 @@ function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
     if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
       return toolDraws(child.block) ? [child.id] : [];
     }
-    return (child.block.artifact ?? null) === null ? [] : [child.id];
+    return (child.block.artifact ?? null) === null &&
+      child.block.skillChange === undefined
+      ? []
+      : [child.id];
   });
 }
 

@@ -205,13 +205,8 @@ describe("<HostScopeGate /> empty and failed states", () => {
     expectHiddenFromView(screen.queryByTestId("body"));
   });
 
-  it("offers no return action when the unreachable host is already the active one", async () => {
-    // Asking `connectable` before `isFollowing` made `unreachable` reachable
-    // for the ACTIVE host, which turned this action into a no-op: "Back to X"
-    // while already on X, calling `returnToActive` to clear an override that
-    // is already null. Nothing changes, including the notice the user is
-    // looking at. An action that cannot alter the state it is offered against
-    // is worse than none — it reads as the way out.
+  it("offers no return action when the Settings default is unreachable", async () => {
+    // There is no override to clear when Settings already follows the default.
     const { hostScopeOptionFixture } =
       await import("@/components/settings/host-scope/host-scope-fixture");
     const active = hostScopeOptionFixture({
@@ -242,9 +237,7 @@ describe("<HostScopeGate /> empty and failed states", () => {
     expectHiddenFromView(screen.queryByTestId("body"));
   });
 
-  it("still offers the way back when the unreachable host is not the active one", async () => {
-    // The counterweight: withholding the action for the active host must not
-    // withhold it for a pick that genuinely has somewhere to return to.
+  it("offers a return to the Settings default when another computer is unreachable", async () => {
     const { hostScopeOptionFixture } =
       await import("@/components/settings/host-scope/host-scope-fixture");
     render(
@@ -363,7 +356,7 @@ describe("<HostScopeGate /> empty and failed states", () => {
     );
   });
 
-  it("offers no way back from a vanished pick when the app has no active host", () => {
+  it("offers no return action for a vanished pick when no computer serves the app", () => {
     render(
       <HostScopeGate
         scope={hostScopeFixture({

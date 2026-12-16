@@ -213,6 +213,7 @@ describe("Reasonix usage consumers", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: vi.fn(),
           requestResnapshot: vi.fn(),
+          heldRecordsLine: () => null,
           close: vi.fn(),
         };
       },
