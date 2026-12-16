@@ -332,6 +332,13 @@ describe("useHostServingDecision across a stream re-handshake", () => {
       recordNegotiatedStreamMethodVersions(peer.hostId, new Map());
     });
     expect(hook.result.current).toBe(pool.hostId);
+
+    hook.rerender("epic.listTasks");
+    expect(hook.result.current).toBe(pool.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, ["epic.listTasks"]);
+    });
+    expect(hook.result.current).toBe(peer.hostId);
     hook.unmount();
   });
 
