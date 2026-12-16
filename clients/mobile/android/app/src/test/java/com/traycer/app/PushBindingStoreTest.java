@@ -509,7 +509,11 @@ public class PushBindingStoreTest {
     }
 
     private static JSONObject signedRegisterFields(Request request) throws JSONException {
-        JSONObject envelope = new JSONObject(request.body).getJSONObject("binding");
+        return signedRegisterFields(new JSONObject(request.body));
+    }
+
+    private static JSONObject signedRegisterFields(JSONObject request) throws JSONException {
+        JSONObject envelope = request.getJSONObject("binding");
         byte[] stamp = Base64.getUrlDecoder().decode(envelope.getString("stamp"));
         return new JSONObject(new String(stamp, StandardCharsets.UTF_8));
     }
@@ -6071,5 +6075,109 @@ public class PushBindingStoreTest {
         transport.answer = answer("applied");
         assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(0, rowCount());
+    }
+
+    private int storedFailures() throws Exception {
+        return new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).getInt("failures");
+    }
+
+    @Test
+    public void aGoodReadWhoseBudgetClearFailsStillSignsTheOriginalHashAndKeepsTheCountUntilALaterClear() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-clear-fails");
+        String hash = currentInstallationSecret().hash();
+        failedItemReadRuns(repeated(3, ordinary()));
+        keys.installationOpenFailure = null;
+        readStatusDisk().failWrites = 1;
+
+        assertEquals(hash, signedRegisterFields(store.stampRegister(incarnation, generation, false)).getString("installationSecretHash"));
+        assertEquals(3, storedFailures());
+
+        assertEquals(hash, signedRegisterFields(store.stampRegister(incarnation, generation, false)).getString("installationSecretHash"));
+        assertEquals(0, readStatusDisk().bytes.length);
+    }
+
+    @Test
+    public void aGoodReadWhoseBudgetClearFailsStillLetsTheJobDrain() throws Exception {
+        twoRetainedRemovesAndAnOpenLogin();
+        failedItemReadRuns(repeated(3, ordinary()));
+        keys.installationOpenFailure = null;
+        readStatusDisk().failWrites = Integer.MAX_VALUE;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, rowCount());
+        assertEquals(3, storedFailures());
+    }
+
+    @Test
+    public void aBudgetFileLoadOrSaveFailureOnRegistrationIsRetryableNotAPause() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-budget-io");
+        failedItemReadRuns(repeated(2, ordinary()));
+        keys.installationOpenFailure = null;
+        readStatusDisk().failReads = 1;
+        Exception load = assertThrows(PushBindingStore.BindingException.class,
+            () -> store.stampRegister(incarnation, generation, false));
+        assertFalse(load instanceof PushInstallationSecret.ReadPausedException);
+
+        keys.installationOpenFailure = ordinary();
+        readStatusDisk().failWrites = 1;
+        Exception save = assertThrows(PushBindingStore.BindingException.class,
+            () -> store.stampRegister(incarnation, generation, false));
+        assertFalse(save instanceof PushInstallationSecret.ReadPausedException);
+    }
+
+    @Test
+    public void onlyAnExhaustedBudgetMakesARegistrationAPause() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-exhausted");
+        failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
+
+        assertThrows(PushInstallationSecret.ReadPausedException.class,
+            () -> store.stampRegister(incarnation, generation, false));
+    }
+
+    @Test
+    public void anExplicitProbeThatReadsAnExhaustedItemButCannotClearTheBudgetDoesNotLiftThePause() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-probe-clear-fails");
+        failedItemReadRuns(repeated(READ_BUDGET, ordinary()));
+        keys.installationOpenFailure = null;
+        readStatusDisk().failWrites = Integer.MAX_VALUE;
+
+        Exception failedClear = assertThrows(PushInstallationSecret.ReadBudgetException.class,
+            () -> store.stampRegister(incarnation, generation, true));
+        assertFalse(failedClear instanceof PushInstallationSecret.ReadPausedException);
+        assertTrue(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertTrue(transport.sent.isEmpty());
+
+        readStatusDisk().failWrites = 0;
+        assertNotNull(store.stampRegister(incarnation, generation, true));
+        assertFalse(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
+    }
+
+    @Test
+    public void aGoodReadWithAFailedClearAfterSevenDoubleNullsRestartsTheStreakSoOneMoreNeitherStagesNorPauses() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-streak-restart");
+        String hash = currentInstallationSecret().hash();
+        byte[] pointerBefore = currentSecretPointer().bytes.clone();
+        failedItemReadRuns(repeated(READ_BUDGET - 1, doubleNull()));
+        keys.installationOpenFailure = null;
+        readStatusDisk().failWrites = Integer.MAX_VALUE;
+
+        assertEquals(hash, signedRegisterFields(store.stampRegister(incarnation, generation, false)).getString("installationSecretHash"));
+
+        readStatusDisk().failWrites = 0;
+        keys.installationOpenFailure = doubleNull();
+        assertThrows(PushBindingStore.AmbiguousKeyException.class, () -> store.stampRegister(incarnation, generation, false));
+        assertEquals(1, storedFailures());
+        assertTrue(new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).isNull("staged"));
+        assertTrue(Arrays.equals(pointerBefore, currentSecretPointer().bytes));
+        assertEquals(1, secretDisks.itemFiles(ORIGIN, installationId()));
     }
 }

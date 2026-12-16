@@ -1128,7 +1128,7 @@ final class PushBindingStore {
                 if (!sendable(s, key, snapshot, run)) it.remove();
             } catch (BindingException error) {
                 if (!run.recheckItem) requestRegistrationForLostItem(key, error);
-                if (!(error instanceof PushInstallationSecret.ReadPausedException)) unreadable = true;
+                if (!(error instanceof PushInstallationSecret.ReadBudgetException)) unreadable = true;
                 it.remove();
             }
         }
@@ -1361,7 +1361,7 @@ final class PushBindingStore {
             missingItemProbe = bearer == null && (issuer == null || !target.equals(origin) ||
                 (!legacyDev && trustedOrigin != null && trustedOrigin.equals(origin) &&
                     installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run) == null));
-        } catch (PushInstallationSecret.ReadPausedException error) {
+        } catch (PushInstallationSecret.ReadBudgetException error) {
             if (!bearerHeld) throw error;
             if (!run.recheckItem) requestRegistrationForLostItem(key, error);
             return null;
@@ -1378,7 +1378,7 @@ final class PushBindingStore {
                 // confirmed one.
                 item = bearer == null && bearerHeld ? itemFor(address, run) : itemAtTarget(address, run);
             } catch (BindingException error) {
-                if (bearerHeld && error instanceof PushInstallationSecret.ReadPausedException) {
+                if (bearerHeld && error instanceof PushInstallationSecret.ReadBudgetException) {
                     if (!run.recheckItem) requestRegistrationForLostItem(key, error);
                     return null;
                 }

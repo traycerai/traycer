@@ -61,6 +61,9 @@ final class PushInstallationSecret {
 
     private final DiskFactory disks;
     private final PushBindingStore.Keys keys;
+    // A good read breaks the streak even when its counter file is temporarily
+    // unwritable. Keep that reset until the next successful clear or charge.
+    private final Set<String> pendingClears = new HashSet<>();
 
     PushInstallationSecret(DiskFactory disks, PushBindingStore.Keys keys) {
         this.disks = disks;
@@ -97,11 +100,18 @@ final class PushInstallationSecret {
         }
     }
 
-    static final class ReadPausedException extends PushBindingStore.BindingException {
+    /** A job cannot safely keep retrying if it cannot persist its attempt count. */
+    static class ReadBudgetException extends PushBindingStore.BindingException {
+        ReadBudgetException() {
+            super("installation item unavailable");
+        }
+    }
+
+    /** Only an exhausted budget stops the bridge's bounded registration retries. */
+    static final class ReadPausedException extends ReadBudgetException {
         final boolean repair;
 
         ReadPausedException(boolean repair) {
-            super("installation item unavailable");
             this.repair = repair;
         }
     }
@@ -134,14 +144,14 @@ final class PushInstallationSecret {
                     (replacement != null && (staged != null || !replacement.matches("[0-9a-f]{32}"))) ||
                     (item != null && !item.matches("[0-9a-f]{32}")) ||
                     (staged != null && (item == null || repairStreak != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
-                    throw new ReadPausedException(false);
+                    throw new ReadBudgetException();
                 }
             } catch (IOException | JSONException error) {
-                throw new ReadPausedException(false);
+                throw new ReadBudgetException();
             }
         }
 
-        void save() throws ReadPausedException {
+        void save() throws ReadBudgetException {
             try {
                 JSONObject status = new JSONObject();
                 status.put("item", item);
@@ -152,11 +162,11 @@ final class PushInstallationSecret {
                 status.put("stagedStreak", stagedStreak);
                 disk.write(status.toString().getBytes(StandardCharsets.UTF_8));
             } catch (IOException | JSONException error) {
-                throw new ReadPausedException(false);
+                throw new ReadBudgetException();
             }
         }
 
-        void recordStagedStreak(int next) throws ReadPausedException {
+        void recordStagedStreak(int next) throws ReadBudgetException {
             if (stagedStreak == next) return;
             stagedStreak = next;
             save();
@@ -165,19 +175,19 @@ final class PushInstallationSecret {
         void discardObsolete() {
             try {
                 clear();
-            } catch (ReadPausedException ignored) {
+            } catch (ReadBudgetException ignored) {
                 // The next lookup will verify the new pointer again.
             }
             item = staged = replacement = null;
             failures = repairStreak = stagedStreak = 0;
         }
 
-        void clear() throws ReadPausedException {
+        void clear() throws ReadBudgetException {
             if (failures == 0) return;
             try {
                 disk.write(new byte[0]);
             } catch (IOException error) {
-                throw new ReadPausedException(false);
+                throw new ReadBudgetException();
             }
         }
     }
@@ -196,7 +206,7 @@ final class PushInstallationSecret {
                 return reads;
             } catch (PushBindingStore.BindingException error) {
                 if (reads.staged == null) return reads;
-                throw new ReadPausedException(false);
+                throw new ReadBudgetException();
             }
             if (reads.replacement != null && !reads.replacement.equals(id)) return reads;
             if (id == null || id.equals(reads.item)) return reads;
@@ -252,7 +262,7 @@ final class PushInstallationSecret {
             id = pointer(scope);
             item = id == null ? null : openItem(origin, installationId, scope, id);
         } catch (PushBindingStore.BindingException error) {
-            if (id != null && reads.item != null && !id.equals(reads.item)) {
+            if (pendingClears.contains(scope) || (id != null && reads.item != null && !id.equals(reads.item))) {
                 reads.failures = 0;
                 reads.repairStreak = 0;
             }
@@ -261,11 +271,20 @@ final class PushInstallationSecret {
             reads.failures = Math.min(READ_LIMIT, reads.failures + 1);
             reads.repairStreak = nextStreak(reads.repairStreak, error);
             reads.save();
+            pendingClears.remove(scope);
             if (registration && error instanceof PushBindingStore.UnusableSecretException) throw error;
             if (reads.failures >= READ_LIMIT) throw new ReadPausedException(reads.repairStreak == READ_LIMIT);
             throw error;
         }
-        reads.clear();
+        try {
+            reads.clear();
+            pendingClears.remove(scope);
+        } catch (ReadBudgetException error) {
+            // Keep an already-open item usable. A later read retries the
+            // clear, but a probe cannot lift a persisted pause until it saves.
+            if (reads.failures >= READ_LIMIT) throw error;
+            pendingClears.add(scope);
+        }
         return item;
     }
 
@@ -385,7 +404,7 @@ final class PushInstallationSecret {
         }
         try {
             reads.clear();
-        } catch (ReadPausedException error) {
+        } catch (ReadBudgetException error) {
             // Publishing the confirmed candidate committed the repair. The
             // next read reconciles its marker and sweep can retire the old item.
             if (reads.staged == null) throw error;
