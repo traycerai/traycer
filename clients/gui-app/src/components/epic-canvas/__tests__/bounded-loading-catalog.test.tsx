@@ -403,9 +403,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
-    ).toContain(
-      'Open Traycer on "Office Mac", or continue here as a new agent.',
-    );
+    ).toContain('Open Traycer on "Office Mac", or continue here as a new bot.');
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
@@ -457,7 +455,7 @@ describe("a dead-offline lease draws the Clone banner over a directory that has 
     expect(
       screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`)
         .textContent,
-    ).toContain("or continue here as a new agent.");
+    ).toContain("or continue here as a new bot.");
   });
 
   it("draws no banner for a ready lease on a reachable host", async () => {
