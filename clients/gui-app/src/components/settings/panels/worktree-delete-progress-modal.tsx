@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
-import type { WorktreeDeletePhase } from "@traycer/protocol/host/worktree-delete-stream";
+import type { WorktreeDeleteBatchPhase } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { WorktreeHostEntry } from "@traycer/protocol/host/index";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import type {
 } from "@/components/settings/panels/use-worktree-delete-run";
 
 interface StepDefinition {
-  readonly key: WorktreeDeletePhase;
+  readonly key: WorktreeDeleteBatchPhase;
   readonly label: string;
 }
 
@@ -255,7 +255,7 @@ function TeardownLogBody(props: {
 }
 
 function resolveStepState(
-  key: WorktreeDeletePhase,
+  key: WorktreeDeleteBatchPhase,
   run: WorktreeDeleteRunState,
   steps: readonly StepDefinition[],
 ): StepState {

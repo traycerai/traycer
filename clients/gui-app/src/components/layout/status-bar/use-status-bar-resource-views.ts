@@ -1,10 +1,4 @@
-import type { DesktopAppResourceUsage } from "@/lib/resources/desktop-app-resource-usage";
-import { useSyncExternalStore } from "react";
-import { replaceEqualDeep } from "@tanstack/react-query";
-import {
-  getDesktopAppResourceSnapshot,
-  subscribeDesktopAppResourceUsage,
-} from "@/hooks/resources/use-desktop-app-resource-usage";
+import { useDesktopAppResourceUsage } from "@/hooks/resources/use-desktop-app-resource-usage";
 import { useGlobalResourcesUnsupported } from "@/hooks/resources/use-global-resources-unsupported";
 import { attributedProjection } from "@/lib/resources/headline-resource-summary";
 import {
@@ -13,11 +7,7 @@ import {
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { CPU_WARNING_PERCENT } from "@/lib/layout/reading-density";
-import {
-  getGlobalResourceProjection,
-  resourcesRegistry,
-  type GlobalResourceProjection,
-} from "@/stores/resources/resources-registry";
+import { useGlobalResourceProjection } from "@/stores/resources/resources-registry";
 import { useRegionValues } from "@/lib/layout-overrides";
 import {
   shownResourceMetrics,
@@ -26,9 +16,29 @@ import {
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
 import { SAMPLE_RESOURCE_VALUES } from "@/components/sample-workspace/sample-workspace-scene";
 
+/** Machine CPU share at or above the shared threshold reads in the warning color. */
+export function isCpuWarning(cpuPercent: number | null): boolean {
+  return cpuPercent !== null && cpuPercent >= CPU_WARNING_PERCENT;
+}
+
 const CPU_ONLY: ReadonlyArray<ResourceMetric> = ["cpu"];
 
-interface ResourceScope {
+/**
+ * The resource readings, as one hook every surface drawing them asks: the
+ * status bar segment and the reading buttons (`ResourceMonitorPopover`), so
+ * the two never derive "why is there no number" twice. Every source under it
+ * is a store or context read, so a second caller pays nothing for it.
+ *
+ * The views plus the number behind the CPU one, which is what the warning color
+ * is decided from: the view carries only the formatted string, and a rule
+ * parsed back out of `"92%"` would break with the format.
+ *
+ * `compact` replaces the Metrics selection with CPU alone: a Compact reading is
+ * the CPU icon and its percent whatever Metrics says, so the selection is not
+ * consulted at all. `cpuPercent` is `null` in the sample shell, whose numbers
+ * are specimens and never a warning.
+ */
+export function useStatusBarResourceMetrics(input: {
   /** The watched host, for the "too old to stream" verdict and its copy. */
   readonly hostId: string | null;
   readonly hostLabel: string;
@@ -46,149 +56,55 @@ interface ResourceScope {
    */
   readonly watchesThisMachine: boolean;
   readonly compact: boolean;
-  readonly printsReadings: boolean;
-}
-
-interface Readout {
+}): {
   readonly views: ReadonlyArray<StatusBarResourceMetricView>;
-  readonly cpuWarning: boolean;
-}
-
-function subscribeHost(listener: () => void): () => void {
-  return resourcesRegistry.subscribeGlobal(listener);
-}
-
-function subscribeBoth(listener: () => void): () => void {
-  const stopHost = subscribeHost(listener);
-  const stopDesktop = subscribeDesktopAppResourceUsage(listener);
-  return () => {
-    stopHost();
-    stopDesktop();
-  };
-}
-
-function canUseDesktop(
-  input: ResourceScope,
-  unsupported: boolean,
-  metrics: ReadonlyArray<ResourceMetric>,
-): boolean {
-  const projection = attributedProjection({
-    scopeHostId: input.hostId,
-    hasExplicitPick: input.hasExplicitPick,
-    streamed: getGlobalResourceProjection(),
-  });
-  const { app, hostTree } = projection;
-  // Sample eagerly during negotiation. A rejected stream can still have
-  // an attributed per-epic fallback, but Desktop alone is never a total.
-  if (app === null && hostTree === null) return !unsupported;
-
-  // A missing RSS value may recover on the next frame. A missing denominator
-  // prevents the corresponding share regardless of what Desktop reports.
-  return metrics.some((metric) => {
-    switch (metric) {
-      case "cpu":
-        return app?.hostCpuCount !== undefined;
-      case "ramShare":
-        return app !== null && app.hostTotalMemoryBytes > 0;
-      case "memory":
-      case "processes":
-        return true;
-    }
-  });
-}
-
-/** The strip and the resource button show the same attributed totals. */
-export function useStatusBarResourceMetrics(input: ResourceScope): Readout {
+  readonly cpuPercent: number | null;
+} {
   const selected = shownResourceMetrics(useRegionValues("resourceMonitor"));
-  const shown = input.compact ? CPU_ONLY : selected;
-  const metrics = input.printsReadings ? shown : [];
-  const unsupported = useGlobalResourcesUnsupported(input.hostId);
+  const metrics = input.compact ? CPU_ONLY : selected;
+  // Raw, and handed over raw: `statusBarResourceMetricViews` attributes it to
+  // the watched host before reading a number out of it. The registry publishes
+  // one projection for the window, which is not necessarily the watched host's.
+  const projection = useGlobalResourceProjection();
+  // Answered against this subtree's stream binding.
+  const globalStreamUnsupported = useGlobalResourcesUnsupported(input.hostId);
   const sample = useSampleScene();
-  // During negotiation start both sources together. An unsupported stream
-  // can still supply a per-epic fallback. Watch only its presence here.
-  const needsDesktop =
-    input.watchesThisMachine && metrics.length > 0 && !sample;
-  const canSample = () =>
-    needsDesktop && canUseDesktop(input, unsupported, metrics);
-  const local = useSyncExternalStore(
-    needsDesktop ? subscribeHost : skipSubscription,
-    canSample,
-    canSample,
+  // The shell sampler is an IPC round trip a second, started by its first
+  // subscriber, and this hook is mounted for the life of the window. So it is
+  // asked for only while something would print it: a reading about another
+  // machine does not count the shell, a readout with every metric off draws
+  // nothing, and the sample shell prints specimens.
+  const desktopApp = useDesktopAppResourceUsage(
+    input.watchesThisMachine && metrics.length > 0 && !sample,
   );
-  const read = createReadoutReader({
-    input,
+  const views = statusBarResourceMetricViews({
     metrics,
-    globalStreamUnsupported: unsupported,
-    sample,
-    local,
+    projection,
+    watchedHostId: input.hostId,
+    hasExplicitPick: input.hasExplicitPick,
+    desktopApp,
+    globalStreamUnsupported,
+    hostLabel: input.hostLabel,
   });
-  const subscribe = local ? subscribeBoth : subscribeHost;
-  return useSyncExternalStore(
-    sample || metrics.length === 0 ? skipSubscription : subscribe,
-    read,
-    read,
-  );
-}
-
-function skipSubscription(): () => void {
-  return () => undefined;
-}
-
-// Keep only the display snapshot stable. Both stores retain full precision,
-// so a sub-digit change from either side contributes to the very next sum.
-function createReadoutReader(options: {
-  readonly input: ResourceScope;
-  readonly metrics: ReadonlyArray<ResourceMetric>;
-  readonly globalStreamUnsupported: boolean;
-  readonly sample: boolean;
-  readonly local: boolean;
-}): () => Readout {
-  const { input, metrics, globalStreamUnsupported, sample, local } = options;
-  let previous: Readout | undefined;
-  let lastHost: GlobalResourceProjection | undefined;
-  let lastDesktop: DesktopAppResourceUsage | null | undefined;
-  return () => {
-    const projection = getGlobalResourceProjection();
-    const desktopApp = local ? getDesktopAppResourceSnapshot() : null;
-    if (
-      previous !== undefined &&
-      projection === lastHost &&
-      desktopApp === lastDesktop
-    ) {
-      return previous;
-    }
-    lastHost = projection;
-    lastDesktop = desktopApp;
-    const views = statusBarResourceMetricViews({
-      metrics,
-      projection,
-      watchedHostId: input.hostId,
-      hasExplicitPick: input.hasExplicitPick,
-      desktopApp,
-      globalStreamUnsupported,
-      hostLabel: input.hostLabel,
-    });
-    const attributed = attributedProjection({
+  // The sample shell prints sample readings, never the host's own.
+  if (sample) {
+    return {
+      views: views.map((view) => ({
+        ...view,
+        value: SAMPLE_RESOURCE_VALUES[view.metric],
+        unavailableReason: null,
+        cpuCoresLabel: null,
+      })),
+      cpuPercent: null,
+    };
+  }
+  const reading = statusBarResourceReading(
+    attributedProjection({
       scopeHostId: input.hostId,
       hasExplicitPick: input.hasExplicitPick,
       streamed: projection,
-    });
-    const cpu =
-      !sample && metrics.includes("cpu")
-        ? statusBarResourceReading(attributed, desktopApp).cpuPercent
-        : null;
-    const next: Readout = {
-      views: sample
-        ? views.map((view) => ({
-            ...view,
-            value: SAMPLE_RESOURCE_VALUES[view.metric],
-            unavailableReason: null,
-            cpuCoresLabel: null,
-          }))
-        : views,
-      cpuWarning: cpu !== null && cpu >= CPU_WARNING_PERCENT,
-    };
-    previous = previous === undefined ? next : replaceEqualDeep(previous, next);
-    return previous;
-  };
+    }),
+    desktopApp,
+  );
+  return { views, cpuPercent: reading.cpuPercent };
 }

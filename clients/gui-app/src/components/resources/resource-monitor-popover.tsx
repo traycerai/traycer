@@ -173,7 +173,10 @@ import {
   CpuReading,
   StatusBarMetric,
 } from "@/components/layout/status-bar/status-bar-resource-segment";
-import { useStatusBarResourceMetrics } from "@/components/layout/status-bar/use-status-bar-resource-views";
+import {
+  isCpuWarning,
+  useStatusBarResourceMetrics,
+} from "@/components/layout/status-bar/use-status-bar-resource-views";
 import type { BarReadingForm } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useRegionValues } from "@/lib/layout-overrides";
 import { shownResourceMetrics } from "@/lib/layout/layout-values";
@@ -649,13 +652,20 @@ function ResourceMonitorHeaderButton(props: {
   const placement = useColumnOverlayPlacement("foot");
   const chord = useShownChord("app.resources.open");
   const { scope, trigger } = props;
-  const { views, cpuWarning } = useStatusBarResourceMetrics({
+  // Every source under it is a store or context read, so the icon button pays
+  // nothing for asking.
+  const { views, cpuPercent } = useStatusBarResourceMetrics({
     hostId: scope.hostId,
     hostLabel: scope.hostLabel,
     hasExplicitPick: props.hasExplicitPick,
-    // The open panel owns its own subscription. Bare icon triggers need neither source.
-    watchesThisMachine: readingShowsLocalDesktop(scope),
-    printsReadings: printsReadings(trigger.form),
+    // The shell is counted only where a reading is drawn. A bare icon form
+    // (glyph, tile) prints nothing from these views while closed, and the
+    // shell sampler is an IPC round trip a second for the life of the mount,
+    // so those forms must not start it - the same reason `streamWhileClosed`
+    // keeps the host stream shut for them. Open, the panel samples the shell
+    // itself.
+    watchesThisMachine:
+      readingShowsLocalDesktop(scope) && printsReadings(trigger.form),
     compact: isCompactForm(trigger.form),
   });
   const tooltipLabel = resourceTooltipLabel(
@@ -682,7 +692,7 @@ function ResourceMonitorHeaderButton(props: {
         <Button
           type="button"
           data-testid="resource-monitor-header-button"
-          {...readingButtonLook(trigger.form, views, cpuWarning)}
+          {...readingButtonLook(trigger.form, views, cpuPercent)}
         />
       </PopoverTrigger>
     </TooltipWrapper>
@@ -5324,7 +5334,7 @@ function triggerPrintsReadings(
 function readingButtonLook(
   form: BarReadingForm,
   views: ReadonlyArray<StatusBarResourceMetricView>,
-  cpuWarning: boolean,
+  cpuPercent: number | null,
 ): Pick<
   ComponentProps<typeof Button>,
   "variant" | "size" | "aria-label" | "className" | "children"
@@ -5356,7 +5366,7 @@ function readingButtonLook(
           <Cpu
             className={cn(
               "size-3.5",
-              cpuWarning && RUNNING_LOW_TEXT_CLASS_NAME,
+              isCpuWarning(cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
             )}
           />
         ),
@@ -5367,7 +5377,7 @@ function readingButtonLook(
         size: "sm",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "w-full shadow-xs",
-        children: <CpuReading view={views[0]} cpuWarning={cpuWarning} />,
+        children: <CpuReading view={views[0]} cpuPercent={cpuPercent} />,
       };
     case "inline":
       return {
@@ -5375,7 +5385,7 @@ function readingButtonLook(
         size: "sm",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "min-w-0 shrink",
-        children: <ResourceReadout views={views} cpuWarning={cpuWarning} />,
+        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
       };
     case "rows":
       return {
@@ -5383,7 +5393,7 @@ function readingButtonLook(
         size: "inline",
         "aria-label": statusBarResourceSegmentLabel(views),
         className: "w-full",
-        children: <ResourceReadout views={views} cpuWarning={cpuWarning} />,
+        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
       };
   }
 }
@@ -5399,9 +5409,9 @@ function readingButtonLook(
  */
 function ResourceReadout(props: {
   readonly views: ReadonlyArray<StatusBarResourceMetricView>;
-  readonly cpuWarning: boolean;
+  readonly cpuPercent: number | null;
 }): ReactNode {
-  const { cpuWarning } = props;
+  const cpuWarning = isCpuWarning(props.cpuPercent);
   return (
     <ReadingsLine
       align="start"

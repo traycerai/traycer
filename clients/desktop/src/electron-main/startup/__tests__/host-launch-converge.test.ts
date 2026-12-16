@@ -260,11 +260,6 @@ function fakeHostController(
         "fakeHostController.installVersion: not used by these tests",
       );
     },
-    installVersionFromSettingsFallback: () => {
-      throw new Error(
-        "fakeHostController.installVersionFromSettingsFallback: not used by these tests",
-      );
-    },
     registerService: () => {
       throw new Error(
         "fakeHostController.registerService: not used by these tests",

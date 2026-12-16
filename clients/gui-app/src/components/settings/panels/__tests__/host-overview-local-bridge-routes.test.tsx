@@ -77,21 +77,12 @@ import type {
   HostRestartRequestResult,
   IHostManagement,
   IRunnerHost,
-  MutationOutcome,
-  InstallVersionOk,
 } from "@traycer-clients/shared/platform/runner-host";
-import type {
-  HostDoctorIssue,
-  HostGetInstallationInfoResponseV11,
-} from "@traycer/protocol/host/maintenance/index";
+import type { HostDoctorIssue } from "@traycer/protocol/host/maintenance/index";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import {
-  LOCAL_MAINTENANCE_FALLBACK_METHODS,
-  createLocalMaintenanceFallbackClient,
-} from "@/lib/host/local-maintenance-fallback-client";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import {
@@ -100,8 +91,6 @@ import {
   overviewHostDirectoryFixture,
   buildOverviewManagement,
   openHostOverviewMenu,
-  selectHostOverviewTab,
-  updateCheckManifest,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
@@ -112,6 +101,7 @@ afterEach(() => {
   scopeOverrides.current = {};
   hostBindingMock.current = null;
   localHostIdMock.current = null;
+  doctorIssues.current = [SERVICE_STOPPED];
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
@@ -121,22 +111,14 @@ afterEach(() => {
 const HOST_ID = "host-local";
 const HOST_NAME = "Local Host";
 const RELEASED_FLOOR_METHODS = ["host.status"] as const;
-const RPC_INSTALL_VERSION = "rpc-1.0.0";
-const BRIDGE_INSTALL_VERSION = "bridge-9.9.9";
-const BRIDGE_CHECK_VERSION = "1.2.0";
-/**
- * What the running host reports. The two install-version sentinels above are
- * deliberately not versions at all - they exist to prove which LANE a read
- * came from - so the records built from them carry `runtimeVersion: null`:
- * a sentinel declared as the runtime would read as activation debt against
- * this version (`installRecord.runtimeVersion !== hostVersion`, see
- * `legacy-update-facts.ts`) and the Overview would render "vbridge-9.9.9 is
- * installed — restart host to finish." in place of the catalog sentence these
- * tests wait for. With `null` the comparison falls to the version comparator,
- * which finds the sentinel incomparable and reports no debt.
- */
+/** The maintenance family a handshake serves on a host with working RPCs. */
+const HOST_MAINTENANCE_METHODS = [
+  "host.update.check",
+  "host.update.install",
+  "host.doctor",
+  "host.getInstallationInfo",
+] as const;
 const RUNNING_HOST_VERSION = "1.1.11";
-const RPC_CHECK_VERSION = "1.3.0";
 
 const SERVICE_STOPPED: HostDoctorIssue = {
   code: "SERVICE_STOPPED",
@@ -146,6 +128,11 @@ const SERVICE_STOPPED: HostDoctorIssue = {
   fixAction: "host-service-register",
   terminalCommand: "traycer host service install",
   details: null,
+};
+
+/** What the running host's `host.doctor` reports. Tests set it before opening the sheet. */
+const doctorIssues: { current: readonly HostDoctorIssue[] } = {
+  current: [SERVICE_STOPPED],
 };
 
 const CLI_UPGRADE_PENDING: HostDoctorIssue = {
@@ -228,44 +215,6 @@ const UNKNOWN_FIX: HostDoctorIssue = {
   details: null,
 };
 
-function healedHandshake(): void {
-  recordNegotiatedHostMethods(HOST_ID, [
-    ...RELEASED_FLOOR_METHODS,
-    ...LOCAL_MAINTENANCE_FALLBACK_METHODS,
-    "host.restart",
-    "host.identity.get",
-    "host.identity.set",
-    "host.service.status",
-    "host.service.register",
-    "host.service.deregister",
-  ]);
-}
-
-function managedInstallationInfo(
-  version: string,
-): HostGetInstallationInfoResponseV11 {
-  return {
-    status: "managed",
-    installRecord: {
-      installId: `id-${version}`,
-      version,
-      runtimeVersion: null,
-      platform: "darwin",
-      arch: "arm64",
-      installedAt: "2026-08-10T00:00:00Z",
-      source: { kind: "registry", value: version },
-      archiveSha256: "b".repeat(64),
-      signatureVerifiedAt: "2026-08-10T00:00:00Z",
-      signatureKeyId: "key-1",
-      sizeBytes: 2048,
-      executablePath: `/tmp/traycer/${version}/host`,
-      executableSha256: null,
-    },
-    stagedRecord: null,
-    cliManifest: null,
-  };
-}
-
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
@@ -294,15 +243,7 @@ function makeRunnerHostWithManagement(
   });
 }
 
-function fallbackScope(
-  fixture: OverviewHostFixture,
-  management: IHostManagement,
-): Record<string, unknown> {
-  const client = createLocalMaintenanceFallbackClient({
-    client: fixture.client,
-    localHostId: HOST_ID,
-    management,
-  });
+function localScope(fixture: OverviewHostFixture): Record<string, unknown> {
   return {
     host: hostScopeOptionFixture({
       hostId: HOST_ID,
@@ -315,20 +256,17 @@ function fallbackScope(
     hostId: HOST_ID,
     hostLabel: HOST_NAME,
     status: "ready",
-    client,
-    localMaintenanceFallback: true,
+    client: fixture.client,
   };
 }
 
 /**
- * The same computer, now shown from its account row: no route, no client and
- * no maintenance fallback, as `useHostScope` projects it while Settings waits.
+ * The same computer, now shown from its account row: no route and no client, as `useHostScope` projects it while Settings waits.
  */
 function accountRowScope(
   fixture: OverviewHostFixture,
-  management: IHostManagement,
 ): Record<string, unknown> {
-  const placed = fallbackScope(fixture, management);
+  const placed = localScope(fixture);
   return {
     ...placed,
     host: hostScopeOptionFixture({
@@ -341,7 +279,6 @@ function accountRowScope(
     }),
     status: "unreachable",
     client: null,
-    localMaintenanceFallback: false,
     shownFromRow: true,
   };
 }
@@ -367,9 +304,7 @@ function renderOverview(input: {
   return { rerender: () => rerender(buildTree()) };
 }
 
-function mountFallbackOverview(options: {
-  readonly installOutcome: MutationOutcome<InstallVersionOk>;
-  readonly rpcCheckCalls: { count: number };
+function mountBridgeRoutesOverview(options: {
   readonly restartHostIfIdle:
     | ((input: {
         readonly expectedHostId: string;
@@ -384,7 +319,6 @@ function mountFallbackOverview(options: {
   readonly rpcLogCalls: { count: number };
   readonly rerender: () => void;
 } {
-  const rpcCheckCalls = options.rpcCheckCalls;
   const rpcLogCalls = { count: 0 };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -396,17 +330,11 @@ function mountFallbackOverview(options: {
     effectiveName: HOST_NAME,
     invalidator: createHostQueryInvalidator(queryClient),
     overrideHandlers: {
-      "host.update.check": () => {
-        rpcCheckCalls.count += 1;
-        return {
-          outcome: "ok" as const,
-          effectiveIncludePreReleases: false,
-          includePreReleasesSource: "stable-default" as const,
-          manifest: updateCheckManifest(RPC_CHECK_VERSION),
-        };
-      },
-      "host.getInstallationInfo": () =>
-        managedInstallationInfo(RPC_INSTALL_VERSION),
+      "host.doctor": () => ({
+        status: "ok" as const,
+        issues: [...doctorIssues.current],
+        triviallyGreenIssueCodes: [],
+      }),
       "diagnostics.logs.tail": () => {
         rpcLogCalls.count += 1;
         return {
@@ -420,34 +348,6 @@ function mountFallbackOverview(options: {
     },
   });
   const management = buildOverviewManagement({
-    maintenanceUpdateCheck: vi.fn(() =>
-      Promise.resolve({
-        outcome: "ok" as const,
-        effectiveIncludePreReleases: false,
-        includePreReleasesSource: "stable-default" as const,
-        manifest: updateCheckManifest(BRIDGE_CHECK_VERSION),
-      }),
-    ),
-    maintenanceInstallVersion: vi.fn(
-      (_input: {
-        readonly version: string;
-        readonly force: boolean;
-        readonly expectedHostId: string;
-      }) =>
-        Promise.resolve({
-          kind: "dispatched" as const,
-          outcome: options.installOutcome,
-        }),
-    ),
-    maintenanceDoctor: vi.fn(() =>
-      Promise.resolve({
-        status: "ok" as const,
-        issues: [SERVICE_STOPPED],
-      }),
-    ),
-    maintenanceInstallationInfo: vi.fn(() =>
-      Promise.resolve(managedInstallationInfo(BRIDGE_INSTALL_VERSION)),
-    ),
     runDoctorRepairIfIdle: vi.fn(
       (_input: {
         readonly repair: DoctorRepairIntent;
@@ -462,13 +362,16 @@ function mountFallbackOverview(options: {
       ? {}
       : { restartHostIfIdle: vi.fn(options.restartHostIfIdle) }),
   });
+  // A handshake without `host.restart`: this computer's Restart takes the
+  // bridge respawn.
   recordNegotiatedHostMethods(HOST_ID, [
     ...RELEASED_FLOOR_METHODS,
+    ...HOST_MAINTENANCE_METHODS,
     ...(options.extraHandshakeMethods ?? []),
   ]);
   localHostIdMock.current = HOST_ID;
   hostBindingMock.current = bindingWith(fixture.client);
-  scopeOverrides.current = fallbackScope(fixture, management);
+  scopeOverrides.current = localScope(fixture);
   const { rerender } = renderOverview({
     management,
     queryClient,
@@ -484,185 +387,13 @@ function expectButtonEnabled(button: HTMLElement): void {
   expect(button.disabled).toBe(false);
 }
 
-describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
-  it("renders the intercepted four without degrade notices, and keeps service/rename degraded", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-    await selectHostOverviewTab("updates");
-
-    expect(await screen.findByTestId("host-overview-updates")).toBeTruthy();
-    expect(screen.queryByTestId("host-overview-updates-degraded")).toBeNull();
-
-    expect(
-      screen.queryByTestId("host-overview-installation-degraded"),
-    ).toBeNull();
-    await waitFor(() => {
-      expect(management.maintenanceInstallationInfo).toHaveBeenCalledWith({
-        expectedHostId: HOST_ID,
-      });
-    });
-    // The bridge record has no runtime, so Version is that install id and
-    // there is no Build row. The RPC sentinel stays off the page, which is
-    // what proves the bridge record rendered.
-    await selectHostOverviewTab("installation");
-    const installVersion = await screen.findByTestId(
-      "settings-host-install-version",
-    );
-    expect(installVersion.textContent).toBe(`v${BRIDGE_INSTALL_VERSION}`);
-    expect(installVersion.textContent).not.toContain(RPC_INSTALL_VERSION);
-    expect(screen.queryByTestId("settings-host-install-build")).toBeNull();
-    expect(
-      screen.getByTestId("host-overview-tab-panel-installation").textContent,
-    ).not.toContain(RPC_INSTALL_VERSION);
-
-    const pencil = await screen.findByTestId("host-overview-edit-name");
-    expect(pencil.getAttribute("data-degraded")).toBe("unsupported");
-
-    expect(
-      await screen.findByTestId("host-overview-service-degraded"),
-    ).toBeTruthy();
-
-    await openHostOverviewMenu();
-    const doctor = await screen.findByTestId("host-overview-run-doctor");
-    expect(doctor.getAttribute("data-degraded")).toBeNull();
-    expect(doctor.getAttribute("aria-disabled")).not.toBe("true");
-
-    const restart = screen.getByTestId("host-overview-restart");
-    expect(restart.getAttribute("data-degraded")).toBeNull();
-    expect(restart.getAttribute("aria-disabled")).not.toBe("true");
-  });
-
-  it("Update now dispatches maintenanceInstallVersion({version, force:false}) and an ok outcome lands the accepted path", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-    await selectHostOverviewTab("updates");
-
-    await screen.findByText(`v${BRIDGE_CHECK_VERSION} is available.`);
-    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
-
-    await waitFor(() => {
-      expect(management.maintenanceInstallVersion).toHaveBeenCalledWith({
-        version: BRIDGE_CHECK_VERSION,
-        force: false,
-        expectedHostId: HOST_ID,
-      });
-    });
-    expect(management.installVersion).not.toHaveBeenCalled();
-    // `getHostControllerStatus` is deliberately NOT asserted absent any more.
-    // It used to stand in for "this dispatch did not fall back to the legacy
-    // desktop lane", but the Overview now reads the controller status for a
-    // reason that has nothing to do with dispatching: the durable-record leg
-    // (D13), which is how a Desktop-local card can still say what an update was
-    // doing while the host is down. `installVersion` above is the assertion
-    // that actually carries the old meaning — it is the legacy lane's own
-    // verb, and it is still untouched.
-    await waitFor(() => {
-      expect(toast.success).toHaveBeenCalledWith(
-        `Updating Local Host to v${BRIDGE_CHECK_VERSION}`,
-      );
-    });
-  });
-
-  it("a busy install outcome surfaces as the mutation error toast, does not retire the region, and re-enables Update now", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "busy",
-        continuation: "retry-with-force",
-        message: "Host is busy installing another version.",
-      },
-      rpcCheckCalls: { count: 0 },
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-    await selectHostOverviewTab("updates");
-
-    await screen.findByText(`v${BRIDGE_CHECK_VERSION} is available.`);
-    const updateNow = await screen.findByRole("button", { name: "Update now" });
-    fireEvent.click(updateNow);
-
-    await waitFor(() => {
-      expect(management.maintenanceInstallVersion).toHaveBeenCalledWith({
-        version: BRIDGE_CHECK_VERSION,
-        force: false,
-        expectedHostId: HOST_ID,
-      });
-    });
-    expect(management.installVersion).not.toHaveBeenCalled();
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalled();
-    });
-    expect(screen.queryByTestId("host-overview-updates-degraded")).toBeNull();
-    expect(screen.getByTestId("host-overview-updates")).toBeTruthy();
-    const updateNowAfter = screen.getByRole("button", { name: "Update now" });
-    expectButtonEnabled(updateNowAfter);
-  });
-
-  it("Run doctor leaves SERVICE_STOPPED ACTIONABLE on this lane", async () => {
-    // Inverted deliberately. The disproven-by-transport bucket exists because
-    // a host answering over loopback proves its own listener is live - but
-    // this lane's report comes from the bundled CLI over IPC and completes
-    // with the host down, so it has no such proof to offer. Bucketing
-    // SERVICE_STOPPED as disproven here hides a real outage behind a green
-    // card, which is the one direction that actually costs the user.
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-
-    await openHostOverviewMenu();
-    fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
-
-    await waitFor(() => {
-      expect(management.maintenanceDoctor).toHaveBeenCalledWith({
-        expectedHostId: HOST_ID,
-      });
-    });
-    // Reported, not swallowed: the issue renders in the actionable list and
-    // no disproven bucket is offered at all, because this projection sends an
-    // empty trivially-green set.
-    expect(
-      await screen.findByTestId("host-doctor-issue-SERVICE_STOPPED"),
-    ).toBeTruthy();
-    expect(screen.queryByText("Doctor: no issues detected.")).toBeNull();
-    expect(
-      screen.queryByTestId("host-doctor-disproven-by-transport"),
-    ).toBeNull();
-  });
-
+describe("<HostSettingsPanel /> local bridge routes", () => {
   it("own Restart confirm stays open and pending until the deferred respawn settles, then closes", async () => {
     let releaseRestart: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {
       releaseRestart = resolve;
     });
-    const { management, fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: async () => {
         await gate;
         return {
@@ -720,12 +451,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     const gate = new Promise<void>((resolve) => {
       releaseRestart = resolve;
     });
-    const { management, fixture, rerender } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture, rerender } = mountBridgeRoutesOverview({
       restartHostIfIdle: async () => {
         await gate;
         return {
@@ -745,7 +471,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     // The scope turns unusable under the open confirm - this machine's host
     // stopped answering. The bridge is still right here.
     scopeOverrides.current = {
-      ...fallbackScope(fixture, management),
+      ...localScope(fixture),
       status: "unreachable",
     };
     rerender();
@@ -771,12 +497,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a bridge-route Restart confirm closes when this computer's page turns into its account-row view, and nothing restarts", async () => {
-    const { management, fixture, rerender } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture, rerender } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: undefined,
@@ -786,7 +507,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     fireEvent.click(await screen.findByTestId("host-overview-restart"));
     await screen.findByTestId("confirm-destructive-dialog");
 
-    scopeOverrides.current = accountRowScope(fixture, management);
+    scopeOverrides.current = accountRowScope(fixture);
     rerender();
 
     await waitFor(() => {
@@ -798,36 +519,28 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("an open Doctor sheet closes when this computer's page turns into its account-row view, with no log read or repair after", async () => {
-    const { management, fixture, rerender } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture, rerender } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [RECENT_CRASH_MARKERS, SERVICE_STOPPED],
-    });
+    doctorIssues.current = [CLI_UPGRADE_PENDING, SERVICE_STOPPED];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
-    await screen.findByTestId("host-doctor-fix-RECENT_CRASH_MARKERS");
+    await screen.findByTestId("host-doctor-fix-CLI_UPGRADE_PENDING");
     expect(
       screen.getByTestId(`host-doctor-fix-${SERVICE_STOPPED.code}`),
     ).toBeTruthy();
 
-    scopeOverrides.current = accountRowScope(fixture, management);
+    scopeOverrides.current = accountRowScope(fixture);
     rerender();
 
     await waitFor(() => {
       expect(screen.queryByText("Host doctor")).toBeNull();
     });
     expect(
-      screen.queryByTestId("host-doctor-fix-RECENT_CRASH_MARKERS"),
+      screen.queryByTestId("host-doctor-fix-CLI_UPGRADE_PENDING"),
     ).toBeNull();
     expect(
       screen.queryByTestId(`host-doctor-fix-${SERVICE_STOPPED.code}`),
@@ -846,12 +559,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     // lets a test express. Falsification: drop the `restartConfirm ===
     // "cooperative" && restartViaForceFallback` close in the panel and the
     // first `waitFor` below goes red with the dialog still on screen.
-    const { management, fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: ["host.restart"],
       extra: undefined,
@@ -866,7 +574,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     act(() => {
       recordNegotiatedHostMethods(HOST_ID, [
         ...RELEASED_FLOOR_METHODS,
-        ...LOCAL_MAINTENANCE_FALLBACK_METHODS,
+        ...HOST_MAINTENANCE_METHODS,
       ]);
     });
     await waitFor(() => {
@@ -893,12 +601,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
       releaseExternal = resolve;
     });
     const mutateRef: { current: (() => void) | null } = { current: null };
-    const { fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: (
@@ -942,61 +645,17 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     });
   });
 
-  it("self-heals onto the RPC client after the negotiated manifest flips and availability recovers, without a click", async () => {
-    const rpcCheckCalls = { count: 0 };
-    const { management, fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls,
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-    await selectHostOverviewTab("updates");
-
-    await screen.findByText(`v${BRIDGE_CHECK_VERSION} is available.`);
-    expect(management.maintenanceUpdateCheck).toHaveBeenCalled();
-    const fallbackChecks = vi.mocked(management.maintenanceUpdateCheck).mock
-      .calls.length;
-    expect(rpcCheckCalls.count).toBe(0);
-
-    act(() => {
-      healedHandshake();
-      fixture.client.notifyHostAvailabilityRecovered(HOST_ID, "reconnect");
-    });
-
-    await waitFor(() => {
-      expect(rpcCheckCalls.count).toBe(1);
-    });
-    expect(
-      await screen.findByText(`v${RPC_CHECK_VERSION} is available.`),
-    ).toBeTruthy();
-    expect(vi.mocked(management.maintenanceUpdateCheck).mock.calls.length).toBe(
-      fallbackChecks,
-    );
-  });
-
   it("a host-restart doctor fix on a capability-false local host opens the page confirm, then dispatches on confirm", async () => {
     // Discriminator: the defect was a one-click `forceRestart.mutate()` from
     // the Doctor sheet — skipping the same RestartHostConfirmDialog the
     // header uses. Click must open the dialog; confirm then fires the
     // page's forceRestart once. `onLocalFix` would land on `hostRunDoctor`.
-    const { management, fixture, queryClient } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture, queryClient } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [CLI_UPGRADE_PENDING],
-    });
+    doctorIssues.current = [CLI_UPGRADE_PENDING];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1057,12 +716,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
       releaseExternal = resolve;
     });
     const mutateRef: { current: (() => void) | null } = { current: null };
-    const { management, queryClient } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, queryClient } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: (
@@ -1077,10 +731,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
         />
       ),
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [CLI_UPGRADE_PENDING],
-    });
+    doctorIssues.current = [CLI_UPGRADE_PENDING];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1124,12 +775,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a watched Restart confirm refused by a busy lane closes with an informational toast, not an error", async () => {
-    const { management, fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: () =>
         Promise.resolve({
           kind: "declined" as const,
@@ -1162,12 +808,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a watched Restart confirm on an idle lane still respawns", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: undefined,
@@ -1191,63 +832,13 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("Show logs on a capability-false local host reads the bridge log, not diagnostics.logs.tail", async () => {
-    const { management, rpcLogCalls } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
-      restartHostIfIdle: undefined,
-      extraHandshakeMethods: undefined,
-      extra: undefined,
-    });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [RECENT_CRASH_MARKERS],
-    });
-    vi.mocked(management.getHostLogs).mockResolvedValue({
-      path: "/tmp/host.log",
-      tail: "bridge-line-1\nbridge-line-2",
-    });
-
-    await openHostOverviewMenu();
-    fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
-    fireEvent.click(
-      await screen.findByTestId("host-doctor-fix-RECENT_CRASH_MARKERS"),
-    );
-
-    await waitFor(() => {
-      // Carries the identity fence: this read projects THIS machine's log
-      // under a scope frozen on HOST_ID, so a replaced local host must be
-      // refused rather than answered with its successor's log.
-      expect(management.getHostLogs).toHaveBeenCalledWith({
-        tailLines: 200,
-        expectedHostId: HOST_ID,
-      });
-    });
-    expect(rpcLogCalls.count).toBe(0);
-    const tail = await screen.findByTestId("host-doctor-log-tail");
-    expect(tail.textContent).toContain("bridge-line-1");
-    expect(tail.textContent).toContain("bridge-line-2");
-    expect(tail.textContent).not.toContain("rpc-log-line");
-  });
-
   it("Show logs uses diagnostics.logs.tail when the host advertises it, and does not call getHostLogs", async () => {
-    const { management, rpcLogCalls } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, rpcLogCalls } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: ["diagnostics.logs.tail"],
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [RECENT_CRASH_MARKERS],
-    });
+    doctorIssues.current = [RECENT_CRASH_MARKERS];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1266,20 +857,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("Install host (HOST_NOT_INSTALLED) dispatches runDoctorRepairIfIdle converge-latest with the captured local id", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_NOT_INSTALLED],
-    });
+    doctorIssues.current = [HOST_NOT_INSTALLED];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1298,20 +881,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("Register service dispatches runDoctorRepairIfIdle register-service, not the queueing registerService", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [SERVICE_MISSING],
-    });
+    doctorIssues.current = [SERVICE_MISSING];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1329,20 +904,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a lane-busy doctor repair is informational, not an error, and does not converge", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_NOT_INSTALLED],
-    });
+    doctorIssues.current = [HOST_NOT_INSTALLED];
     vi.mocked(management.runDoctorRepairIfIdle).mockResolvedValue({
       kind: "lane-busy",
       message: LANE_BUSY_INSTALL_MESSAGE,
@@ -1367,20 +934,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a host-changed doctor repair is informational and does not converge", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_NOT_INSTALLED],
-    });
+    doctorIssues.current = [HOST_NOT_INSTALLED];
     vi.mocked(management.runDoctorRepairIfIdle).mockResolvedValue({
       kind: "host-changed",
       message: HOST_CHANGED_MESSAGE,
@@ -1402,20 +961,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a lane-busy Register service repair names the clicked action, not a refused restart", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [SERVICE_MISSING],
-    });
+    doctorIssues.current = [SERVICE_MISSING];
     vi.mocked(management.runDoctorRepairIfIdle).mockResolvedValue({
       kind: "lane-busy",
       message: LANE_BUSY_INSTALL_MESSAGE,
@@ -1444,12 +995,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   it("a declined doctor restart still reports Host not restarted", async () => {
     // The split must not over-rotate: a genuine restart decline keeps the
     // restart wording, it does not become "Restart host didn't run".
-    const { management, fixture } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: () =>
         Promise.resolve({
           kind: "declined" as const,
@@ -1458,10 +1004,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [CLI_UPGRADE_PENDING],
-    });
+    doctorIssues.current = [CLI_UPGRADE_PENDING];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1489,20 +1032,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a dispatched non-ok doctor repair surfaces as a thrown Fix failed error", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_NOT_INSTALLED],
-    });
+    doctorIssues.current = [HOST_NOT_INSTALLED];
     vi.mocked(management.runDoctorRepairIfIdle).mockResolvedValue({
       kind: "dispatched",
       outcome: {
@@ -1526,20 +1061,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("host-start on a capability-false local host still uses the page restart, not runDoctorRepairIfIdle", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_PROCESS_DOWN],
-    });
+    doctorIssues.current = [HOST_PROCESS_DOWN];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1561,20 +1088,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("host-free-port-and-restart on the watched sheet dispatches freePortAndRestartIfIdle, not the queueing freePortAndRestart", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [PORT_HELD],
-    });
+    doctorIssues.current = [PORT_HELD];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1596,20 +1115,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("a lane-busy Free port + restart names the clicked action and never takes the queueing route", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [PORT_HELD],
-    });
+    doctorIssues.current = [PORT_HELD];
     vi.mocked(management.freePortAndRestartIfIdle).mockResolvedValue({
       kind: "lane-busy",
       message: LANE_BUSY_INSTALL_MESSAGE,
@@ -1636,20 +1147,12 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
   });
 
   it("an unknown fix action does not take the refusing doctor-repair path", async () => {
-    const { management } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management } = mountBridgeRoutesOverview({
       restartHostIfIdle: undefined,
       extraHandshakeMethods: undefined,
       extra: undefined,
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [UNKNOWN_FIX],
-    });
+    doctorIssues.current = [UNKNOWN_FIX];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));
@@ -1673,12 +1176,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
       releaseExternal = resolve;
     });
     const mutateRef: { current: (() => void) | null } = { current: null };
-    const { management, queryClient } = mountFallbackOverview({
-      installOutcome: {
-        kind: "ok",
-        value: { installedVersion: "1.2.0", runningActivated: true },
-      },
-      rpcCheckCalls: { count: 0 },
+    const { management, queryClient } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
       extra: (
@@ -1693,10 +1191,7 @@ describe("<HostSettingsPanel /> local-maintenance CLI fallback", () => {
         />
       ),
     });
-    vi.mocked(management.maintenanceDoctor).mockResolvedValue({
-      status: "ok",
-      issues: [HOST_NOT_INSTALLED],
-    });
+    doctorIssues.current = [HOST_NOT_INSTALLED];
 
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-run-doctor"));

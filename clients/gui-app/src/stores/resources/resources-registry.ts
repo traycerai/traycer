@@ -668,10 +668,6 @@ export function useGlobalResourcesScopeSupport(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function getGlobalResourceProjection(): GlobalResourceProjection {
-  return resourcesRegistry.getGlobalProjection();
-}
-
 export function useGlobalResourceProjection(): GlobalResourceProjection {
   const subscribe = useCallback(
     (onChange: () => void) => resourcesRegistry.subscribeGlobal(onChange),
@@ -679,7 +675,7 @@ export function useGlobalResourceProjection(): GlobalResourceProjection {
   );
   return useSyncExternalStore(
     subscribe,
-    getGlobalResourceProjection,
-    getGlobalResourceProjection,
+    () => resourcesRegistry.getGlobalProjection(),
+    () => resourcesRegistry.getGlobalProjection(),
   );
 }
