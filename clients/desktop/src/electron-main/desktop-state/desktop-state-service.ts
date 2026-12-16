@@ -5076,7 +5076,7 @@ export class DesktopStateService {
           const { hostClearSource, ...cleared } = written;
           if (
             row !== null ||
-            current?.draftId !== hostClearSource ||
+            (current?.draftId ?? null) !== hostClearSource ||
             (slot !== undefined &&
               (slot.draftId !== hostClearSource ||
                 (slot.editId !== null && slot.editId !== written.draftEditId)))

@@ -1475,6 +1475,10 @@ it.each([true, false])(
       sibling.composer.readComposerDraftSnapshot(address).draftId,
     ).toBeNull();
     await main.flush();
+    // A new idless edit based on that stale clear must also leave the
+    // replacement alone.
+    addNote(sibling);
+    await main.flush();
     notices.release();
     const reader = await harness.openRenderer(main, ledger, "w3");
     expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
@@ -1872,3 +1876,23 @@ it.each(["confirm", "restart"] as const)(
     });
   },
 );
+
+it("saves a new annotation after a host delete without another keystroke", async () => {
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  bindSource(editor);
+  const host = await connectedHost(editor);
+  await main.flush();
+  const id = editor.composer.readComposerDraftSnapshot(address).draftId;
+  if (id === null) throw new Error("missing source");
+  expect(editor.composer.composerDraftIsDirty(id)).toBe(false);
+  host.emitDelete(id, 5);
+  expect(editor.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  await main.flush();
+  addNote(editor);
+  await main.flush();
+  const reader = await harness.openRenderer(main, ledger, "w2");
+  expect(
+    reader.composer.readComposerDraftSnapshot(address).browserAnnotations,
+  ).toMatchObject([{ annotationId: "new-note" }]);
+});

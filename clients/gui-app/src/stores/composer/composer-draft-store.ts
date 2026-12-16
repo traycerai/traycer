@@ -89,7 +89,10 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 const hostClearSource = Symbol("hostClearSource");
 
 export interface DraftState {
-  readonly [hostClearSource]?: string;
+  readonly [hostClearSource]?: {
+    readonly draftId: string;
+    readonly revision: number;
+  };
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -515,12 +518,18 @@ function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
   if (saved !== undefined) return saved;
   const row = persistedDraftRow(draft);
-  const deletedId = draft[hostClearSource];
+  // A new annotation after a host clear is an edit of the empty row.
+  // It must neither require the deleted ID nor overwrite a new draft.
+  const cleared = draft[hostClearSource];
   const next =
     draftHome.kind === "desktop"
       ? JSON.stringify(
-          deletedId !== undefined && draft.draftId === null
-            ? { ...row, hostClearSource: deletedId }
+          cleared !== undefined && draft.draftId === null
+            ? {
+                ...row,
+                hostClearSource:
+                  draft.revision === cleared.revision ? cleared.draftId : null,
+              }
             : row,
         )
       : row;
@@ -1884,7 +1893,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
   useComposerDraftStore.setState({
     drafts: withRowAt(drafts, key, {
       ...current,
-      [hostClearSource]: draftId,
+      [hostClearSource]: { draftId, revision: current.revision + 1 },
       content: EMPTY_COMPOSER_CONTENT,
       selection: EMPTY_COMPOSER_SELECTION,
       resetEpoch: current.resetEpoch + 1,
