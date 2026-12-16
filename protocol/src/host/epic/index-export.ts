@@ -9,7 +9,7 @@
  *
  * ## What is exported
  *
- * - `task` - every live markdown artifact the task root reaches.
+ * - `task` - every live markdown artifact in the task.
  * - `artifacts` - each selected artifact and, with `includeNested`, every
  *   markdown artifact below one. A selected artifact under another selected
  *   one lands in place under it. A non-markdown artifact is walked through but
@@ -37,8 +37,7 @@
  *   index, or not at all"). The first and only frame: a refusal, not an
  *   interruption. It carries no epoch, as no plan was made.
  * - `entry` - one artifact the export writes.
- * - `skipped` - an artifact the export would write and cannot: a selected
- *   one, or under `task` one the root does not reach.
+ * - `skipped` - a selected artifact the export cannot write.
  * - `end` - the plan is spent.
  *
  * A stream that ends with neither `unavailable` nor `end` is incomplete; the
@@ -165,11 +164,9 @@ export type EpicIndexExportSelectionOpenRequestV10 = z.infer<
  *
  * - `notLive` - a selected id that is not a live artifact.
  * - `notMarkdown` - a selected artifact with no document body.
- * - `unreachable` - live, but inside a parent cycle or below one, so it has no
- *   place in the tree (`index-subscribe.ts`, the `locate` answer).
  */
 export const epicIndexExportSkipReasonSchema = lazySchema(() =>
-  z.enum(["notLive", "notMarkdown", "unreachable"]),
+  z.enum(["notLive", "notMarkdown"]),
 );
 export type EpicIndexExportSkipReason = z.infer<
   typeof epicIndexExportSkipReasonSchema

@@ -107,9 +107,20 @@ describe("epic.index.exportSelection", () => {
     expect(skipped("notLive", null)).toBe(true);
     expect(skipped("notLive", "T")).toBe(false);
     expect(skipped("notMarkdown", "T")).toBe(true);
-    expect(skipped("unreachable", "T")).toBe(true);
     expect(skipped("notMarkdown", null)).toBe(false);
-    expect(skipped("unreachable", null)).toBe(false);
+  });
+
+  it("refuses unreachable as a skip reason, a cycle's detached member being a root row", () => {
+    const skipped = (title: string | null) =>
+      serverFrame.safeParse({
+        kind: "skipped",
+        ...text,
+        artifactId: "a",
+        reason: "unreachable",
+        title,
+      }).success;
+    expect(skipped("T")).toBe(false);
+    expect(skipped(null)).toBe(false);
   });
 
   it("ends with the counts of entries and skipped", () => {

@@ -441,19 +441,31 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     ).toBe(true);
   });
 
-  it("answers a live artifact no level reaches as unreachable, and refuses a result it does not name", () => {
+  it("answers a locate as found, filteredOut, deleted or unknownId, and no other result", () => {
     const located = (answer: object) => ({
       kind: "located",
       ...text,
       requestId: "q",
       answer,
     });
+    const step = {
+      position: { kind: "root" },
+      offset: 0,
+      total: 1,
+      revision: "r",
+    };
+    const accepted = [
+      { result: "found", steps: [step] },
+      { result: "filteredOut" },
+      { result: "deleted" },
+      { result: "unknownId" },
+    ];
+    for (const answer of accepted) {
+      expect(serverFrame.safeParse(located(answer)).success).toBe(true);
+    }
     expect(
       serverFrame.safeParse(located({ result: "unreachable" })).success,
-    ).toBe(true);
-    expect(serverFrame.safeParse(located({ result: "orphaned" })).success).toBe(
-      false,
-    );
+    ).toBe(false);
   });
 
   it("keeps a located step's offset inside its level", () => {

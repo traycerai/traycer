@@ -9,8 +9,12 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { MainToWorkerEvent } from "../bridge-protocol";
 import { createStreamProxyHost } from "../stream-proxy-host";
-import { OPEN_PARAMS_PARSERS } from "../stream-proxy-protocol";
+import {
+  OPEN_PARAMS_PARSERS,
+  STREAM_PROXY_CANNOT_PIN_CODE,
+} from "../stream-proxy-protocol";
 
 const open = {
   epicId: "e",
@@ -105,9 +109,10 @@ function transport(pinning: boolean): {
 function proxy(pinning: boolean) {
   const rig = transport(pinning);
   const rejected: string[] = [];
+  const pushed: MainToWorkerEvent[] = [];
   const host = createStreamProxyHost(
     rig.client,
-    () => undefined,
+    (event) => pushed.push(event),
     (reason) => rejected.push(reason),
   );
   const open = (identityGuard: string | null, withParamsProvider: boolean) => {
@@ -121,7 +126,7 @@ function proxy(pinning: boolean) {
       },
     });
   };
-  return { ...rig, host, rejected, open };
+  return { ...rig, host, rejected, pushed, open };
 }
 
 const OPEN = {
@@ -165,16 +170,86 @@ describe("the proxy host's artifact.subscribe opens", () => {
     ]);
   });
 
-  it("refuses a guarded open on a transport that cannot pin a version", () => {
-    const rig = proxy(false);
+  it.each([false, true])(
+    "ends a guarded open on a transport that cannot pin a version with a terminal status, opening no session (provider form: %s)",
+    (withParamsProvider) => {
+      const rig = proxy(false);
 
-    expect(() => rig.open("guard", false)).toThrow(
-      "This stream transport cannot pin a schema version",
-    );
-    expect(() => rig.open("guard", true)).toThrow(
-      "This stream transport cannot pin a schema version",
-    );
+      rig.open("guard", withParamsProvider);
+
+      expect(rig.calls).toEqual([]);
+      expect(rig.pushed).toHaveLength(1);
+      const [event] = rig.pushed;
+      expect(event.kind).toBe("stream/status");
+      if (event.kind !== "stream/status") return;
+      expect(event.status).toMatchObject({
+        streamId: 1,
+        status: "closed",
+        openRequestSent: false,
+        reason: {
+          kind: "fatalError",
+          details: { code: STREAM_PROXY_CANNOT_PIN_CODE },
+        },
+      });
+    },
+  );
+
+  it("drops a later params push, send and close for a stream whose open could not pin", () => {
+    const rig = proxy(false);
+    rig.open("guard", true);
+    const pushedBefore = rig.pushed.length;
+
+    rig.host.handle({
+      kind: "stream/params",
+      params: { streamId: 1, params: { ...OPEN, identityGuard: "guard" } },
+    });
+    rig.host.handle({ kind: "stream/close", stream: { streamId: 1 } });
+
+    expect(rig.rejected).toEqual([]);
+    expect(rig.pushed).toHaveLength(pushedBefore);
     expect(rig.calls).toEqual([]);
+  });
+
+  it("rejects a params push that swaps one guard for another, and the next wire subscribe still carries the original", () => {
+    const rig = proxy(true);
+    rig.open("guard-1", true);
+
+    rig.host.handle({
+      kind: "stream/params",
+      params: { streamId: 1, params: { ...OPEN, identityGuard: "guard-2" } },
+    });
+
+    expect(rig.rejected).toEqual([
+      "stream/params rejected: the identity guard changed",
+    ]);
+    expect(rig.calls[0].params()).toEqual({
+      ...OPEN,
+      identityGuard: "guard-1",
+    });
+  });
+
+  it("holds a params push with the same guard and another field, and the next wire subscribe carries it with the original guard", () => {
+    const rig = proxy(true);
+    rig.open("guard-1", true);
+
+    rig.host.handle({
+      kind: "stream/params",
+      params: {
+        streamId: 1,
+        params: {
+          ...OPEN,
+          authorityEpoch: "epoch-2",
+          identityGuard: "guard-1",
+        },
+      },
+    });
+
+    expect(rig.rejected).toEqual([]);
+    expect(rig.calls[0].params()).toEqual({
+      ...OPEN,
+      authorityEpoch: "epoch-2",
+      identityGuard: "guard-1",
+    });
   });
 
   it("rejects a params push that adds a guard to an unguarded stream, and keeps answering the opening params", () => {

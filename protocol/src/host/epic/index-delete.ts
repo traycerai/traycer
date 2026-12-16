@@ -40,7 +40,7 @@
  *
  * The retention buys a faithful answer, not safety. A request sent again after
  * its receipt is gone is checked afresh against the token, which binds the
- * history and each artifact's incarnation, so it can delete nothing the person
+ * history and each artifact's lifetime, so it can delete nothing the person
  * did not confirm: a subtree already deleted answers `notLive`, and a changed
  * one `changed`. What it loses is the first answer. Past that time the app
  * does not send the action again: it says it could not learn whether the
@@ -113,9 +113,9 @@ export type EpicIndexDeleteSubtreeRequest = z.infer<
  *   deleted. `descendantsByKind` counts the descendants deleted, every kind
  *   present, the artifact itself not counted.
  * - `changed` - the token no longer matches (`index-questions.ts`): an
- *   artifact added, removed, replaced or moved within the subtree, the
- *   artifact itself moved, the task's records converted, or the token minted
- *   at another history, generation or encoding. Whatever the cause, the app
+ *   artifact added, removed, replaced, restored or moved within the subtree,
+ *   the artifact itself moved, the task's records converted, or the token
+ *   minted at another history or encoding. Whatever the cause, the app
  *   asks for a new summary and shows the confirmation again, so the person
  *   sees the same thing.
  * - `notLive` - the artifact is not live.

@@ -528,9 +528,17 @@ export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
  * does not hold) is listed exactly as a root row is, grouped under the root's
  * folders by its `relativePath`, and still carries its true `parentId` on the
  * wire. When its parent becomes live, or stops being live, the parent's live
- * children move between the root level and the parent's own level. Whatever
- * walks the tree follows effective parents: `childCount`, a `locate` chain,
- * and the tree order and subtrees the questions read (`index-questions.ts`).
+ * children move between the root level and the parent's own level.
+ *
+ * A parent chain cannot loop in a task whose index is held in records: the
+ * writer refuses a `parentId` that would close one. Where an older task's
+ * shared document holds a loop, its member with the smallest id is treated as
+ * a root row the same way, keeping its true `parentId`, and the other members
+ * sit under it, so every live artifact is reached from the root.
+ *
+ * Whatever walks the tree follows effective parents: `childCount`, a `locate`
+ * chain, and the tree order and subtrees the questions read
+ * (`index-questions.ts`).
  */
 export const epicIndexLevelKeySchema = lazySchema(() =>
   z.object({
@@ -1141,14 +1149,8 @@ export const epicIndexLocatedAnswerSchema = lazySchema(() =>
       result: z.literal("found"),
       steps: z.array(epicIndexLocatedStepSchema).min(1),
     }),
-    // Live and reachable, and the filter hides it: a filter that matches it
-    // shows it.
+    // Live, and the filter hides it: a filter that matches it shows it.
     z.object({ result: z.literal("filteredOut") }),
-    // Live, and its chain of effective parents ({@link epicIndexLevelKeySchema})
-    // never reaches the task root: it is inside a parent cycle or below one. No
-    // level the client reaches from the root lists it, so no filter shows it.
-    // Answered whatever the filter, ahead of `filteredOut`.
-    z.object({ result: z.literal("unreachable") }),
     z.object({ result: z.literal("deleted") }),
     z.object({ result: z.literal("unknownId") }),
   ]),
@@ -1188,8 +1190,12 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
        * Whether the serving computer holds the task's whole index as
        * confirmed: until it does, no pin is answered `unknownId` and every
        * `epic.index.*` question from this lane's caller answers `unavailable`
-       * `loading`. Re-sent on any change, in either direction: a restore or a
-       * change of authority drops it.
+       * `loading`. It holds it as confirmed only once it can also name the
+       * history its subtree tokens bind and holds the lifetime evidence
+       * they bind for every live artifact (`index-questions.ts`), so a
+       * question's `loading` never outlasts confirmation. Re-sent on any
+       * change, in either direction: a restore or a change of authority drops
+       * it.
        */
       indexConfirmed: z.boolean(),
     }),

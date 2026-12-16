@@ -145,6 +145,14 @@ export const OPEN_PARAMS_SCHEMA_SOURCES: {
 export const STREAM_PROXY_UNKNOWN_METHOD_CODE = "PROXY_METHOD_NOT_CARRIED";
 
 /**
+ * The close an open carrying an export's identity guard produces when the
+ * stream transport cannot pin a schema version. Terminal, so the caller skips
+ * the read rather than open it unguarded; its own code for the same reason as
+ * {@link STREAM_PROXY_UNKNOWN_METHOD_CODE}.
+ */
+export const STREAM_PROXY_CANNOT_PIN_CODE = "PROXY_CANNOT_PIN_VERSION";
+
+/**
  * Opens one subscription.
  *
  * The `streamId` is assigned by the WORKER, and that is load-bearing rather than

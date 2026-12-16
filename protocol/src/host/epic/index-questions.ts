@@ -403,36 +403,35 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  *
  * The contract fixes what a token means; its digest and encoding are the
  * serving computer's own. A token names the task, the selected artifact, the
- * serving backend (a computer, or Traycer cloud) and the history and source
- * generation the view was read at, and stops matching on any of these:
+ * serving backend (a computer, or Traycer cloud) and the HISTORY the view was
+ * read at: the canonical task, its source or conversion history, the
+ * namespace it was received into and its restore epoch, as of the serving
+ * computer's last confirmed read. For the selected artifact and each live
+ * descendant it binds:
  *
- * - A change to what the records store for the selected artifact or a live
- *   descendant (its id, kind, `createdAt` or `parentId`, the selected
- *   artifact's own `parentId` included), or an artifact joining or leaving
- *   the subtree. A field a record does not store is bound as absent, distinct
- *   from `null` and from every value, never as a default a reader supplies.
- *   A record the index reads as malformed is not a live row, so it is in no
- *   subtree and no token.
- * - A conversion of the task's records, the replacement of an artifact, or a
- *   change of the history or source generation the view was read at.
- * - A delete and restore of any artifact in the subtree, even one that leaves
- *   the subtree's stored fields as they were. Both histories make an id live
- *   again today: the records history restores a deleted artifact and its
- *   descendants by clearing their deletion markers, and a root-owned task's
- *   index can unmask a deleted row or put a replacement at the same id. So a
- *   token also binds what those events change: in the records history, the
- *   last write of each member's deletion marker, the clearing write included,
- *   or the confirmed cut the view was read at where those writes are not
- *   durably visible; in a root-owned task, the delete and restore events
- *   acknowledged for each id, or a source revision that changes on them.
- *   Compacting the history they were read from ends every token minted
- *   before it.
+ * - What the records store that places it: its id, kind, `createdAt` and
+ *   `parentId`, the selected artifact's own `parentId` included. A field a
+ *   record does not store is bound as absent, distinct from `null` and from
+ *   every value, never as a default a reader supplies. A record the index
+ *   reads as malformed is not a live row, so it is in no subtree and no token.
+ * - Evidence of its current lifetime, which changes whenever its id is
+ *   created anew and whenever it is restored after a delete, and stays the
+ *   same through everything else, rebuilds of the serving computer's own
+ *   index included. Stored fields alone do not prove which lifetime is there.
  *
- * Those stored fields alone do not prove which incarnation of an artifact is
- * there, which is why replacement, a delete and restore, conversion and a
- * change of history or generation are named on their own. A token minted by one serving computer
- * is honoured by another only where both hold an identical history and
- * encoding.
+ * A token stops matching exactly when an artifact joins or leaves the subtree,
+ * a bound field or a member's lifetime changes, or the history changes; a
+ * conversion of the task's records changes its history. Nothing else ends one:
+ * a write outside the subtree, a title, status or body edit inside it and a
+ * rebuild of the index leave it matching. Compacting the history a token was
+ * read from ends every token minted before it. A token minted by one serving
+ * computer is honoured by another only where both hold an identical history
+ * and encoding.
+ *
+ * A token is evidence for the delete's check, which the writer makes again in
+ * the write, and never proof that the history it names is still current: a
+ * confirmed view can trail a reset of its source, and a token read from it
+ * then answers `changed`.
  */
 export const epicIndexSubtreeTokenSchema = lazySchema(() =>
   z.string().min(1).max(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH),
@@ -508,10 +507,11 @@ function refineSelectionSplit(
  * is above it. Deleting a subtree whose `within` is `null` deletes every
  * subtree within it, so the app sends a delete for those alone.
  *
- * A token is minted only from a whole, confirmed view whose history is
- * established, never from a default standing in for a field. While the index
- * is first loading, being restored or replaced, or without authority, the
- * whole answer is `unavailable` (`loading`), which the app waits out. A view
+ * A token is minted only from a whole, confirmed view, never from a default
+ * standing in for a field. A confirmed view already holds what a token binds
+ * (`indexConfirmed`, `index-subscribe.ts`). While the index is first loading,
+ * being restored or replaced, or without authority, the whole answer is
+ * `unavailable` (`loading`), which the app waits out. A view
  * that holds both root-owned and records entries binds both sources and is
  * summarized like any other; the delete is where such a subtree can be
  * `withheld`.
