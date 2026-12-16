@@ -4979,7 +4979,7 @@ describe("<SideTabStrip />", () => {
         ).toBe(true);
       });
 
-      it("draws one run of rows, under no heading, while every task is in one group", async () => {
+      it("draws one run of rows, under no heading, while the grouping is None", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
@@ -5095,77 +5095,87 @@ describe("<SideTabStrip />", () => {
 
       // A second group coming or going changes what the list draws, never the
       // rows under the first: the same node keeps its focus and its rename.
+      // Under Environment the first group is a lone "Personal" heading, which
+      // keeps its key as the Shared heading comes beside it.
       describe.each([
         {
           groupBy: "none",
+          headingsAlone: 0,
           shown: () => screen.queryByTestId("task-list-row-people"),
         },
         {
           groupBy: "environment",
+          headingsAlone: 1,
           shown: () => screen.queryByRole("button", { name: "Shared, 1 open" }),
         },
-      ] as const)("with the stored grouping $groupBy", ({ groupBy, shown }) => {
-        beforeEach(() => {
-          useSideTabStripStore.setState({ groupBy });
-        });
-
-        it("keeps a focused row, and its node, as a second group comes and goes", async () => {
-          await renderPersonalAlpha();
-          const alpha = screen.getByTestId("tab-epic-e-alpha");
-          act(() => {
-            alpha.focus();
+      ] as const)(
+        "with the stored grouping $groupBy",
+        ({ groupBy, headingsAlone, shown }) => {
+          beforeEach(() => {
+            useSideTabStripStore.setState({ groupBy });
           });
-          expect(document.activeElement).toBe(alpha);
 
-          setListing(betaShared);
-          await waitFor(() => {
-            expect(shown()).not.toBeNull();
-          });
-          expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-          expect(document.activeElement).toBe(alpha);
+          it("keeps a focused row, and its node, as a second group comes and goes", async () => {
+            await renderPersonalAlpha();
+            expect(
+              screen.queryAllByRole("button", { name: /, \d+ open$/ }),
+            ).toHaveLength(headingsAlone);
+            const alpha = screen.getByTestId("tab-epic-e-alpha");
+            act(() => {
+              alpha.focus();
+            });
+            expect(document.activeElement).toBe(alpha);
 
-          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
-          await waitFor(() => {
-            expect(shown()).toBeNull();
-          });
-          expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-          expect(document.activeElement).toBe(alpha);
-        });
+            setListing(betaShared);
+            await waitFor(() => {
+              expect(shown()).not.toBeNull();
+            });
+            expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+            expect(document.activeElement).toBe(alpha);
 
-        it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
-          await renderPersonalAlpha();
-          fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-          fireEvent.click(await screen.findByText("Edit Title"));
-          const input = await screen.findByTestId(
-            "tab-title-input-epic-e-alpha",
-          );
-          fireEvent.change(input, { target: { value: "Alpha renamed" } });
-          act(() => {
-            input.focus();
+            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            await waitFor(() => {
+              expect(shown()).toBeNull();
+            });
+            expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+            expect(document.activeElement).toBe(alpha);
           });
-          expect(document.activeElement).toBe(input);
 
-          setListing(betaShared);
-          await waitFor(() => {
-            expect(shown()).not.toBeNull();
-          });
-          expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
-            input,
-          );
-          expect(document.activeElement).toBe(input);
-          expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+          it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
+            await renderPersonalAlpha();
+            fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
+            fireEvent.click(await screen.findByText("Edit Title"));
+            const input = await screen.findByTestId(
+              "tab-title-input-epic-e-alpha",
+            );
+            fireEvent.change(input, { target: { value: "Alpha renamed" } });
+            act(() => {
+              input.focus();
+            });
+            expect(document.activeElement).toBe(input);
 
-          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
-          await waitFor(() => {
-            expect(shown()).toBeNull();
+            setListing(betaShared);
+            await waitFor(() => {
+              expect(shown()).not.toBeNull();
+            });
+            expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+              input,
+            );
+            expect(document.activeElement).toBe(input);
+            expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+
+            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            await waitFor(() => {
+              expect(shown()).toBeNull();
+            });
+            expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+              input,
+            );
+            expect(document.activeElement).toBe(input);
+            expect((input as HTMLInputElement).value).toBe("Alpha renamed");
           });
-          expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
-            input,
-          );
-          expect(document.activeElement).toBe(input);
-          expect((input as HTMLInputElement).value).toBe("Alpha renamed");
-        });
-      });
+        },
+      );
     });
 
     it("starts a new task from the list's + button, as every New task control does", async () => {

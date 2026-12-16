@@ -12,8 +12,8 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // Pictures of the desktop task list in the dark theme, at the strip's default
 // width: flat, grouped by environment and by ownership, the view menu, a
-// single environment, a new-task draft in each grouping, and the title band's
-// controls. Each is saved with the test's output path, and into
+// single environment flat and grouped, a new-task draft in each grouping, and
+// the title band's controls. Each is saved with the test's output path, and into
 // TASK_LIST_SHOTS_DIR as <name>.png when that is set. The claims beside each
 // picture are the ones the picture shows.
 
@@ -36,6 +36,11 @@ interface Shot {
   readonly draft: boolean;
   /** The headings the list draws, which is what the list waits for. */
   readonly headings: number;
+  /**
+   * The rows marked with the people icon, which the list waits for as the
+   * listing arrives after the tabs and tells whose they are.
+   */
+  readonly peopleIcons: number;
 }
 
 const FLAT: Shot = {
@@ -43,16 +48,31 @@ const FLAT: Shot = {
   tabs: MIXED_TASKS,
   draft: false,
   headings: 0,
+  peopleIcons: 2,
 };
 const BY_ENVIRONMENT: Shot = {
   ...FLAT,
   query: "listing=mixed&group=environment",
   headings: 3,
+  peopleIcons: 0,
 };
 const BY_OWNERSHIP: Shot = {
   ...FLAT,
   query: "listing=mixed&group=ownership",
   headings: 2,
+};
+/** `?listing=1` lists four tasks, all the viewer's own, all in Personal. */
+const SINGLE_ENVIRONMENT: Shot = {
+  query: "listing=1",
+  tabs: 4,
+  draft: false,
+  headings: 0,
+  peopleIcons: 0,
+};
+const SINGLE_ENVIRONMENT_GROUPED: Shot = {
+  ...SINGLE_ENVIRONMENT,
+  query: "listing=1&group=environment",
+  headings: 1,
 };
 
 async function openList(page: Page, shot: Shot): Promise<void> {
@@ -73,10 +93,9 @@ async function openList(page: Page, shot: Shot): Promise<void> {
   await expect(page.getByTestId("task-list-count")).toHaveText(
     String(shot.tabs),
   );
-  // A mixed listing arrives after the tabs: the list splits once it has.
-  if (shot.query.includes("mixed")) {
-    await expect(page.getByTestId("task-list-view-options")).toBeVisible();
-  }
+  await expect(page.getByTestId("task-list-row-people")).toHaveCount(
+    shot.peopleIcons,
+  );
   await expect(page.locator("[data-section-fold]")).toHaveCount(shot.headings);
   await nextFrames(page, 4);
 }
@@ -173,7 +192,7 @@ test("grouped by ownership: Mine and By others, with the people icon on the othe
   await shoot(page, testInfo, "grouped-ownership", null);
 });
 
-test("the view menu offers None, Environment and Ownership, and Reset to default", async ({
+test("the view menu offers None, Environment and Ownership, and no Reset item", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
@@ -186,26 +205,33 @@ test("the view menu offers None, Environment and Ownership, and Reset to default
     "Environment",
     "Ownership",
   ]);
-  await expect(
-    menu.getByRole("menuitem", { name: "Reset to default" }),
-  ).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveCount(0);
   await nextFrames(page, 4);
   await shoot(page, testInfo, "view-menu-open", menu);
 });
 
-test("a single environment of the person's own tasks draws no view icon", async ({
+test("a single environment of the person's own tasks draws the view icon, undotted, and the plus", async ({
   page,
 }, testInfo) => {
-  await openList(page, {
-    query: "listing=1",
-    tabs: 4,
-    draft: false,
-    headings: 0,
-  });
+  await openList(page, SINGLE_ENVIRONMENT);
 
-  await expect(viewOptions(page)).toHaveCount(0);
+  await expect(viewOptions(page)).toBeVisible();
+  await expect(viewOptions(page)).not.toHaveAttribute("data-grouped", /.*/);
   await expect(page.getByTestId("task-list-new-task")).toBeVisible();
   await shoot(page, testInfo, "single-environment-own-tasks", null);
+});
+
+test("grouped by environment, a single environment draws one Personal heading and the view icon dotted", async ({
+  page,
+}, testInfo) => {
+  await openList(page, SINGLE_ENVIRONMENT_GROUPED);
+
+  await expect(page.locator("[data-task-list-section]")).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: "Personal, 4 open" }),
+  ).toBeVisible();
+  await expect(viewOptions(page)).toHaveAttribute("data-grouped", "true");
+  await shoot(page, testInfo, "single-environment-grouped", null);
 });
 
 test("a new-task draft is the last row of the flat list", async ({

@@ -145,11 +145,7 @@ export interface TaskListSection<
 export interface TaskListModel<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
-  /** What is drawn: the grouping asked for, or "none" while it would split nothing. */
-  readonly groupBy: TaskListGroupBy;
-  /** The groupings that split the rows, "none" first: what the view menu offers. */
-  readonly groupings: readonly TaskListGroupBy[];
-  /** The sections drawn for {@link groupBy}. */
+  /** The sections drawn for the grouping asked for. */
   readonly sections: readonly TaskListSection<Row>[];
   /**
    * Every row under its environment's heading, the draft included, whatever
@@ -216,18 +212,17 @@ export function taskListEnvironments(
 }
 
 /**
- * The list's sections for `groupBy`, and which groupings would split it.
+ * The list's sections for `groupBy`.
  *
  * - "none": one run of every row, under no heading.
- * - "environment": a heading for each environment that holds a row, then
- *   "Shared" ({@link sectionsByEnvironment}). The draft is not sent
+ * - "environment": a heading for each environment that holds a sent row,
+ *   then "Shared" ({@link sectionsByEnvironment}). The draft is not sent
  *   anywhere yet, so it is drawn below them, apart, under no heading.
  * - "ownership": "Mine", the rows the viewer created, the draft and a new
  *   task during its first sync among them; then "By others".
  *
- * A grouping that would split nothing, one heading over every row, is not
- * offered, and while it is the one asked for the list draws flat. Each
- * section keeps its rows in the order they came in.
+ * A grouping draws its headings even when there is only one. Each section
+ * keeps its rows in the order they came in.
  */
 export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly rows: readonly Row[];
@@ -241,34 +236,11 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
     input.environments,
     viewerId,
   );
-  const sentByEnvironment = environmentSections.flatMap((section) => {
-    const sent = [...section.factories, ...section.tasks].filter(
-      (row) => !row.draft,
-    );
-    return sent.length === 0
-      ? []
-      : [sectionOf(section.key, section.heading, sent)];
-  });
-  const byOwnership = sectionsByOwnership(rows, viewerId);
-  const groupings: TaskListGroupBy[] = ["none"];
-  if (sentByEnvironment.length > 1) groupings.push("environment");
-  if (byOwnership.length > 1) groupings.push("ownership");
-  const groupBy = groupings.includes(input.groupBy) ? input.groupBy : "none";
-  // While the grouping asked for splits nothing, the flat run takes the key
-  // of the one heading that grouping would draw. As a second heading comes or
-  // goes, the rows under the first then keep their place in the tree, and
-  // with it their focus or an open rename.
-  const headingsOf: Readonly<
-    Record<TaskListGroupBy, readonly TaskListSection<Row>[]>
-  > = { none: [], environment: sentByEnvironment, ownership: byOwnership };
   return {
-    groupBy,
-    groupings,
-    sections: drawnSectionsFor(groupBy, {
+    sections: drawnSectionsFor(input.groupBy, {
       rows,
-      flatKey: headingsOf[input.groupBy].at(0)?.key ?? FLAT_KEY,
-      sentByEnvironment,
-      byOwnership,
+      environmentSections,
+      viewerId,
     }),
     environmentSections,
   };
@@ -278,22 +250,31 @@ function drawnSectionsFor<Row extends TaskListGroupInput>(
   groupBy: TaskListGroupBy,
   grouped: {
     readonly rows: readonly Row[];
-    readonly flatKey: string;
-    readonly sentByEnvironment: readonly TaskListSection<Row>[];
-    readonly byOwnership: readonly TaskListSection<Row>[];
+    readonly environmentSections: readonly TaskListSection<Row>[];
+    readonly viewerId: string | null;
   },
 ): readonly TaskListSection<Row>[] {
   switch (groupBy) {
     case "none":
-      return [sectionOf(grouped.flatKey, null, grouped.rows)];
+      return [sectionOf(FLAT_KEY, null, grouped.rows)];
     case "environment": {
+      const sentByEnvironment = grouped.environmentSections.flatMap(
+        (section) => {
+          const sent = [...section.factories, ...section.tasks].filter(
+            (row) => !row.draft,
+          );
+          return sent.length === 0
+            ? []
+            : [sectionOf(section.key, section.heading, sent)];
+        },
+      );
       const drafts = grouped.rows.filter((row) => row.draft);
       return drafts.length === 0
-        ? grouped.sentByEnvironment
-        : [...grouped.sentByEnvironment, sectionOf(DRAFT_KEY, null, drafts)];
+        ? sentByEnvironment
+        : [...sentByEnvironment, sectionOf(DRAFT_KEY, null, drafts)];
     }
     case "ownership":
-      return grouped.byOwnership;
+      return sectionsByOwnership(grouped.rows, grouped.viewerId);
   }
 }
 

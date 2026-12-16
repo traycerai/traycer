@@ -159,10 +159,10 @@ export function TaskList(props: {
   // "Shared", which says nothing about whose it is, so none is marked.
   const peopleMarkedIds = useMemo(
     () =>
-      model.groupBy === "environment" || facts.viewerId === null
+      groupBy === "environment" || facts.viewerId === null
         ? NO_ROW_IDS
         : peopleMarkedIdsOf(model.environmentSections),
-    [facts.viewerId, model.environmentSections, model.groupBy],
+    [facts.viewerId, groupBy, model.environmentSections],
   );
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
@@ -242,8 +242,6 @@ export function TaskList(props: {
     <>
       <TaskListHeader
         count={rows.filter((row) => !row.draft).length}
-        groupBy={model.groupBy}
-        groupings={model.groupings}
         onNewTask={controller.onNewTab}
       />
       <div

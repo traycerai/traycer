@@ -23,7 +23,6 @@ import {
   draftTab,
   epicTab,
   grantedToMe,
-  inPersonalByOther,
   inTeam,
   mine,
   openMenu,
@@ -170,43 +169,35 @@ describe("the Tasks line", () => {
 });
 
 describe("the view options", () => {
-  it("are not drawn while no grouping would split the list", async () => {
-    openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
+  const OWN_IN_ONE_ENVIRONMENT = [mine("a"), mine("b")];
+
+  it("are drawn with all three choices and no Reset item over one environment of the person's own tasks", async () => {
+    openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
 
-    expect(screen.queryByTestId("task-list-view-options")).toBeNull();
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
     expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
+    openViewOptions();
+
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+    ).toEqual(["None", "Environment", "Ownership"]);
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
 
-  it.each([
-    {
-      name: "the tasks are in two environments",
-      listed: [mine("a"), inTeam("b")],
-      choices: ["None", "Environment"],
-    },
-    {
-      name: "the tasks have two owners",
-      listed: [mine("a"), inPersonalByOther("b")],
-      choices: ["None", "Ownership"],
-    },
-    {
-      name: "the tasks differ in both",
-      listed: [mine("a"), sharedWithMe("b")],
-      choices: ["None", "Environment", "Ownership"],
-    },
-  ] as const)(
-    "offer only what splits the list when $name",
-    async ({ listed, choices }) => {
-      openTabs([epicTab("a"), epicTab("b")], listed, "a");
-      await renderList();
+  it("draw one Personal heading when Environment is chosen over those tasks", async () => {
+    openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
+    await renderList();
+    expect(sectionKeys()).toEqual(["all"]);
 
-      openViewOptions();
+    chooseGrouping("Environment");
 
-      expect(
-        screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-      ).toEqual(choices);
-    },
-  );
+    expect(sectionKeys()).toEqual(["personal"]);
+    expect(
+      screen.getByRole("button", { name: "Personal, 2 open" }),
+    ).toBeTruthy();
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+  });
 
   it("draw the picked grouping's headings and mark the icon while the list is grouped", async () => {
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
@@ -227,35 +218,32 @@ describe("the view options", () => {
     ).toBe("true");
   });
 
-  it("go back to the flat list with Reset to default", async () => {
+  it("go back to the flat list with None", async () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
     expect(sectionKeys()).toEqual(["personal", "shared"]);
 
-    openViewOptions();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Reset to default" }));
+    chooseGrouping("None");
 
     expect(sectionKeys()).toEqual(["all"]);
     expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
     expect(useSideTabStripStore.getState().groupBy).toBe("none");
   });
 
-  it("show the grouping drawn, not the one stored: a stored choice that splits nothing draws flat, and returns once it splits", async () => {
+  it("keep drawing the stored grouping's heading while it is the only one, and a second as one comes", async () => {
     useSideTabStripStore.setState({ groupBy: "ownership" });
     openTabs([epicTab("a")], [mine("a")], "a");
     const redraw = await renderList();
 
-    // One run under no heading, keyed as the heading it would draw.
     expect(sectionKeys()).toEqual(["mine"]);
-    expect(screen.queryByRole("button", { name: /, \d+ open$/ })).toBeNull();
-    expect(screen.queryByTestId("task-list-view-options")).toBeNull();
+    expect(screen.getByRole("button", { name: "Mine, 1 open" })).toBeTruthy();
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
 
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     redraw();
 
     expect(sectionKeys()).toEqual(["mine", "others"]);
-    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
   });
 });
@@ -325,14 +313,13 @@ describe("while no viewer is known", () => {
     expect(screen.queryByTestId("task-list-row-people")).toBeNull();
   });
 
-  it("offers no Ownership, though the tasks differ in their environments", async () => {
+  it("draws every row under one Mine heading when Ownership is chosen, and still no people icon", async () => {
+    useSideTabStripStore.setState({ groupBy: "ownership" });
     await renderList();
 
-    openViewOptions();
-
-    expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(["None", "Environment"]);
+    expect(sectionKeys()).toEqual(["mine"]);
+    expect(screen.getByRole("button", { name: "Mine, 3 open" })).toBeTruthy();
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
   });
 });
 
