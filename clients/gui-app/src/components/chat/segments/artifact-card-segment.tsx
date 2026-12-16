@@ -687,7 +687,9 @@ export function ObjectCardFrame(props: {
         sticky={false}
         surfaceClassName={OBJECT_KIND_SURFACE_CLASSES[tone]}
         stickySurfaceClassName={OBJECT_KIND_SURFACE_CLASSES[tone]}
-        hoverClassName={onOpen === null ? null : OBJECT_KIND_HOVER_CLASSES[tone]}
+        hoverClassName={
+          onOpen === null ? null : OBJECT_KIND_HOVER_CLASSES[tone]
+        }
         dragRef={drag.ref}
         dragListeners={drag.listeners}
         draggable={drag.draggable}

@@ -54,7 +54,10 @@ export function SkillChangeCard(props: {
       ? null
       : (list.data?.skills ?? null);
   const state = skillCardState(change, skills);
-  const skill = { environmentId: change.environmentId, skillId: change.skillId };
+  const skill = {
+    environmentId: change.environmentId,
+    skillId: change.skillId,
+  };
   return (
     <ObjectCardFrame
       tone="skill"
