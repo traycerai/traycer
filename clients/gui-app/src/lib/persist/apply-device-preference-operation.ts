@@ -33,6 +33,10 @@ import {
   pruneExpansion,
 } from "@/stores/file-tree/file-tree-expansion";
 import {
+  applyArtifactReadMarksChange,
+  parseReadMarksByEpic,
+} from "@/stores/epics/artifact-read-marks-record";
+import {
   claimShareNudgeShowing,
   noteShareNudgeSeen,
   persistedShareOnXNudgeRecord,
@@ -221,6 +225,22 @@ function applyArtifactRead(
   };
 }
 
+function applyArtifactReadMarks(
+  state: PreferenceFieldRecord,
+  operation: Extract<
+    StateOperation,
+    { kind: "artifact-read-watermark" | "artifact-read-mark" }
+  >,
+): StateResult {
+  const next = applyArtifactReadMarksChange(
+    parseReadMarksByEpic(state.marksByEpic),
+    operation,
+  );
+  return next === null
+    ? { kind: "state", state }
+    : withFields(state, { marksByEpic: next });
+}
+
 function applyArtifactFilter(
   state: PreferenceFieldRecord,
   { epicId, change }: Extract<StateOperation, { kind: "artifact-filter" }>,
@@ -272,7 +292,14 @@ function applyRecordOperation(
   state: PreferenceFieldRecord,
   operation: Exclude<
     StateOperation,
-    ListOperation | { kind: "artifact-read" | "artifact-filter" }
+    | ListOperation
+    | {
+        kind:
+          | "artifact-read"
+          | "artifact-read-watermark"
+          | "artifact-read-mark"
+          | "artifact-filter";
+      }
   >,
 ): StateResult {
   switch (operation.kind) {
@@ -398,6 +425,11 @@ function applyToState(
 ): StateResult {
   if (operation.kind === "artifact-read")
     return applyArtifactRead(state, operation);
+  if (
+    operation.kind === "artifact-read-watermark" ||
+    operation.kind === "artifact-read-mark"
+  )
+    return applyArtifactReadMarks(state, operation);
   if (operation.kind === "artifact-filter")
     return applyArtifactFilter(state, operation);
   return isListOperation(operation)

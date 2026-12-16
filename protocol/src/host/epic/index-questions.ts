@@ -101,8 +101,9 @@ const kindSetSchema = lazySchema(() =>
  *
  * 1. Exact: the artifact whose tree path it is, and the HTML or canvas
  *    artifact one of whose head files sits at it. A folder-layout artifact's
- *    head files sit under its tree path; a file-layout artifact's sit beside
- *    its file, under its parent's folder.
+ *    head files sit under its tree path; a file-layout artifact's sit in the
+ *    directory of its file: its parent's tree path joined with the folder
+ *    part of its own `relativePath`.
  * 2. Bundle: the deepest folder-layout HTML or canvas artifact whose tree path
  *    it is under, with or without a head file there.
  * 3. Markdown file: `<tree path>/index.md` names the folder-layout markdown
@@ -190,10 +191,10 @@ function refineMarkdownHasNoObject(
  *
  * Step 1 reads head files. A head the serving computer does not hold as
  * confirmed may place a file at the path when its artifact is HTML or canvas
- * and the path is under its tree path (folder layout) or under its parent's
- * folder (file layout). The answer stands only when every such artifact is
- * the one the path names whether or not its head places a file there; then
- * its `object` is `unavailable`. Otherwise the path is `unconfirmed`: an
+ * and the path is under its tree path (folder layout) or under the directory
+ * of its file (file layout). The answer stands only when every such artifact
+ * is the one the path names whether or not its head places a file there;
+ * then its `object` is `unavailable`. Otherwise the path is `unconfirmed`: an
  * unconfirmed head may add a claim that changes the answer, and the app asks
  * again later. `notFound` is stated only from confirmed coverage, and
  * `unconfirmed` is never read as it.
