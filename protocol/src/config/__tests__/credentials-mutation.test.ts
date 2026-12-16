@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readCredentialsFile,
@@ -339,12 +340,24 @@ describe("credentials mutation store", () => {
     }
 
     it("suppresses a quarantined pair from every read — including a fresh store instance — and the drain completes the delete", async () => {
+      // Keep both stores' startup reserve scans off the lock used by the drain.
+      for (let index = 0; index < 16; index += 1) {
+        writeFileSync(
+          join(workDir, `credentials.reserve.${index}`),
+          Buffer.alloc(65_536, 0x5a),
+          { mode: 0o600 },
+        );
+      }
+      // Seed the same committed file and sidecar state as a completed sign-in,
+      // without creating a prior lock operation in this startup scenario.
+      const { mtimeMs } = await writeCredentialsFile(credentialsPath, CREDS, 0);
+      await writeSidecarState(metaPath, {
+        epoch: 1,
+        lastMutation: "signIn",
+        mtimeFloorMs: mtimeMs,
+        pending: null,
+      });
       const store = makeStore(refreshStub(rotateOk).fn);
-      // Seed the durable file directly: this scenario tests quarantine reads
-      // and the startup drain, not sign-in's lock lifecycle. Avoid releasing a
-      // lock immediately before the fresh store's drain; Windows scanners can
-      // briefly keep a just-released lock name unavailable.
-      await writeCredentialsFile(credentialsPath, CREDS, 0);
       const qPath = quarantinePath(credentialsPath);
       writeFileSync(
         qPath,
