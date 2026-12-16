@@ -379,7 +379,7 @@ function cardBotsShown(
 function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYouPrompts = useNeedsYouPrompts(task.id);
   const failures = useTaskChatFailures(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const viewerId = useThreadReadStore((state) => state.viewerId);

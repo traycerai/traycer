@@ -12,10 +12,7 @@ import { useSurfaceNotificationIndicatorState } from "@/components/notifications
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { useRegisteredEpicTitleGenerating } from "@/lib/epic-selectors";
 import { useSideStripDrawnCollapsed } from "@/components/layout/tabs/mobile-strip-form-context";
-import {
-  groupNeedsYouByEpic,
-  useNeedsYouItems,
-} from "@/stores/notifications/needs-you-items";
+import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import { tabAppearance, type HeaderTab } from "@/stores/tabs/types";
 import type {
@@ -240,13 +237,14 @@ function useOverlayStripRow(
   variant: SideTabRowVariant,
 ): StripTaskRow | null {
   const sectioned = useLiveAgentsInStrip() && variant === "expanded";
-  const items = useNeedsYouItems();
+  const items = useNeedsYouItems(
+    sectioned && epicId !== null ? { epicId } : null,
+  );
   if (!sectioned) return null;
   return stripTaskRowOf({
     indicator,
     agents,
-    needsYou:
-      epicId === null ? [] : (groupNeedsYouByEpic(items).get(epicId) ?? []),
+    needsYou: items,
     reviewTimes: { done: null, failed: null },
   });
 }

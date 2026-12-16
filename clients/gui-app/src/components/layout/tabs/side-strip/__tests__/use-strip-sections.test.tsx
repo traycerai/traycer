@@ -86,7 +86,7 @@ function NeedsYouReads(props: {
   readonly withRow: ReadonlySet<string>;
   readonly children: ReactNode;
 }): ReactNode {
-  const items = useNeedsYouItems();
+  const items = useNeedsYouItems("all");
   const byEpic = groupNeedsYouByEpic(items);
   const nested = [...props.withRow].flatMap(
     (epicId) => byEpic.get(epicId) ?? [],

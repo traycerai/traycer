@@ -92,6 +92,9 @@ vi.mock(
     return {
       ...actual,
       useMergedNotificationRows: () => PENDING_PROMPT_ROWS,
+      useMergedNotificationSelector: (
+        select: (rows: readonly MergedNotificationRow[]) => unknown,
+      ) => select(PENDING_PROMPT_ROWS),
     };
   },
 );

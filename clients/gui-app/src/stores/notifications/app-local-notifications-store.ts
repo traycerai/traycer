@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
@@ -958,37 +957,14 @@ export function emitHostErrorNotification(input: {
   });
 }
 
-export function selectAppLocalNotificationIds(
-  state: AppLocalNotificationsState,
-): ReadonlyArray<string> {
-  return state.orderedIds;
-}
-
 export function selectAppLocalNotificationUnreadCount(
   state: AppLocalNotificationsState,
 ): number {
   return state.unreadCount;
 }
 
-export function makeSelectAppLocalNotificationById(id: string) {
-  return (
-    state: AppLocalNotificationsState,
-  ): AppLocalNotificationEntry | null => state.byId[id] ?? null;
-}
-
-export function useAppLocalNotificationIds(): ReadonlyArray<string> {
-  return useAppLocalNotificationsStore(selectAppLocalNotificationIds);
-}
-
 export function useAppLocalNotificationUnreadCount(): number {
   return useAppLocalNotificationsStore(selectAppLocalNotificationUnreadCount);
-}
-
-export function useAppLocalNotificationById(
-  id: string,
-): AppLocalNotificationEntry | null {
-  const selector = useMemo(() => makeSelectAppLocalNotificationById(id), [id]);
-  return useAppLocalNotificationsStore(selector);
 }
 
 export function __resetAppLocalNotificationsStoreForTests(): void {
