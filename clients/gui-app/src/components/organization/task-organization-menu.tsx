@@ -5,59 +5,18 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import {
-  Check,
-  Group,
-  Pencil,
-  Plus,
-  Ungroup,
-  MoreHorizontal,
-} from "lucide-react";
+import { MoreHorizontal, Tag } from "lucide-react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import {
   useOrganization,
   useOrganizationView,
 } from "@/hooks/organization/organization-context";
-import { OrganizationDot } from "./organization-metadata";
-import { useWideSubmenu } from "./use-wide-submenu";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useGroupEditorTarget } from "@/stores/tabs/group-editor-store";
-
-/** The group a task is in, as the organization view has it. */
-function useTaskGroupId(taskId: string): string | null {
-  return useOrganizationView(
-    (view) =>
-      view?.groups.memberships.find((m) => m.taskId === taskId)?.groupId ??
-      null,
-    Object.is,
-  );
-}
-
-/**
- * "Edit group…" for a grouped task, where the menu's host can open a group's
- * editor and the group has an anchor mounted to open it on.
- */
-function useEditGroupAction(
-  groupId: string | null,
-  onEditGroup: ((anchorId: string) => void) | null,
-): (() => void) | null {
-  const anchorId = useGroupEditorTarget(groupId);
-  return anchorId === null || onEditGroup === null
-    ? null
-    : () => onEditGroup(anchorId);
-}
 
 export function TaskOrganizationMenu(props: {
   readonly taskId: string;
@@ -67,44 +26,31 @@ export function TaskOrganizationMenu(props: {
   readonly poolLabelFallback?: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
-  /** Opens the editor on an anchor, where the menu's host has one to open; else `null`. */
-  readonly onEditGroup: ((anchorId: string) => void) | null;
 }) {
   const MenuItem = props.dropdown ? DropdownMenuItem : ContextMenuItem;
   const MenuSeparator = props.dropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
-  const MenuSub = props.dropdown ? DropdownMenuSub : ContextMenuSub;
-  const MenuSubContent = props.dropdown
-    ? DropdownMenuSubContent
-    : ContextMenuSubContent;
-  const MenuSubTrigger = props.dropdown
-    ? DropdownMenuSubTrigger
-    : ContextMenuSubTrigger;
   const organization = useOrganization();
-  const groupId = useTaskGroupId(props.taskId);
-  const editGroup = useEditGroupAction(groupId, props.onEditGroup);
-  const groups = useOrganizationView((view) => view?.groups, Object.is);
-  const groupSubmenu = useWideSubmenu();
+  const hasView = useOrganizationView((view) => view !== undefined, Object.is);
   // A row's context menu goes on with its own items below these; the "⋯"
   // dropdown holds these alone, and a divider would end it.
   const trailingSeparator = props.dropdown === true ? null : <MenuSeparator />;
   if (organization === null) return null;
   // A host that has answered and does not have the RPC is the one case worth
   // saying out loud. Everything else - no handshake yet, a readiness flap, a
-  // momentary loss of cloud authorization - keeps the account's cached groups
+  // momentary loss of cloud authorization - keeps the account's cached labels
   // on screen and only stops them being changed.
-  if (groups === undefined)
+  if (!hasView)
     return organization.hostSupport === false ? (
       <>
         <MenuItem disabled>
-          <Group />
+          <Tag />
           Update this device to organize tasks
         </MenuItem>
         {trailingSeparator}
       </>
     ) : null;
-  const canEditOrganization = organization.supported;
   return (
     <>
       <TaskLabelsSubmenu
@@ -115,99 +61,6 @@ export function TaskOrganizationMenu(props: {
         poolLabelFallback={props.poolLabelFallback === true}
         rightsUnknown={props.rightsUnknown}
       />
-      <MenuSub>
-        <MenuSubTrigger>
-          <Group />
-          {groupId ? "Move to group" : "Add to group"}
-        </MenuSubTrigger>
-        <MenuSubContent {...groupSubmenu}>
-          <MenuItem
-            disabled={!canEditOrganization}
-            onSelect={() =>
-              organization.openDialog({
-                kind: "new-group",
-                taskId: props.taskId,
-              })
-            }
-          >
-            <Plus />
-            New group…
-          </MenuItem>
-          {groups.groups.length ? <MenuSeparator /> : null}
-          {groups.groups.map((group) => (
-            <MenuItem
-              key={group.groupId}
-              disabled={!canEditOrganization}
-              onSelect={() => {
-                const canvas = useEpicCanvasStore.getState();
-                const openTasks = new Set(
-                  canvas.openTabOrder.flatMap((id) => {
-                    const tab = canvas.tabsById[id];
-                    return tab ? [tab.epicId] : [];
-                  }),
-                );
-                const isOpen = groups.memberships.some(
-                  (m) => m.groupId === group.groupId && openTasks.has(m.taskId),
-                );
-                void organization
-                  .command({
-                    kind: "groups",
-                    operations: [
-                      {
-                        operation: "moveTask",
-                        taskId: props.taskId,
-                        groupId: group.groupId,
-                        position: groups.memberships.filter(
-                          (m) => m.groupId === group.groupId,
-                        ).length,
-                      },
-                    ],
-                  })
-                  .then(() => {
-                    if (isOpen || openTasks.has(props.taskId)) {
-                      for (const member of groups.memberships.filter(
-                        (m) => m.groupId === group.groupId,
-                      ))
-                        useEpicCanvasStore
-                          .getState()
-                          .openEpicTabInBackground(member.taskId, undefined);
-                      useEpicCanvasStore
-                        .getState()
-                        .openEpicTabInBackground(props.taskId, props.title);
-                    }
-                  })
-                  .catch(() => undefined);
-              }}
-            >
-              <OrganizationDot color={group.color} />
-              <span className="max-w-48 truncate">{group.name}</span>
-              {groupId === group.groupId ? <Check className="ml-auto" /> : null}
-            </MenuItem>
-          ))}
-        </MenuSubContent>
-      </MenuSub>
-      {editGroup === null ? null : (
-        <MenuItem disabled={!canEditOrganization} onSelect={editGroup}>
-          <Pencil />
-          Edit group…
-        </MenuItem>
-      )}
-      {groupId ? (
-        <MenuItem
-          disabled={!canEditOrganization}
-          onSelect={() => {
-            void organization
-              .command({
-                kind: "groups",
-                operations: [{ operation: "removeTask", taskId: props.taskId }],
-              })
-              .catch(() => undefined);
-          }}
-        >
-          <Ungroup />
-          Remove from group
-        </MenuItem>
-      ) : null}
       {trailingSeparator}
     </>
   );
@@ -223,7 +76,7 @@ export function TaskOrganizationDropdown(props: {
   // The same availability question the menu inside answers, asked the same
   // way. Hiding the trigger on `supported` alone threw away everything that
   // change was for: a readiness or authorization flap would take the
-  // account's cached groups off screen, and a host too old for the RPC
+  // account's cached labels off screen, and a host too old for the RPC
   // would show nothing at all rather than saying so. The trigger appears
   // when the menu has something to put behind it, and not otherwise.
   if (organization === null) return null;
@@ -242,12 +95,7 @@ export function TaskOrganizationDropdown(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskOrganizationMenu
-          {...props}
-          dropdown
-          rightsUnknown={false}
-          onEditGroup={null}
-        />
+        <TaskOrganizationMenu {...props} dropdown rightsUnknown={false} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -268,7 +116,6 @@ export function HistoryTaskOrganizationMenu({
       canEdit={canEdit}
       title={item.title}
       rightsUnknown={false}
-      onEditGroup={null}
     />
   );
 }

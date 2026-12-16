@@ -17,13 +17,14 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import { compareLabels } from "@/components/organization/label-order";
 
 /**
- * Every organization edit this app sends. A task's personal appearance is
- * not one: the host still answers it for older apps, and this app neither
- * draws nor edits it.
+ * Every organization edit this app sends: labels and the label catalog. A
+ * task's personal appearance and personal groups are not among them: the host
+ * still answers both for older apps, and this app neither draws nor edits
+ * either.
  */
-export type OrganizationCommandAction = Exclude<
+export type OrganizationCommandAction = Extract<
   OrganizationAction,
-  { kind: "appearance" }
+  { kind: "catalog" | "labels" }
 >;
 
 export interface OrganizationContextValue {
@@ -44,7 +45,7 @@ export interface OrganizationContextValue {
    * The host's projection for this host and account, from cache when the
    * subscription is between frames. It is deliberately NOT cleared while
    * {@link supported} is false: a readiness or authorization flap must not
-   * empty a menu whose groups are still this account's. Use `supported` to
+   * empty a menu whose labels are still this account's. Use `supported` to
    * decide whether an edit may be sent, never to decide what to show.
    *
    * Read here, in a handler, and never in render: a render reads its own
@@ -121,11 +122,11 @@ export function useOrganizationView<T>(
 }
 
 /**
- * What the app draws of a task's organization: its labels and its group. A
- * task's personal appearance still arrives with them from older hosts and
- * servers, and nothing reads it.
+ * What the app draws of a task's organization: its labels. A task's personal
+ * appearance and group still arrive with them from older hosts and servers,
+ * and nothing reads them.
  */
-export type DrawnTaskOrganization = Pick<TaskOrganization, "labels" | "group">;
+export type DrawnTaskOrganization = Pick<TaskOrganization, "labels">;
 
 /** One task's organization, re-rendering only when that task's own changes. */
 export function useTaskOrganization(
@@ -145,8 +146,7 @@ function sameTaskOrganization(
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
   return (
-    a.group === b.group &&
-    (a.labels === b.labels || (a.labels.length === 0 && b.labels.length === 0))
+    a.labels === b.labels || (a.labels.length === 0 && b.labels.length === 0)
   );
 }
 
@@ -178,16 +178,13 @@ function sameColors(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /** The parts of a view {@link taskOrganization} reads. */
-export type OrganizationTaskSlices = Pick<
-  OrganizationView,
-  "groups" | "taskLabels"
->;
+export type OrganizationTaskSlices = Pick<OrganizationView, "taskLabels">;
 
 function selectTaskSlices(
   view: OrganizationView | undefined,
 ): OrganizationTaskSlices | undefined {
   if (view === undefined) return undefined;
-  return { groups: view.groups, taskLabels: view.taskLabels };
+  return { taskLabels: view.taskLabels };
 }
 
 function sameTaskSlices(
@@ -195,14 +192,14 @@ function sameTaskSlices(
   b: OrganizationTaskSlices | undefined,
 ): boolean {
   if (a === undefined || b === undefined) return a === b;
-  return a.groups === b.groups && a.taskLabels === b.taskLabels;
+  return a.taskLabels === b.taskLabels;
 }
 
 /**
- * Every task's groups and labels, for a list that draws many tasks. A frame
- * that moved only the History token, the catalog or the pending queue leaves
- * both untouched (the view cache shares unchanged structure across frames),
- * so it does not reach the list.
+ * Every task's labels, for a list that draws many tasks. A frame that moved
+ * only the History token, the catalog or the pending queue leaves them
+ * untouched (the view cache shares unchanged structure across frames), so it
+ * does not reach the list.
  */
 export function useOrganizationTaskSlices():
   | OrganizationTaskSlices
@@ -216,16 +213,11 @@ export function taskOrganization(
   fallback: DrawnTaskOrganization | undefined,
 ): DrawnTaskOrganization | undefined {
   if (view === undefined) return fallback;
-  const groupId = view.groups.memberships.find(
-    (m) => m.taskId === taskId,
-  )?.groupId;
-  const group = view.groups.groups.find((g) => g.groupId === groupId) ?? null;
   const labels =
     (Object.hasOwn(view.taskLabels, taskId)
       ? view.taskLabels[taskId]?.labels
       : undefined) ?? fallback?.labels;
-  if (labels === undefined && group === null) return fallback;
-  return { group, labels: labels ?? [] };
+  return labels === undefined ? undefined : { labels };
 }
 
 export function organizationPreflight(

@@ -1469,8 +1469,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
   return JSON.stringify({
     labelNames: search.labelNames ?? null,
     labelMode: search.labelMode ?? null,
-    groupIds: search.groupIds ?? null,
-    includeUngrouped: search.includeUngrouped ?? null,
     query: search.query,
     repos: search.repos,
     repoMode: search.repoMode,
@@ -1494,8 +1492,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
 function hasActiveHistoryTaskFilters(search: HistorySearchState): boolean {
   return (
     (search.labelNames?.length ?? 0) > 0 ||
-    (search.groupIds?.length ?? 0) > 0 ||
-    !!search.includeUngrouped ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||

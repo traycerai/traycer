@@ -390,81 +390,6 @@ try {
     "single top-level split recovery did not focus the restored side",
   );
 
-  const groupTaskA = await callBridge(client, "createTask", ["Named group A"]);
-  const groupTaskB = await callBridge(client, "createTask", ["Named group B"]);
-  const groupSurvivor = await callBridge(client, "createTask", [
-    "Group surviving focus",
-  ]);
-  const groupId = await callBridge(client, "seedNamedGroup", [
-    groupTaskA,
-    groupTaskB,
-  ]);
-  state = await callBridge(client, "snapshot", []);
-  assert.equal(
-    state.tabLayout.groups?.[groupId]?.name,
-    "Recovery group",
-    "named group fixture did not retain its name",
-  );
-  assert.equal(
-    state.tabLayout.groups?.[groupId]?.color,
-    "#8ab4f8",
-    "named group fixture did not retain its color",
-  );
-  const groupFocusBeforeClose = state.activeHeaderItemId;
-  assert.equal(
-    groupFocusBeforeClose,
-    `tab:epic:${groupSurvivor}`,
-    "group fixture did not leave the surviving tab focused",
-  );
-  await callBridge(client, "closeBulk", [
-    [
-      { kind: "epic", id: groupTaskA },
-      { kind: "epic", id: groupTaskB },
-    ],
-  ]);
-  state = await callBridge(client, "snapshot", []);
-  assert(
-    headerEntry(state)?.bulk === true,
-    "group close was not one bulk action",
-  );
-  assert(
-    state.tabLayout.groups?.[groupId] === undefined,
-    "closed group metadata remained visible before recovery",
-  );
-  await clickSelector(client, '[data-testid="recovery-reopen"]');
-  await waitForRecoveryConsumed(client, "named group bulk recovery");
-  state = await callBridge(client, "snapshot", []);
-  assert(
-    state.openTaskIds.includes(groupTaskA) &&
-      state.openTaskIds.includes(groupTaskB),
-    "bulk group recovery did not restore every group member",
-  );
-  assert.equal(
-    state.tabLayout.groups?.[groupId]?.name,
-    "Recovery group",
-    "bulk group recovery did not restore the group name",
-  );
-  assert.equal(
-    state.tabLayout.groups?.[groupId]?.color,
-    "#8ab4f8",
-    "bulk group recovery did not restore the group color",
-  );
-  assert.equal(
-    state.tabLayout.customizations?.[`epic:${groupTaskA}`]?.groupId,
-    groupId,
-    "bulk group recovery did not restore member A's group membership",
-  );
-  assert.equal(
-    state.tabLayout.customizations?.[`epic:${groupTaskB}`]?.groupId,
-    groupId,
-    "bulk group recovery did not restore member B's group membership",
-  );
-  assert(
-    state.activeHeaderItemId === groupFocusBeforeClose &&
-      state.openTaskIds.includes(groupSurvivor),
-    "bulk group recovery changed the surviving header focus",
-  );
-
   const persistedDraft = await callBridge(client, "createDraft", []);
   await clickSelector(client, '[data-testid="recovery-close-active"]');
   await callBridge(client, "flush", []);
@@ -586,7 +511,6 @@ try {
           "draft-close-reopen",
           "single-and-bulk-task-recovery",
           "top-level-split-recovery-and-persistence",
-          "named-group-bulk-recovery",
           "reload-persisted-history",
           "duplicate-reopen-no-op",
           "cross-window-database-deletion-and-reload",

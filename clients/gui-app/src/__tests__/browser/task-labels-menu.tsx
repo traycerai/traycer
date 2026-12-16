@@ -137,7 +137,6 @@ export function Page(): ReactNode {
               title="Fix login"
               poolLabelFallback={false}
               rightsUnknown={false}
-              onEditGroup={null}
             />
             {["Duplicate Tab", "Close Tab"].map((name) => (
               <ContextMenuItem

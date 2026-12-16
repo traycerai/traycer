@@ -212,90 +212,6 @@ afterEach(() => {
 });
 
 describe("organization Revision 2", () => {
-  it("moves a closed task without reopening retained tabs, but opens a live group member", async () => {
-    const user = userEvent.setup();
-    const closedMemberTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("closed-member", "Closed member");
-    const closedTaskTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("closed-task", "Closed task");
-    useEpicCanvasStore.setState({ openTabOrder: [], activeTabId: null });
-    state.view.groups = {
-      version: "0",
-      groups: [
-        { groupId: "group-1", name: "Project", color: "#445566", position: 0 },
-      ],
-      memberships: [
-        { taskId: "closed-member", groupId: "group-1", position: 0 },
-      ],
-    };
-
-    render(
-      <TaskOrganizationDropdown
-        taskId="closed-task"
-        canEdit
-        title="Closed task"
-      />,
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Organize Closed task" }),
-    );
-    await user.click(screen.getByRole("menuitem", { name: "Add to group" }));
-    const firstProjectItem = screen.getByRole("menuitem", { name: "Project" });
-    firstProjectItem.focus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-    expect(
-      useEpicCanvasStore.getState().tabsById[closedMemberTabId],
-    ).toBeDefined();
-    expect(
-      useEpicCanvasStore.getState().tabsById[closedTaskTabId],
-    ).toBeDefined();
-
-    cleanup();
-    state.command.mockClear();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    const openMemberTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("open-member", "Open member");
-    const closedAgainTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("closed-again", "Closed again");
-    useEpicCanvasStore.setState({
-      openTabOrder: [openMemberTabId],
-      activeTabId: openMemberTabId,
-    });
-    state.view.groups.memberships = [
-      { taskId: "open-member", groupId: "group-1", position: 0 },
-    ];
-
-    render(
-      <TaskOrganizationDropdown
-        taskId="closed-again"
-        canEdit
-        title="Closed again"
-      />,
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Organize Closed again" }),
-    );
-    await user.click(screen.getByRole("menuitem", { name: "Add to group" }));
-    const secondProjectItem = screen.getByRole("menuitem", {
-      name: "Project",
-    });
-    secondProjectItem.focus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    await waitFor(() =>
-      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
-        openMemberTabId,
-        closedAgainTabId,
-      ]),
-    );
-  });
-
   it("keeps an applied label checkbox focused across a deferred Space toggle", async () => {
     const user = userEvent.setup();
     const owned = label({
@@ -618,17 +534,10 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     };
   }
 
-  function groupedView(): OrganizationView {
+  function cachedView(): OrganizationView {
     return {
       ...state.view,
       catalog: [label({ ownerId: "user-1", labelId: "mine", name: "Mine" })],
-      groups: {
-        version: "0",
-        groups: [
-          { groupId: "group-1", name: "Work", color: "#445566", position: 0 },
-        ],
-        memberships: [],
-      },
     };
   }
 
@@ -644,7 +553,6 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             canEdit
             title="Task"
             rightsUnknown={false}
-            onEditGroup={null}
           />
         </ContextMenuContent>
       </ContextMenu>,
@@ -662,7 +570,6 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     });
     expect(update.getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Add to group" })).toBeNull();
   });
 
   it("offers nothing, and no update prompt, before the host has answered", () => {
@@ -673,27 +580,20 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
 
-  it("lists the account's cached groups but disables every command when the host is not ready to take them", async () => {
+  it("lists the account's cached labels but disables every command when the host is not ready to take them", async () => {
     contextOverride({
-      view: groupedView(),
+      view: cachedView(),
       supported: false,
       hostSupport: true,
     });
 
     renderTaskMenu();
-    await user.click(screen.getByRole("menuitem", { name: "Add to group" }));
 
     expect(
       screen.queryByRole("menuitem", {
         name: "Update this device to organize tasks",
       }),
     ).toBeNull();
-    for (const name of ["New group…", "Work"]) {
-      expect(
-        screen.getByRole("menuitem", { name }).getAttribute("aria-disabled"),
-        `${name} is enabled`,
-      ).toBe("true");
-    }
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
@@ -705,20 +605,13 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
 
   it("enables the same commands once the host is ready", async () => {
     contextOverride({
-      view: groupedView(),
+      view: cachedView(),
       supported: true,
       hostSupport: true,
     });
 
     renderTaskMenu();
-    await user.click(screen.getByRole("menuitem", { name: "Add to group" }));
 
-    for (const name of ["New group…", "Work"]) {
-      expect(
-        screen.getByRole("menuitem", { name }).getAttribute("aria-disabled"),
-        `${name} is disabled`,
-      ).toBeNull();
-    }
     await user.click(screen.getByRole("menuitem", { name: "Labels" }));
     expect(
       screen
@@ -755,7 +648,6 @@ describe("a task's Labels submenu", () => {
             canEdit={canEdit}
             title="Task"
             rightsUnknown={false}
-            onEditGroup={null}
           />
         </ContextMenuContent>
       </ContextMenu>,

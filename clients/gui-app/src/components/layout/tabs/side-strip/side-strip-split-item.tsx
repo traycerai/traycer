@@ -146,7 +146,6 @@ export function SideSplitItem(
           : props.memberOffset + Number(item.left.kind === "tab")
       }
       variant={props.variant}
-      inBlock={props.inBlock}
       dropIndicator={
         (side === "left" && props.dropIndicator === "before") ||
         (side === "right" && props.dropIndicator === "after")
@@ -336,7 +335,6 @@ interface SideSplitMemberProps {
   readonly stripIndex: number;
   readonly memberIndex: number;
   readonly variant: SideTabRowVariant;
-  readonly inBlock: boolean;
   readonly dropIndicator: DropIndicator;
   readonly handlers: SideStripHandlers;
 }
@@ -377,7 +375,6 @@ function SideSplitTabMember(
       input={input}
       variant={props.variant}
       shape={props.shape}
-      inBlock={props.inBlock}
       dropIndicator={props.dropIndicator}
       joined={null}
       group={props.group}
@@ -435,7 +432,6 @@ function SideFillableMember(
       active={props.focused}
       session={null}
       colors={NO_TAB_COLORS}
-      inBlock={props.inBlock}
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}

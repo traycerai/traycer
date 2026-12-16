@@ -207,7 +207,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // label and rail column) opens the group editor through this one anchor: F2,
   // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
   // (the Activity label). Named keys, none of them a registered chord.
-  "gui-app/src/components/layout/tabs/group-editor-anchor.tsx": 5,
   // The guided tour's card answers arrows, Enter and Escape by name; none is
   // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an

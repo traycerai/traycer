@@ -15,8 +15,7 @@ import { useId } from "react";
 import { Check, Pipette } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useGroupEditorStore } from "@/stores/tabs/group-editor-store";
-import { TAB_COLORS } from "@/stores/tabs/tab-groups";
+import { LABEL_COLORS } from "@/components/organization/label-colors";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { cn } from "@/lib/utils";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -31,20 +30,20 @@ export function TabColorPicker(props: {
   const selectedColor = props.color?.toLowerCase() ?? null;
   const customColor =
     selectedColor !== null &&
-    !TAB_COLORS.some(({ value }) => value === selectedColor);
+    !LABEL_COLORS.some(({ value }) => value === selectedColor);
   const customInput = (
     <input
       id={customColorId}
       type="color"
       aria-label="Custom tab color"
-      value={props.color ?? TAB_COLORS[1].value}
+      value={props.color ?? LABEL_COLORS[1].value}
       onChange={(event) => props.onChange(event.currentTarget.value)}
       className="absolute inset-0 size-full min-w-0 cursor-pointer appearance-none rounded-full border-0 p-0 opacity-0"
     />
   );
   return (
     <div role="group" aria-label="Color" className="flex flex-wrap gap-1 p-1">
-      {TAB_COLORS.map(({ name, value }) => {
+      {LABEL_COLORS.map(({ name, value }) => {
         const button = (
           <button
             key={value}
@@ -121,13 +120,9 @@ export function TabAppearanceMenu(props: { readonly tab: HeaderTab }) {
 }
 /**
  * Every task tab's organization menu, whatever its task's cloud lookup says.
- *
- * The lookup used to choose between two menus, and a task whose context had
- * not landed - or had landed as local-homed - got a separate menu over a
- * separate, machine-local set of groups. There is one set of groups now, the
- * account's, so the lookup decides nothing but whether the task's labels may
- * be changed; a task created moments ago is offered the same groups as any
- * other, and the host holds the assignment until the task reaches the cloud.
+ * The lookup decides nothing but whether the task's labels may be changed; a
+ * task created moments ago is offered the same labels as any other, and the
+ * host holds the assignment until the task reaches the cloud.
  */
 function EpicOrganizationMenu(props: {
   readonly tab: Extract<HeaderTab, { kind: "epic" }>;
@@ -151,9 +146,6 @@ function EpicOrganizationMenu(props: {
         rightsUnknown={rights.rightsUnknown}
         title={props.tab.name}
         canEdit={rights.canEdit}
-        onEditGroup={(anchorId) =>
-          useGroupEditorStore.getState().request(anchorId)
-        }
       />
     </>
   );

@@ -8,12 +8,7 @@ import {
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
-import type { EpicViewTab } from "@/stores/epics/canvas/types";
-import { flattenStripItemRefs, type StripItem } from "@/stores/tabs/layout";
-import { useTabsStore } from "@/stores/tabs/store";
-import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
 import { recordOrganizationCommand } from "./organization-fixture-commands";
 import {
   FIXTURE_ORGANIZATION_OWNER_ID,
@@ -21,27 +16,16 @@ import {
 } from "./organization-seed";
 
 /**
- * The account behind the groups `organization-seed.ts` puts on the strip, for
- * the fixtures whose drivers CHANGE a group's membership.
+ * The account the real-Chrome fixtures are signed in as, holding the labels
+ * `seedTaskLabelColors` put on each task.
  *
- * The seed is the display plane alone. A drop into or out of an account group
- * is refused before the layout is written unless the account can be told about
- * it (`groupDropCannotBeSaved`), and that question is asked of this context -
- * so a fixture that drags a row into a group and has no context seeds a group
- * no drop can touch. A fixture that only measures where a group is drawn needs
- * the seed and nothing here.
- *
- * The view is DERIVED from the same stores the seed writes, so the two cannot
- * disagree: a view that did not hold the seeded group would pass the guard and
- * then send the wrong command.
+ * The view is DERIVED from the same store the seed writes, so the two cannot
+ * disagree. The account accepts every command it is sent and keeps a record
+ * of it (`organization-fixture-commands.ts`) for the drivers to read.
  */
 export function FixtureOrganizationContext(props: {
   readonly children: ReactNode;
 }): ReactNode {
-  const groups = useTabsStore((state) => state.groups);
-  const customizations = useTabsStore((state) => state.customizations);
-  const items = useTabsStore((state) => state.items);
-  const tabsById = useEpicCanvasStore((state) => state.tabsById);
   const taskLabels = useSeededTaskLabelsByTaskId();
   const value = useMemo<OrganizationContextValue>(
     () => ({
@@ -49,19 +33,8 @@ export function FixtureOrganizationContext(props: {
       supported: true,
       hostSupport: true,
       userId: FIXTURE_ORGANIZATION_OWNER_ID,
-      ...organizationViewSource(
-        organizationViewOf({
-          groups,
-          customizations,
-          items,
-          tabsById,
-          taskLabels,
-        }),
-      ),
+      ...organizationViewSource(organizationViewOf(taskLabels)),
       register: () => () => undefined,
-      // The account accepts what the drop sends. The move itself is written
-      // to the tabs store by the drop, which is what the drivers read; this
-      // is the report the guard insists on being able to make.
       command: (action) => {
         recordOrganizationCommand(action);
         return Promise.resolve(undefined);
@@ -69,7 +42,7 @@ export function FixtureOrganizationContext(props: {
       refresh: () => Promise.resolve(undefined),
       openDialog: () => undefined,
     }),
-    [groups, customizations, items, tabsById, taskLabels],
+    [taskLabels],
   );
   return (
     <OrganizationContext value={value}>{props.children}</OrganizationContext>
@@ -87,55 +60,13 @@ const FIXTURE_CLIENT = new HostClient<HostRpcRegistry>({
   }),
 });
 
-type CanvasTabs = Readonly<Record<string, EpicViewTab | undefined>>;
-
-/**
- * The account's projection of what the tabs store holds: every stamped group
- * and its members in the order the strip draws them, keyed by the task id the
- * drop's own command uses, and the labels the fixture seeded on each task.
- */
-function organizationViewOf(input: {
-  readonly groups: TabGroups | undefined;
-  readonly customizations: TabCustomizations | undefined;
-  readonly items: ReadonlyArray<StripItem>;
-  readonly tabsById: CanvasTabs;
-  readonly taskLabels: Readonly<Record<string, ReadonlyArray<TaskLabel>>>;
-}): OrganizationView {
-  const { groups, customizations, items, tabsById, taskLabels } = input;
-  // Equality, not truthiness: the account this context reports is the one
-  // the fixtures sign in as and stamp with, so a row owned by anyone else is
-  // not this account's to show. Truthiness would quietly adopt it.
-  const drawn = Object.entries(groups ?? {}).filter(
-    ([, group]) => group.organizationOwnerId === FIXTURE_ORGANIZATION_OWNER_ID,
-  );
-  const isDrawn = (groupId: string): boolean =>
-    drawn.some(([id]) => id === groupId);
-  const taskIdOf = (tabId: string): string | undefined =>
-    tabsById[tabId]?.epicId;
-  const nextPosition = new Map<string, number>();
-  const memberships = items.flatMap((item) =>
-    flattenStripItemRefs(item).flatMap((ref) => {
-      if (ref.kind !== "epic") return [];
-      const taskId = taskIdOf(ref.id);
-      const groupId = customizations?.[`epic:${ref.id}`]?.groupId;
-      if (taskId === undefined || !groupId || !isDrawn(groupId)) return [];
-      const position = nextPosition.get(groupId) ?? 0;
-      nextPosition.set(groupId, position + 1);
-      return [{ taskId, groupId, position }];
-    }),
-  );
+/** The account's view: the labels the fixture seeded on each task. */
+function organizationViewOf(
+  taskLabels: Readonly<Record<string, ReadonlyArray<TaskLabel>>>,
+): OrganizationView {
   return {
     catalog: [],
-    groups: {
-      version: "1",
-      groups: drawn.map(([groupId, group], position) => ({
-        groupId,
-        name: group.name,
-        color: group.color,
-        position,
-      })),
-      memberships,
-    },
+    groups: { version: "1", groups: [], memberships: [] },
     appearances: [],
     taskLabels: Object.fromEntries(
       Object.entries(taskLabels).map(([taskId, labels]) => [

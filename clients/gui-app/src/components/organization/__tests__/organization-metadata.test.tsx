@@ -124,7 +124,6 @@ describe("organization history metadata", () => {
       version: "0",
     };
     const fallback: DrawnTaskOrganization = {
-      group: null,
       labels: [importedLabel],
     };
     act(() => {
@@ -145,7 +144,6 @@ describe("the labels History shows first", () => {
   // person's own `beta` and `Alpha`: the order the sidebar bar draws them in
   // puts their own by name, ignoring case, and other people's after.
   const fallback: DrawnTaskOrganization = {
-    group: null,
     labels: [
       customTaskLabel({ ownerId: "user-2", name: "Gamma", color: "#c58af9" }),
       ownTaskLabel("beta", "#8ab4f8"),
