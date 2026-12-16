@@ -27,6 +27,7 @@ import {
   FileDiff,
   FilePlus,
   Eye,
+  EyeClosed,
   GitPullRequest,
   Lock,
   Smartphone,
@@ -600,7 +601,8 @@ interface ActiveChatTile {
  * in, the pick is also the view the bots made after it start in.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
  * out of its way. A separator heads it, drawn only with the item, since it
- * opens a group of its own.
+ * opens a group of its own. Its eye is the chat's: open in Detailed view,
+ * shut in the conversation.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
@@ -623,7 +625,7 @@ export function DetailedViewMenuItem(props: {
           props.onSwitched();
         }}
       >
-        <Eye aria-hidden />
+        {detailed ? <Eye aria-hidden /> : <EyeClosed aria-hidden />}
         {detailed ? "Leave detailed view" : "Detailed view"}
       </DropdownMenuItem>
     </>
