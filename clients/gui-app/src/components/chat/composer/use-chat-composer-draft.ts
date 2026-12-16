@@ -164,6 +164,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
+  // Whether the editor has shown the stored draft: a box that took text only
+  // has not, until the draft is first applied to it.
+  const showsStoredDraftRef = useRef(followsStoredDraft);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
     const editor = followsStoredDraft ? readyEditor(editorRef) : null;
@@ -183,14 +186,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    if (cleared || draft === undefined) {
-      editor.resetContent(
-        draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
-        draft?.selection ?? EMPTY_COMPOSER_SELECTION,
-      );
-    } else if (shouldSyncDraft(editor, draft)) {
-      editor.syncContent(draft.content, draft.selection);
-    }
+    const shown = showsStoredDraftRef.current;
+    showsStoredDraftRef.current = true;
+    showDraft(editor, draft, cleared, shown);
   }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
@@ -293,6 +291,29 @@ function readyEditor(
 ): ComposerPromptEditorHandle | null {
   const editor = editorRef.current;
   return editor !== null && editor.isReady() ? editor : null;
+}
+
+/**
+ * Puts the stored draft in the editor. Shown for the first time (not
+ * `shown`), it is not an edit the person made in this box: no undo goes back
+ * to the box before it.
+ */
+function showDraft(
+  editor: ComposerPromptEditorHandle,
+  draft: DraftState | undefined,
+  cleared: boolean,
+  shown: boolean,
+): void {
+  if (cleared || draft === undefined) {
+    editor.resetContent(
+      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+    );
+  } else if (!shown) {
+    editor.resetContent(draft.content, draft.selection);
+  } else if (shouldSyncDraft(editor, draft)) {
+    editor.syncContent(draft.content, draft.selection);
+  }
 }
 
 function shouldSyncDraft(

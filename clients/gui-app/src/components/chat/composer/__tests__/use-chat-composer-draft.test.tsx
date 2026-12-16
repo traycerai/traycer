@@ -185,7 +185,7 @@ const EMPTY_DOC: JsonContent = {
 const EMPTY_SELECTION = { from: 1, to: 1 } as const;
 
 function fakeHandle(ready: boolean) {
-  const { handle, setContent, syncContent, markReady } =
+  const { handle, setContent, syncContent, resetContent, markReady } =
     createFakeComposerPromptEditorHandle({
       ready,
       content: doc(""),
@@ -198,6 +198,7 @@ function fakeHandle(ready: boolean) {
     handle,
     setContent,
     syncContent,
+    resetContent,
     markReady: () => {
       markReady(true);
     },
@@ -1044,9 +1045,9 @@ describe("useChatComposerDraft while the box does not follow the stored draft", 
     expect(result.current.draftHasText).toBe(false);
   });
 
-  it("shows the row once it starts to follow, though it was there before and never changed", () => {
+  it("shows the row once it starts to follow, though it was there before and never changed, as the box's start so undo stays within it", () => {
     const taskId = "task-starts-following";
-    const { handle, syncContent } = fakeHandle(true);
+    const { handle, syncContent, resetContent } = fakeHandle(true);
     const editorRef = { current: handle as ComposerPromptEditorHandle | null };
     act(() => {
       useComposerDraftStore
@@ -1056,15 +1057,33 @@ describe("useChatComposerDraft while the box does not follow the stored draft", 
     const { result, rerender } = renderFollowing(taskId, editorRef, {
       follows: false,
     });
-    expect(syncContent).not.toHaveBeenCalled();
+    expect(resetContent).not.toHaveBeenCalled();
 
     rerender({ follows: true });
 
-    expect(syncContent).toHaveBeenCalledTimes(1);
-    expect(syncContent).toHaveBeenCalledWith(doc("earlier"), null);
+    expect(resetContent).toHaveBeenCalledTimes(1);
+    expect(resetContent).toHaveBeenCalledWith(doc("earlier"), null);
+    expect(syncContent).not.toHaveBeenCalled();
     expect(result.current.draftHasText).toBe(true);
     rerender({ follows: true });
+    expect(resetContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("syncs a row stored after it started to follow, and resets nothing, for a box that followed from mount", () => {
+    const taskId = "task-follows-from-mount";
+    const { handle, syncContent, resetContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    renderFollowing(taskId, editorRef, { follows: true });
+
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(epic1Chat(taskId), doc("stored later"), null);
+    });
+
     expect(syncContent).toHaveBeenCalledTimes(1);
+    expect(syncContent).toHaveBeenCalledWith(doc("stored later"), null);
+    expect(resetContent).not.toHaveBeenCalled();
   });
 });
 

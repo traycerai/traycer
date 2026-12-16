@@ -588,7 +588,7 @@ for (const storedFirst of [false, true]) {
   });
 }
 
-test("a draft the chat holds when its box is drawn stays out of the box until the answer, which shows it with nothing typed, and the next keystroke adds to it", async ({
+test("a draft the chat holds when its box is drawn stays out of the box until the answer, which shows it with nothing typed, Undo does not take it back, and the next keystroke adds to it", async ({
   page,
 }) => {
   const draft = await openDraftWithText(
@@ -607,6 +607,10 @@ test("a draft the chat holds when its box is drawn stays out of the box until th
 
   await expect(box).toHaveText(EARLIER);
   await expect(box).toBeFocused();
+  // Showing the draft was no edit of the person's: Undo has nothing to undo.
+  await page.keyboard.press("ControlOrMeta+z");
+  await nextFrames(page, 3);
+  await expect(box).toHaveText(EARLIER);
   await page.keyboard.type(" and more");
   await expect(box).toHaveText(`${EARLIER} and more`);
   await expect
@@ -623,7 +627,16 @@ const TYPED_AS_IS = [
   "- a list item",
   "1. a numbered item",
   "see https://example.com/a and **bold** _it_ `code` ~~gone~~",
+  // Shift+Enter between the lines: indentation and the blank line are kept.
+  "    first\n\nsecond",
 ];
+
+/** The box's lines as its paragraphs hold them, spaces and empty ones kept. */
+function boxLines(box: Locator): Promise<string[]> {
+  return box.evaluate((element) =>
+    Array.from(element.querySelectorAll("p"), (line) => line.textContent),
+  );
+}
 
 test("whatever is typed in a new task's box before the answer is queued and sent exactly as typed", async ({
   page,
@@ -633,9 +646,12 @@ test("whatever is typed in a new task's box before the answer is queued and sent
   const box = taskBox(page);
   await expect(box).toBeFocused();
   for (const [index, text] of TYPED_AS_IS.entries()) {
-    await page.keyboard.type(text);
+    for (const [line, typed] of text.split("\n").entries()) {
+      if (line > 0) await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(typed);
+    }
     await nextFrames(page, 3);
-    await expect(box).toHaveText(text);
+    await expect.poll(() => boxLines(box)).toEqual(text.split("\n"));
     // Lines of text, and nothing else: no block, link or mark.
     await expect(box.locator("*:not(p):not(br)")).toHaveCount(0);
     await page.keyboard.press("Enter");

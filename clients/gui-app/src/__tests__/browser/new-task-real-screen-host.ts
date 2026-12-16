@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -73,7 +74,8 @@ export interface NewTaskRealScreenApi {
  *   once;
  * - `transport()` is the chat's transport in order: `stream:chat.subscribe`
  *   for each time its stream opens, `chat.snapshot` where its snapshot was
- *   delivered, and `chat.send <text>` for each message it was asked to send;
+ *   delivered, and `chat.send <text>` for each message it was asked to send,
+ *   one line per paragraph, an empty one a blank line;
  * - `storeChatDraft(text)` stores a draft for the chat, as another window
  *   would.
  */
@@ -211,9 +213,7 @@ export function installNewTaskRealScreen(input: {
     return {
       sendAction: (frame) => {
         if (frame.kind !== "send") return;
-        chatTransport.push(
-          `chat.send ${extractPlainTextFromComposerJSONContent(frame.content)}`,
-        );
+        chatTransport.push(`chat.send ${sentLines(frame.content)}`);
         queueMicrotask(() => {
           callbacks.onActionAck({
             kind: "actionAck",
@@ -457,4 +457,16 @@ function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
       String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
     ),
   };
+}
+
+/** A sent document's text, one line per paragraph, an empty one included. */
+function sentLines(content: JsonContent): string {
+  return (content.content ?? [])
+    .map((block) =>
+      extractPlainTextFromComposerJSONContent({
+        type: "doc",
+        content: [block],
+      }),
+    )
+    .join("\n");
 }

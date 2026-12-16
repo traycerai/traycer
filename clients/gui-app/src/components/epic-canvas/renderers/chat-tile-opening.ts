@@ -10,10 +10,7 @@ import type {
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
-import {
-  buildAttachmentsFromJSONContent,
-  extractPlainTextFromComposerJSONContent,
-} from "@/lib/composer/tiptap-json-content";
+import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { OpeningRows } from "@/stores/chats/rendered-messages";
 import {
   selectOpeningHandoff,
@@ -118,8 +115,8 @@ export function queueOpeningFollowUp(
   const handoff = selectOpeningHandoff(store, chat);
   if (handoff === null || handoff.messageId === null) return false;
   if (!queueCarries(input, handoff.settings)) return false;
-  const text = extractPlainTextFromComposerJSONContent(input.content).trim();
-  if (text.length === 0) return false;
+  const text = typedText(input.content);
+  if (text.trim().length === 0) return false;
   return store.attachFollowUps(
     { hostId: chat.hostId, userId: chat.userId, epicId: chat.epicId },
     chat.chatId,
@@ -162,6 +159,21 @@ function isPlainText(content: JsonContent): boolean {
     (content.marks ?? []).length === 0 &&
     (content.content ?? []).every(isPlainText)
   );
+}
+
+/**
+ * A message of only text as it was typed, one line per paragraph: blank lines
+ * and indentation are kept, as an ordinary send keeps them, so the document
+ * the driver sends (`plainTextParagraphs`) is the one in the box.
+ */
+function typedText(content: JsonContent): string {
+  return (content.content ?? [])
+    .map((paragraph) =>
+      (paragraph.content ?? [])
+        .map((node) => (node.type === "hardBreak" ? "\n" : (node.text ?? "")))
+        .join(""),
+    )
+    .join("\n");
 }
 
 /**
