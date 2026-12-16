@@ -1069,6 +1069,25 @@ describe("useChatComposerDraft while the box does not follow the stored draft", 
     expect(resetContent).toHaveBeenCalledTimes(1);
   });
 
+  it("resets nothing for the row an edit makes after the box started to follow with no row, so what was typed stays undoable", () => {
+    const taskId = "task-no-row-at-follow";
+    const { handle, resetContent } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    const { rerender } = renderFollowing(taskId, editorRef, {
+      follows: false,
+    });
+    rerender({ follows: true });
+    expect(resetContent).not.toHaveBeenCalled();
+
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), doc("T"), { from: 2, to: 2 });
+    });
+
+    expect(resetContent).not.toHaveBeenCalled();
+  });
+
   it("syncs a row stored after it started to follow, and resets nothing, for a box that followed from mount", () => {
     const taskId = "task-follows-from-mount";
     const { handle, syncContent, resetContent } = fakeHandle(true);

@@ -165,12 +165,16 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
   // Whether the editor has shown the stored draft: a box that took text only
-  // has not, until the draft is first applied to it.
+  // has not, until the bridge's first run once it follows the draft, whether
+  // or not there is a row to apply then. Nothing typed after that run is the
+  // draft being shown.
   const showsStoredDraftRef = useRef(followsStoredDraft);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
     const editor = followsStoredDraft ? readyEditor(editorRef) : null;
     if (editor === null) return;
+    const shown = showsStoredDraftRef.current;
+    showsStoredDraftRef.current = true;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       address,
@@ -186,8 +190,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    const shown = showsStoredDraftRef.current;
-    showsStoredDraftRef.current = true;
     showDraft(editor, draft, cleared, shown);
   }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {

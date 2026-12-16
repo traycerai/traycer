@@ -45,6 +45,8 @@ const COMMAND_LIKE = "/review this";
 const PASTED = " and notes";
 /** A draft the chat holds from elsewhere before the host answers. */
 const EARLIER = "Earlier note";
+/** Typed in a new task's box once the host has answered. */
+const AFTER_THE_ANSWER = "Typed after the answer";
 /** Where the caret is left in `UNSENT`: this many characters from its end. */
 const CARET_BACK = 5;
 
@@ -618,6 +620,26 @@ test("a draft the chat holds when its box is drawn stays out of the box until th
     .toContain(`${EARLIER} and more`);
   const rows = await storedComposerRows(page);
   expect(rows.split(EARLIER).length - 1).toBe(1);
+});
+
+test("a new task's box with no draft stored and nothing typed at the answer can undo what is typed after it", async ({
+  page,
+}) => {
+  const draft = await openDraftWithText(page, PROMPT, "ack=held&pending=1");
+  const reservation = await pressSend(page, draft);
+  const box = taskBox(page);
+  await expect(box).toBeFocused();
+
+  await acknowledge(page, reservation);
+  await nextFrames(page, 10);
+  await expect(box).toHaveText("");
+  await expect(box).toBeFocused();
+
+  // The first keystroke stores the chat's first draft row.
+  await page.keyboard.type(AFTER_THE_ANSWER);
+  await expect.poll(() => storedComposerRows(page)).toContain(AFTER_THE_ANSWER);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(box).toHaveText("");
 });
 
 /** Text a richer box would turn into a code block, lists, a link and marks. */
