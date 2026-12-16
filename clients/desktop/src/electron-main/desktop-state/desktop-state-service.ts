@@ -3154,7 +3154,7 @@ export class DesktopStateService {
 
   // A confirmed edit can still supersede the old file through a held
   // stamped write. Only after replay can we tell which row won. Do not
-  // leave an unanswered transient edit guarding another draft's address.
+  // leave a transient stamp guarding the disk row, even under the same ID.
   private reconcileRecoveredComposerSlots(unit: RecordUnit): void {
     const state = asRecordValue(unit.current.value?.state ?? null);
     const rows = asRecordValue(state?.drafts ?? null);
@@ -3167,7 +3167,7 @@ export class DesktopStateService {
       if (
         recovered !== null &&
         recovered.row !== null &&
-        recovered.draftId !== slot.draftId
+        (recovered.draftId !== slot.draftId || recovered.editId !== slot.editId)
       )
         this.draftTakeSlots.set(slotKey, recovered);
     }

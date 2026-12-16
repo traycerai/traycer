@@ -2964,27 +2964,25 @@ class DesktopPreferences implements PreferenceBackend {
     { key, edit, copy, listener }: OutcomeWaiter,
     result: PreferenceSendResult,
   ): void {
-    // A sibling can change the source again while main's refusal is in
-    // flight. Restore the latest served record, including a queued notice.
-    // An accepted detach must keep its own receipt.
-    if (result.outcome === "unchanged" && result.detachRecord !== undefined) {
-      let record = result.detachRecord;
-      if (copy.held !== null && copy.held.revision > record.revision)
-        record = copy.held;
-      if (copy.revision > record.revision)
-        record = {
-          revision: copy.revision,
-          value: copy.served?.json() ?? null,
-        };
-      listener?.({ ...result, detachRecord: record });
-      return;
-    }
     if (result.outcome === "refused" && edit?.operation !== undefined) {
       notifyRefusal(
         DEVICE_KEYS.has(key) ? key : policyKey(key),
         edit.operation,
         result.refusal ?? "refused",
       );
+    }
+    // A sibling can change the source while the detach is in flight.
+    // A failed handoff has no reply, but the latest served record still
+    // undoes the editor's optimistic clear. Keep accepted receipts intact.
+    if (
+      edit?.operation?.kind === "composer-detach" &&
+      (result.outcome === "unchanged" || result === NOT_APPLIED)
+    ) {
+      listener?.({
+        ...result,
+        detachRecord: latestServedRecord(copy, result.detachRecord),
+      });
+      return;
     }
     listener?.(result);
   }
@@ -3133,6 +3131,20 @@ function newCopy(value: RecordForm | null, revision: number): PreferenceCopy {
     heldEdits: new Map(),
     sentEdits: new Map(),
   };
+}
+
+function latestServedRecord(
+  copy: PreferenceCopy,
+  reply: PreferenceRecord | undefined,
+): PreferenceRecord {
+  let record = reply;
+  if (
+    copy.held !== null &&
+    (record === undefined || copy.held.revision > record.revision)
+  )
+    record = copy.held;
+  if (record !== undefined && record.revision >= copy.revision) return record;
+  return { revision: copy.revision, value: copy.served?.json() ?? null };
 }
 
 function hold(copy: PreferenceCopy, record: PreferenceRecord): void {

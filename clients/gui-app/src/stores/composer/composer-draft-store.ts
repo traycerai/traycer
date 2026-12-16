@@ -940,18 +940,20 @@ function restoreDeclinedSource(
   key: string,
   cleared: DraftState,
   persisted: unknown,
-): void {
-  if (!hasDraftMap(persisted)) return;
+): string | null {
+  if (!hasDraftMap(persisted)) return null;
   const row = parsePersistedComposerDrafts(
     deserializedEntries({ [key]: persisted.drafts[key] }),
   )[key];
-  if (row === undefined) return;
+  if (row === undefined) return null;
   const canvas = savedWindowAnnotations(persisted)[key] ?? [];
+  let restoredId: string | null = null;
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = state.drafts[key];
       if (current === undefined || projectedClears.get(current) !== cleared)
         return state;
+      restoredId = row.draftId;
       return {
         drafts: withRowAt(state.drafts, key, {
           ...row,
@@ -961,6 +963,7 @@ function restoreDeclinedSource(
       };
     });
   });
+  return restoredId;
 }
 
 /** A clone can open immediately. Only main can authorize removal of the
@@ -1006,6 +1009,7 @@ export function detachDesktopComposerDraft(
   detachingComposerIds.add(resolvedId);
   detachComposerDraftAfterDispatch(address);
   const cleared = readComposerDraftSnapshot(address);
+  let restoredId: string | null = null;
   return preferenceStorage
     .sendEdit(
       COMPOSER_DRAFTS_KEY,
@@ -1020,9 +1024,14 @@ export function detachDesktopComposerDraft(
       if (preferenceStorage.editClearRevision() !== revision) return null;
       const record = detachRecord?.value;
       if (!isRecord(record)) return null;
-      if (outcome === "unchanged")
-        restoreDeclinedSource(operation.key, cleared, record.state);
-      if (outcome !== "applied") return null;
+      if (outcome !== "applied") {
+        restoredId = restoreDeclinedSource(
+          operation.key,
+          cleared,
+          record.state,
+        );
+        return null;
+      }
       const acceptedId = acceptedDetachId(
         record,
         resolvedId,
@@ -1057,6 +1066,10 @@ export function detachDesktopComposerDraft(
     })
     .finally(() => {
       detachingComposerIds.delete(resolvedId);
+      // Restoration bypasses the usual draft projection. A connected mirror
+      // can schedule it only after this window releases the temporary guard.
+      if (restoredId !== null && composerDraftIsDirty(restoredId))
+        notifyDraftLocalEdit(restoredId);
     });
 }
 
