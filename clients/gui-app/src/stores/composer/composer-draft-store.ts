@@ -1133,7 +1133,7 @@ function projectedGeneration(
   )
     return 1;
   return jsonValuesEqual(previous.content, content)
-    ? previous.generation
+    ? Math.max(1, previous.generation)
     : previous.generation + 1;
 }
 

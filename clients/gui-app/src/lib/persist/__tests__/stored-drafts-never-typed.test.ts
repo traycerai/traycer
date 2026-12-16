@@ -1368,3 +1368,46 @@ it("keeps a sibling successor dirty when the previous text is acknowledged", asy
   expect(reopened.composer.composerDraftIsDirty("successor")).toBe(true);
   await expectUpsert(reopened, "successor", content);
 });
+
+it("protects a sibling's pending paste over an unchanged host document from a host delete", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {},
+    },
+    null,
+  );
+  const first = await harness.openRenderer(main, ledger, "w1");
+  const host = mountEchoHost(first, identity.hostId);
+  harness.cleanup.push(() =>
+    first.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  const draftId = "own-document";
+  first.composer.applyComposerHostDocument(
+    mirroredDraft({
+      draftId,
+      kind: "chat-composer",
+      chatId: address.chatId,
+      content: typedDocument("text"),
+    }),
+  );
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const paste = imageDocument({ b64content: "pending" });
+  sibling.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    paste,
+    { from: 2, to: 2 },
+  );
+  await main.flush();
+  expect(first.composer.composerDraftIsDirty(draftId)).toBe(true);
+  host.emitDelete(draftId, 2);
+  await main.flush();
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: paste,
+  });
+});
