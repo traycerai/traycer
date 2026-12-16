@@ -1010,10 +1010,82 @@ function unreadLedger() {
       fence = next;
       for (const listener of listeners) listener({ kind: "ledger-ready" });
     },
+    clear(next: { generation: number; cutoff: number }) {
+      fence = next;
+      for (const listener of listeners) listener({ kind: "cleared" });
+    },
   };
 }
 
 describe("landing drafts while the import ledger cannot be read", () => {
+  it("cuts pre-Clear task windows from unread recovery, disk, and retained roots", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("old-tab", "Old task state"),
+        canvasByTabId: { "old-tab": { image: "old-image" } },
+        tabStripLayout: {
+          version: 2,
+          items: [{ kind: "tab", ref: { kind: "epic", id: "old-tab" } }],
+        },
+        landingDrafts: [draft("old-draft")],
+        activeLandingDraftId: "old-draft",
+      }),
+    );
+
+    faults.readFailures = 1;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.loadedAuthoritatively()).toBe(false);
+    const ledger = unreadLedger();
+    store.bindClearFence(ledger);
+    store.isolateLanding();
+    ledger.clear({ generation: 1, cutoff: 1 });
+    expect(store.allLandingRoots()).toEqual([
+      {},
+      {},
+      {},
+      [],
+      [],
+      {},
+      {},
+      undefined,
+    ]);
+
+    await store.flush();
+
+    const saved = await readFile(filePath, "utf8");
+    expect(saved).not.toContain("old-tab");
+    expect(saved).not.toContain("old-image");
+    expect(saved).not.toContain("Old task state");
+    expect(saved).not.toContain("old-draft");
+    expect(JSON.parse(saved)).toMatchObject({
+      landingClearGeneration: 1,
+      landingByAccount: {},
+      landingDraftLineage: {},
+      windows: {
+        "window-a": {
+          epicTabs: [],
+          activeTabId: null,
+          canvasByTabId: {},
+          landingDrafts: [],
+          activeLandingDraftId: null,
+        },
+      },
+    });
+    expect(store.allLandingRoots()).toEqual([
+      {},
+      {},
+      {},
+      [],
+      [],
+      {},
+      {},
+      undefined,
+    ]);
+  });
+
   it.each([
     { cutoff: 2, kept: true },
     { cutoff: 3, kept: false },

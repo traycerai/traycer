@@ -275,6 +275,7 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);
     try {
+      bridge.setLandingAdmission(null);
       await expect(
         bridge.update({
           epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],

@@ -1209,6 +1209,111 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("account-bound epic tab moves", () => {
+  it("keeps a tab only at its seeded destination when the account changes during create", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-epic-move-race-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    const stayed = { id: "tab-b", epicId: "epic-b", name: "Beta" };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved, stayed],
+        activeTabId: moved.id,
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+      const seeded = vi.fn();
+      windows.registry.duringCreate = () => {
+        seeded(windows.snapshots.getWindowSnapshots());
+        setAccountSession(windows.session, "account-b", "fixture-b", true);
+      };
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+          101,
+          moved.epicId,
+          moved.name,
+          moved.id,
+        ),
+      ).resolves.toEqual({ result: "queued-discard", windowId: "" });
+      expect(seeded).toHaveBeenCalledWith(
+        expect.objectContaining({
+          "window-a": expect.objectContaining({
+            epicTabs: [stayed],
+            canvasByTabId: {},
+          }),
+          "created-1": expect.objectContaining({
+            epicTabs: [moved],
+            canvasByTabId: { [moved.id]: { layout: "split" } },
+          }),
+        }),
+      );
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([]);
+      await loadWindowAccount(windows, 101, "account-b", "rebind-source-b");
+      await loadWindowAccount(windows, 1001, "account-b", "rebind-dest-b");
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([]);
+
+      setAccountSession(windows.session, ACCOUNT, "fixture-a-return", true);
+      await loadDraftPicks(windows, 101);
+      await loadWindowAccount(windows, 1001, ACCOUNT, "return-destination-a");
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([stayed]);
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([moved]);
+      expect(
+        windows.perWindowState.get("created-1").canvasByTabId[moved.id],
+      ).toEqual({ layout: "split" });
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls a seeded tab back to its source when destination creation fails", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-epic-move-rollback-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    const stayed = { id: "tab-b", epicId: "epic-b", name: "Beta" };
+    windows.registry.createFailure = new Error("destination load failed");
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved, stayed],
+        activeTabId: moved.id,
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+
+      const move = draftWindowInvoke(
+        RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+        101,
+        moved.epicId,
+        moved.name,
+        moved.id,
+      );
+      await expect(move).resolves.toMatchObject({
+        runnerHostFault: { code: null, name: "Error" },
+      });
+      await windows.snapshots.flush();
+
+      expect(windows.registry.forceCloseRequests).toEqual(["created-1"]);
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([
+        moved,
+        stayed,
+      ]);
+      expect(windows.perWindowState.get("window-a").canvasByTabId).toEqual({
+        [moved.id]: { layout: "split" },
+      });
+      expect(windows.perWindowState.get("created-1").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("created-1").canvasByTabId).toEqual({});
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   it.each([
     "move",

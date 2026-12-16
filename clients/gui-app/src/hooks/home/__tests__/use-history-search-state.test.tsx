@@ -26,6 +26,7 @@ import {
   type HistorySearchPatch,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import {
   PHONE_WIDTH,
   restoreWindowWidth,
@@ -222,6 +223,7 @@ describe("history search state hooks", () => {
       vi.useFakeTimers();
     });
     afterEach(() => {
+      act(() => bindAccountPreferences(null));
       vi.useRealTimers();
       restoreWindowWidth();
     });
@@ -277,6 +279,67 @@ describe("history search state hooks", () => {
         await router.latestLoadPromise;
       });
       expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+    });
+
+    it.each([0, HISTORY_SEARCH_DEBOUNCE_MS * 2])(
+      "drops a pending query before the next account filters after %i ms",
+      async (delay) => {
+        bindAccountPreferences({
+          accountId: "history-account-a",
+          legacyEmail: null,
+        });
+        const { router, latest, type, commit, advance } =
+          await mountRouteSearch();
+        type("query-from-account-a");
+        act(() =>
+          bindAccountPreferences({
+            accountId: "history-account-b",
+            legacyEmail: null,
+          }),
+        );
+        expect(latest().search.query).toBe("");
+        await advance(delay);
+        await commit({ ownershipScopes: ["shared"] });
+        await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+        expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+          query: "",
+          ownershipScopes: ["shared"],
+        });
+        expect(useHistorySearchStore.getState().search.query).toBe("");
+      },
+    );
+
+    it("drops account A's query after debounce while its filter navigation is pending", async () => {
+      bindAccountPreferences({
+        accountId: "history-account-a",
+        legacyEmail: null,
+      });
+      const { router, latest, type, settle, holdNextLoader } =
+        await mountRouteSearch();
+
+      type("query-from-account-a");
+      const held = holdNextLoader();
+      await act(async () => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS);
+        await held.entered;
+      });
+      act(() =>
+        bindAccountPreferences({
+          accountId: "history-account-b",
+          legacyEmail: null,
+        }),
+      );
+      act(() => latest().update({ ownershipScopes: ["shared"] }));
+      await act(async () => {
+        held.release();
+        await router.latestLoadPromise;
+      });
+      await settle();
+
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
     });
 
     describe("clearing", () => {

@@ -2199,17 +2199,10 @@ export class DesktopStateStore {
         recovered[windowId] = snapshot;
         continue;
       }
-      const original = disk.windows[windowId] ?? snapshot;
-      const recoveredLanding = {
-        ...original,
-        landingDrafts: snapshot.landingDrafts,
-        activeLandingDraftId: snapshot.activeLandingDraftId,
-      };
       const eligible =
         currentFence !== null && !this.indexUnread()
-          ? (this.recoveredWindowFilter?.(windowId, recoveredLanding) ??
-            recoveredLanding)
-          : recoveredLanding;
+          ? (this.recoveredWindowFilter?.(windowId, snapshot) ?? snapshot)
+          : snapshot;
       const split = splitLandingSnapshot(eligible);
       if (
         hasLandingRows(eligible) ||
@@ -2405,7 +2398,7 @@ export class DesktopStateStore {
       return Object.fromEntries(
         Object.entries(windows).map(([id, snapshot]) => [
           id,
-          this.admittedLandingRows(snapshot, generation, pending, fence.cutoff),
+          this.admittedWindow(snapshot, generation, pending, fence.cutoff),
         ]),
       );
     }
@@ -2434,6 +2427,35 @@ export class DesktopStateStore {
       windows: held,
     };
     return withoutLandingRows(windows);
+  }
+
+  // Only individual drafts can carry a surviving write marker. Task state
+  // belongs to the file generation, including when recovering an unread file.
+  private admittedWindow(
+    snapshot: PerWindowSnapshot,
+    generation: number,
+    pending: Readonly<Record<string, string>>,
+    cutoff: number,
+  ): PerWindowSnapshot {
+    const rows = this.admittedLandingRows(
+      snapshot,
+      generation,
+      pending,
+      cutoff,
+    );
+    if (generation >= cutoff) return rows;
+    if (!hasLandingRows(rows)) return emptyWindowAtRevision(rows);
+    const { landing } = splitLandingSnapshot(rows);
+    return {
+      ...emptyWindowAtRevision(rows),
+      landingDrafts: landing.landingDrafts,
+      activeLandingDraftId: landing.activeLandingDraftId,
+      activeRoute: landing.activeRoute,
+      landingPlacements: retainLandingPlacements(
+        landing.placements,
+        new Set(landing.landingDrafts.map(({ id }) => id)),
+      ),
+    };
   }
 
   private admittedLandingRows<T extends LandingRows>(
@@ -2676,9 +2698,10 @@ export class DesktopStateStore {
         mountedLineage = admittedLineage;
       }
     }
+    if (generation < fence.cutoff) this.unownedTasks = {};
     const unclaimed: Record<string, PerWindowSnapshot> = {};
     for (const [id, snapshot] of Object.entries(this.unclaimedLanding)) {
-      const admitted = this.admittedLandingRows(
+      const admitted = this.admittedWindow(
         snapshot,
         generation,
         pending,

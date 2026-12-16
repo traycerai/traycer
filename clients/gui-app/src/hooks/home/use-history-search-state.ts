@@ -20,6 +20,8 @@ import {
 } from "@/lib/history-search";
 import {
   captureAccountWriteLifetime,
+  subscribeAccountPreferences,
+  subscribeAccountPreferencesReset,
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -142,6 +144,13 @@ export function useRouteHistorySearchState(
     pendingQueryRef.current = null;
   }, []);
 
+  const discardDraft = useCallback(() => {
+    cancelPendingTimer();
+    latestDraftQueryRef.current = null;
+    inFlightWritesRef.current = [];
+    setDraft(null);
+  }, [cancelPendingTimer]);
+
   const hasActiveDraft = activeDraft !== null;
   useLayoutEffect(() => {
     routeQueryRef.current = routeSearch.query;
@@ -176,16 +185,13 @@ export function useRouteHistorySearchState(
         accountWriteLifetimeCurrent(queryOwner.current)
       )
         useHistorySearchStore.getState().update({ query: liveQuery });
-      cancelPendingTimer();
-      latestDraftQueryRef.current = null;
-      inFlightWritesRef.current = [];
-      setDraft(null);
+      discardDraft();
     });
     return () => {
       unsubscribe();
       cancelPendingTimer();
     };
-  }, [cancelPendingTimer, router]);
+  }, [cancelPendingTimer, discardDraft, router]);
 
   // The route owns the live truth; the ambient store owns the MEMORY. Mirror
   // every state the route reaches into the store, so the next bare entry to
@@ -308,20 +314,46 @@ export function useRouteHistorySearchState(
     [router],
   );
 
+  const discardStaleDraft = useCallback(() => {
+    if (accountWriteLifetimeCurrent(queryOwner.current)) return;
+    const previous = queryOwner.current;
+    const next = captureAccountWriteLifetime();
+    discardDraft();
+    queryOwner.current = next;
+    // An in-flight navigation may already have put the departing query
+    // in the router's search, which the next filter would inherit.
+    if (
+      previous.accountId !== null &&
+      previous.accountId !== next.accountId &&
+      hasHistorySearchParams(router.latestLocation.search)
+    )
+      dispatchRouteSearch(null, { kind: "clear" });
+  }, [discardDraft, dispatchRouteSearch, router]);
+
+  useLayoutEffect(() => {
+    const stop = subscribeAccountPreferences(discardStaleDraft);
+    const stopReset = subscribeAccountPreferencesReset(discardStaleDraft);
+    return () => {
+      stop();
+      stopReset();
+    };
+  }, [discardStaleDraft]);
+
   const flushPendingQuery = useCallback((): void => {
+    discardStaleDraft();
     pendingTimerRef.current = null;
     const nextQuery = pendingQueryRef.current;
     pendingQueryRef.current = null;
-    if (nextQuery === null || !accountWriteLifetimeCurrent(queryOwner.current))
-      return;
+    if (nextQuery === null) return;
     dispatchRouteSearch(nextQuery, {
       kind: "patch",
       patch: { query: nextQuery },
     });
-  }, [dispatchRouteSearch]);
+  }, [discardStaleDraft, dispatchRouteSearch]);
 
   const update = useCallback(
     (patch: HistorySearchPatch): void => {
+      discardStaleDraft();
       if (isQueryOnlyPatch(patch)) {
         cancelPendingTimer();
         const nextQuery = patch.query;
@@ -378,7 +410,12 @@ export function useRouteHistorySearchState(
         patch: effectivePatch,
       });
     },
-    [cancelPendingTimer, dispatchRouteSearch, flushPendingQuery],
+    [
+      cancelPendingTimer,
+      discardStaleDraft,
+      dispatchRouteSearch,
+      flushPendingQuery,
+    ],
   );
 
   const clear = useCallback((): void => {
