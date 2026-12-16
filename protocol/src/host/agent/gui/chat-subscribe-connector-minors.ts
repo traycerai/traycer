@@ -16,3 +16,6 @@ export const CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR = 59;
  * the skill change card.
  */
 export const CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR = 61;
+
+/** Reserved until the app can display a host-stamped trigger proposal. */
+export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;

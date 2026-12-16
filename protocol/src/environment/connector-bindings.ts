@@ -41,6 +41,50 @@ const triggerParameters = lazySchema(() =>
     ),
 );
 
+const proposalField = lazySchema(() =>
+  z
+    .string()
+    .regex(/^[^\r\n\u2028\u2029]+$/u)
+    .trim()
+    .min(1),
+);
+
+/** A single proposed rule. A disconnected scope can still be named by slug. */
+export const triggerProposalRuleSchema = lazySchema(() =>
+  z.strictObject({
+    catalogueId: proposalField.max(128),
+    scopeKey: proposalField.max(255).refine((key) => {
+      const separator = key.indexOf(":");
+      return (
+        separator !== 0 &&
+        (separator < 0 || key.slice(separator + 1).trim() !== "")
+      );
+    }, "Malformed scope key"),
+    eventKind: proposalField.max(255),
+    filters: z
+      .record(
+        identifier,
+        z.union([
+          z.string().max(2_048),
+          z.number().finite(),
+          z.boolean(),
+          z.array(z.string().max(2_048)).max(64),
+        ]),
+      )
+      .refine(
+        (value) => triggerParameters.safeParse(value).success,
+        "Too many or oversized filters",
+      ),
+  }),
+);
+
+export const triggerProposalInputSchema = lazySchema(() =>
+  triggerProposalRuleSchema.extend({
+    scopeLabel: proposalField.max(255),
+    reason: proposalField.max(300),
+  }),
+);
+
 export const connectorBindingSchema = lazySchema(() =>
   z.strictObject({
     id: identifier,

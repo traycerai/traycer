@@ -60,7 +60,10 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
-import { connectorProposalStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  connectorProposalStampSchema,
+  triggerProposalStampSchema,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
   agentFailureSchema,
@@ -667,6 +670,7 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
     // (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). Optional for the same reason as
     // `quotedPersonMessage`.
     skillChange: toolCallSkillChangeSchema.optional(),
+    triggerProposal: triggerProposalStampSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

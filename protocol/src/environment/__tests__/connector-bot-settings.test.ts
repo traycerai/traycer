@@ -13,6 +13,8 @@ import {
   connectorBindingWriteSchema,
   botTelegramClaimAnswerReaderSchema,
   botTelegramClaimAnswerSchema,
+  connectorBindingAllowRequestSchema,
+  connectorBindingDetailsReaderSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -426,6 +428,70 @@ describe("connector binding wire", () => {
         supportsPause: true,
       }),
     ).toEqual({ bindings: [binding] });
+  });
+
+  it("accepts the strict Allow request keyed by the proposal and rule", () => {
+    const request = {
+      ...BOT,
+      proposalRef: "proposal-block-1",
+      installKey: "install-1",
+      installSnapshot: {
+        state: "connected",
+        installKeys: ["install-1"],
+      },
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+    };
+
+    expect(connectorBindingAllowRequestSchema.parse(request)).toEqual(request);
+    expect(
+      connectorBindingAllowRequestSchema.safeParse({
+        ...request,
+        scopeKind: "project",
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorBindingAllowRequestSchema.safeParse({
+        ...request,
+        unreviewed: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reads originRef through the detail readers while leaving the legacy reader separate", () => {
+    const details = {
+      ...binding,
+      paused: false,
+      origin: "chat",
+      originRef: "proposal-block-1",
+    };
+
+    expect(connectorBindingDetailsReaderSchema.parse(details)).toEqual(details);
+    expect(
+      connectorBindingDetailsReaderSchema.parse({
+        ...details,
+        originRef: null,
+      }),
+    ).toEqual({ ...details, originRef: null });
+    const olderDetails = connectorBindingDetailsReaderSchema.parse(binding);
+    expect(olderDetails).toMatchObject({ paused: false, origin: "manual" });
+    expect(olderDetails).not.toHaveProperty("originRef");
+    expect(
+      connectorBindingDetailsListResponseReaderSchema.parse({
+        bindings: [details],
+      }),
+    ).toEqual({ bindings: [details], supportsPause: false });
+    expect(
+      connectorBindingDetailsAnswerReaderSchema.parse({ binding: details }),
+    ).toEqual({ binding: details });
+    expect(
+      connectorBindingListResponseReaderSchema.parse({
+        bindings: [details],
+      }),
+    ).toEqual({ bindings: [binding] });
+    expect(connectorBindingWriteSchema.safeParse(details).success).toBe(false);
   });
 
   it("reads an options page and drops a key added to an option", () => {

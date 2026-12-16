@@ -1123,6 +1123,9 @@ export function accumulateEvent(
           ...(event.connectorProposal === undefined
             ? {}
             : { connectorProposal: event.connectorProposal }),
+          ...(event.triggerProposal === undefined
+            ? {}
+            : { triggerProposal: event.triggerProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1189,6 +1192,9 @@ export function accumulateEvent(
           ...(event.connectorProposal === undefined
             ? {}
             : { connectorProposal: event.connectorProposal }),
+          ...(event.triggerProposal === undefined
+            ? {}
+            : { triggerProposal: event.triggerProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
