@@ -405,16 +405,21 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }
 
   it("rejects the failed write but admits a marked move when the queued sibling save restores durability", async () => {
-    const { close, windows, sourceDraft, move } = await openStagedSource();
+    const { close, windows, sourceDraft, admissionId, move } =
+      await openStagedSource();
     const failure = new Error("first window write failed");
     const write = vi
       .spyOn(durableFile, "writeFileDurably")
       .mockRejectedValueOnce(failure);
     try {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const first = windows.update("source", { activeRoute: "/settings" });
+      const first = windows.update("source", {
+        landingAdmissionId: admissionId,
+        activeRoute: "/settings",
+      });
       vi.advanceTimersToNextTimer();
       const sibling = windows.update("destination", {
+        landingAdmissionId: admissionId,
         activeRoute: "/settings/general",
       });
       const pending = move();
@@ -472,6 +477,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const separate = editAt >= batchMs;
         if (separate) await sourceReceipt;
         const siblingReceipt = windows.update("destination", {
+          landingAdmissionId: admissionId,
           activeRoute: "/settings/general",
         });
         timer.mockRestore();

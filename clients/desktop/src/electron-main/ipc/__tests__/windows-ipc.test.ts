@@ -3148,7 +3148,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     { scenario: "a neutral page", route: "/settings/general", held: false },
     { scenario: "a held draft URL with no active id", route: null, held: true },
   ])(
-    "preserves an unclaimed active draft across a neutral update and restart to $scenario",
+    "rejects an unbound layout for $scenario and preserves the saved draft across restart",
     async ({ route, held }) => {
       const directory = await mkdtemp(
         join(tmpdir(), "traycer-unclaimed-neutral-update-"),
@@ -3212,14 +3212,21 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           landingRoutePending: true,
           activeLandingDraftId: null,
         });
-        await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        const taskUpdate = {
           epicTabs: [
             { id: "neutral-epic", epicId: "neutral-epic", name: "Neutral" },
           ],
           activeTabId: null,
           activeRoute: route,
           tabStripLayout: neutralLayout,
-        });
+        };
+        await expect(
+          draftWindowInvoke(
+            RunnerHostInvoke.perWindowStateUpdate,
+            101,
+            taskUpdate,
+          ),
+        ).resolves.toMatchObject({ landingRejected: true });
         await closeDraftWindows(windows);
 
         windows = await registerDraftWindows(directory, true, false);
@@ -3228,8 +3235,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ).toMatchObject({
           landingDrafts: [],
           landingRoutePending: true,
-          activeRoute: route,
-          tabStripLayout: neutralLayout,
+          epicTabs: [],
+          activeRoute: null,
+          tabStripLayout: null,
           activeLandingDraftId: null,
         });
         setAccountSession(
@@ -3245,13 +3253,21 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ).toMatchObject({
           landingDrafts: [{ id: draftId, content: draft.content }],
           activeLandingDraftId: draftId,
-          activeRoute: route ?? `/draft/${draftId}`,
-          tabStripLayout: neutralLayout,
+          activeRoute: `/draft/${draftId}`,
+          epicTabs: [],
+          tabStripLayout: null,
           landingPlacements: [
             expect.objectContaining({
               ref: { kind: "draft", id: draftId },
             }),
           ],
+        });
+        await admittedWindowUpdate(windows, 101, taskUpdate);
+        expect(
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+        ).toMatchObject({
+          ...taskUpdate,
+          landingDrafts: [{ id: draftId, content: draft.content }],
         });
       } finally {
         windowRenameFault.unreadablePath = "";

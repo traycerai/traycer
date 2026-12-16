@@ -330,6 +330,7 @@ function createCall(sandbox: ToolCallSandboxCreated | null): ReactNode {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={sandbox}
+      skillChange={null}
       variant="card"
       headerFindUnitId={null}
     />

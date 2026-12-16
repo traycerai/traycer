@@ -4,11 +4,19 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { useHostTaskListRead } from "@/hooks/epic/use-host-task-list-read";
+import { updateEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
+import {
+  directHistoryGrant,
+  taskContextsAt14,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-a";
 const USER_ID = "user-test";
-const TASK_IDS = ["task-1", "task-2"];
+const TASK_ID = "task-1";
+const TASK_IDS = [TASK_ID, "task-2"];
+const LOCAL_TITLE = "Fresh local title";
 const SECOND = 1_000;
 
 const requestWithSignal = vi.fn();
@@ -61,15 +69,28 @@ function failure(): Error {
   return new Error("The host did not answer.");
 }
 
-function renderRead() {
+function renderRead(taskIds: readonly string[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const wrapper = ({ children }: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, children);
-  return renderHook(() => useHostTaskListRead(HOST_ID, TASK_IDS, USER_ID), {
-    wrapper,
-  });
+  const rendered = renderHook(
+    ({ ids }: { readonly ids: readonly string[] }) =>
+      useHostTaskListRead(HOST_ID, ids, USER_ID),
+    { initialProps: { ids: taskIds }, wrapper },
+  );
+  return { ...rendered, queryClient };
+}
+
+function foundTitle(
+  response: GetTaskContextsResponse | undefined,
+  taskId: string,
+): string | null {
+  const result = response?.tasks[taskId];
+  return result?.status === "found"
+    ? (result.task.epic?.light?.title ?? null)
+    : null;
 }
 
 /** Lets what is due by now run, and what that starts. */
@@ -98,10 +119,74 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("useHostTaskListRead after a failed read", () => {
+describe("useHostTaskListRead", () => {
+  it("keeps a write-through title visible and stops asking when host answers repeat", async () => {
+    requestWithSignal.mockImplementation(
+      () =>
+        new Promise<GetTaskContextsResponse>((resolve) => {
+          setTimeout(
+            () =>
+              resolve(
+                taskContextsAt14(
+                  [TASK_ID],
+                  [
+                    {
+                      kind: "cloud-found",
+                      taskId: TASK_ID,
+                      title: "Host's old title",
+                      grant: directHistoryGrant("owner", USER_ID),
+                      recentAt: undefined,
+                      pinned: false,
+                    },
+                  ],
+                ),
+              ),
+            10,
+          );
+        }),
+    );
+
+    const rendered = renderRead([TASK_ID]);
+    const unsubscribe = rendered.queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (event.type !== "updated" || event.action.type !== "success") return;
+        const key: unknown = event.query.queryKey;
+        if (!Array.isArray(key) || !isTaskListReadKey(key)) return;
+        updateEpicTitleInCloudTaskCaches(
+          rendered.queryClient,
+          { hostId: null, userId: USER_ID },
+          TASK_ID,
+          LOCAL_TITLE,
+        );
+      });
+    try {
+      await elapse(0);
+      expect(requestWithSignal).toHaveBeenCalledTimes(1);
+
+      for (let delivery = 0; delivery < 3; delivery += 1) {
+        await elapse(10);
+        await elapse(1);
+      }
+      expect(foundTitle(rendered.result.current, TASK_ID)).toBe(LOCAL_TITLE);
+      expect(requestWithSignal).toHaveBeenCalledTimes(1);
+
+      const nextIds = ["task-2"];
+      rendered.rerender({ ids: nextIds });
+      await elapse(0);
+      expect(requestWithSignal).toHaveBeenCalledTimes(2);
+      expect(requestWithSignal.mock.calls[1]?.[1]).toEqual({
+        taskIds: nextIds,
+      });
+    } finally {
+      rendered.unmount();
+      unsubscribe();
+    }
+  });
+
   it("asks once for the open tasks and not again when the read is answered", async () => {
     requestWithSignal.mockResolvedValue(answer("first"));
-    const { result } = renderRead();
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
@@ -114,7 +199,7 @@ describe("useHostTaskListRead after a failed read", () => {
   it("asks again after the first back-off step, not before", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockResolvedValue(answer("second"));
-    renderRead();
+    renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -127,7 +212,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("keeps asking at 5 s, 15 s and 45 s, then once a minute, while it keeps failing", async () => {
     requestWithSignal.mockImplementation(() => Promise.reject(failure()));
-    renderRead();
+    renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -159,7 +244,7 @@ describe("useHostTaskListRead after a failed read", () => {
   it("asks again at once when the host's connection comes back (guard: already so through `enabled`)", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockResolvedValue(answer("after the reconnect"));
-    const { result } = renderRead();
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -182,7 +267,7 @@ describe("useHostTaskListRead after a failed read", () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockResolvedValue(answer("third"));
-    const { result } = renderRead();
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
     expect(result.current).toBeUndefined();
 
@@ -202,7 +287,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("holds no timer once the window shows no open task on the host", async () => {
     requestWithSignal.mockImplementation(() => Promise.reject(failure()));
-    const { unmount } = renderRead();
+    const { unmount } = renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 

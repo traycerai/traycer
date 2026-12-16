@@ -758,11 +758,11 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["link-phone", "account"],
   ["usage", "account"],
   ["credits", "account"],
+  ["skills", "account"],
   ["notifications", "account"],
   ["delete-account", "account"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
-  ["skills", "personal"],
   ["permissions", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
@@ -782,6 +782,30 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["worktrees", "host"],
   ["diagnostics", "host"],
 ];
+
+/** The rail's rows by label between two group headings, in rail order. */
+function rowsBetween(heading: string, nextHeading: string): string[] {
+  const headings = Array.from(document.querySelectorAll("h2"));
+  const from = headings.find((node) => node.textContent === heading);
+  const to = headings.find((node) => node.textContent === nextHeading);
+  if (from === undefined || to === undefined) {
+    throw new Error(`the ${heading} group did not render`);
+  }
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      "[data-testid^='settings-sidebar-item-']",
+    ),
+  )
+    .filter(
+      (row) =>
+        (from.compareDocumentPosition(row) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0 &&
+        (to.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) !==
+          0,
+    )
+    .map((row) => row.textContent);
+}
 
 const GROUP_HEADING_BY_ID: Readonly<Record<SettingsSectionGroupId, string>> = {
   guide: "Guide",
@@ -918,6 +942,14 @@ describe("<SettingsSidebar /> scope groups", () => {
       expect(Object.fromEntries(filed)).toEqual(Object.fromEntries(expected));
     },
   );
+
+  it("lists Skills in the Account group, right after Credits, and not in Environment", async () => {
+    await renderRail();
+
+    const account = rowsBetween("Account", "Environment");
+    expect(account.indexOf("Skills")).toBe(account.indexOf("Credits") + 1);
+    expect(rowsBetween("Environment", "Hosts")).not.toContain("Skills");
+  });
 
   it("does not list the retired Notifications page, on any build", async () => {
     await renderRail();
@@ -1110,36 +1142,12 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   /** The Environment group's rows by label, in rail order. */
   function environmentRows(): string[] {
-    const heading = Array.from(document.querySelectorAll("h2")).find(
-      (node) => node.textContent === "Environment",
-    );
-    const next = Array.from(document.querySelectorAll("h2")).find(
-      (node) => node.textContent === "Hosts",
-    );
-    if (heading === undefined || next === undefined) {
-      throw new Error("the Environment group did not render");
-    }
-    return Array.from(
-      document.querySelectorAll<HTMLElement>(
-        "[data-testid^='settings-sidebar-item-']",
-      ),
-    )
-      .filter(
-        (row) =>
-          (heading.compareDocumentPosition(row) &
-            Node.DOCUMENT_POSITION_FOLLOWING) !==
-            0 &&
-          (next.compareDocumentPosition(row) &
-            Node.DOCUMENT_POSITION_PRECEDING) !==
-            0,
-      )
-      .map((row) => row.textContent);
+    return rowsBetween("Environment", "Hosts");
   }
 
   const PERSONAL_ROWS = [
     "Providers",
     "Connectors",
-    "Skills",
     "Permissions",
     "Agents",
     "Model routing",
@@ -1159,7 +1167,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors, Skills, Sandboxes and Storage visible under a Local pick, and hides Members", async () => {
+  it("keeps Connectors, Sandboxes and Storage visible under a Local pick, and hides Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });

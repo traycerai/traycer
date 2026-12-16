@@ -628,7 +628,7 @@ function serviceHoldingSettingsReread(
 }
 
 function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
-  expect(accountRoutes).toHaveLength(6);
+  expect(accountRoutes).toHaveLength(8);
   for (const route of accountRoutes) {
     expect(valueOf(loaded, route.key)).toBeNull();
   }

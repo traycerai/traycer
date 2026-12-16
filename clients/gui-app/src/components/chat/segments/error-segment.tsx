@@ -1,5 +1,6 @@
 import { useCallback, useContext, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight } from "lucide-react";
+import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
@@ -330,7 +331,7 @@ export function ErrorSegment({
   const sandboxRefusal = sandboxRefusalCopyFor(code, message);
   const row = {
     findUnitId,
-    message,
+    message: visibleErrorMessage(code, message),
     harnessId,
     failure,
     code,

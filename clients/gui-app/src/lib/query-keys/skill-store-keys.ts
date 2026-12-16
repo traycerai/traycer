@@ -1,3 +1,5 @@
+import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
+
 /**
  * Keys for the skill store's reads on the Skills settings page, per person
  * and environment, and for its writes.
@@ -47,6 +49,20 @@ export const skillStoreQueryKeys = {
   fileText: (userId: string | null, sha256: string | null) =>
     ["skillStore", userId, "fileText", sha256] as const,
   /**
+   * The search for the places skills apply to, its pages kept together.
+   * `environmentId` is the one it keeps to, or null for every environment.
+   */
+  places: (userId: string | null, search: SkillPlacesSearch) =>
+    [
+      "skillStore",
+      userId,
+      "places",
+      search.query,
+      search.kind,
+      search.environmentId,
+      search.taskId,
+    ] as const,
+  /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.
    */
@@ -92,4 +108,7 @@ export const skillStoreMutationKeys = {
   onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
+  /** A bot's settings finding its row for Settings ▸ Skills. */
+  browseBot: (taskId: string, chatId: string) =>
+    ["skillStore.browseBot", taskId, chatId] as const,
 };

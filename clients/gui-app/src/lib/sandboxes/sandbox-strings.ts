@@ -138,7 +138,6 @@ export function sandboxDefiningLine(): string {
 }
 
 export const YOURS_GROUP_LABEL = "Yours";
-export const SANDBOXES_YOU_STARTED_LABEL = "Sandboxes you started";
 export const IN_THIS_TASK_LABEL = "In this task";
 export const MANAGE_SANDBOXES_IN_SETTINGS = "Manage sandboxes in Settings";
 

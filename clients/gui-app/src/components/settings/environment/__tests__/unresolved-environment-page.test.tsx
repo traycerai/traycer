@@ -64,7 +64,7 @@ it("shows the failed host list and retries it without mounting a Personal page",
   scope.failed = true;
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <PersonalPageFrame section="skills">
+      <PersonalPageFrame section="mcp-servers">
         <button>Edit configuration</button>
       </PersonalPageFrame>
     </QueryClientProvider>,

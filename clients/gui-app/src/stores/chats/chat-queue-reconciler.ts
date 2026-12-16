@@ -26,7 +26,7 @@ import type {
   PendingUserMessage,
   StagedWorktreeIntentSource,
 } from "@/stores/chats/chat-session-store";
-import { queueItemCanPauseFromQueueHeader } from "@/lib/chat/queue-item-predicates";
+import { queueItemCanPauseForUser } from "@/lib/chat/queue-item-predicates";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 
@@ -2188,7 +2188,7 @@ export function withoutResolvedAcceptedQueueCancellations(
 /**
  * What the host's `pauseQueue` leaves behind, read from the ROWS. The host
  * holds every human backlog prompt it can (`queueItemCanPauseForUser`, which
- * {@link queueItemCanPauseFromQueueHeader} mirrors), and the queue's overall
+ * {@link queueItemCanPauseForUser} mirrors), and the queue's overall
  * `status` is DERIVED from the rows afterwards - `running` while any row is
  * still runnable, `paused` only when none is. So a pause has landed once no
  * row it would hold remains, whatever the derived status says: with a
@@ -2197,14 +2197,13 @@ export function withoutResolvedAcceptedQueueCancellations(
  * would never settle.
  */
 export function queuePauseSettled(queue: OpenChatQueueState): boolean {
-  return !queue.items.some(queueItemCanPauseFromQueueHeader);
+  return !queue.items.some(queueItemCanPauseForUser);
 }
 
 /**
  * What the host's `resumeQueue` leaves behind: every `paused` row released
  * to `pending`. Read from the rows for the same reason as {@link
- * queuePauseSettled}, and because the header offers Resume on
- * `items.some(paused)` regardless of `status` - a queue whose status reads
+ * queuePauseSettled}. A queue whose status reads
  * `idle` or `running` can still carry paused rows, and a resume accepted
  * against it is not settled until they are released.
  */
