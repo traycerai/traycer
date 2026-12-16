@@ -6,8 +6,16 @@ import {
   useTaskHostsView,
   type TaskHostsView,
 } from "@/hooks/epic/use-task-hosts-view";
+import {
+  pressedSandboxRows,
+  useSandboxPresses,
+  type SandboxPresses,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 
 export interface TaskSandboxRows {
   readonly hosts: TaskHostsView;
@@ -25,10 +33,11 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
   const hosts = useTaskHostsView(epicId);
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const presses = useSandboxPresses();
   const rows =
     !enabled || userId === null || list.isError
       ? []
-      : (list.data?.sandboxes ?? []);
+      : pressedListRows(list.data, presses);
   const hostIds = new Set(
     hosts.kind === "hosts"
       ? hosts.hosts
@@ -62,4 +71,11 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
       hosts.kind === "hosts" ||
       (hosts.kind === "none" && hosts.resolved === true),
   };
+}
+
+function pressedListRows(
+  list: SandboxListResponse | null | undefined,
+  presses: SandboxPresses,
+): readonly SandboxSummary[] {
+  return pressedSandboxRows(list?.sandboxes ?? null, presses) ?? [];
 }

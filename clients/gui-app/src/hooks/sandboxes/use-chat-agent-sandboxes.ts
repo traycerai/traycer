@@ -5,6 +5,10 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxListSelection } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  pressedSandboxRows,
+  useSandboxPresses,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   isDocumentVisible,
@@ -37,6 +41,7 @@ export function useChatAgentSandboxes(
     isDocumentVisible,
     isDocumentVisible,
   );
+  const presses = useSandboxPresses();
   const pending =
     useIsMutatingOf({
       predicate: (mutation) =>
@@ -54,7 +59,11 @@ export function useChatAgentSandboxes(
       (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
     return shouldPoll ? 5_000 : false;
   });
-  return data ?? chatAgentSandboxes(undefined, epicId, chatId);
+  const rows = data ?? chatAgentSandboxes(undefined, epicId, chatId);
+  return useMemo(
+    () => pressedSandboxRows(rows, presses) ?? rows,
+    [rows, presses],
+  );
 }
 
 /**

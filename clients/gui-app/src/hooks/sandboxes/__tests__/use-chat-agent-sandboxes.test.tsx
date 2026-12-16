@@ -70,6 +70,59 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
+  it("reads a row this window is suspending as suspending while the suspend is unanswered", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0, staleTime: Infinity },
+      },
+    });
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const binding = boundary.binding.current;
+    if (binding === null) throw new Error("binding not ready");
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [row({ id: "mine", state: "awake" })] },
+    });
+    let answer: () => void = () => {
+      throw new Error("the suspend has not been sent");
+    };
+    binding.auth.runSandboxVerb.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = () => resolve({ kind: "ok", settled: true, state: null });
+      }),
+    );
+    // Not visible: no poll stands in for the press.
+    const { result } = renderHook(
+      () => ({
+        rows: useChatAgentSandboxes("epic-1", "chat-1", false, false),
+        verb: useSandboxVerb("mine"),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.rows[0]?.state).toBe("awake"));
+
+    act(() => result.current.verb.mutate("suspend"));
+
+    await waitFor(() =>
+      expect(result.current.rows[0]?.state).toBe("suspending"),
+    );
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [row({ id: "mine", state: "suspended" })] },
+    });
+    await act(async () => {
+      answer();
+      await waitFor(() => expect(result.current.verb.isSuccess).toBe(true));
+    });
+    await waitFor(() =>
+      expect(result.current.rows[0]?.state).toBe("suspended"),
+    );
+  });
+
   it("stops polling when the desktop window goes off screen", async () => {
     vi.useFakeTimers();
     try {

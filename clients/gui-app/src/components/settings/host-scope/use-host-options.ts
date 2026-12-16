@@ -34,6 +34,11 @@ import {
   sandboxSummariesUnread,
 } from "@/components/settings/host-scope/host-scope-status";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  readSandboxPresses,
+  useSandboxPresses,
+} from "@/hooks/sandboxes/use-sandbox-presses";
+import { pressedHostOptions } from "@/components/settings/host-scope/pressed-host-options";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -317,7 +322,7 @@ export function useHostOptions(): HostOptions {
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
 
-  const hosts = useMemo(
+  const builtHosts = useMemo(
     () =>
       buildHostScopeOptions({
         directory: directory ?? [],
@@ -349,6 +354,11 @@ export function useHostOptions(): HostOptions {
       sandboxes,
       nowMs,
     ],
+  );
+  const presses = useSandboxPresses();
+  const hosts = useMemo(
+    () => pressedHostOptions(builtHosts, presses),
+    [builtHosts, presses],
   );
 
   // `data !== undefined` rather than `!isLoading`, because a background refetch
@@ -394,7 +404,7 @@ export function useHostOptions(): HostOptions {
           : queryClient.getQueryData<HostInstalledRecord | null>(
               runnerQueryKeys.hostInstalledRecord(management),
             );
-      return buildHostScopeOptions({
+      const built = buildHostScopeOptions({
         directory,
         registry: registry?.hosts ?? [],
         localHostId:
@@ -415,6 +425,7 @@ export function useHostOptions(): HostOptions {
         sandboxes: sandboxes?.sandboxes ?? null,
         nowMs,
       });
+      return pressedHostOptions(built, readSandboxPresses(queryClient));
     },
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,
