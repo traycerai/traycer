@@ -164,7 +164,7 @@ function ReadComparison(props: {
  * A side with no place the person may see here is left out, with the arrow
  * between them, so no arrow points from or to nothing.
  */
-function MovedChips(props: {
+export function MovedChips(props: {
   readonly from: readonly SkillPlace[];
   readonly to: readonly SkillPlace[];
   readonly owner: SkillOwner;
