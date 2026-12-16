@@ -1,7 +1,6 @@
 import {
   environmentPageSection,
   pickForConfiguration,
-  type ConfigurationId,
   type EnvironmentPageAddress,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";

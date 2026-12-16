@@ -79,9 +79,9 @@ async function callSkillStore(
   auth: SkillStoreAuth,
   userId: string,
   route: SkillsRoute,
-  body: object,
+  request: object,
 ): Promise<SkillStoreAnswer> {
-  const result = await sentThroughShell(auth, userId, route, body);
+  const result = await sentThroughShell(auth, userId, route, request);
   if (result.kind === "no_response") throw new SkillStoreUnreachableError();
   if (result.kind === "unauthorized" || result.status === 401)
     throw new Error("Sign in again.");
