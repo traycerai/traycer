@@ -1572,3 +1572,60 @@ it.each([false, true])(
     ).toEqual(content);
   },
 );
+
+it("keeps the acknowledged host revision across a stale sibling title change", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {},
+    },
+    null,
+  );
+  const first = await harness.openRenderer(main, ledger, "w1");
+  const old = mirroredDraft({
+    draftId: "acknowledged",
+    kind: "chat-composer",
+    chatId: address.chatId,
+    content: typedDocument("old"),
+  });
+  first.composer.applyComposerHostDocument(old);
+  await main.flush();
+  const content = typedDocument("new");
+  first.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    content,
+    { from: 2, to: 2 },
+  );
+  await main.flush();
+  const release = parkComposerProjection(main, "w2");
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const row = first.composer.readComposerDraftSnapshot(address);
+  first.composer.composerDraftRememberSynced(
+    old.draftId,
+    2,
+    row.generation,
+    identity.hostId,
+  );
+  await main.flush();
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .setComposerDraftTitles(address, "Retitled", "Epic");
+  await main.flush();
+  sibling.composer.setAuthoredComposerSnapshot(
+    { ...address, chatId: "other" },
+    identity.hostId,
+    typedDocument("other"),
+    { from: 1, to: 1 },
+  );
+  await main.flush();
+  release();
+  await main.flush();
+  first.composer.applyComposerHostDocument(old);
+  expect(first.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content,
+    hostRevision: 2,
+    chatTitle: "Retitled",
+  });
+});

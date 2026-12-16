@@ -1001,6 +1001,11 @@ function remappedComposerRow(
   };
 }
 
+// Revisions are comparable for the same ID unless the owners differ.
+function sameRevisionLine(left: string | null, right: string | null): boolean {
+  return left === null || right === null || left === right;
+}
+
 function withProjectedMetadata(
   retained: DraftState,
   incoming: DraftState,
@@ -1017,8 +1022,18 @@ function withProjectedMetadata(
     (moved || (!remapped && retained[pendingComposerStamp] === undefined))
       ? incoming
       : retained;
+  // A sibling can save a title from before our host acknowledgement.
+  // Keep that revision with the generation it acknowledged.
+  const sameLine = sameRevisionLine(retained.ownerHostId, incoming.ownerHostId);
+  const previousSync = sameLine ? retained.syncedGeneration : 0;
+  const hostRevision = sameLine
+    ? Math.max(retained.hostRevision, incoming.hostRevision)
+    : incoming.hostRevision;
   return {
     ...incoming,
+    hostRevision,
+    ownerHostId: incoming.ownerHostId ?? retained.ownerHostId,
+    supersedes: hostRevision > 0 ? null : incoming.supersedes,
     content: editor.content,
     selection: editor.selection,
     resetEpoch: editor.resetEpoch,
@@ -1030,7 +1045,7 @@ function withProjectedMetadata(
     syncedGeneration:
       complete && incoming.syncedGeneration === incoming.generation
         ? retained.generation
-        : retained.syncedGeneration,
+        : previousSync,
   };
 }
 
@@ -1552,10 +1567,7 @@ function draftsWithSync(
   // different owner is a different numbering and replaces rather than
   // clamps, exactly as landing does, and a null on either side is
   // "not known to be different" - which clamps, the safe half.
-  const sameLine =
-    ownerHostId === null ||
-    current.ownerHostId === null ||
-    current.ownerHostId === ownerHostId;
+  const sameLine = sameRevisionLine(current.ownerHostId, ownerHostId);
   return withRowAt(drafts, found, {
     ...current,
     // Never backward within a line. This field IS the frontier
