@@ -52,7 +52,7 @@ afterEach(unmountSkillsPage);
 
 const FROZEN_REMOVAL = "Sends the removal to an admin for approval.";
 const STOPS_HERE = "Stops on these computers. An admin decides for the rest.";
-const ORDINARY_REMOVAL = "Agents stop using it. Restore it from Deleted.";
+const ORDINARY_REMOVAL = "Agents stop using it. It stays under Deleted.";
 const SEE_LINE = "You can see Acme's settings but not change them.";
 
 function everywhere(fields: Partial<ListedSkill>): ListedSkill {

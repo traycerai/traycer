@@ -12,6 +12,8 @@ import {
   findNotice,
   historyVersion,
   listedSkill,
+  lockOf,
+  lockState,
   minutesAgo,
   mountSkillsPage,
   pageTab,
@@ -139,18 +141,14 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).frozen);
 
     await findNotice("Frozen");
     expect(shell.writes()).toEqual([
       { kind: "freeze", skillId: "notes", frozen: true, reason: "Frozen" },
     ]);
     await waitFor(() => {
-      expect(
-        within(dialog)
-          .getByRole("switch", { name: "Frozen" })
-          .getAttribute("aria-checked"),
-      ).toBe("true");
+      expect(lockState(dialog)).toBe("frozen");
     });
     expect(
       within(await findListRow("notes")).getByLabelText("Frozen"),
@@ -172,7 +170,7 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).selfEvolving);
 
     await findNotice("Unfrozen");
     expect(shell.writes()).toEqual([
@@ -199,7 +197,7 @@ describe("freezing", () => {
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+      await user.click(lockOf(dialog).frozen);
 
       await findNotice(notice);
     },
@@ -225,7 +223,7 @@ describe("freezing", () => {
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+      await user.click(lockOf(dialog).selfEvolving);
 
       await findNotice(notice);
     },
@@ -238,14 +236,10 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).frozen);
 
     await findNotice("Couldn't freeze notes.");
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(lockState(dialog)).toBe("self-evolving");
   });
 
   it("says it could not unfreeze when the unfreeze fails", async () => {
@@ -255,14 +249,10 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).selfEvolving);
 
     await findNotice("Couldn't unfreeze notes.");
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    expect(lockState(dialog)).toBe("frozen");
   });
 });
 
@@ -282,7 +272,7 @@ describe("removing and restoring", () => {
     expect(within(question).getByText("Remove notes?")).toBeTruthy();
     expect(
       within(question).getByText(
-        "Agents stop using it. Restore it from Deleted.",
+        "Agents stop using it. It stays under Deleted.",
       ),
     ).toBeTruthy();
 
@@ -678,7 +668,7 @@ describe("while a write is on its way", () => {
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
 
-  it("keeps the Frozen switch off while a decision on the same skill is on its way", async () => {
+  it("keeps the lock off while a decision on the same skill is on its way", async () => {
     const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -690,11 +680,9 @@ describe("while a write is on its way", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const lock = lockOf(dialog);
+    expect(lock.frozen.hasAttribute("disabled")).toBe(true);
+    expect(lock.selfEvolving.hasAttribute("disabled")).toBe(true);
 
     release();
     await findNotice("Declined");

@@ -828,7 +828,8 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     const detail = await screen.findByRole("dialog", {
       name: "traycer-review",
     });
-    expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
+    expect(within(detail).queryByText("Customized")).toBeNull();
     expect(
       screen
         .getByRole("tab", { name: "Built-in", hidden: true })
