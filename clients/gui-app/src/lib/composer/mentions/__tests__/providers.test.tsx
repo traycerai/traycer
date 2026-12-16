@@ -516,7 +516,7 @@ describe("mention provider registry", () => {
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
@@ -537,7 +537,7 @@ describe("mention provider registry", () => {
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
@@ -569,7 +569,7 @@ describe("mention provider registry", () => {
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
@@ -625,7 +625,7 @@ describe("mention provider registry", () => {
       .entries(
         {
           kind: "provider",
-          providerId: "chat",
+          providerId: "workers",
           stepId: "root",
           workspacePath: null,
         },
@@ -1295,7 +1295,7 @@ describe("mention preview payloads", () => {
   it("previews a Worker entry with its title, not the epic title", () => {
     const step: MentionFlowStep = {
       kind: "provider",
-      providerId: "chat",
+      providerId: "workers",
       stepId: "root",
       workspacePath: null,
     };

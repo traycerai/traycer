@@ -106,7 +106,7 @@ function ids(entries: ReadonlyArray<MentionMenuEntry>): string[] {
   return entries.map((entry) => entry.id);
 }
 
-function stepFor(providerId: "bots" | "threads" | "chat"): MentionFlowStep {
+function stepFor(providerId: "bots" | "threads" | "workers"): MentionFlowStep {
   return { kind: "provider", providerId, stepId: "root", workspacePath: null };
 }
 
@@ -371,19 +371,10 @@ describe("the @ menu of a real task", () => {
     artifacts: ReadonlyArray<ArtifactProjection>,
   ): ReadonlyArray<MentionMenuEntry> {
     return mentionProviderRegistry.entries(
-      stepFor("chat"),
+      stepFor("workers"),
       taskMenuContext({ chats, artifacts, currentChatId: null, query: "" }),
     );
   }
-
-  it("finds an archived bot by its name at the root, and leaves it out of Workers", () => {
-    const chats = [BOT, ARCHIVED_BOT, WORKER_OF_BOT];
-    expect(rootSearchIds(chats, "zeta")).toEqual(["chat:epic-1:bot-z"]);
-    expect(labels(workersStep(chats, NO_ARTIFACTS))).toEqual([
-      "Back",
-      "Review worker",
-    ]);
-  });
 
   it("shows no Workers row in a task whose only chats are bots, archived ones included", () => {
     expect(rootRowLabels([BOT, ARCHIVED_BOT])).not.toContain("Workers");
@@ -393,33 +384,42 @@ describe("the @ menu of a real task", () => {
   });
 
   it.each([
+    ["an archived bot", [ARCHIVED_BOT], "bot-z", "zeta"],
     [
       "an archived thread",
-      chat("thread-old", "Old thread", {
-        chatKind: "thread",
-        threadOf: "bot-a",
-        archivedAt: 100,
-      }),
+      [
+        chat("thread-old", "Old thread", {
+          chatKind: "thread",
+          threadOf: "bot-a",
+          archivedAt: 100,
+        }),
+      ],
+      "thread-old",
       "old thread",
     ],
     [
       "a thread under an archived bot",
-      chat("thread-z", "Zeta thread", {
-        chatKind: "thread",
-        threadOf: "bot-z",
-      }),
+      [
+        ARCHIVED_BOT,
+        chat("thread-z", "Zeta thread", {
+          chatKind: "thread",
+          threadOf: "bot-z",
+        }),
+      ],
+      "thread-z",
       "zeta thread",
     ],
     [
       "a thread nobody has written in",
-      chat("thread-new", "", { chatKind: "thread", threadOf: "bot-a" }),
+      [chat("thread-new", "", { chatKind: "thread", threadOf: "bot-a" })],
+      "thread-new",
       "new thread",
     ],
   ])(
     "finds %s at the root, and leaves it out of Workers",
-    (_name, thread, query) => {
-      const chats = [BOT, ARCHIVED_BOT, thread, WORKER_OF_BOT];
-      expect(rootSearchIds(chats, query)).toEqual([`chat:epic-1:${thread.id}`]);
+    (_name, unlisted, foundId, query) => {
+      const chats = [BOT, WORKER_OF_BOT, ...unlisted];
+      expect(rootSearchIds(chats, query)).toEqual([`chat:epic-1:${foundId}`]);
       expect(labels(workersStep(chats, NO_ARTIFACTS))).toEqual([
         "Back",
         "Review worker",
@@ -458,7 +458,7 @@ describe("the @ menu of a real task", () => {
     expect(labels(rows)).toEqual(["Back", "Review worker", "Spec discussion"]);
   });
 
-  it("offers each chat once in root search: bots and threads under their own group, the rest under Workers", () => {
+  it("offers each chat once in root search", () => {
     const thread = chat("thread-1", "Fix auth thread", {
       chatKind: "thread",
       threadOf: "bot-a",
@@ -515,7 +515,9 @@ describe("the @ menu of a real task", () => {
         query: "fix",
       });
       const root = ids(mentionProviderRegistry.rootEntries(menu).entries);
-      const step = ids(mentionProviderRegistry.entries(stepFor("chat"), menu));
+      const step = ids(
+        mentionProviderRegistry.entries(stepFor("workers"), menu),
+      );
       expect(root).not.toContain("chat:epic-1:bot-a");
       expect(root).not.toContain(`chat:epic-1:${currentChatId}`);
       expect(step).not.toContain(`chat:epic-1:${currentChatId}`);

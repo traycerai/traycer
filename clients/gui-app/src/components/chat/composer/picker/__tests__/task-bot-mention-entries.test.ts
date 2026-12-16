@@ -5,7 +5,6 @@ import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   chatMentionableInBox,
-  chatMentionEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   taskChatMentionEntry,
@@ -384,33 +383,6 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
 });
 
 describe("taskBotMentionEntries entry shape", () => {
-  it("builds the same chat mention a Workers row builds", () => {
-    const thread = chat("thread-a", "Alpha thread", {
-      chatKind: "thread",
-      threadOf: "bot-a",
-      parentId: null,
-      updatedAt: 33,
-      archivedAt: null,
-    });
-    const { bots, threads } = entriesFor([ALPHA, thread], null);
-    expect(bots).toEqual([
-      chatMentionEntry(ALPHA, {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "Alpha",
-        description: EPIC_TITLE,
-      }),
-    ]);
-    expect(threads).toEqual([
-      chatMentionEntry(thread, {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "Alpha thread",
-        description: "Alpha",
-      }),
-    ]);
-  });
-
   it("formats the id and token exactly", () => {
     expect(entriesFor([ALPHA], null).bots).toEqual([
       {
@@ -430,28 +402,21 @@ describe("taskBotMentionEntries entry shape", () => {
   });
 
   it("carries the parent id and marks an archived chat", () => {
-    const entry = chatMentionEntry(
-      chat("agent-x", "X", { parentId: "bot-a", updatedAt: 4, archivedAt: 8 }),
-      {
-        epicId: EPIC_ID,
-        epicTitle: EPIC_TITLE,
-        label: "X",
-        description: "d",
-      },
-    );
-    expect(entry.parentId).toBe("bot-a");
-    expect(entry.updatedAt).toBe(4);
-    expect(entry.archived).toBe(true);
+    const archivedWorker = chat("agent-x", "X", {
+      parentId: "bot-a",
+      updatedAt: 4,
+      archivedAt: 8,
+    });
+    const [entry] = entriesFor([ALPHA, archivedWorker], null).unlisted;
+    expect(entry).toMatchObject({
+      parentId: "bot-a",
+      updatedAt: 4,
+      archived: true,
+    });
   });
 
   it("returns the shared empty result for a task with no chats", () => {
     expect(entriesFor([], null)).toBe(NO_TASK_BOT_MENTION_ENTRIES);
-    expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({
-      bots: [],
-      threads: [],
-      unlisted: [],
-      workers: [],
-    });
   });
 });
 

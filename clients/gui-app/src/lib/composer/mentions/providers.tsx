@@ -83,7 +83,7 @@ export type MentionProviderId =
   | "epic"
   | "bots"
   | "threads"
-  | "chat"
+  | "workers"
   | "browser-tab"
   | "terminals"
   | "artifacts";
@@ -955,12 +955,10 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
  * The **Workers** category: the open Task's workers. Root search also finds,
  * through this provider, the bots and threads no category lists (an archived
  * one, a thread not yet written in), so they stay mentionable by name without
- * being called workers. No category while there is no worker to offer. The
- * provider id stays `"chat"`: it is an internal step/registry identifier on
- * the compatibility boundary, not product copy.
+ * being called workers. No category while there is no worker to offer.
  */
 class WorkerMentionProvider extends ComposerMentionProvider {
-  readonly id = "chat" as const;
+  readonly id = "workers" as const;
   readonly rootOrder = 45;
   protected readonly label = "Workers";
   protected readonly description = "Task workers";
@@ -968,7 +966,7 @@ class WorkerMentionProvider extends ComposerMentionProvider {
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.workerEntries.length === 0) return null;
     return providerEntry({
-      id: "provider:chat",
+      id: "provider:workers",
       label: this.label,
       description: this.description,
       icon: workerCategoryIcon(),

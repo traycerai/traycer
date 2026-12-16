@@ -196,7 +196,7 @@ function pickerMentionFor(
     .entries(
       {
         kind: "provider",
-        providerId: "chat",
+        providerId: "workers",
         stepId: "root",
         workspacePath: null,
       },

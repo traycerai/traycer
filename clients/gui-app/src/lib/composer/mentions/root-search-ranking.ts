@@ -50,7 +50,7 @@ const PROVIDER_SCORE_BOOSTS: Readonly<
   // ranks on.
   bots: 0.9,
   threads: 0.9,
-  chat: 0.9,
+  workers: 0.9,
   "browser-tab": 0.9,
   terminals: 0.9,
   artifacts: 0.9,

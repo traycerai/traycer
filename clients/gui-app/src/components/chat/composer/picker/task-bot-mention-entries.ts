@@ -10,11 +10,13 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  taskChatCensus,
+  type TaskChatCensusState,
+} from "@/lib/bots-in-tasks/task-chat-census";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** The open task's chats as the @-menu's Bots, Threads and Workers rows. */
@@ -47,11 +49,6 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   workers: [],
 };
 
-export type TaskChatsState = Pick<
-  OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
->;
-
 /**
  * The open task's chats, for the @-menu's Bots, Threads and Workers
  * categories. Every row is the same chat mention - the host resolves it as a
@@ -62,7 +59,7 @@ export type TaskChatsState = Pick<
  * no chat yet (a new task or a new conversation).
  */
 export function taskBotMentionEntries(input: {
-  readonly state: TaskChatsState;
+  readonly state: TaskChatCensusState;
   readonly epicId: string;
   readonly epicTitle: string;
   readonly currentChatId: string | null;
@@ -148,7 +145,7 @@ export function taskBotMentionEntries(input: {
  * thread: the chat itself, and the box's own bot.
  */
 export function taskChatMentionEntry(input: {
-  readonly state: TaskChatsState;
+  readonly state: TaskChatCensusState;
   readonly epicId: string;
   readonly epicTitle: string;
   readonly chatId: string;
@@ -194,7 +191,7 @@ export function taskChatMentionEntry(input: {
  * with no chat yet, which may mention any.
  */
 export function chatMentionableInBox(
-  state: TaskChatsState,
+  state: TaskChatCensusState,
   chatId: string,
   currentChatId: string | null,
 ): boolean {
@@ -252,7 +249,7 @@ function newestFirst(left: ChatProjection, right: ChatProjection): number {
  * resolves (`chat:<taskId>/<chatId>`), under the name the row shows. The
  * Bots, Threads and Workers categories all insert this one mention.
  */
-export function chatMentionEntry(
+function chatMentionEntry(
   chat: ChatProjection,
   naming: {
     readonly epicId: string;

@@ -235,7 +235,7 @@ const MARKDOWN_ARTIFACT_METHODS = [
 
 const WORKERS_STEP: MentionFlowStep = {
   kind: "provider",
-  providerId: "chat",
+  providerId: "workers",
   stepId: "root",
   workspacePath: null,
 };
@@ -609,7 +609,7 @@ describe("useMentionItems mounted publication", () => {
       renderMentionItems(pickerStore, "epic-1");
       await waitFor(() => {
         expect(pickerStore.getState().items.map((item) => item.id)).toContain(
-          "provider:chat",
+          "provider:workers",
         );
       });
 
