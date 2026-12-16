@@ -112,6 +112,8 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -2954,4 +2956,110 @@ describe("auth-owned staged handoff outcomes", () => {
       }
     },
   );
+});
+
+describe("useStagedSandboxSend's preparation", () => {
+  function PrepareHarness() {
+    const send = useStagedSandboxSend({
+      surfaceKey: SURFACE,
+      terminal: { epicId: "epic-1", open: vi.fn() },
+      taskId: "epic-1",
+      ownerId: "draft-1",
+      claimsSend: false,
+      chooseAnotherHostLabel: "Use This computer",
+    });
+    useEffect(() => {
+      latestSend = send;
+    }, [send]);
+    return <>{send.line}</>;
+  }
+
+  function stageNew(configuration: StageConfiguration): void {
+    useStagedSandboxStore
+      .getState()
+      .stage(SURFACE, { ...STAGED_NEW_TARGET, configuration });
+  }
+
+  function preparation(): StagedSandboxSend["preparation"] {
+    if (latestSend === null) throw new Error("the hook did not mount");
+    return latestSend.preparation;
+  }
+
+  function mountPrepare(): void {
+    mocks.catalogue = LADDER;
+    mocks.user = userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [],
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PrepareHarness />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("runs the staged runner once with the task for a priced, funded personal sandbox", () => {
+    stageNew({ kind: "personal" });
+    mountPrepare();
+
+    const prepared = preparation();
+    if (prepared === null) throw new Error("a funded personal stage prepares");
+    act(() => prepared.run(false));
+
+    expect(mocks.runStagedSandbox).toHaveBeenCalledTimes(1);
+    expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
+      SURFACE,
+      false,
+      { taskId: "epic-1", resume: false },
+      expect.any(Object),
+    );
+  });
+
+  it("offers no preparation for a team's configuration", () => {
+    stageNew({ kind: "team", teamId: "team-1", teamName: "acme" });
+    mountPrepare();
+
+    expect(preparation()).toBeNull();
+  });
+});
+
+describe("useStagedSandboxHandoff for a sandbox started from a draft", () => {
+  it("prepares the draft for the new host and clears the stage without resubmitting", () => {
+    const submit = vi.fn(() => true);
+    const prepareHandoff = vi.fn<(hostId: string) => void>();
+    useStagedSandboxStore.getState().stage(SURFACE, STAGED_NEW_TARGET);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      phase: "handoff",
+      createdHostId: NEW_HOST,
+      ownerId: "draft-1",
+      draftStart: true,
+      sendTaken: false,
+      openTerminal: false,
+      failure: null,
+    });
+
+    function DraftHandoff() {
+      useStagedSandboxHandoff({
+        surfaceKey: SURFACE,
+        resolvedHostId: NEW_HOST,
+        canSubmit: true,
+        submit,
+        prepareHandoff,
+        ownerId: "draft-1",
+        watchOwner: ownerGoneOnUnmount,
+      });
+      return null;
+    }
+    render(<DraftHandoff />);
+
+    expect(prepareHandoff).toHaveBeenCalledWith(NEW_HOST);
+    expect(submit).not.toHaveBeenCalled();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
 });

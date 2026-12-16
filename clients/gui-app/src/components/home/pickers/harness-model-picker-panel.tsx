@@ -1,4 +1,5 @@
 import { PickerPopoverContent } from "@/components/home/pickers/picker-popover";
+import { DraftSandboxPickerContext } from "@/components/composer/composer-staged-surface-key";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import {
@@ -47,6 +48,7 @@ import type { HarnessModelRow } from "@/components/home/data/harness-model-searc
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
+  use,
   useCallback,
   useRef,
   useState,
@@ -196,6 +198,9 @@ const PICKER_BODY_HEIGHT =
 /** The picker's popover: the body in its Radix surface. */
 export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const composerSurfaceId = useComposerFocusSurfaceId();
+  const sandboxPicker = props.closeFocusesComposer
+    ? use(DraftSandboxPickerContext)
+    : null;
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
@@ -222,7 +227,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       data-leader-scope={LEADER_SCOPE_MODEL_PICKER}
       layout="panel"
       className={cn(
-        footer === null
+        footer === null && sandboxPicker === null
           ? PICKER_BODY_HEIGHT
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
@@ -248,6 +253,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       onOpenAutoFocus={coarseOpenAutoFocus}
       onKeyDown={(event) => {
         if (
+          sandboxPicker !== null ||
           isInsideEmbeddingFooter(event.target) ||
           isInsideSpeedMenu(event.target)
         ) {
@@ -264,21 +270,25 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
         if (isProfileUsageSidecarTarget(event.target)) event.preventDefault();
       }}
     >
-      {footer === null ? (
-        <HarnessModelPickerPanelBody {...body} onQueryChange={onQueryChange} />
-      ) : (
-        <>
-          <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
-            <HarnessModelPickerPanelBody
-              {...body}
-              onQueryChange={onQueryChange}
-            />
-          </div>
-          <div data-picker-embedding-footer="" className="shrink-0">
-            {footer}
-          </div>
-        </>
-      )}
+      {sandboxPicker ??
+        (footer === null ? (
+          <HarnessModelPickerPanelBody
+            {...body}
+            onQueryChange={onQueryChange}
+          />
+        ) : (
+          <>
+            <div className={cn("flex min-h-0 flex-col", PICKER_BODY_HEIGHT)}>
+              <HarnessModelPickerPanelBody
+                {...body}
+                onQueryChange={onQueryChange}
+              />
+            </div>
+            <div data-picker-embedding-footer="" className="shrink-0">
+              {footer}
+            </div>
+          </>
+        ))}
     </PickerPopoverContent>
   );
 }

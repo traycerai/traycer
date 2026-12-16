@@ -46,6 +46,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   priceClause,
   stageBalanceMc,
+  stageNeedsCredits,
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
@@ -89,6 +90,7 @@ import {
   holdHandoffOwner,
   wakeHandoffOwner,
   markStagedSandboxInUse,
+  preparingDraft,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedSandboxLineage,
@@ -120,6 +122,11 @@ export function stagedSandboxFallbackName(text: string): string {
 }
 
 export interface StagedSandboxSend {
+  /** Prepare a quoted sandbox without capturing a message or opening a terminal. */
+  readonly preparation: {
+    readonly run: (fresh: boolean) => void;
+    readonly costLine: string;
+  } | null;
   /**
    * Called first by a terminal's start. `true` when the stage took it (phase
    * 1 started, or is already running): the surface starts nothing. `false`
@@ -387,7 +394,7 @@ export function useStagedSandboxSend(input: {
           ownerId,
           sendTaken:
             (current.sendTaken && (current.chatLaunch ?? null) === null) ||
-            (claimsSend && !current.openTerminal),
+            (claimsSend && !current.openTerminal && !preparingDraft(current)),
         });
       }
       run(fresh);
@@ -530,7 +537,11 @@ export function useStagedSandboxSend(input: {
       </>
     );
 
-  return { intercept, line };
+  return {
+    intercept,
+    line,
+    preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
+  };
 }
 
 /**
@@ -560,7 +571,7 @@ function stopOffered(
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
-): SandboxSetupLineFacts | null {
+): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
@@ -606,6 +617,7 @@ export function useSetupLineFacts(
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
+        canPrepare: false,
         costLine: priceClause({
           configuration: stage.target.configuration,
           price: existingPrice,
@@ -632,6 +644,13 @@ export function useSetupLineFacts(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
     return {
+      canPrepare:
+        configuration.kind === "personal" &&
+        price !== null &&
+        !stageNeedsCredits(
+          stageBalanceMc(user, configuration, teamBalanceMc),
+          price,
+        ),
       costLine: priceClause({
         configuration,
         price,
@@ -1527,6 +1546,14 @@ export function useStagedSandboxHandoff(input: {
     if (gate.kind === "stop") {
       if (gate.forget) handedOffRef.current = null;
       return gate.release;
+    }
+    if (preparingDraft(current)) {
+      // A ready model is not permission to submit the editor. Only reset
+      // folders from the old host, then leave the normal Send in charge.
+      prepareHandoff(preparedHostId);
+      if (readStagedSandbox(surfaceKey) === current)
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      return;
     }
     const retryAuthority = gate.retryAuthority;
     const launch = handoffLaunch(
