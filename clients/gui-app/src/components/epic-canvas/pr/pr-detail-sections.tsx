@@ -18,6 +18,7 @@ import type {
   PrFilesSection,
 } from "@traycer/protocol/host/pr-schemas";
 import type { PrCheckCounts } from "@/lib/pr/pr-attention-queue";
+import type { PrQuoteTo } from "@/lib/pr/pr-quote";
 import {
   formatPrChecksValue,
   PR_DIFF_ADDED_CLASS,
@@ -108,8 +109,8 @@ export function PrDetailFilesChanged(props: {
   // PR-wide values are absent (never observed).
   readonly additions: number | null;
   readonly deletions: number | null;
-  /** `null` when no chat is selected to send to, which disables the row action. */
-  readonly onQuoteFile: ((file: PrChangedFile) => void) | null;
+  /** `null` when the task has no recipient, which hides the row action. */
+  readonly quoteFile: PrQuoteTo<PrChangedFile> | null;
   /** Control on the list's header rail - the "Open diff" tile opener. */
   readonly headerAction: ReactNode;
   /**
@@ -171,8 +172,8 @@ export function PrDetailFilesChanged(props: {
                   {file.path}
                 </span>
               </TooltipWrapper>
-              {props.onQuoteFile !== null ? (
-                <PrFileQuoteButton file={file} onQuote={props.onQuoteFile} />
+              {props.quoteFile !== null ? (
+                <PrFileQuoteButton file={file} quoteTo={props.quoteFile} />
               ) : null}
               <span className="shrink-0 font-mono text-muted-foreground">
                 {file.additions !== null ? (
@@ -196,13 +197,13 @@ export function PrDetailFilesChanged(props: {
 /** Row-level quote affordance; revealed on hover, always reachable by keyboard. */
 function PrFileQuoteButton(props: {
   readonly file: PrChangedFile;
-  readonly onQuote: (file: PrChangedFile) => void;
+  readonly quoteTo: PrQuoteTo<PrChangedFile>;
 }): ReactNode {
   return (
     <button
       type="button"
-      onClick={() => props.onQuote(props.file)}
-      aria-label={`Quote ${props.file.path} to the selected agent`}
+      onClick={() => props.quoteTo.quote(props.file)}
+      aria-label={`Quote ${props.file.path} to ${props.quoteTo.recipientTitle}`}
       data-testid="pr-detail-file-quote"
       className="shrink-0 rounded p-0.5 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
     >

@@ -1,6 +1,6 @@
 /**
  * Session-only per-PR view state for the full-view tile: which tab is open and
- * which chat its `⌁` affordances send to.
+ * which chat the person chose for its Send to and quote buttons.
  *
  * Keyed by the PR's own GitHub coordinates, NOT by tile `instanceId`. The tile
  * ref is a pure coordinate identity that dedupes and reopens the same tile
@@ -52,9 +52,9 @@ export function prDetailViewKey(coordinates: {
 interface PrDetailViewEntry {
   readonly tab: PrDetailTabId;
   /**
-   * The chosen quote target's id, or `null` while the user has not picked one.
-   * Stored as a bare id rather than the resolved target so a deleted chat
-   * simply stops resolving instead of pinning a stale title forever.
+   * The chat the person last sent one of this PR's items to, or `null` before
+   * they have. A bare id rather than the resolved recipient, so a chat that
+   * stops being a recipient simply stops resolving.
    */
   readonly targetId: string | null;
 }
