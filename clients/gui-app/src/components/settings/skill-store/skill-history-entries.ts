@@ -1,14 +1,22 @@
 import type {
+  Author,
+  SavedByAgent,
   SkillHistory,
   SkillHistoryVersion,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import { authorIsAgent, authorName } from "@/lib/skill-store/skill-store-words";
 
-/** One line of History: who made the version, why, and who approved it when an admin accepted an agent's change. */
+/**
+ * One line of History: who made the version, why, and who approved it when an
+ * admin accepted an agent's change. `chat` is the agent's chat at its save,
+ * when the person may open it.
+ */
 export type HistoryEntry = {
   readonly version: string;
   readonly beforeVersion: string | null;
   readonly who: string;
+  readonly byAgent: boolean;
+  readonly chat: SavedByAgent | null;
   readonly reason: string;
   readonly at: number;
   readonly approvedBy: string | null;
@@ -73,15 +81,30 @@ function historyEntry(
   if (version.settled?.took === "request") {
     return {
       ...base,
-      who: authorName(version.settled.by),
+      ...madeBy(version.settled.by),
       reason: version.settled.reason,
       approvedBy: authorName(version.by),
     };
   }
   return {
     ...base,
-    who: authorName(version.by),
+    ...madeBy(version.by),
     reason: version.reason,
     approvedBy: null,
+  };
+}
+
+/**
+ * An agent's chat is offered only with its name: the name does not arrive
+ * when the person may not open that chat.
+ */
+function madeBy(
+  author: Author,
+): Pick<HistoryEntry, "who" | "byAgent" | "chat"> {
+  const agent = author.agent;
+  return {
+    who: authorName(author),
+    byAgent: authorIsAgent(author),
+    chat: agent === null || agent.name === null ? null : agent,
   };
 }
