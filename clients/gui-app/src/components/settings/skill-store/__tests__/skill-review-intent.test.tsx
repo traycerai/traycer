@@ -803,6 +803,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
       }),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
+        id: name,
         release: "app-v1",
         files: [
           {

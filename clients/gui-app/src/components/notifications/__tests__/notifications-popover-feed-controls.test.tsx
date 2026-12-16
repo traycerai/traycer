@@ -2239,7 +2239,7 @@ function waitingNotesRequest(): SkillReviewRequest {
     environment: { kind: "team" as const, name: "Acme" },
     gone: false,
     name: "Notes",
-    by: { person: null, bot: { name: "Scribe" }, traycer: false },
+    by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
     reason: "",
     at: 1_000,
   };
