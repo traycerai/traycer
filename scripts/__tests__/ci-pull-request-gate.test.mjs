@@ -135,6 +135,7 @@ describe("Windows credential and identity change filter", () => {
     "clients/desktop/src/electron-main/browser-view/storage/browser-saved-logins.ts",
     "clients/desktop/src/electron-main/app/durable-file-write.ts",
     "clients/desktop/src/electron-main/app/json-file-store.ts",
+    "clients/desktop/src/electron-main/app/logger.ts",
     "protocol/src/crypto/ml-dsa65.ts",
     "protocol/src/host/browser/contracts.ts",
     ".github/workflows/test.yml",
@@ -145,6 +146,8 @@ describe("Windows credential and identity change filter", () => {
   it.each([
     ...relevantPushPaths.map((path) => [path, true, false]),
     ...identityInputs.map((path) => [path, true, true]),
+    ["clients/desktop/tsconfig.json", false, true],
+    ["clients/desktop/tsconfig.main.json", false, true],
     ["clients/desktop/scripts/windows-identity/run.cjs", false, true],
     ["clients/desktop/scripts/windows-identity/electron-main.cjs", false, true],
     ["clients/desktop/scripts/other/run.cjs", false, false],

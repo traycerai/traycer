@@ -761,8 +761,9 @@ jobs:
             /^(protocol|clients\/desktop)\/vitest.*\.ts$/ ||
             /^scripts\/(vitest-run-temp|test-worker-environment|test-poll-lasts-its-test)\.ts$/ { credentials = 1 }
             /^clients\/desktop\/src\/electron-main\/browser-view\/storage\/browser-(desktop-identity|saved-logins)\.ts$/ ||
-            /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store)\.ts$/ ||
+            /^clients\/desktop\/src\/electron-main\/app\/(durable-file-write|json-file-store|logger)\.ts$/ ||
             /^protocol\/src\/(crypto\/ml-dsa65|host\/browser\/contracts)\.ts$/ ||
+            /^clients\/desktop\/tsconfig(\.main)?\.json$/ ||
             /^clients\/desktop\/scripts\/windows-identity\// { identity = 1 }
             END {
               print "run=" (credentials ? "true" : "false")
