@@ -34,7 +34,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => null,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function renderSelectedHost(
   host: HostScopeOption,
@@ -66,13 +69,18 @@ function renderSelectedHost(
 }
 
 function stubTextOverflow(name: string): () => void {
-  return stubMeasuredOverflow(name, () => true);
+  return stubMeasuredOverflow(
+    name,
+    () => true,
+    () => undefined,
+  );
 }
 
 /** `overflows` is read on each measurement, so a test can flip truncation. */
 function stubMeasuredOverflow(
   name: string,
   overflows: () => boolean,
+  onMeasure: () => void,
 ): () => void {
   const originalScrollWidth = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -86,6 +94,7 @@ function stubMeasuredOverflow(
     configurable: true,
     get(this: HTMLElement) {
       if (this.textContent !== name) return 0;
+      onMeasure();
       return overflows() ? 240 : 80;
     },
   });
@@ -93,6 +102,7 @@ function stubMeasuredOverflow(
     configurable: true,
     get(this: HTMLElement) {
       if (this.textContent !== name) return 0;
+      onMeasure();
       return overflows() ? 100 : 80;
     },
   });
@@ -762,6 +772,7 @@ describe("<HostSwitcher /> trigger layout", () => {
   it("keeps the same trigger button when truncation toggles", () => {
     const name = "A long host name that does not fit in this trigger";
     let overflows = true;
+    let measurements = 0;
     const observers: RecordingResizeObserver[] = [];
 
     class RecordingResizeObserver implements ResizeObserver {
@@ -788,28 +799,41 @@ describe("<HostSwitcher /> trigger layout", () => {
 
     const previousObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = RecordingResizeObserver;
-    const restore = stubMeasuredOverflow(name, () => overflows);
+    const restore = stubMeasuredOverflow(
+      name,
+      () => overflows,
+      () => {
+        measurements += 1;
+      },
+    );
     try {
       const host = hostScopeOptionFixture({ hostId: "host-long", name });
       renderSelectedHost(host, "rail");
       const button = screen.getByTestId("settings-host-switcher");
+      expect(measurements).toBe(0);
       act(() => {
         button.focus();
       });
       expect(document.activeElement).toBe(button);
+      expect(measurements).toBeGreaterThan(0);
+      expect(screen.getByRole("tooltip").textContent).toBe(name);
 
       overflows = false;
+      const whileOpen = measurements;
       act(() => {
         for (const observer of observers) observer.notify();
       });
+      expect(measurements).toBeGreaterThan(whileOpen);
       expect(screen.getByTestId("settings-host-switcher")).toBe(button);
       expect(document.activeElement).toBe(button);
       expect(screen.queryByRole("tooltip")).toBeNull();
 
       overflows = true;
+      const whileClosed = measurements;
       act(() => {
         for (const observer of observers) observer.notify();
       });
+      expect(measurements).toBe(whileClosed);
       expect(screen.getByTestId("settings-host-switcher")).toBe(button);
       expect(document.activeElement).toBe(button);
     } finally {

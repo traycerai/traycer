@@ -16,7 +16,6 @@ import {
   noticeCopy,
   openApprovalCopy,
   personRecordCopy,
-  pullRequestCommandStandIn,
   steerSenderCopy,
   toolCallCopy,
   type FocusedTurnDetails,
@@ -362,10 +361,6 @@ function partCopy(
   switch (block.type) {
     case "tool_call":
       return toolCallCopy(block);
-    case "command":
-      return (
-        pullRequestCommandStandIn(block) ?? emptyStub(block, block.timestamp)
-      );
     case "artifact_operation":
       return artifactOperationCopy(block);
     case "interview":
@@ -390,6 +385,7 @@ function partCopy(
             : "unchecked",
         ) ?? emptyStub(block, block.timestamp)
       );
+    case "command":
     case "reasoning":
     case "subagent":
     case "steer":

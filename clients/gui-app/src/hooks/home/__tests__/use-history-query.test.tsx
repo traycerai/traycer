@@ -452,14 +452,6 @@ describe("useHistoryQuery", () => {
     testState.response = { tasks: [cloudTask], hasMore: false };
     testState.organizationView = {
       ...testState.organizationView,
-      appearances: [
-        {
-          taskId: "epic-alpha",
-          version: "2",
-          color: null,
-          icon: "PN",
-        },
-      ],
       taskLabels: {
         "epic-alpha": {
           labels: [taskLabel("pending-label", "Pending label")],
@@ -478,7 +470,7 @@ describe("useHistoryQuery", () => {
     render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
     expect(screen.getByTestId("organization-state").textContent).toBe(
-      "epic-alpha:Pending label:PN",
+      "epic-alpha:Pending label",
     );
   });
 
@@ -1644,7 +1636,7 @@ function HistoryQueryHarness(props: {
         {joined(
           result.data?.items.map(
             (item) =>
-              `${item.epicId}:${item.organization?.labels.map((label) => label.name).join(",") ?? ""}:${item.organization?.appearance.icon ?? ""}`,
+              `${item.epicId}:${item.organization?.labels.map((label) => label.name).join(",") ?? ""}`,
           ),
           "",
         )}

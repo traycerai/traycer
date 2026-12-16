@@ -197,6 +197,7 @@ function mountRowAs(host: Host, role: "viewer" | "editor"): TeamPageHarness {
       hostId={client.getActiveHostId()}
       emptyText={SECRETS_EMPTY_TEXT}
       hostName={(hostId) => hostId}
+      onHeaderActionChange={() => undefined}
     />,
     { wrapper: harness.Wrapper },
   );
@@ -258,6 +259,7 @@ function mountPersonalRowAtDestroy10(
       hostId={client.getActiveHostId()}
       emptyText={SECRETS_EMPTY_TEXT}
       hostName={(hostId) => hostId}
+      onHeaderActionChange={() => undefined}
     />,
     { wrapper: harness.Wrapper },
   );

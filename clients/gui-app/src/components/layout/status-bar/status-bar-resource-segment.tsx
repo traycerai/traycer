@@ -1,5 +1,8 @@
 import {
+  createContext,
   Fragment,
+  memo,
+  use,
   useCallback,
   type ComponentPropsWithoutRef,
   type ReactNode,
@@ -14,10 +17,7 @@ import {
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { cn } from "@/lib/utils";
-import {
-  isCpuWarning,
-  useStatusBarResourceMetrics,
-} from "@/components/layout/status-bar/use-status-bar-resource-views";
+import { useStatusBarResourceMetrics } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import { useRegionDensity } from "@/lib/layout-overrides";
 import { resolveReadingDensity } from "@/lib/layout/reading-density";
 import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
@@ -76,14 +76,14 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   const compact =
     resolveReadingDensity(useRegionDensity("resourceMonitor"), "status-bar") ===
     "compact";
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
+  const { views, cpuWarning } = useStatusBarResourceMetrics({
     hostId,
     hostLabel,
     hasExplicitPick,
     watchesThisMachine,
+    printsReadings: true,
     compact,
   });
-  const cpuWarning = isCpuWarning(cpuPercent);
   const noMetrics = views.length === 0;
   const { ref: regionRef } = useLayoutRegion({
     regionId: "resourceMonitor",
@@ -203,6 +203,27 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   );
 }
 
+// Size the slot in the actual font, including the decimal point and units.
+// Only the absolutely positioned value participates in a reading change.
+// The hidden sizing text is generated so it never enters the button's text.
+// On narrow footers and wrapping lines use intrinsic width so reserved digits
+// don't crowd out adjacent metrics or the usage scroller.
+const METRIC_SPACE: Record<StatusBarResourceMetricView["metric"], string> = {
+  cpu: "0.00%",
+  memory: "100.0 MB",
+  processes: "00000",
+  ramShare: "10.0%",
+};
+
+// Keep room for ordinary readings and grow for an unusually large count.
+function metricSpace(
+  metric: StatusBarResourceMetricView["metric"],
+  value: string,
+): string {
+  const reserve = METRIC_SPACE[metric];
+  return value.length > reserve.length ? value.replace(/[0-9]/g, "0") : reserve;
+}
+
 /**
  * CPU carries its cores figure on hover; an unavailable metric always
  * carries its sentence — the dash alone cannot distinguish "no data
@@ -212,38 +233,74 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
  * repo's idiom (`MetricBlock`): an em dash is decoration, and a screen reader
  * left with it hears punctuation where a value should be.
  */
-export function StatusBarMetric(props: {
+interface MetricProps {
   readonly view: StatusBarResourceMetricView;
   /** The value reads in the warning color (CPU at the shared threshold). */
   readonly warning: boolean;
+}
+
+const MetricReading = createContext<MetricProps | null>(null);
+
+export function StatusBarMetric(props: MetricProps) {
+  const { view } = props;
+  return (
+    <MetricReading value={props}>
+      <MetricTrigger
+        metric={view.metric}
+        label={view.label}
+        tooltip={view.unavailableReason ?? view.cpuCoresLabel}
+      />
+    </MetricReading>
+  );
+}
+
+// The percentage can change every second while the rounded core count
+// stays the same. Let the value update through the stable Radix trigger.
+const MetricTrigger = memo(function MetricTrigger(props: {
+  readonly metric: StatusBarResourceMetricView["metric"];
+  readonly label: string;
+  readonly tooltip: string | null;
 }) {
-  const { view, warning } = props;
   return (
     <TooltipWrapper
-      label={view.unavailableReason ?? view.cpuCoresLabel}
+      label={props.tooltip}
       side="top"
       sideOffset={6}
       align={undefined}
     >
       <span
         className="inline-flex min-w-0 items-center gap-1"
-        data-testid={`status-bar-resource-metric-${view.metric}`}
+        data-testid={`status-bar-resource-metric-${props.metric}`}
       >
-        <span className="text-muted-foreground/80">{view.label}</span>
-        {view.value === null ? (
-          <>
-            <span aria-hidden="true">{UNAVAILABLE_DASH}</span>
-            <span className="sr-only">{view.label}: unavailable</span>
-          </>
-        ) : (
-          <span
-            className={cn("truncate", warning && RUNNING_LOW_TEXT_CLASS_NAME)}
-          >
-            {view.value}
-          </span>
-        )}
+        <span className="text-muted-foreground/80">{props.label}</span>
+        <MetricValue />
       </span>
     </TooltipWrapper>
+  );
+});
+
+function MetricValue() {
+  const reading = use(MetricReading);
+  if (reading === null)
+    throw new Error("MetricValue requires a status bar metric");
+  const { view, warning } = reading;
+  return view.value === null ? (
+    <>
+      <span aria-hidden="true">{UNAVAILABLE_DASH}</span>
+      <span className="sr-only">{view.label}: unavailable</span>
+    </>
+  ) : (
+    <span
+      data-space={metricSpace(view.metric, view.value)}
+      className={cn(
+        "relative min-w-0 truncate tabular-nums @min-[34rem]/status-bar:before:invisible @min-[34rem]/status-bar:before:content-[attr(data-space)]",
+        warning && RUNNING_LOW_TEXT_CLASS_NAME,
+      )}
+    >
+      <span className="@min-[34rem]/status-bar:absolute @min-[34rem]/status-bar:inset-0 @min-[34rem]/status-bar:text-end @min-[34rem]/status-bar:[contain:strict]">
+        {view.value}
+      </span>
+    </span>
   );
 }
 
@@ -254,7 +311,7 @@ export function StatusBarMetric(props: {
  */
 export function CpuReading(props: {
   readonly view: StatusBarResourceMetricView;
-  readonly cpuPercent: number | null;
+  readonly cpuWarning: boolean;
 }): ReactNode {
   const { view } = props;
   const value = view.value ?? UNAVAILABLE_DASH;
@@ -263,7 +320,7 @@ export function CpuReading(props: {
       data-testid="resource-cpu-reading"
       className={cn(
         "inline-flex items-center gap-1.5",
-        isCpuWarning(props.cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
+        props.cpuWarning && RUNNING_LOW_TEXT_CLASS_NAME,
       )}
     >
       <Cpu className="size-3.5" aria-hidden />

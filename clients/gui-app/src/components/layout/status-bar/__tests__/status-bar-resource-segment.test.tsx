@@ -35,7 +35,7 @@ vi.mock("@/stores/resources/resources-registry", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useGlobalResourceProjection: () => registry.projection,
+    getGlobalResourceProjection: () => registry.projection,
   };
 });
 
@@ -53,9 +53,10 @@ const desktopSampler: {
 } = { usage: null, enabledCalls: [] };
 
 vi.mock("@/hooks/resources/use-desktop-app-resource-usage", () => ({
-  useDesktopAppResourceUsage: (enabled: boolean) => {
-    desktopSampler.enabledCalls.push(enabled);
-    return enabled ? desktopSampler.usage : null;
+  getDesktopAppResourceSnapshot: () => desktopSampler.usage,
+  subscribeDesktopAppResourceUsage: () => {
+    desktopSampler.enabledCalls.push(true);
+    return () => undefined;
   },
 }));
 
@@ -144,6 +145,23 @@ describe("<StatusBarResourceSegment />", () => {
     expect(metricText("processes")).toContain("14");
   });
 
+  it("reserves enough space for a six-digit process count", () => {
+    const live = liveProjection("host-b");
+    if (live.hostTree === null) throw new Error("Expected a live host tree");
+    registry.projection = {
+      ...live,
+      hostTree: { ...live.hostTree, processCount: 123456 },
+    };
+    renderSegment({ hasExplicitPick: true });
+    expect(metricText("processes")).toBe("procs123456");
+    expect(
+      screen
+        .getByTestId("status-bar-resource-metric-processes")
+        .querySelector("[data-space]")
+        ?.getAttribute("data-space"),
+    ).toBe("000000");
+  });
+
   describe("the desktop shell", () => {
     it("is counted in the total when the watched host is this computer", () => {
       // The same number the resource monitor's headline prints for this
@@ -178,6 +196,26 @@ describe("<StatusBarResourceSegment />", () => {
       expect(metricText("memory")).toBe("mem1.0 GB");
       expect(desktopSampler.enabledCalls).not.toContain(true);
     });
+
+    it.each([false, true])(
+      "only samples with a missing RAM total if another reading needs it (processes %s)",
+      (processes) => {
+        const live = liveProjection("host-b");
+        registry.projection = {
+          ...live,
+          app:
+            live.app === null ? null : { ...live.app, hostTotalMemoryBytes: 0 },
+        };
+        useLayoutStore.getState().setRegionValues("resourceMonitor", {
+          cpu: false,
+          memory: false,
+          processes,
+          ramShare: true,
+        });
+        renderSegment({ hasExplicitPick: true, watchesThisMachine: true });
+        expect(desktopSampler.enabledCalls.includes(true)).toBe(processes);
+      },
+    );
 
     it("is not sampled while every metric is switched off", () => {
       useLayoutStore.getState().setRegionValues("resourceMonitor", {
@@ -239,6 +277,24 @@ describe("<StatusBarResourceSegment />", () => {
         "CPU 0.75% (0.1 of 16 cores)",
       );
     });
+
+    it.each([true, false])(
+      "skips compact desktop sampling without a CPU count (unsupported %s)",
+      (unsupported) => {
+        const live = liveProjection("host-b");
+        registry.projection = {
+          ...live,
+          app:
+            live.app === null ? null : { ...live.app, hostCpuCount: undefined },
+        };
+        registry.unsupported = unsupported;
+        useLayoutStore
+          .getState()
+          .setRegionValues("resourceMonitor", { density: "compact" });
+        renderSegment({ hasExplicitPick: true, watchesThisMachine: true });
+        expect(desktopSampler.enabledCalls).not.toContain(true);
+      },
+    );
 
     it("carries the compact unavailable reason in the icon's tooltip", async () => {
       registry.projection = liveProjection("host-a");

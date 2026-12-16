@@ -72,7 +72,7 @@ import {
 // `writeRecordAtomic` and `removeRecordFile` below are module-private and
 // stay that way. The only public ways to change the canonical record are
 // `commitAttemptMutation` / `pruneTerminalAttemptRecord` /
-// `discardAttemptRecordForUninstall`; the direct-module executor-only channel
+// `discardAttemptRecordForUninstall` / `discardCorruptAttemptRecord`. The executor channel
 // is separately restricted by the architecture gate. The lifecycle contender
 // uses the sequence-only park fence below.
 // Every path takes a lock handle this module's sibling issued and, before
@@ -287,15 +287,44 @@ async function syncDirectory(dir: string, recordPath: string): Promise<void> {
   }
 }
 
-async function removeRecordFile(recordPath: string): Promise<boolean> {
+async function removeRecordFile(
+  recordPath: string,
+  beforeRemove: (() => Promise<boolean>) | null,
+): Promise<boolean> {
   const kind = await classifyPath(recordPath);
   if (kind.kind === "symlink" || kind.kind === "other") return false;
   try {
     if (beforeRecordRemoveHook !== null) await beforeRecordRemoveHook();
+    if (beforeRemove !== null && !(await beforeRemove())) return false;
     await rm(recordPath, { force: true });
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Only a fresh executor may retire a corrupt record. There is no trustworthy
+ * attempt identity to compare, so recheck both the decode and lock ownership
+ * at removal. A newer schema or a failed read is never evidence of corruption.
+ */
+export async function discardCorruptAttemptRecord(
+  handle: UpdateAttemptLockHandle,
+): Promise<boolean> {
+  const acquired = acquireAttemptMutationLease(handle);
+  if (acquired.kind !== "leased") return false;
+  const { lease } = acquired;
+  try {
+    if ((await ownershipRejection(handle)) !== null) return false;
+    return await removeRecordFile(lease.recordPath, async () => {
+      const current = await readRecordAtPath(lease.recordPath);
+      return (
+        current.kind === "corrupt" &&
+        (await ownershipRejection(handle)) === null
+      );
+    });
+  } finally {
+    lease.release();
   }
 }
 
@@ -1368,7 +1397,7 @@ export async function pruneTerminalAttemptRecord(
     if (postOwnership !== null) {
       return { kind: "rejected", reason: postOwnership, canonical };
     }
-    return (await removeRecordFile(lease.recordPath))
+    return (await removeRecordFile(lease.recordPath, null))
       ? { kind: "pruned" }
       : { kind: "rejected", reason: "remove-failed", canonical };
   } finally {
@@ -1459,7 +1488,7 @@ export async function discardAttemptRecordForUninstall(
     // banner demands is a check AT the point of the write, and this is it.
     const ownership = await ownershipRejection(options.handle);
     if (ownership !== null) return { kind: "rejected", reason: ownership };
-    return (await removeRecordFile(lease.recordPath))
+    return (await removeRecordFile(lease.recordPath, null))
       ? { kind: "discarded" }
       : { kind: "rejected", reason: "remove-failed" };
   } finally {

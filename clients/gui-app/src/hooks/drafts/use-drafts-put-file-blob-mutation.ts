@@ -21,8 +21,8 @@ import { draftsMutationKeys } from "@/lib/query-keys";
  *   the same bytes does not collide with it.
  * - The `@1.2` floor refuses the frame on an older host before it is sent,
  *   rather than letting that host strip `kind` and keep the bytes as an image.
- * - The two-minute budget is the one the policy table declares for the
- *   method; up to 22 MB of base64 rides one request.
+ * - The four-minute budget is the one the policy table declares for the
+ *   method; up to 85 MiB of base64 rides one request.
  * - The caller's signal abandons the upload when the chip is removed or its draft is cleared.
  *
  * No toast here: the upload queue (`lib/composer/file-attachment-upload.ts`)
@@ -80,7 +80,7 @@ export function filePutIdempotencyKey(
 
 /**
  * The mutation as the upload queue calls it. Reset after every upload: the
- * mutation's variables hold the body, up to 22 MB of base64, which nothing
+ * mutation's variables hold the body, up to 85 MiB of base64, which nothing
  * needs once the host has answered.
  */
 export function usePutFileBlob(

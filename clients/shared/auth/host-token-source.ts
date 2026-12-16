@@ -94,7 +94,7 @@ export interface HostMintRecords {
     owner: HostMintOwner,
     userId: string,
     era: number,
-    signIn: string | null,
+    isCurrent: (signIn: string) => boolean,
   ) => HostTokenMintFailure | null;
 }
 
@@ -350,12 +350,15 @@ export function createHostMintRecords(): HostMintRecords {
         failure: kind === "ok" ? null : kind,
       });
     },
-    lastFailureOf: (owner, userId, era, signIn) => {
+    lastFailureOf: (owner, userId, era, isCurrent) => {
       const recorded = records.get(owner)?.get(userId);
+      // Checking the current sign-in can cross a process boundary. Only a
+      // recorded failure in this era could depend on that answer.
       return recorded !== undefined &&
+        recorded.failure !== null &&
         recorded.era === era &&
-        signIn !== null &&
-        recorded.signIn === signIn
+        recorded.signIn !== null &&
+        isCurrent(recorded.signIn)
         ? recorded.failure
         : null;
     },
@@ -1306,7 +1309,12 @@ export function createHostTokenSource(deps: {
     obtainIdentified,
 
     lastFailureOf: (userId, owner) =>
-      records.lastFailureOf(owner, userId, eraOf(userId), signInKeyOf(userId)),
+      records.lastFailureOf(
+        owner,
+        userId,
+        eraOf(userId),
+        (signIn) => signInKeyOf(userId) === signIn,
+      ),
 
     renew: async (userId, hostIds) => {
       const era = eraOf(userId);

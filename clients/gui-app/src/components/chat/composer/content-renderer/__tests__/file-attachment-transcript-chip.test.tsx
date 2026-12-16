@@ -149,7 +149,7 @@ describe("transcript file chip", () => {
       plane: "local-only",
     };
     expect(request).toEqual(expected);
-    expect(timeoutMs).toBe(120_000);
+    expect(timeoutMs).toBe(240_000);
 
     const [blob, name] = mocks.saveBlobToDisk.mock.calls[0];
     expect(name).toBe("report.pdf");

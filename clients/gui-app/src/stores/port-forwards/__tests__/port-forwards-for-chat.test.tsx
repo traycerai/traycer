@@ -60,6 +60,7 @@ function installPortForwardChatSession(): PortForwardChatSessionStub {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
           };
         },
         streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,

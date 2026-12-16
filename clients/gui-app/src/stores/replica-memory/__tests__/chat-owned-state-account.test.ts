@@ -65,6 +65,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   unconfirmedInterviewRows:
     "temporary ordinal set for snapshot proof withholding",
   hydrationRequestMarks: "at most eight outstanding range requests",
+  retiredRangeTimes:
+    "send time and a fixed tag for at most eight retired range requests; removed when its answer arrives, cleared on a null reset",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:
     "bounded by in-flight actions; values reference recovery evidence",
@@ -136,6 +138,7 @@ function openStore() {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });

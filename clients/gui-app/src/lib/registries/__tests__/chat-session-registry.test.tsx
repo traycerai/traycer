@@ -1,3 +1,14 @@
+import {
+  IDS,
+  rangeEnvelope,
+  snapshotEnvelope,
+} from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
+import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import {
+  chatLoadRangeRequestSchema,
+  openChatRangeResponseSchema,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   afterAll,
@@ -50,6 +61,7 @@ import {
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  openChatWindowedSnapshotSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toast } from "sonner";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
@@ -1524,6 +1536,61 @@ describe("the production chat stream client factory forwards every probe", () =>
     );
   });
 
+  it("declares a tagged record on the next loadRange after reconnecting on the held-records line", async () => {
+    const fake = new FakeStreamClient(false);
+    const snapshot = snapshotEnvelope([], []);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const minor = CHAT_SUBSCRIBE_HELD_RECORDS_MINOR;
+    act(() => {
+      session.negotiatedSchemaVersion = { major: 1, minor: minor - 1 };
+      session.emitStatus("open");
+      session.emitStatus("reconnecting");
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emitStatus("open");
+      session.emit(
+        {
+          ...snapshot,
+          snapshot: {
+            ...openChatWindowedSnapshotSchema.parse(snapshot.snapshot),
+            rowCount: 2,
+            tail: { fromOrdinal: 2, messages: [], events: [] },
+          },
+        },
+        null,
+      );
+    });
+    const first = chatLoadRangeRequestSchema.parse(
+      session.framesOfKind("loadRange")[0].request,
+    );
+    expect(first.held).toBeUndefined();
+    act(() => {
+      const answer = rangeEnvelope([], [assistantRow([])]);
+      session.emit(
+        {
+          ...answer,
+          range: {
+            ...openChatRangeResponseSchema.parse(answer.range),
+            requestId: first.requestId,
+            rowIds: ["assistant-1"],
+            reachedEnd: false,
+            recordTags: { messages: { "assistant-1": "v1" }, events: {} },
+          },
+        },
+        null,
+      );
+      handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 2 });
+    });
+    expect(session.framesOfKind("loadRange")[1]).toMatchObject({
+      request: {
+        fromOrdinal: 1,
+        held: [{ kind: "message", id: "assistant-1", tag: "v1" }],
+      },
+    });
+  });
+
   it.each(FORWARDED_PROBES)(
     "%s reaches the store from the real ChatStreamClient",
     async (probe) => {
@@ -2510,6 +2577,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
           }),
           streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
           onAuthError: null,
@@ -2809,6 +2877,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     };

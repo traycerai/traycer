@@ -1111,6 +1111,37 @@ describe("minute/second clock separation and interval lifecycle", () => {
     unmountGrace();
   });
 
+  it("does not re-render within a compact hour bucket, then commits the next bucket", () => {
+    vi.useFakeTimers();
+    const createdAt = Date.now() - HOUR_MS - 10_000;
+    const renderProbe = vi.fn();
+    const { result, unmount } = renderHook(() => {
+      const label = useCompactRelativeTime(createdAt);
+      useLayoutEffect(() => {
+        renderProbe();
+      });
+      return label;
+    });
+
+    expect(result.current).toBe("1h");
+    renderProbe.mockClear();
+
+    act(() => {
+      vi.advanceTimersByTime(MINUTE_MS);
+    });
+
+    expect(result.current).toBe("1h");
+    expect(renderProbe).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(59 * MINUTE_MS);
+    });
+
+    expect(result.current).toBe("2h");
+    expect(renderProbe).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it("pure formatters never start a timer; only subscribing to a clock does", () => {
     vi.useFakeTimers();
     const setIntervalSpy = vi.spyOn(window, "setInterval");

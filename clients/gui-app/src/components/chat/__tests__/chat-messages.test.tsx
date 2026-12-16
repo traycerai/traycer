@@ -128,6 +128,7 @@ import type {
   MessageSegment,
 } from "@/stores/composer/chat-store";
 import type { InterviewSegment } from "@/stores/composer/chat-store";
+import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -7854,6 +7855,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9012,6 +9014,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9100,6 +9103,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -9191,6 +9195,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9306,6 +9311,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9584,6 +9590,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -9724,6 +9731,7 @@ describe("ChatMessages scroll policy", () => {
               draftBlobBridgeSupported: () => true,
               requestTranscriptRange: (request) => requests.push(request),
               requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
               close: () => undefined,
             }),
           });
@@ -9906,6 +9914,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10235,6 +10244,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10343,6 +10353,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -10495,6 +10506,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10603,6 +10615,7 @@ describe("ChatMessages scroll policy", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: (request) => requests.push(request),
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         }),
       });
@@ -10722,6 +10735,7 @@ describe("ChatMessages scroll policy", () => {
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: (request) => requests.push(request),
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           }),
         });
@@ -11183,6 +11197,176 @@ describe("ChatMessages scroll policy", () => {
       expect(pendingHydrationRestore(identity)).toBeNull();
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       view.unmount();
+    });
+
+    describe("a saved place the finished index never names, read through a session", () => {
+      // Hydrating the tail below a view parked at the end moves the end away
+      // from it, and a passive follow replay waits for a view at the strict
+      // bottom. So a restore that gave up into that replay stopped short of
+      // the end, and the restore itself owns the end once the tail is proven.
+      const rows = makeCompletedTranscript(24);
+      const tailOrdinal = rows.length - 1;
+      const tailRow = rows[tailOrdinal];
+      const hostId = "never-named-host";
+      const coldWindow = completeWindow(rows);
+      const tailServedWindow: TranscriptWindow = {
+        ...coldWindow,
+        spans: [
+          {
+            fromOrdinal: tailOrdinal,
+            rowIds: [tailRow.id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          },
+        ],
+      };
+
+      function openNeverNamedSession(
+        instanceId: string,
+        savedPlace: { anchorMessageId: string; anchorRowKey: string },
+        transcriptWindow: TranscriptWindow,
+      ) {
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          ...savedPlace,
+          anchorIndex: 21,
+          offset: 24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        const handle = openRestoreProofSession(
+          identity,
+          transcriptWindow,
+          () => undefined,
+        );
+        const requestProof = vi.spyOn(
+          handle.store.getState(),
+          "requestPassiveFollowBodyProof",
+        );
+        onTestFinished(() => {
+          handle.dispose();
+          hostClient.mockRestore();
+        });
+        // Ordinary hydration reads the viewport on its own, so only the proof
+        // the restore asks for under its own reader id says what it waits on.
+        const restoreProofOrdinals = (): ReadonlySet<number> =>
+          new Set(
+            requestProof.mock.calls.flatMap(([ordinal, readerId]) =>
+              readerId === `${instanceId}:parked-restore` ? [ordinal] : [],
+            ),
+          );
+        return { identity, handle, restoreProofOrdinals };
+      }
+
+      it("waits for the tail proof, then follows the end", async () => {
+        const instanceId = "never-named-follows-end";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        const view = renderChatMessages({
+          messages: [],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals()).toEqual(new Set([tailOrdinal]));
+
+        act(() =>
+          handle.store.setState({ transcriptWindow: tailServedWindow }),
+        );
+        view.rerenderWith({
+          messages: [tailRow],
+          transcriptWindow: tailServedWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        view.unmount();
+      });
+
+      it("retires at once, asking for no proof, when a send the host has not stored ends the list", async () => {
+        const instanceId = "never-named-unstored-send";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        const unstoredSend: ChatMessageModel = {
+          ...makeMessageAt(rows.length, "user", 5_000),
+          statusLabel: WAITING_STATUS_LABEL,
+        };
+        const view = renderChatMessages({
+          messages: [unstoredSend],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(restoreProofOrdinals().size).toBe(0);
+        view.unmount();
+      });
+
+      it("waits through a held stream, then asks for the tail proof and follows the end once it opens again", async () => {
+        const instanceId = "never-named-held-stream";
+        const { identity, handle, restoreProofOrdinals } =
+          openNeverNamedSession(
+            instanceId,
+            { anchorMessageId: "deleted-row", anchorRowKey: "deleted-row" },
+            coldWindow,
+          );
+        handle.store.setState({ connectionStatus: "reconnecting" });
+        const view = renderChatMessages({
+          messages: [],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: coldWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals().size).toBe(0);
+
+        act(() => handle.store.setState({ connectionStatus: "open" }));
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(restoreProofOrdinals()).toEqual(new Set([tailOrdinal]));
+
+        act(() =>
+          handle.store.setState({ transcriptWindow: tailServedWindow }),
+        );
+        view.rerenderWith({
+          messages: [tailRow],
+          transcriptWindow: tailServedWindow,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        view.unmount();
+      });
     });
 
     it("waits on the cold slices of a split turn, then reopens at the saved part once they hydrate", async () => {

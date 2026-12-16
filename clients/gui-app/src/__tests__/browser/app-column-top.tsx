@@ -62,7 +62,9 @@ import "@/index.css";
  * `?home=1` turns Home on, which draws its fixed row over the task list (and
  * its tile on the rail), and
  * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
- * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts.
+ * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts. The
+ * switcher pictures case changes its selection and team label through the
+ * probe so it can keep one fixture boot per layout.
  */
 declare global {
   interface Window {
@@ -70,6 +72,10 @@ declare global {
       readonly openTabs: (count: number) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
+      readonly setSwitcherSelection: (
+        selection: "all" | "pair" | "personal" | "team",
+      ) => void;
+      readonly setTeamLabel: (teamLabel: string) => Promise<void>;
     };
   }
 }
@@ -182,6 +188,7 @@ const queryClient = new QueryClient({
 });
 
 let requestCounter = 0;
+let seededTabs: readonly TabRef[] = [];
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -246,6 +253,27 @@ window.__appColumnTopProbe = {
   setNeedsYouCount: (count) => {
     useNeedsYouTaskCountStore.setState({ count });
   },
+  setSwitcherSelection: (selection) => {
+    const local = "local:fixture-host-workstation";
+    const excludedEnvironmentIds = {
+      all: [],
+      pair: [local],
+      personal: [local, "env-acme"],
+      team: ["personal", local],
+    }[selection];
+    useSideTabStripStore.setState({ excludedEnvironmentIds });
+  },
+  setTeamLabel: async (teamLabel) => {
+    await seedPersonalTasks({
+      queryClient,
+      accountId: "fixture-user",
+      hostIds: [LOCAL_HOST.hostId],
+      tasks: seededTabs.map(
+        (ref, index) => [ref.id, `Task ${String(index)}`] as const,
+      ),
+      teamLabel,
+    });
+  },
   openTabs: (count) => {
     const refs: TabRef[] = [];
     if (TICKED === "computer-connecting") {
@@ -274,6 +302,7 @@ window.__appColumnTopProbe = {
         .seedEpic(id, { tabId: id, name: `Task ${String(index)}` }, []);
       refs.push({ kind: "epic", id });
     }
+    seededTabs = refs;
     if (search.get("listing") === "1") {
       void seedPersonalTasks({
         queryClient,

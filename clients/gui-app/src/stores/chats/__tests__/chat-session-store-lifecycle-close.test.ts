@@ -158,6 +158,7 @@ function makeRig(): Rig {
         requestResnapshot: () => {
           client.requestResnapshot();
         },
+        heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           client.interviewSettlementActionsProtocolSupported(),
         close: () => {

@@ -341,7 +341,6 @@ function PanelTaskHeaderRow(props: {
   const appearance = tabAppearance(props.tab);
   const Icon = props.tab.icon;
   const tile = sideTabTileOf({
-    appearance,
     title: resolvedTabName,
     titleGenerating,
     fallback: Icon === null ? null : <Icon className="size-3.5" />,
@@ -353,7 +352,7 @@ function PanelTaskHeaderRow(props: {
       chip={
         <MonogramChip
           tile={tile}
-          tint={appearance?.color ?? tabAutoTint(props.epicId)}
+          tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
           tinted={tile.kind !== "generating"}
         />
       }

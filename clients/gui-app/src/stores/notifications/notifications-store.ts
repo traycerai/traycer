@@ -1,6 +1,11 @@
-import { useMemo } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { create, type UseBoundStore, type StoreApi } from "zustand";
 import * as Y from "yjs";
+import { MAX_NOTIFICATIONS_STATE_VECTOR_BYTES } from "@traycer/protocol/host/notifications/subscribe";
+import {
+  decodeBase64,
+  encodeBase64,
+} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   NotificationsSnapshotMeta,
@@ -19,6 +24,10 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  bodyBatchContainsProof,
+  readBodyBatchProof,
+} from "@/stores/epics/open-epic/runtime/body-update-coverage";
+import {
   EVERY_SEVERITY_COUNTED,
   notificationCountsTowardUnread,
 } from "@/lib/notifications/notification-count-gate";
@@ -36,7 +45,10 @@ export type NotificationsStreamClientFactory = (
 
 interface NotificationsState {
   readonly doc: Y.Doc;
-  readonly snapshotMeta: NotificationsSnapshotMeta | null;
+  readonly snapshotMeta: Pick<
+    NotificationsSnapshotMeta,
+    "schemaVersion"
+  > | null;
   readonly connectionStatus: StreamConnectionStatus;
   readonly entries: ReadonlyArray<NotificationEntry>;
   readonly entryIds: ReadonlyArray<string>;
@@ -53,12 +65,30 @@ interface NotificationsState {
 const LOCAL_ORIGIN = "local";
 const STREAM_ORIGIN = "stream";
 
-/** An empty Y update encodes to exactly 2 bytes; anything longer carries
- * real operations. Same check the epic store's reconcile path uses. */
-const EMPTY_Y_UPDATE_BYTES = 2;
+/** Only full snapshots can supply their own vector. Preserve their original
+ * reconcile path without materializing the entire incoming struct list. */
+function missingFromHost(
+  doc: Y.Doc,
+  meta: NotificationsSnapshotMeta,
+  snapshot: Uint8Array,
+): Uint8Array | null {
+  const vector =
+    meta.hostStateVectorBase64 === undefined
+      ? Y.encodeStateVectorFromUpdate(snapshot)
+      : decodeBase64(meta.hostStateVectorBase64);
+  const update = Y.encodeStateAsUpdate(doc, vector);
+  if (update.length === 2) return null;
+  if (meta.hostStateVectorBase64 === undefined) return update;
 
-function isNonTrivialYUpdate(updateBytes: Uint8Array): boolean {
-  return updateBytes.length > EMPTY_Y_UPDATE_BYTES;
+  // The vector already excluded integrated clocks. A diff can also contain
+  // pending structs beyond a gap and deletes that no vector records. Only
+  // suppress the upload if the answer covers every remaining range.
+  return bodyBatchContainsProof(
+    readBodyBatchProof(snapshot),
+    readBodyBatchProof(update),
+  )
+    ? null
+    : update;
 }
 
 function getNotificationsArray(target: Y.Doc): NotificationRoomEntriesArray {
@@ -132,11 +162,14 @@ function createNotificationsReplica(): NotificationsReplica {
       };
     }
     lastProjectionKey = projectionKey;
-    lastEntries = out;
+    const previousById = new Map(lastEntries.map((entry) => [entry.id, entry]));
+    lastEntries = out.map((entry) =>
+      replaceEqualDeep(previousById.get(entry.id), entry),
+    );
     lastEntryIds = sameIds(entryIds, lastEntryIds) ? lastEntryIds : entryIds;
     lastUnread = unread;
     return {
-      entries: out,
+      entries: lastEntries,
       entryIds: lastEntryIds,
       unreadCount: unread,
       changed: true,
@@ -313,26 +346,35 @@ export function openNotificationsStream(
     // depends on assignment ordering around `factory`.
     let client: NotificationsStreamClientHandle | null = null;
     client = factory({
+      readStateVectorBase64: () => {
+        if (!isCurrent()) return undefined;
+        const vector = Y.encodeStateVector(targetDoc);
+        // The empty vector is a single zero byte. Skip both cold and oversized offers.
+        if (
+          vector.length === 1 ||
+          vector.length > MAX_NOTIFICATIONS_STATE_VECTOR_BYTES
+        ) {
+          return undefined;
+        }
+        return encodeBase64(vector);
+      },
       onSnapshot: (meta, snapshotBytes) => {
         if (!isCurrent()) return;
-        // `Y.applyUpdate` fires the doc's "update" listener synchronously, so
-        // the entries/unreadCount projection runs without us having to call it
-        // here. Only `snapshotMeta` needs an explicit setState.
+        // A cold replica owes nothing. Avoid decoding its full baseline a
+        // second time, but keep out-of-order updates waiting for a prefix.
+        const { store } = targetDoc;
+        const hadState =
+          store.clients.size !== 0 ||
+          store.pendingStructs !== null ||
+          store.pendingDs !== null;
         Y.applyUpdate(targetDoc, snapshotBytes, STREAM_ORIGIN);
-        useNotificationsStore.setState({ snapshotMeta: meta });
-        // Reconcile: local transactions made while no usable session existed
-        // (terminal gap, mid-reconnect, pre-snapshot) were dropped by the
-        // fire-and-forget send and would otherwise stay local-only forever.
-        // The snapshot bytes encode exactly what the host had at snapshot
-        // time, so the delta against their state vector is everything the
-        // host is missing. The notifications room is the user's own — no
-        // viewer-role gate applies (unlike the epic reconcile path).
-        const reconcileUpdate = Y.encodeStateAsUpdate(
-          targetDoc,
-          Y.encodeStateVectorFromUpdate(snapshotBytes),
-        );
-        if (isNonTrivialYUpdate(reconcileUpdate)) {
-          client?.applyUpdate(reconcileUpdate);
+        if (!isCurrent()) return;
+        useNotificationsStore.setState({
+          snapshotMeta: { schemaVersion: meta.schemaVersion },
+        });
+        if (hadState && isCurrent()) {
+          const update = missingFromHost(targetDoc, meta, snapshotBytes);
+          if (update !== null) client?.applyUpdate(update);
         }
         // A snapshot — not the raw transport `open` — is the proof the
         // stream is actually usable: the host resolver's async init can
@@ -360,25 +402,36 @@ export function openNotificationsStream(
         }
       },
     });
-    currentClient = client;
+    if (isCurrent()) currentClient = client;
+    else client.close();
   }
-
-  openClient();
 
   const forwardLocal = (update: Uint8Array, origin: unknown): void => {
     if (origin === LOCAL_ORIGIN) {
       currentClient?.applyUpdate(update);
     }
   };
-  targetDoc.on("update", forwardLocal);
-
-  return () => {
+  function dispose(): void {
+    if (disposed) return;
     disposed = true;
     reopenScheduler.dispose();
+    targetDoc.off("destroy", dispose);
     targetDoc.off("update", forwardLocal);
     currentClient?.close();
     currentClient = null;
-  };
+  }
+
+  // A reset destroys this identity's replica. Retire even a reconnecting
+  // subscription with it: Yjs leaves the destroyed doc's clocks readable.
+  targetDoc.on("destroy", dispose);
+  targetDoc.on("update", forwardLocal);
+  try {
+    openClient();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return dispose;
 }
 
 // ---------------------------------------------------------------------------
@@ -387,26 +440,6 @@ export function openNotificationsStream(
 
 export function useNotificationEntries(): ReadonlyArray<NotificationEntry> {
   return useNotificationsStore((state) => state.entries);
-}
-
-export function selectNotificationEntryIds(
-  state: NotificationsState,
-): ReadonlyArray<string> {
-  return state.entryIds;
-}
-
-export function makeSelectNotificationEntryById(id: string) {
-  return (state: NotificationsState): NotificationEntry | null =>
-    state.entries.find((entry) => entry.id === id) ?? null;
-}
-
-export function useNotificationEntryIds(): ReadonlyArray<string> {
-  return useNotificationsStore(selectNotificationEntryIds);
-}
-
-export function useNotificationEntryById(id: string): NotificationEntry | null {
-  const selector = useMemo(() => makeSelectNotificationEntryById(id), [id]);
-  return useNotificationsStore(selector);
 }
 
 export function useNotificationUnreadCount(): number {

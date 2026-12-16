@@ -16,7 +16,7 @@ import type { MergeSide } from "@/components/epic-canvas/dnd/strip-drag-model";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
-import type { HeaderTab } from "@/stores/tabs/types";
+import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
 import { stripItemPinPropsEqual } from "../tab-strip-rows";
@@ -237,7 +237,7 @@ function TaskListTabItemRow(
               )
             }
             close={close}
-            accentColor={item.appearance?.color ?? null}
+            colors={item.appearance?.colors ?? NO_TAB_COLORS}
             session={sideTabSessionOf(tab, props.isActive)}
             dropIndicator={props.dropIndicator}
             pairPreview={pairPreviewOf(pairPreview, title)}

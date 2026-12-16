@@ -22,8 +22,6 @@ export const TAB_COLORS = [
 
 const colorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const tabCustomizationSchema = z.object({
-  color: colorSchema.nullable(),
-  icon: z.string().max(32).nullable(),
   groupId: z.string().max(128).nullable(),
   pendingGroupId: z.string().max(128).nullable().optional(),
   organizationOwnerId: z.string().nullable().optional(),
@@ -39,8 +37,6 @@ export type TabGroup = z.infer<typeof tabGroupSchema>;
 export type TabCustomizations = Readonly<Record<string, TabCustomization>>;
 export type TabGroups = Readonly<Record<string, TabGroup>>;
 export const DEFAULT_TAB_CUSTOMIZATION: TabCustomization = {
-  color: null,
-  icon: null,
   groupId: null,
 };
 
@@ -65,31 +61,16 @@ export function drawnTabGroup(
 }
 
 /**
- * A tab's own colour and icon as the ACCOUNT has them, or nothing.
- *
- * The sibling of {@link drawnTabGroup}, and for the same reason: a
- * customization with no `organizationOwnerId` was written by the retired
- * machine-local appearance controls, and a colour that exists on one
- * computer is not what a task looks like. Unstamped entries stay in
- * persisted layouts and are not drawn, so a tab falls back to what its kind
- * ships until the account's projection says otherwise.
+ * The colours a tab draws: its group's alone while it is grouped, else its
+ * own. The group's colour is read, never written into the tab's
+ * customization, so the tab's own colours are what come back when it leaves
+ * the group.
  */
-export function drawnTabCustomization(
-  customization: TabCustomization | undefined,
-): TabCustomization | undefined {
-  return customization?.organizationOwnerId ? customization : undefined;
-}
-
-/**
- * The colour a tab draws: its group's while it is grouped, else its own. The
- * group's colour is read, never written into the tab's customization, so the
- * tab's own colour is what comes back when it leaves the group.
- */
-export function effectiveTabColor(
-  group: { readonly color: string } | null | undefined,
-  ownColor: string | null,
-): string | null {
-  return group?.color ?? ownColor;
+export function effectiveTabColors(
+  group: { readonly color: string } | undefined,
+  ownColors: readonly string[],
+): readonly string[] {
+  return group === undefined ? ownColors : [group.color];
 }
 
 export function parseTabCustomizations(value: unknown): TabCustomizations {

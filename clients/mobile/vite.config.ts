@@ -465,6 +465,14 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ],
       emptyOutDir: true,
       outDir: webOutDir,
+      rolldownOptions: {
+        // With rolldown 1.5's redundant-chunk-load pass on, the entry script
+        // grows to 22 MB and `asciiOnlyOutput` fails in `parseSync`. With it
+        // off the entry stays near 1.5 MB.
+        experimental: {
+          chunkOptimization: { avoidRedundantChunkLoads: false },
+        },
+      },
       // The tunnel-friendly development bundle favors rebuild speed and
       // debuggability (full sourcemaps, no minification). Ordinary builds keep
       // Vite's minification, and emit sourcemaps ONLY when an upload is

@@ -260,9 +260,9 @@ function seedGroupedTabs() {
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
     customizations: {
-      [tabRefKey(refA)]: { color: null, icon: null, groupId: "group-a" },
-      [tabRefKey(refB)]: { color: null, icon: null, groupId: "group-a" },
-      [tabRefKey(refC)]: { color: null, icon: null, groupId: null },
+      [tabRefKey(refA)]: { groupId: "group-a" },
+      [tabRefKey(refB)]: { groupId: "group-a" },
+      [tabRefKey(refC)]: { groupId: null },
     },
     groups: {
       "group-a": {

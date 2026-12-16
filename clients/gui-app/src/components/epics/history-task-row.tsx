@@ -1,6 +1,5 @@
 import {
   OrganizationMetadata,
-  TaskPersonalDecoration,
   HistoryImportedStatus,
 } from "@/components/organization/organization-metadata";
 import {
@@ -168,12 +167,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           </HistoryRowStatusSlot>
           {props.renameEditor ?? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              {props.organization === null ? null : (
-                <TaskPersonalDecoration
-                  taskId={props.item.epicId}
-                  fallback={props.item.organization}
-                />
-              )}
               <span className="truncate font-medium text-foreground">
                 {displayTitle}
               </span>

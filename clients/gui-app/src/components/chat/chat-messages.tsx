@@ -2,6 +2,11 @@ import { holdChatNotificationPresence } from "@/lib/notifications/notification-p
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  sameUsedReplyNextSteps,
+  usedReplyNextSteps,
+  UsedReplyNextStepsContext,
+} from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import {
@@ -223,9 +228,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
-import type {
-  ChatMessage as ChatMessageModel,
-  MessageSegment,
+import {
+  type ChatMessage as ChatMessageModel,
+  isUnstoredLocalSend,
+  type MessageSegment,
 } from "@/stores/composer/chat-store";
 import {
   createFallbackAnnouncementObserver,
@@ -1141,6 +1147,23 @@ function currentRestoreOwner(
   );
 }
 
+/**
+ * No proof makes the tail a destination while a closed fold, an index with no
+ * rows, or a send the host has not stored yet ends the list.
+ */
+function restoreDestinationCanBeProven(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  const displayed = rows.at(-1);
+  return (
+    window.rowCount > 0 &&
+    displayed !== undefined &&
+    displayed.kind !== "fold" &&
+    !(displayed.kind === "hydrated" && isUnstoredLocalSend(displayed.model))
+  );
+}
+
 /** A destination body or an exact current absence must account for the tail. */
 function currentRestoreDestination(
   window: TranscriptWindow,
@@ -1999,11 +2022,19 @@ export function ChatMessages(props: ChatMessagesProps) {
   // commit structurally cannot (nothing here ever runs for a view that
   // never rendered).
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
+  // Once per transcript render, and kept by identity while no step's state
+  // moves, so a streamed flush re-renders no step.
+  const usedNextSteps = useStableValue(
+    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
+    sameUsedReplyNextSteps,
+  );
   return (
     <A2AOpenStoreProvider store={a2aOpenStore}>
       <ChatFindForceStoreProvider tileInstanceId={props.instanceId}>
         <ChatTranscriptProvider value={transcriptIdentity}>
-          <ChatMessagesInner {...props} identity={identity} />
+          <UsedReplyNextStepsContext value={usedNextSteps}>
+            <ChatMessagesInner {...props} identity={identity} />
+          </UsedReplyNextStepsContext>
         </ChatTranscriptProvider>
       </ChatFindForceStoreProvider>
     </A2AOpenStoreProvider>
@@ -3240,13 +3271,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
-  // Which rows hold a folded old chat's old conversation, for its pull request
-  // cards; `null` while nothing is folded.
-  const oldHistoryOldMessage = useMemo(() => {
-    const cut = oldHistoryCutNow;
-    if (cut?.kind !== "fold") return null;
-    return (message: ChatMessageModel) => isOldHistoryRow(cut, message);
-  }, [oldHistoryCutNow]);
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);
   // Which rows the list draws classic, and the fold's toggle.
@@ -3582,6 +3606,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       baselineEpoch,
     };
   }, [readerSession, baselineEpoch]);
+  // A held stream resumes with the same window and rows. This is what re-runs
+  // a restore that waited on the baseline when its connection opens again.
+  const subscribeToReaderSession = useCallback(
+    (onChange: () => void): (() => void) =>
+      readerSession?.store.subscribe(onChange) ?? (() => undefined),
+    [readerSession],
+  );
+  const readerBaselineIsCurrent = useSyncExternalStore(
+    subscribeToReaderSession,
+    () =>
+      hasCurrentFollowBaseline(readerSession?.store.getState(), baselineEpoch),
+  );
   useEffect(() => {
     const proof = parkedProofRef.current;
     if (proof !== null && proof.owner !== readerSession?.store) {
@@ -5282,13 +5318,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // row-zero/clamped garbage. Fall back to that already-known-good
       // mirror instead of a live read whenever the surface cannot be
       // measured right now.
-      const list = chatTimelineRef.current;
-      const scrollableNode =
-        list === null ? null : getScrollableNodeOrNull(list);
-      const isMeasurable = isLaidOutScrollNode(scrollableNode);
-      const snapshot = isMeasurable
-        ? captureLiveChatTabScrollSnapshot()
-        : lastVisibleScrollSnapshotRef.current;
+      // Following the end has no anchor or offset. When both sources
+      // agree on it, neither a collapsed box nor a live read can change
+      // the saved position. Free readers still need the latest DOM scroll,
+      // which may have moved before the browser dispatched a scroll event.
+      const mirror = lastVisibleScrollSnapshotRef.current;
+      const snapshot =
+        timelineScrollModeRef.current === "following-end" &&
+        mirror?.mode === "following-end"
+          ? mirror
+          : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
       const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
       commit({ identity, ...snapshot });
@@ -7626,7 +7665,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowKeys,
       );
       if (!neighbor?.anchorMessageId) {
-        retireGoneAnchor(false, undefined);
+        settleNeverNamedRestore();
         return;
       }
       const key = neighbor.anchorMessageId;
@@ -7790,6 +7829,46 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     },
   );
+  // The finished index names every row and none is the saved one. A restore
+  // parked at the tail, or waiting for a missing part of a turn, takes the
+  // end itself once the tail is proven current: the tail hydrating below the
+  // parked view moves the end away from it, and a passive replay waits for a
+  // view at the strict bottom. Any other restore, or a tail no proof can make
+  // current, retires at once and leaves the follow to the latch.
+  const settleNeverNamedRestore = useEffectEvent((): void => {
+    const store = readerSession?.store;
+    const window = transcriptWindowRef.current;
+    if (
+      !(initialParkAtEnd || isSavedTurnPart) ||
+      store === undefined ||
+      window === null ||
+      !restoreDestinationCanBeProven(window, chatRowsRef.current)
+    ) {
+      retireGoneAnchor(false, undefined);
+      return;
+    }
+    const authorityIsCurrent = (): boolean => {
+      const state = store.getState();
+      return (
+        restoreAuthorityRef.current.store === store &&
+        restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
+        transcriptWindowRef.current === window &&
+        state.transcriptWindow === window &&
+        hasCurrentFollowBaseline(state, baselineEpoch)
+      );
+    };
+    if (!authorityIsCurrent()) return;
+    if (!currentRestoreDestination(window, chatRowsRef.current)) {
+      requestRestoreProof(window.rowCount - 1);
+      return;
+    }
+    retireGoneAnchor(
+      true,
+      () =>
+        authorityIsCurrent() &&
+        currentRestoreDestination(window, chatRowsRef.current),
+    );
+  });
   const finishUnavailableRestore = useEffectEvent(
     (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -7990,6 +8069,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isSavedTurnPart,
     phoneRestore,
     readerSession,
+    readerBaselineIsCurrent,
     holdTranscriptOrdinal,
     releaseParkedRow,
     transcriptWindow,
@@ -8538,14 +8618,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   inert={subagentDrillIn.openId !== null}
                 >
                   {courierSkin ? (
-                    <CourierThreadProvider
-                      rows={chatRows}
-                      sourceRows={messages}
-                      isOldMessage={oldHistoryOldMessage}
-                      epicId={epicId}
-                      hostId={hostId}
-                      chatId={taskId}
-                    >
+                    <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierTouchLayer holdView={holdCourierView}>
                         {timeline}
                       </CourierTouchLayer>
@@ -8584,6 +8657,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       state={scrollToEndPillState}
                       onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
+                      // A bot's conversation says what the bot is doing in
+                      // its working line; its button is only an arrow.
+                      variant={courierSkin ? "arrow" : "words"}
                     />
                   ) : null}
                 </div>

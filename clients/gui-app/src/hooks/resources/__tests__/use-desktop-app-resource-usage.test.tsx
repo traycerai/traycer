@@ -114,6 +114,20 @@ describe("useDesktopAppResourceUsage", () => {
     second.unmount();
   });
 
+  it("retries the mount sample after a previous generation's IPC settles", async () => {
+    const pending = Promise.withResolvers<DesktopProcessMetricsSnapshot>();
+    bridgeMock.getMetrics.mockReturnValueOnce(pending.promise);
+    const first = renderHook(() => useDesktopAppResourceUsage(true));
+    first.unmount();
+    const next = renderHook(() => useDesktopAppResourceUsage(true));
+    expect(bridgeMock.getMetrics).toHaveBeenCalledTimes(1);
+    pending.resolve({ appMetrics: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridgeMock.getMetrics).toHaveBeenCalledTimes(2);
+    expect(next.result.current).not.toBeNull();
+    next.unmount();
+  });
+
   it("discards a sample that resolves after the last subscriber left, rather than restoring the cleared snapshot", async () => {
     // The teardown above clears the snapshot; a round trip already in flight
     // defeats that clear by writing the same figure straight back. It is
