@@ -796,11 +796,16 @@ describe("a review opened from the bell onto the Skills page", () => {
         outcome: "listed",
         release: "app-v1",
         skills: [
-          { name: "traycer-review", description: "Review instructions." },
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
         ],
       }),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
+        id: name,
         release: "app-v1",
         files: [
           {

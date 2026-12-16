@@ -76,7 +76,13 @@ export type ListedSkill = {
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
-  readonly builtIn?: { readonly name: string; readonly settled: string } | null;
+  readonly builtIn?: {
+    readonly id?: string;
+    readonly name: string;
+    readonly settled: string;
+  } | null;
+  /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
+  readonly followsBuiltIn?: string | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -98,6 +104,7 @@ export type DeletedSkill = {
   };
   readonly restore: string | null;
   readonly builtIn?: boolean;
+  readonly builtInId?: string | null;
 };
 
 export type HistoryVersion = {
@@ -111,6 +118,20 @@ export type HistoryVersion = {
     | { readonly took: "nothing" }
     | null;
 };
+
+/** What a copied skill was drafted from, as History's answer sends it. */
+export type SkillDerivation =
+  | {
+      readonly kind: "skill";
+      readonly skillId: string;
+      readonly version: string;
+      readonly name: string | null;
+    }
+  | {
+      readonly kind: "built_in";
+      readonly name: string;
+      readonly release: string;
+    };
 
 export type VersionAnswer = {
   readonly version: string;
@@ -227,6 +248,7 @@ export function listedSkill(
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
+    followsBuiltIn: null,
     inUse: {
       version: `${fields.skillId}-v1`,
       name: fields.skillId,
@@ -267,6 +289,7 @@ export function deletedSkill(
     },
     restore: `${fields.skillId}-v1`,
     builtIn: false,
+    builtInId: null,
     ...fields,
   };
 }
@@ -344,6 +367,8 @@ export class SkillStoreShell {
   placesPageSize = 30;
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
+  /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
+  derivations = new Map<string, SkillDerivation>();
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
@@ -463,10 +488,14 @@ export class SkillStoreShell {
         });
       case "deleted":
         return answered({ skills: this.deleted });
-      case "history":
+      case "history": {
+        const skillId = String(body.skillId);
+        const derivedFrom = this.derivations.get(skillId);
         return answered({
-          versions: this.histories.get(String(body.skillId)) ?? [],
+          ...(derivedFrom === undefined ? {} : { derivedFrom }),
+          versions: this.histories.get(skillId) ?? [],
         });
+      }
       case "version": {
         const found = this.versions.get(String(body.version));
         return found === undefined
