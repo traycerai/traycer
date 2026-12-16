@@ -12,6 +12,7 @@ import {
   MessageSquarePlus,
   MessageSquareX,
   Shield,
+  ShieldAlert,
   UserMinus,
   UserPlus,
   type LucideIcon,
@@ -44,8 +45,11 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   type MergedNotificationRow,
+  type ReviewQueueDetail,
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
 import {
   type NotificationEvent,
   NOTIFICATION_EVENT_TYPES,
@@ -375,13 +379,21 @@ function NotificationRowMain(props: {
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
-  const body = (
-    <NotificationRowBody
-      title={props.row.title}
-      body={description}
-      isRead={props.isRead}
-    />
-  );
+  const reviewQueue = props.row.reviewQueue ?? null;
+  const body =
+    reviewQueue === null ? (
+      <NotificationRowBody
+        title={props.row.title}
+        body={description}
+        isRead={props.isRead}
+      />
+    ) : (
+      <ReviewQueueRowBody
+        queue={reviewQueue}
+        body={description}
+        isRead={props.isRead}
+      />
+    );
 
   if (props.isNavigable && props.originUnavailability === null) {
     return (
@@ -474,6 +486,34 @@ interface NotificationRowBodyProps {
   readonly title: string;
   readonly body: string;
   readonly isRead: boolean;
+}
+
+/**
+ * A team's waiting count, titled with the team's name when the person's
+ * environment list names it, else "your team". Mounted only for those rows,
+ * so no other row reads the list.
+ */
+function ReviewQueueRowBody(props: {
+  readonly queue: ReviewQueueDetail;
+  readonly body: string;
+  readonly isRead: boolean;
+}): ReactNode {
+  const environments = useEnvironmentListQuery(true);
+  const team = environments.data?.environments.find(
+    (row) =>
+      row.environmentId === props.queue.environmentId &&
+      row.ownerKind === "organization",
+  );
+  return (
+    <NotificationRowBody
+      title={a2aReviewPendingTitle(
+        props.queue.pendingCount,
+        team?.label ?? "your team",
+      )}
+      body={props.body}
+      isRead={props.isRead}
+    />
+  );
 }
 
 function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
@@ -640,6 +680,11 @@ const HOST_KIND_GLYPHS: Record<
     icon: MessageSquareX,
     colorClassName: FAILURE_COLOR,
   },
+  // A team's review of the reader's agent message; the title names the
+  // decision, so the glyph stays neutral for all three.
+  "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  // Messages waiting for the reader's team review: a queue to work through.
+  "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,

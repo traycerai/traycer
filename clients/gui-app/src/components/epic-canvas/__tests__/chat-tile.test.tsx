@@ -4422,6 +4422,34 @@ describe("<ChatTile />", () => {
     expect(chatHarness.streamCreations()).toBe(1);
   });
 
+  it("mounts the live tile, with its subscription, when the same chat is pending its move only on another host", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    epicSession.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(null),
+          originHostId: "host-elsewhere",
+          pendingMove: true,
+        },
+      ],
+      null,
+    );
+    expect(
+      epicSession.store.getState().chats.byId[CHAT_ARTIFACT.id],
+    ).toMatchObject({ hostId: "host-elsewhere", pendingMove: true });
+
+    render(chatTileProviders(queryClient, <PendingMoveTabShell />, HOST_ID));
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
   it("seeds settings-less composers from the initial permission mode before remembered settings", async () => {
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },

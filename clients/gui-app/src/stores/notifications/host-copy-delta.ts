@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { HostNotificationsCloudFeedRowV110 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import {
   isDroppedNotification,
@@ -119,9 +119,9 @@ export function joinMarkerPatch(
 /** One copy row under a delta: `null` when hidden, patched when a patch
  * names it, else the row itself. */
 export function copyRowUnderDelta(
-  row: HostNotificationsCloudFeedRowV110,
+  row: HostNotificationsCloudFeedRowV112,
   delta: CopyDeltaJoin | null,
-): HostNotificationsCloudFeedRowV110 | null {
+): HostNotificationsCloudFeedRowV112 | null {
   if (delta === null) return row;
   if (delta.hiddenIds.has(row.entryId)) return null;
   const patch = delta.patches.get(row.entryId);
@@ -137,7 +137,7 @@ export function copyRowsUnderDelta(
   delta: CopyDeltaJoin | null,
 ): CloudCopyRows {
   if (delta === null) return copyRows;
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> = {};
   for (const [key, row] of Object.entries(copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, delta);

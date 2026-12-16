@@ -139,7 +139,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationPayload } from "@/lib/notifications/payload";
 
@@ -195,7 +195,7 @@ function hostDoneEntry(id: string): HostNotificationEntry {
 function cloudDoneRow(
   id: string,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV110 {
+): HostNotificationsCloudFeedRowV111 {
   const entry = { ...hostDoneEntry(id), readAt };
   return {
     entryId: id,
@@ -237,7 +237,7 @@ function recordSuccessfulCloudClick(entryId: string): void {
 
 function serveCloudLane(
   accountId: string,
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV110> | undefined,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV111> | undefined,
 ): void {
   const currentRows = rows ?? [];
   act(() => {

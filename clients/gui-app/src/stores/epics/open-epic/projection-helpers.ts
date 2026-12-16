@@ -732,6 +732,21 @@ export function isChatPendingMove(chats: ChatsSlice, chatId: string): boolean {
 }
 
 /**
+ * {@link isChatPendingMove} for the agent on `hostId`: a same-id agent moving
+ * on another host is not this one, so it holds nothing here. `hostId: null`
+ * and a record with no host match any host.
+ */
+export function isChatPendingMoveOnHost(
+  chats: ChatsSlice,
+  chatId: string,
+  hostId: string | null,
+): boolean {
+  if (!isChatPendingMove(chats, chatId)) return false;
+  const recordHostId = chats.byId[chatId].hostId;
+  return hostId === null || recordHostId === null || recordHostId === hostId;
+}
+
+/**
  * The host-served rows as a slice, each stamped `ownedByViewer` for
  * `currentUserId` against the table's `answeredForViewer` (see
  * {@link isChatVisibleToUser}).

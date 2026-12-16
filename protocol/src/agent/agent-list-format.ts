@@ -97,6 +97,16 @@ export function formatAgentListPage(
   const showArchived = rendered.some(hasArchiveEnrichment);
   // Gated on a row printing the marker: only an `other_principal` row does.
   const showUnreachable = rendered.some(isOtherPrincipalAgent);
+  // Likewise: a `screened` row prints one of two markers, by whether this
+  // caller can send to it.
+  const showScreened = rendered.some(isSendableScreenedAgent);
+  const showScreenedUnsendable = rendered.some(isUnsendableScreenedAgent);
+  // A caller that is a terminal agent reads a team's decision only once it
+  // has moved into a chat. Read from its own row wherever the page cut falls:
+  // it is a fact about the caller, not a printed marker.
+  const decisionAfterConversion = response.agents.some(
+    (agent) => agent.isSelf && agent.surface === "tui",
+  );
   // Gated on a PRINTED row, like the activity gate below: the token is new, so
   // there are no older bytes to keep for an agent the response holds and no
   // row prints.
@@ -146,6 +156,9 @@ ${formatAgentListLegend(
   showSend,
   showArchived,
   showUnreachable,
+  showScreened,
+  showScreenedUnsendable,
+  decisionAfterConversion,
   showOwner,
   showRunConfig,
   showOwnerHostConnectivity,
@@ -583,7 +596,11 @@ function formatAgentListLine(
   // The marker names no owner: a collaborator's host label is theirs to show.
   const unreachable = isOtherPrincipalAgent(agent)
     ? " [not reachable from this host]"
-    : "";
+    : isSendableScreenedAgent(agent)
+      ? " [held for team review]"
+      : isUnsendableScreenedAgent(agent)
+        ? ` ${SCREENED_UNSENDABLE_MARKER}`
+        : "";
   const parts = [
     `${id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
     `${agent.surface}/${agent.harnessId ?? "-"}`,
@@ -813,6 +830,9 @@ function formatAgentListLegend(
   showSend: boolean,
   showArchived: boolean,
   showUnreachable: boolean,
+  showScreened: boolean,
+  showScreenedUnsendable: boolean,
+  decisionAfterConversion: boolean,
   showOwner: boolean,
   showRunConfig: boolean,
   showOwnerHostConnectivity: boolean,
@@ -824,9 +844,21 @@ function formatAgentListLegend(
   const archived = showArchived
     ? "\n[archived]: the agent is archived and treated as inactive until its next user or A2A message"
     : "";
-  const unreachable = showUnreachable
-    ? "\n[not reachable from this host]: another collaborator's host; not reachable from this host"
-    : "";
+  const unreachable = `${
+    showUnreachable
+      ? "\n[not reachable from this host]: another collaborator's host; not reachable from this host"
+      : ""
+  }${
+    showScreened
+      ? `\n[held for team review]: another team's bot; a message to it waits for that team's decision, which reaches you as a message from Traycer${
+          decisionAfterConversion ? " after you move into a chat" : ""
+        }, and the bot does not reply`
+      : ""
+  }${
+    showScreenedUnsendable
+      ? `\n${SCREENED_UNSENDABLE_MARKER}: another team's bot, reached only through that team's review, whose decision comes back as a message; this agent cannot receive it, so it cannot message the bot`
+      : ""
+  }`;
   const owner = showOwner
     ? "\nowner: <@handle>: the person who owns an agent that is not yours (another user when the host cannot name them); a row without it is yours"
     : "";
@@ -1014,6 +1046,25 @@ function formatRunTupleSelfLines(agent: AgentSummary): string[] {
 function isOtherPrincipalAgent(agent: AgentSummary): boolean {
   return agent.reach === "other_principal";
 }
+
+/**
+ * Another team's bot, reached only through its team's review (`@10.4`), that
+ * this caller can send to.
+ */
+function isSendableScreenedAgent(agent: AgentSummary): boolean {
+  return agent.reach === "screened" && agent.capabilities.sendMessage;
+}
+
+/**
+ * Another team's bot this caller cannot send to: the host offers a screened
+ * send only to a caller with an inbox for the team's decision.
+ */
+function isUnsendableScreenedAgent(agent: AgentSummary): boolean {
+  return agent.reach === "screened" && !agent.capabilities.sendMessage;
+}
+
+/** The marker of a {@link isUnsendableScreenedAgent} row. */
+const SCREENED_UNSENDABLE_MARKER = "[team review: this agent cannot send]";
 
 function hasArchiveEnrichment(agent: AgentSummary): boolean {
   return typeof agent.archived === "boolean";

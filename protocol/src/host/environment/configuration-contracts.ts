@@ -11,6 +11,8 @@
  * environment's MCP server declarations, a server with its credential.
  * `environment.builtInSkills.list` / `.read` - the skills Traycer ships.
  * `environment.configuration.policy.put` - the approval policy.
+ * `environment.configuration.a2aScreeningPolicy.get` / `.put` - a team's
+ * review policy for screened messages to its bots, its Admins' alone.
  * `environment.configuration.guide.get` / `.set` / `.reset` - the agent
  * selection guide. `environment.plans.list` / `.unlinkPreview` / `.unlink` -
  * the plans linked into a configuration.
@@ -1236,6 +1238,161 @@ export const environmentConfigurationPolicyPutV10 = defineRpcContract({
   requestSchema: environmentConfigurationPolicyPutRequestSchema,
   responseSchema: environmentConfigurationWriteResponseSchema,
 });
+
+// ── a2aScreeningPolicy.get / .put ───────────────────────────────────────────
+
+/** authn's bound on a team's screening guide, in UTF-8 bytes. */
+export const ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES = 16 * 1024;
+
+// No lookbehind: a regex literal with one fails to parse on older WebKit.
+const UNPAIRED_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const utf8 = new TextEncoder();
+
+/**
+ * A team's screening guide, the Admins' own restrictions a judge reads with
+ * every message: not empty (a reset is its own change), within
+ * {@link ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES}, with no NUL and no
+ * unpaired surrogate, as authn stores it.
+ */
+export const environmentA2aScreeningGuideSchema = lazySchema(() =>
+  z
+    .string()
+    .min(1)
+    .refine(
+      (guide) =>
+        utf8.encode(guide).byteLength <=
+        ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
+      `a screening guide is at most ${ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES} bytes`,
+    )
+    .refine(
+      (guide) => !guide.includes("\u0000") && !UNPAIRED_SURROGATE.test(guide),
+      "a screening guide holds storable text",
+    ),
+);
+
+export const ENVIRONMENT_A2A_SCREENING_MODES = ["human", "auto"] as const;
+export type EnvironmentA2aScreeningMode =
+  (typeof ENVIRONMENT_A2A_SCREENING_MODES)[number];
+
+/**
+ * A team environment's review policy for screened messages to its bots:
+ * `human` sends each held message to its Admins, `auto` has the team's judge
+ * screen it first. `guide` is null while none is saved. `revision` is a
+ * decimal string, `"0"` before any change, and moves only when a change
+ * alters the policy.
+ */
+export const environmentA2aScreeningPolicySchema = lazySchema(() =>
+  z.object({
+    mode: z.enum(ENVIRONMENT_A2A_SCREENING_MODES),
+    guide: environmentA2aScreeningGuideSchema.nullable(),
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  }),
+);
+export type EnvironmentA2aScreeningPolicy = z.infer<
+  typeof environmentA2aScreeningPolicySchema
+>;
+
+/**
+ * `environment.configuration.a2aScreeningPolicy.get@1.0`: authn's
+ * `a2a-screening-policy` route, for a current Admin of a team environment.
+ */
+export const environmentA2aScreeningPolicyGetRequestSchema = lazySchema(() =>
+  z.object({ environmentId: environmentIdSchema }),
+);
+export type EnvironmentA2aScreeningPolicyGetRequest = z.infer<
+  typeof environmentA2aScreeningPolicyGetRequestSchema
+>;
+
+export const environmentConfigurationA2aScreeningPolicyGetV10 =
+  defineRpcContract({
+    method: "environment.configuration.a2aScreeningPolicy.get",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentA2aScreeningPolicyGetRequestSchema,
+    responseSchema: environmentA2aScreeningPolicySchema,
+  });
+
+/** One change; each leaves the other setting as it is. */
+export const environmentA2aScreeningPolicyChangeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("mode"),
+      mode: z.enum(ENVIRONMENT_A2A_SCREENING_MODES),
+    }),
+    z.object({
+      kind: z.literal("guide"),
+      guide: environmentA2aScreeningGuideSchema,
+    }),
+    z.object({ kind: z.literal("reset_guide") }),
+  ]),
+);
+export type EnvironmentA2aScreeningPolicyChange = z.infer<
+  typeof environmentA2aScreeningPolicyChangeSchema
+>;
+
+/**
+ * `environment.configuration.a2aScreeningPolicy.put@1.0`: one change against
+ * the revision the editor read.
+ */
+export const environmentA2aScreeningPolicyPutRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    change: environmentA2aScreeningPolicyChangeSchema,
+  }),
+);
+export type EnvironmentA2aScreeningPolicyPutRequest = z.infer<
+  typeof environmentA2aScreeningPolicyPutRequestSchema
+>;
+
+/**
+ * Why authn refused a screening policy write: a Personal environment
+ * (`team_only`), a change it does not take (`invalid`), an environment, team
+ * or seat that no longer resolves (`environment_not_found`), or a session it
+ * does not accept (`unauthorized`).
+ */
+export const ENVIRONMENT_A2A_SCREENING_POLICY_REFUSALS = [
+  "team_only",
+  "invalid",
+  "environment_not_found",
+  "unauthorized",
+] as const;
+
+/**
+ * A put's answer. `saved` with the policy as it now stands; a change that
+ * alters nothing saves with the revision unchanged. `stale` when the policy
+ * moved since the editor's revision, with the policy as it stands.
+ * `forbidden` for a reader who is not a current Admin.
+ */
+export const environmentA2aScreeningPolicyPutResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      outcome: z.literal("saved"),
+      policy: environmentA2aScreeningPolicySchema,
+    }),
+    z.object({
+      outcome: z.literal("stale"),
+      current: environmentA2aScreeningPolicySchema,
+    }),
+    z.object({ outcome: z.literal("forbidden") }),
+    z.object({
+      outcome: z.literal("refused"),
+      reason: z.enum(ENVIRONMENT_A2A_SCREENING_POLICY_REFUSALS),
+    }),
+  ]),
+);
+export type EnvironmentA2aScreeningPolicyPutResponse = z.infer<
+  typeof environmentA2aScreeningPolicyPutResponseSchema
+>;
+
+export const environmentConfigurationA2aScreeningPolicyPutV10 =
+  defineRpcContract({
+    method: "environment.configuration.a2aScreeningPolicy.put",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentA2aScreeningPolicyPutRequestSchema,
+    responseSchema: environmentA2aScreeningPolicyPutResponseSchema,
+  });
 
 // ── environment.plans.* ─────────────────────────────────────────────────────
 

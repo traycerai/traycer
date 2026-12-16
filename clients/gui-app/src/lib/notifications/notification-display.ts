@@ -35,8 +35,8 @@ import {
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationChatSender,
-  HostNotificationCloudEntryV210,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationCloudEntryV212,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   notificationEntityFromHostEntry,
@@ -95,7 +95,7 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
@@ -588,7 +588,7 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV210>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
@@ -596,7 +596,7 @@ export async function displayHostChannelEmission(
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV210;
+    readonly entry: HostNotificationCloudEntryV212;
   }[] = [];
   for (const entry of entries) {
     if (!isLiveAnnouncedNotification(entry, null)) continue;
@@ -654,7 +654,7 @@ function settledAsRefused(
 
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV110>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
@@ -718,7 +718,7 @@ function feedOccurrenceDisplay({
   readonly userId: string | null;
   readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV210;
+  readonly entry: HostNotificationCloudEntryV212;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
   return {
@@ -983,6 +983,9 @@ function hostEntityReplaceKey(
     case "hostSurface":
     case "session":
       return null;
+    // One queue per environment: a newer count replaces the older row.
+    case "a2aReviewQueue":
+      return `host:a2a-review-queue:${payload.environmentId}`;
   }
 }
 

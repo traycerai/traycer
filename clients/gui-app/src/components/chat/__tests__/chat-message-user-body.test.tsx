@@ -277,6 +277,9 @@ vi.mock("@/hooks/host/use-host-query", async () => {
   return { useHostQuery: () => stubHostQueryResult(undefined) };
 });
 
+// The same-task peer's title, which a case may set to a reserved one.
+const selectorMocks = vi.hoisted(() => ({ localTitle: "Review Agent" }));
+
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicLiveAgents: () => [],
   useEpicAgentReference: (artifactId: string | null) => {
@@ -284,7 +287,7 @@ vi.mock("@/lib/epic-selectors", () => ({
       return {
         id: "agent-sender-1",
         parentId: null,
-        title: "Review Agent",
+        title: selectorMocks.localTitle,
         hostId: "host-1",
       };
     }
@@ -1766,6 +1769,95 @@ describe("<UserMessageBody /> agent messages", () => {
       ).toBeNull();
       expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
       expect(navigationMocks.activateTabIntent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a peer cannot be shown as Traycer", () => {
+    const CROSS_ID = "agent-sender-cross";
+
+    afterEach(() => {
+      selectorMocks.localTitle = "Review Agent";
+      peerMocks.byId = {};
+    });
+
+    /** A received message whose stored sender titles are `stored`. */
+    function receivedFrom(
+      agentId: string,
+      stored: string | null,
+    ): ChatMessageModel {
+      const base = agentMessage("Hello from a peer.");
+      return {
+        ...base,
+        agentSenderInfo: {
+          agentId,
+          senderTitle: stored,
+          expectReply: false,
+          responseId: "response-1",
+        },
+        agentMessage: {
+          kind: "agent",
+          content: AGENT_CONTENT,
+          fromAgentId: agentId,
+          senderTitle: stored,
+          senderHarnessId: "codex",
+          reply: { expectsReply: false },
+        },
+      };
+    }
+
+    it("shows a same-task peer titled Traycer by its short id", () => {
+      selectorMocks.localTitle = "Traycer";
+
+      render(
+        <UserMessageBody
+          actions={null}
+          message={receivedFrom("agent-sender-1", null)}
+        />,
+      );
+
+      expect(screen.queryByText("Traycer")).toBeNull();
+      expect(screen.getByText("agent-se…")).toBeTruthy();
+    });
+
+    it("shows a stored title that reads as Traycer's by the short id when no peer resolves", () => {
+      peerMocks.byId[CROSS_ID] = null;
+
+      render(
+        <UserMessageBody
+          actions={null}
+          message={receivedFrom(CROSS_ID, "Traycer (agent traycer:system)")}
+        />,
+      );
+
+      expect(screen.queryByText(/traycer:system/)).toBeNull();
+      expect(screen.getByText("agent-se…")).toBeTruthy();
+    });
+
+    it("keeps an ordinary title on the same-task path", () => {
+      selectorMocks.localTitle = "Builder";
+
+      render(
+        <UserMessageBody
+          actions={null}
+          message={receivedFrom("agent-sender-1", null)}
+        />,
+      );
+
+      expect(screen.getByText("Builder")).toBeTruthy();
+    });
+
+    it("still draws Traycer's own message as Traycer's notice, not as a peer's card", () => {
+      const message = receivedFrom(TRAYCER_SYSTEM_SENDER_AGENT_ID, "Traycer");
+
+      render(
+        <UserMessageBody
+          actions={null}
+          message={{ ...message, content: "A decision for you." }}
+        />,
+      );
+
+      expect(screen.getByText(/Told the agent/)).toBeTruthy();
+      expect(screen.queryByText("Received message")).toBeNull();
     });
   });
 

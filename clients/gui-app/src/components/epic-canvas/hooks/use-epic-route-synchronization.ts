@@ -17,7 +17,8 @@ import {
   type UseNavigateResult,
 } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
-import { isOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -394,6 +395,7 @@ export function useEpicRouteSynchronization(
     focusedAt,
     activeArtifactId,
     activeArtifactRef,
+    boundHostId: boundHostOfRequest(epicId, focusArtifactId, focusedAt),
   });
   // The entry held at the address the answer's expectation names. An open
   // refused because another expectation was held there is decided again when
@@ -551,6 +553,11 @@ export function useEpicRouteSynchronization(
     chatRecordsAnswered: chatRecordListAuthoritative,
     records,
   });
+  const requestedBoundHostId = boundHostOfRequest(
+    epicId,
+    requestedArtifactId,
+    focusedAt,
+  );
   const artifactRequestOpen = routeRequestsFocus(
     requestKeyId,
     focusAgentPublicId,
@@ -867,6 +874,7 @@ export function useEpicRouteSynchronization(
       agentTarget,
       records: candidates,
       focusArtifactId: requestedArtifactId,
+      focusBoundHostId: requestedBoundHostId,
       persistedFocus,
       chats: landingChats(
         epicState,
@@ -950,11 +958,15 @@ export function useEpicRouteSynchronization(
           : listedRouteAgent(handle.store.getState(), epicId, answer, hostId);
       },
     };
+    // A bound request names a chat (`findRequestedRecord`): a stale terminal
+    // tile of it on that host gives the chat its place, as the notice does.
+    retireStaleTerminalTiles(epicId, target.id, requestedBoundHostId);
     const alreadyActive = routeTargetPlaced({
       target,
       agentTarget,
       activeArtifactId,
       activeSatisfiesRequest,
+      boundHostId: requestedBoundHostId,
       hasExplicitFocus,
       landingAwaitsFirstRecords,
       tabId,
@@ -1037,6 +1049,7 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestKeyId,
     requestedArtifactId,
+    requestedBoundHostId,
     agentTarget,
     agentAnswer,
     heldAgentExpectation,
@@ -1478,14 +1491,15 @@ function landingChoosableChats(
 }
 
 /**
- * Whether the auto-open target needs no tile opened for it: it is already the
- * active one, or a landing chose a settled bot, and seeding the task's bots
- * pane with it, as the bot-tab seeding does, changed the canvas. A bot gets
- * here when that seeding had nothing to seed. Any other chat (an artifact's,
- * or one not classified yet) opens as a tile.
+ * Whether a target that is not already active needs no tile opened for it: a
+ * landing chose a settled bot, and seeding the task's bots pane with it, as
+ * the bot-tab seeding does, changed the canvas. A bot gets here when that
+ * seeding had nothing to seed. Any other chat (an artifact's, or one not
+ * classified yet) opens as a tile. Whether it is active is
+ * {@link routeTargetActive}'s call alone: a same-id tile of another host does
+ * not answer a host-bound request.
  */
 function targetOpenedWithoutTile(args: {
-  readonly activeArtifactId: string | null;
   readonly hasExplicitFocus: boolean;
   readonly landingAwaitsFirstRecords: boolean;
   readonly tabId: string;
@@ -1499,7 +1513,6 @@ function targetOpenedWithoutTile(args: {
   };
   readonly epicState: OpenEpicState;
 }): boolean {
-  if (args.activeArtifactId === args.target.id) return true;
   if (
     args.hasExplicitFocus ||
     !args.landingAwaitsFirstRecords ||
@@ -1638,8 +1651,9 @@ function gateLegacyAutoOpen(args: {
 
 /**
  * The artifact the route still asks for. An optional request whose record the
- * answered chat list does not hold is over, and the tab lands as it would have
- * without it. One the person has retired stays a request, so it spends its key.
+ * answered chat list does not hold, on the host the request names when it
+ * names one, is over, and the tab lands as it would have without it. One the
+ * person has retired stays a request, so it spends its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -1647,20 +1661,43 @@ function awaitedFocusArtifactId(args: {
   readonly focusedAt: number | undefined;
   readonly requestRetired: boolean;
   readonly chatRecordsAnswered: boolean;
-  readonly records: ReadonlyArray<{ readonly id: string }>;
+  readonly records: ReadonlyArray<{
+    readonly id: string;
+    readonly hostId: string;
+  }>;
 }): string | undefined {
   const { focusArtifactId } = args;
   if (focusArtifactId === undefined) return undefined;
-  const over =
-    args.chatRecordsAnswered &&
-    !args.requestRetired &&
-    isOptionalFocusRequest({
-      epicId: args.epicId,
-      artifactId: focusArtifactId,
-      focusedAt: args.focusedAt,
-    }) &&
-    !args.records.some((record) => record.id === focusArtifactId);
-  return over ? undefined : focusArtifactId;
+  if (!args.chatRecordsAnswered || args.requestRetired) return focusArtifactId;
+  const mark = readOptionalFocusRequest({
+    epicId: args.epicId,
+    artifactId: focusArtifactId,
+    focusedAt: args.focusedAt,
+  });
+  if (mark === null) return focusArtifactId;
+  const held = args.records.some(
+    (record) =>
+      record.id === focusArtifactId &&
+      (mark.boundHostId === null || record.hostId === mark.boundHostId),
+  );
+  return held ? focusArtifactId : undefined;
+}
+
+/**
+ * The host a bound optional request (a review decision's terminal sender) must
+ * be answered on: only a chat of that id on that host answers it, while the
+ * chat list is still answering as well as after. `null` for any other request.
+ */
+function boundHostOfRequest(
+  epicId: string,
+  artifactId: string | undefined,
+  focusedAt: number | undefined,
+): string | null {
+  if (artifactId === undefined) return null;
+  return (
+    readOptionalFocusRequest({ epicId, artifactId, focusedAt })?.boundHostId ??
+    null
+  );
 }
 
 /**
@@ -1974,6 +2011,8 @@ function routeAutoOpenTarget(args: {
   readonly agentTarget: AgentFocusTarget | null;
   readonly records: ReadonlyArray<AutoOpenRecord>;
   readonly focusArtifactId: string | undefined;
+  /** The host a bound optional request's chat must be on; see `resolveAutoOpenTarget`. */
+  readonly focusBoundHostId: string | null;
   readonly persistedFocus: string | null;
   readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
   readonly session: {
@@ -1988,7 +2027,12 @@ function routeAutoOpenTarget(args: {
   }
   const landing = resolveAutoOpenTarget(
     args.records,
-    args.focusArtifactId ?? null,
+    args.focusArtifactId === undefined
+      ? null
+      : {
+          artifactId: args.focusArtifactId,
+          boundHostId: args.focusBoundHostId,
+        },
     args.persistedFocus,
     args.chats,
   );
@@ -2264,7 +2308,6 @@ function routeTargetPlaced(
   return (
     args.agentTarget === null &&
     targetOpenedWithoutTile({
-      activeArtifactId: args.activeArtifactId,
       hasExplicitFocus: args.hasExplicitFocus,
       landingAwaitsFirstRecords: args.landingAwaitsFirstRecords,
       tabId: args.tabId,
@@ -2291,10 +2334,17 @@ function routeTargetActive(args: {
   readonly agentTarget: AgentFocusTarget | null;
   readonly activeArtifactId: string | null;
   readonly activeSatisfiesRequest: boolean;
+  /**
+   * A bound optional request's host: a same-id tile is active for it only
+   * when it is a chat on that host, which `activeSatisfiesRequest` decides.
+   */
+  readonly boundHostId: string | null;
 }): boolean {
-  return args.agentTarget === null
-    ? args.activeArtifactId === args.target.id
-    : args.activeSatisfiesRequest;
+  if (args.agentTarget !== null) return args.activeSatisfiesRequest;
+  return (
+    args.activeArtifactId === args.target.id &&
+    (args.boundHostId === null || args.activeSatisfiesRequest)
+  );
 }
 
 /**

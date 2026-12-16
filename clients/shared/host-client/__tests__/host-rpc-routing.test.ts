@@ -207,6 +207,8 @@ describe("stream-owned family negotiation", () => {
 });
 
 const CONFIGURATION_ACCOUNT_WIDE = [
+  "environment.configuration.a2aScreeningPolicy.get",
+  "environment.configuration.a2aScreeningPolicy.put",
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
@@ -356,7 +358,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(46);
+    ).toHaveLength(48);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -415,7 +417,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 19]);
-    expect(accountWideMethods).toHaveLength(46);
+    expect(accountWideMethods).toHaveLength(48);
     expect(
       fixtures.map(
         (fixture) =>

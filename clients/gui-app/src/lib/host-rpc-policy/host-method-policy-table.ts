@@ -2672,6 +2672,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A team's screening policy: its editor opts in to the read's cadence, so
+  // another Admin's save reaches a clean field without a manual refresh.
+  "environment.configuration.a2aScreeningPolicy.get": {
+    ...LATEST_SCHEDULING,
+    poll: CONFIGURATION_READ_POLL,
+  },
+  "environment.configuration.a2aScreeningPolicy.put": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.members.invite": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2826,6 +2837,21 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A team environment's review queue. The open queue opts in to the list's
+  // cadence so rows another admin decided leave without a manual refresh;
+  // nothing else reads it. A body is read once, when a row is expanded.
+  "a2aReview.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
+  },
+  "a2aReview.read": { ...LATEST_SCHEDULING, poll: null },
+  "a2aReview.decide": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Whether the settings editor may offer Auto screening; read when it opens.
+  "a2aReview.screening.status": { ...LATEST_SCHEDULING, poll: null },
   // Auto mode's two host-scoped settings. Both are get/set pairs over a host
   // config file, so they take the `config.logLevels.*` shape above: a bounded
   // read that may coalesce, and a write that may not.

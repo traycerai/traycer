@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV110 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { projectNotificationFeedDisplay } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
@@ -63,7 +63,7 @@ const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
   entry: HostNotificationFeedEntry,
-): HostNotificationsCloudFeedRowV110 {
+): HostNotificationsCloudFeedRowV112 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -477,6 +477,49 @@ function roleChangedEntry(id: string): HostNotificationFeedEntry {
   };
 }
 
+/** A team's reviewer decided a message the person's agent sent to its bot. */
+function reviewDecidedEntry(id: string): HostNotificationFeedEntry {
+  return {
+    ...BASE,
+    id,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    kind: "a2a.review.decided",
+    sourceRef: id,
+    severity: "info",
+    outcome: "completed",
+    payload: {
+      kind: "a2a_review_decided",
+      reviewId: "review-1",
+      decision: "rejected",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-1",
+      surface: "chat",
+    },
+  };
+}
+
+/** How many messages wait in a team's review queue, told to its Admins. */
+function reviewPendingEntry(id: string): HostNotificationFeedEntry {
+  return {
+    ...BASE,
+    id,
+    epicId: null,
+    chatId: null,
+    kind: "a2a.review.pending",
+    sourceRef: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "a2a_review_pending",
+      environmentId: "env-1",
+      pendingCount: 2,
+      revision: 5,
+    },
+  };
+}
+
 const RETIRED_TASK_TITLE = "Billing dashboard redesign";
 const RETIRED_TEAM_NAME = "Acme";
 
@@ -643,6 +686,50 @@ describe("the notification center carries agent states only", () => {
     });
   });
 
+  it("keeps a team's review decision, counted unread beside the agent row", () => {
+    const rows = [
+      agentFailureEntry(AGENT_ID),
+      reviewDecidedEntry("review-kept"),
+    ];
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: rows.map(cloudRow),
+      summary: {
+        totalCount: rows.length,
+        unreadCount: rows.length,
+        attentionCount: attentionCount(rows),
+      },
+      version: 3,
+    });
+
+    expect(readCenter()).toEqual({
+      sourceIds: [AGENT_ID, "review-kept"],
+      bell: { kind: "attention", count: 1 },
+      unread: 2,
+    });
+  });
+
+  it("keeps a team's waiting review count, counted unread and needing action beside the agent row", () => {
+    const rows = [
+      agentFailureEntry(AGENT_ID),
+      reviewPendingEntry("pending-kept"),
+    ];
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: rows.map(cloudRow),
+      summary: {
+        totalCount: rows.length,
+        unreadCount: rows.length,
+        attentionCount: attentionCount(rows),
+      },
+      version: 3,
+    });
+
+    expect(readCenter()).toEqual({
+      sourceIds: [AGENT_ID, "pending-kept"],
+      bell: { kind: "attention", count: 2 },
+      unread: 2,
+    });
+  });
+
   it("keeps a retired read-only grant, task-scoped or team-scoped, counted unread beside the agent row", () => {
     const rows = [
       agentFailureEntry(AGENT_ID),
@@ -752,6 +839,35 @@ describe("live emission shows agent states only", () => {
       expect(target.showNotification).not.toHaveBeenCalled();
       expect(target.playChime).not.toHaveBeenCalled();
     }
+    expect(toastCalls).toHaveLength(0);
+  });
+
+  it("announces a team's review decision nowhere", async () => {
+    const entry = reviewDecidedEntry("review-live-cloud");
+    expect(rowFromHostEntry(entry)).toMatchObject({
+      title: "Rejected and not released to the bot",
+      body: "Your agent's message to a team's bot",
+    });
+
+    const fromCloud = displayTarget();
+    await displayCloudSnapshotArrivals([cloudRow(entry)], fromCloud);
+
+    expect(fromCloud.showNotification).not.toHaveBeenCalled();
+    expect(fromCloud.playChime).not.toHaveBeenCalled();
+    expect(toastCalls).toHaveLength(0);
+  });
+
+  it("announces a team's waiting review count nowhere", async () => {
+    const entry = reviewPendingEntry("pending-live-cloud");
+    expect(rowFromHostEntry(entry)).toMatchObject({
+      title: "2 messages waiting for your team's review",
+    });
+
+    const fromCloud = displayTarget();
+    await displayCloudSnapshotArrivals([cloudRow(entry)], fromCloud);
+
+    expect(fromCloud.showNotification).not.toHaveBeenCalled();
+    expect(fromCloud.playChime).not.toHaveBeenCalled();
     expect(toastCalls).toHaveLength(0);
   });
 

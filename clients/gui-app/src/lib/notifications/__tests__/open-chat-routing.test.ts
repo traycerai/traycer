@@ -10,7 +10,14 @@ import {
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
-import type { TerminalNotificationPayload } from "@/lib/notifications/payload";
+import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
+import type {
+  NotificationPayload,
+  TerminalNotificationPayload,
+} from "@/lib/notifications/payload";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { opensPendingMove } from "@/lib/canvas/tile-open/open-tile";
+import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { queryClient } from "@/lib/query-client";
 import { displayTitle } from "@/lib/display-title";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -25,7 +32,11 @@ import type {
   EpicCanvasState,
   EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type { TilePane } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  type TileLayoutNode,
+  type TilePane,
+} from "@/stores/epics/canvas/tile-tree";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -71,6 +82,14 @@ function seedCanvasWithTiles(tiles: readonly EpicCanvasTileRef[]): void {
     canvasByTabId: { "view-tab-1": canvas },
     openTabOrder: ["view-tab-1"],
   });
+}
+
+function splitRoot(tabId: string): TileLayoutNode {
+  const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+  if (root === undefined || root === null || root.kind !== "group") {
+    throw new Error("expected a split (group) canvas for this fixture");
+  }
+  return root;
 }
 
 function requirePane(tabId: string): TilePane {
@@ -609,7 +628,67 @@ describe("chat notifications with a durable host, a chat with no tile here", () 
   });
 });
 
+/**
+ * The navigation payload of a team's review decision on a message sent by
+ * `chat-1` of `epic-1`, bound to `host-B`, as the merged feed builds it.
+ */
+function reviewDecisionPayload(
+  surface: "chat" | "terminal",
+): NotificationPayload {
+  const row = rowFromCloudFeedRow({
+    entryId: "review-decided-1",
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: "a2a-review:review-1",
+    entry: {
+      id: "review-decided-1",
+      updatedAt: 1,
+      readAt: null,
+      kind: "a2a.review.decided",
+      sourceRef: null,
+      severity: "info",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "a2a_review_decided",
+        reviewId: "review-1",
+        decision: "approved",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-B",
+        surface,
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  });
+  if (row.payload === null) throw new Error("expected a routable payload");
+  return row.payload;
+}
+
 describe("chat notifications with a durable host", () => {
+  it("opens a team review decision's chat on the host its payload names", () => {
+    const payload = reviewDecisionPayload("chat");
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+
+    const routed = routeNotificationForHost(vi.fn(), payload, 1_000, {
+      originHostId: null,
+      effectiveHostId: "host-A",
+    });
+
+    expect(routed).toBe(true);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const activeTileId = requirePane(tabId).activeTabId;
+    if (canvas === undefined || activeTileId === null) {
+      throw new Error("expected the opened chat tile");
+    }
+    expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+      id: "chat-1",
+      type: "chat",
+      hostId: "host-B",
+    });
+  });
+
   it("activates the same-id chat on its named host and parks its message jump there", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-1", "Epic 1");
@@ -1002,5 +1081,405 @@ describe("a terminal notification whose id is a converted chat", () => {
       useEpicCanvasStore.getState().canvasByTabId["view-tab-1"]
         ?.tilesByInstanceId["inst-terminal"]?.type,
     ).toBe("terminal");
+  });
+});
+
+describe("a team's review decision for a terminal agent", () => {
+  const SEEN = (receivedAt: number) => ({
+    epicId: "epic-1",
+    artifactId: "chat-1",
+    focusedAt: receivedAt,
+  });
+
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    queryClient.clear();
+  });
+
+  function route(navigate: Mock, receivedAt: number): boolean {
+    return routeNotificationForHost(
+      navigate,
+      reviewDecisionPayload("terminal"),
+      receivedAt,
+      { originHostId: null, effectiveHostId: "host-A" },
+    );
+  }
+
+  function terminalTile(hostId: string): EpicCanvasTileRef {
+    return {
+      id: "chat-1",
+      instanceId: `inst-terminal-${hostId}`,
+      type: "terminal",
+      name: "Shell",
+      titleSource: "default",
+      hostId,
+      cwd: "/repo",
+    };
+  }
+
+  /** The Task's tab with `tiles` open, and whether the chat list answered. */
+  function openTask(
+    tiles: readonly EpicCanvasTileRef[],
+    chatList: "authoritative" | "unanswered" | "no-session",
+  ): string {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+    for (const tile of tiles) store.openTileInTab(tabId, tile);
+    if (chatList !== "no-session") {
+      const session = newEmptyEpicSession("epic-1", "host-A");
+      if (chatList === "authoritative") {
+        session.store.getState().markChatRecordListAuthoritative();
+      }
+    }
+    return tabId;
+  }
+
+  function openedTile(
+    tabId: string,
+    instanceId: string,
+  ): EpicCanvasTileRef | undefined {
+    return useEpicCanvasStore.getState().canvasByTabId[tabId]
+      ?.tilesByInstanceId[instanceId];
+  }
+
+  function closedPayloads(tabId: string): string[] {
+    return Object.keys(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId] ?? {},
+    );
+  }
+
+  function chatTilesOfId(): EpicCanvasTileRef[] {
+    return Object.values(useEpicCanvasStore.getState().canvasByTabId)
+      .flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}))
+      .filter(
+        (tile): tile is EpicCanvasTileRef =>
+          tile !== undefined && tile.type === "chat" && tile.id === "chat-1",
+      );
+  }
+
+  it("lands on the Task, creating no chat tile, for a closed terminal on another device", () => {
+    const tabId = openTask([], "authoritative");
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_000)).toBe(false);
+
+    expect(chatTilesOfId()).toEqual([]);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    expect(readOptionalFocusRequest(SEEN(3_000))).toBeNull();
+  });
+
+  it("focuses the terminal tile open on its bound host, and creates no chat tile", () => {
+    const tile = terminalTile("host-B");
+    const tabId = openTask([tile], "authoritative");
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_100)).toBe(true);
+
+    expect(chatTilesOfId()).toEqual([]);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: { focusTileInstanceId: tile.instanceId },
+    });
+  });
+
+  it("does not focus a same-id terminal bound to another host, and takes the Task fallback", () => {
+    const tabId = openTask([terminalTile("host-A")], "authoritative");
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_200)).toBe(false);
+
+    expect(chatTilesOfId()).toEqual([]);
+    const intent = lastNavigation(navigate);
+    expect(intent).toMatchObject({ params: { epicId: "epic-1", tabId } });
+    expect(JSON.stringify(intent)).not.toContain("inst-terminal-host-A");
+  });
+
+  it("opens the chat on its bound host when the open Task already holds the converted chat", () => {
+    const tabId = openTask([], "no-session");
+    const session = newEmptyEpicSession("epic-1", "host-A");
+    session.store
+      .getState()
+      .applyChatRecords(
+        [{ ...CONVERTED_CHAT_RECORD, originHostId: "host-B" }],
+        null,
+      );
+
+    expect(route(vi.fn(), 3_300)).toBe(true);
+
+    const activeTileId = requirePane(tabId).activeTabId;
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined || activeTileId === null) {
+      throw new Error("expected the opened chat tile");
+    }
+    expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+      id: "chat-1",
+      type: "chat",
+      hostId: "host-B",
+    });
+  });
+
+  it.each([
+    ["the Task has no open session", "no-session" as const],
+    ["its chat list has not answered", "unanswered" as const],
+  ])(
+    "opens the Task and asks for the id as an optional focus when %s, creating no chat tile",
+    (_name, chatList) => {
+      const tabId = openTask([], chatList);
+      const navigate = vi.fn();
+      const receivedAt = chatList === "no-session" ? 4_000 : 4_100;
+
+      expect(route(navigate, receivedAt)).toBe(false);
+
+      expect(chatTilesOfId()).toEqual([]);
+      expect(lastNavigation(navigate)).toMatchObject({
+        params: { epicId: "epic-1", tabId },
+        search: { focusArtifactId: "chat-1" },
+      });
+      // Bound to the sender's host, so a same-id chat on another host cannot
+      // answer it.
+      expect(readOptionalFocusRequest(SEEN(receivedAt))).toEqual({
+        boundHostId: "host-B",
+      });
+    },
+  );
+
+  it("takes the Task fallback, not the chat route, when the chat list holds the id only on another host", () => {
+    const tabId = openTask([], "no-session");
+    const session = newEmptyEpicSession("epic-1", "host-A");
+    session.store
+      .getState()
+      .applyChatRecords(
+        [{ ...CONVERTED_CHAT_RECORD, originHostId: "host-1" }],
+        null,
+      );
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_400)).toBe(false);
+
+    expect(chatTilesOfId()).toEqual([]);
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+    });
+    expect(readOptionalFocusRequest(SEEN(3_400))).toEqual({
+      boundHostId: "host-B",
+    });
+  });
+
+  it("focuses the terminal tile on the bound host when a same-id tile on another host comes first in the canvas", () => {
+    const wrongHost = terminalTile("host-A");
+    const boundHost = terminalTile("host-B");
+    const tabId = openTask([wrongHost, boundHost], "authoritative");
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_500)).toBe(true);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+      search: { focusTileInstanceId: boundHost.instanceId },
+    });
+  });
+
+  describe("an explicit chat beats a stale terminal tile", () => {
+    it("opens the chat for a notice that says chat, though a same-id terminal tile is open on its host", () => {
+      const stale = terminalTile("host-B");
+      const tabId = openTask([stale], "authoritative");
+      const closedBefore = closedPayloads(tabId);
+      const navigate = vi.fn();
+
+      expect(
+        routeNotificationForHost(
+          navigate,
+          reviewDecisionPayload("chat"),
+          3_600,
+          { originHostId: null, effectiveHostId: "host-A" },
+        ),
+      ).toBe(true);
+
+      expect(chatTilesOfId()).toHaveLength(1);
+      expect(chatTilesOfId()[0]).toMatchObject({ hostId: "host-B" });
+      const activeId = requirePane(tabId).activeTabId;
+      expect(activeId).not.toBe(stale.instanceId);
+      expect(openedTile(tabId, stale.instanceId)).toBeUndefined();
+      expect(closedPayloads(tabId)).toEqual(closedBefore);
+      expect(JSON.stringify(lastNavigation(navigate) ?? null)).not.toContain(
+        stale.instanceId,
+      );
+    });
+
+    it("opens the converted chat for a terminal notice whose chat is held on its host, though a stale terminal tile is open there", () => {
+      const stale = terminalTile("host-B");
+      const tabId = openTask([stale], "no-session");
+      const session = newEmptyEpicSession("epic-1", "host-A");
+      session.store
+        .getState()
+        .applyChatRecords(
+          [{ ...CONVERTED_CHAT_RECORD, originHostId: "host-B" }],
+          null,
+        );
+      const closedBefore = closedPayloads(tabId);
+      const navigate = vi.fn();
+
+      expect(route(navigate, 3_700)).toBe(true);
+
+      expect(chatTilesOfId()).toHaveLength(1);
+      expect(requirePane(tabId).activeTabId).not.toBe(stale.instanceId);
+      expect(openedTile(tabId, stale.instanceId)).toBeUndefined();
+      expect(closedPayloads(tabId)).toEqual(closedBefore);
+      expect(JSON.stringify(lastNavigation(navigate) ?? null)).not.toContain(
+        stale.instanceId,
+      );
+    });
+
+    it("replaces the stale terminal tile in place in a split canvas, leaving the other pane alone", () => {
+      const stale = terminalTile("host-B");
+      const tabId = openTask([stale], "authoritative");
+      const store = useEpicCanvasStore.getState();
+      const paneAId = requirePane(tabId).id;
+      const other = makeOpenableNodeRef({
+        id: "spec-1",
+        instanceId: "spec-1-instance",
+        type: "spec",
+        name: "Other work",
+        hostId: "host-A",
+      });
+      store.splitPaneWithNode(tabId, paneAId, "right", other);
+      const panesBefore = collectPanes(splitRoot(tabId));
+      const paneBBefore = panesBefore.find((pane) => pane.id !== paneAId);
+      expect(paneBBefore?.tabInstanceIds).toEqual([other.instanceId]);
+      const navigate = vi.fn();
+
+      expect(
+        routeNotificationForHost(
+          navigate,
+          reviewDecisionPayload("chat"),
+          3_800,
+          { originHostId: null, effectiveHostId: "host-A" },
+        ),
+      ).toBe(true);
+
+      const panes = collectPanes(splitRoot(tabId));
+      expect(panes.map((pane) => pane.id)).toEqual(
+        panesBefore.map((pane) => pane.id),
+      );
+      const paneA = panes.find((pane) => pane.id === paneAId);
+      const paneB = panes.find((pane) => pane.id !== paneAId);
+      expect(paneA?.tabInstanceIds).toHaveLength(1);
+      const chat = openedTile(tabId, paneA?.tabInstanceIds[0] ?? "");
+      expect(chat).toMatchObject({
+        type: "chat",
+        id: "chat-1",
+        hostId: "host-B",
+      });
+      expect(paneA?.activeTabId).toBe(chat?.instanceId);
+      expect(paneB?.tabInstanceIds).toEqual(paneBBefore?.tabInstanceIds);
+      expect(paneB?.activeTabId).toBe(paneBBefore?.activeTabId);
+      expect(openedTile(tabId, stale.instanceId)).toBeUndefined();
+    });
+
+    it("leaves the whole canvas as it was, and reports not routed, while the chat is pending its move", () => {
+      const stale = terminalTile("host-B");
+      const tabId = openTask([stale], "no-session");
+      const session = newEmptyEpicSession("epic-1", "host-A");
+      session.store.getState().applyChatRecords(
+        [
+          {
+            ...CONVERTED_CHAT_RECORD,
+            originHostId: "host-B",
+            pendingMove: true,
+          },
+        ],
+        null,
+      );
+      const canvasBefore = structuredClone(
+        useEpicCanvasStore.getState().canvasByTabId,
+      );
+      const closedBefore = structuredClone(
+        useEpicCanvasStore.getState().closedTilePayloadsByTabId,
+      );
+      const navigate = vi.fn();
+
+      const routed = routeNotificationForHost(
+        navigate,
+        reviewDecisionPayload("chat"),
+        3_900,
+        { originHostId: null, effectiveHostId: "host-A" },
+      );
+
+      expect(routed).toBe(false);
+      expect(useEpicCanvasStore.getState().canvasByTabId).toEqual(canvasBefore);
+      expect(useEpicCanvasStore.getState().closedTilePayloadsByTabId).toEqual(
+        closedBefore,
+      );
+      expect(openedTile(tabId, stale.instanceId)).toBeDefined();
+      // The refusal falls to the hostless open, whose focus stays bound to the
+      // sender's host.
+      expect(readOptionalFocusRequest(SEEN(3_900))).toEqual({
+        boundHostId: "host-B",
+      });
+    });
+
+    it("opens the chat on its host while the same id is pending its move on another host", () => {
+      const tabId = openTask([], "no-session");
+      const session = newEmptyEpicSession("epic-1", "host-A");
+      session.store.getState().applyChatRecords(
+        [
+          {
+            ...CONVERTED_CHAT_RECORD,
+            originHostId: "host-A",
+            pendingMove: true,
+          },
+        ],
+        null,
+      );
+
+      expect(
+        routeNotificationForHost(
+          vi.fn(),
+          reviewDecisionPayload("chat"),
+          4_200,
+          { originHostId: null, effectiveHostId: "host-A" },
+        ),
+      ).toBe(true);
+
+      expect(chatTilesOfId()).toHaveLength(1);
+      expect(chatTilesOfId()[0]).toMatchObject({ hostId: "host-B" });
+      expect(requirePane(tabId).activeTabId).toBe(
+        chatTilesOfId()[0]?.instanceId,
+      );
+    });
+
+    it("opens a pending-move chat's tile only for the host the record is on", () => {
+      openTask([], "no-session");
+      const session = newEmptyEpicSession("epic-1", "host-A");
+      session.store.getState().applyChatRecords(
+        [
+          {
+            ...CONVERTED_CHAT_RECORD,
+            originHostId: "host-A",
+            pendingMove: true,
+          },
+        ],
+        null,
+      );
+      const intent = (hostId: string) =>
+        tileIntent(
+          makeOpenableNodeRef({
+            id: "chat-1",
+            instanceId: `inst-${hostId}`,
+            type: "chat",
+            name: "Chat",
+            hostId,
+          }),
+          { epicId: "epic-1" },
+          "host",
+          "direct_ui",
+        );
+
+      expect(opensPendingMove(intent("host-B"))).toBe(false);
+      expect(opensPendingMove(intent("host-A"))).toBe(true);
+    });
   });
 });

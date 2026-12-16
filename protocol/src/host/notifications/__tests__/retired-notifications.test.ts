@@ -55,6 +55,8 @@ const SILENT_KINDS = [
   "collab.comment.added",
   "collab.thread.resolved",
   "collab.thread.deleted",
+  "a2a.review.decided",
+  "a2a.review.pending",
 ] as const satisfies readonly HostNotificationKind[];
 
 const AGENT_ROW = {
@@ -71,6 +73,11 @@ describe("isRetiredHostNotification", () => {
       expect(isRetiredHostNotification({ kind, payload: {} }, null)).toBe(true);
     }
     expect(isRetiredHostNotification(AGENT_ROW, null)).toBe(false);
+    for (const kind of SILENT_KINDS) {
+      expect(isRetiredHostNotification({ kind, payload: {} }, null)).toBe(
+        false,
+      );
+    }
   });
 
   it("retires host.operation.finished by its operation, not by the kind", () => {

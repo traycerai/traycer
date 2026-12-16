@@ -203,7 +203,9 @@ import {
   agentListV101,
   agentListV102,
   agentListV103,
+  agentListV104,
   agentListUpgradeV102ToV103,
+  agentListUpgradeV103ToV104,
   agentListUpgradeV101ToV102,
   agentSelectionGuideV10,
   agentSelectionGuideGlobalGetV10,
@@ -214,6 +216,8 @@ import {
   agentSendMessageV10,
   agentSendMessageV11,
   agentSendMessageUpgradeV11ToV12,
+  agentSendMessageV13,
+  agentSendMessageUpgradeV12ToV13,
   agentSendMessageV12,
   agentStopV10,
   agentForkV10,
@@ -754,6 +758,12 @@ import {
   chatSearchV10,
   chatSearchV11,
 } from "@traycer/protocol/host/chat-search/contracts";
+import {
+  a2aReviewDecideV10,
+  a2aReviewListV10,
+  a2aReviewReadV10,
+  a2aReviewScreeningStatusV10,
+} from "@traycer/protocol/host/a2a-review/contracts";
 import {
   chatContinueHereV11,
   chatGiveV10,
@@ -1380,6 +1390,8 @@ import {
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV110,
+  hostNotificationsCloudFeedSubscribeV111,
+  hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -7271,6 +7283,55 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // why none of them may enter `RELEASED_FLOOR_METHOD_NAMES`, and why neither
   // setting could live
   // in the CLI config's `features` block.
+  // A team environment's review queue of screened messages, read and decided
+  // by a current admin through their own host. Off-floor: a host that
+  // predates it does not advertise it, and the client offers no queue.
+  "a2aReview.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewListV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewReadV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "a2aReview.decide": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: a2aReviewDecideV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Whether Auto screening can be chosen for a team environment's bots, for
+  // its settings editor, asked by a current admin through their own host.
+  // Off-floor, like the queue.
+  "a2aReview.screening.status": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: a2aReviewScreeningStatusV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "autoJudge.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9364,7 +9425,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.sendMessage": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentSendMessageV10,
@@ -9381,6 +9442,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentSendMessageV12,
           upgradeFromPreviousVersion: agentSendMessageUpgradeV11ToV12,
+        },
+        // @1.3 adds `screening` to the response: a message held for a
+        // receiving team's review, with its review id. A caller below 1.3 is
+        // refused such a send before anything is held, never answered "sent".
+        3: {
+          contract: agentSendMessageV13,
+          upgradeFromPreviousVersion: agentSendMessageUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -15007,8 +15075,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     //
     // @10.3 adds the concrete service tier inside `runConfig`; the upgrade
     // fills null for older hosts and the nine downgrade origins move with it.
+    //
+    // @10.4 adds the `screened` reach value: value growth, so the entry is
+    // projection-gated. The host answers `other_principal` in its place to a
+    // caller below 10.4 (`agent-list-resolver.ts`); the upgrade is the
+    // identity, and the nine downgrade origins move to 10.4.
     10: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentListV100,
@@ -15025,6 +15098,11 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         3: {
           contract: agentListV103,
           upgradeFromPreviousVersion: agentListUpgradeV102ToV103,
+        },
+        4: {
+          contract: agentListV104,
+          upgradeFromPreviousVersion: agentListUpgradeV103ToV104,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {
@@ -16376,7 +16454,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 12,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16407,6 +16485,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         9: { contract: hostNotificationsCloudFeedSubscribeV19 },
         // `@1.10`: `request.opened`.
         10: { contract: hostNotificationsCloudFeedSubscribeV110 },
+        // `@1.11`: `a2a.review.decided`.
+        11: { contract: hostNotificationsCloudFeedSubscribeV111 },
+        // `@1.12`: `a2a.review.pending`.
+        12: { contract: hostNotificationsCloudFeedSubscribeV112 },
       },
     },
   },

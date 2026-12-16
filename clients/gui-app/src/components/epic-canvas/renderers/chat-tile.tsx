@@ -984,7 +984,9 @@ function ChatTileForChat(props: ChatTileProps) {
   const tabHostId = useTabHostId();
   const epicHostId = useMaybeOpenEpicHandle()?.hostId ?? null;
   const chatId = props.node.id;
-  const pendingMove = useEpicChatPendingMove(chatId);
+  // The tile's own host: a same-id agent moving on another host holds
+  // nothing here, so this tile's live session mounts as usual.
+  const pendingMove = useEpicChatPendingMove(chatId, tabHostId);
   // Set aside: its data could not be converted, so it mounts none of the live
   // tile either, and reads nothing, while the reason holds.
   const setAside = useSetAsideChat(chatId, tabHostId);

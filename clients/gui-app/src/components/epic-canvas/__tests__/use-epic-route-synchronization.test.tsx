@@ -3240,11 +3240,14 @@ describe("useEpicRouteSynchronization", () => {
       testState.chatRecordListAuthoritative = false;
       testState.records = [];
       const focusedAt = 4_101;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "chat-converted",
-        focusedAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "chat-converted",
+          focusedAt,
+        },
+        null,
+      );
       const intent = coldFocusIntent(tabId, "chat-converted", focusedAt);
       const hook = mount(intent);
       await act(async () => {
@@ -3269,11 +3272,14 @@ describe("useEpicRouteSynchronization", () => {
       testState.chatRecordListAuthoritative = false;
       testState.records = [];
       const focusedAt = 4_102;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-gone",
-        focusedAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-gone",
+          focusedAt,
+        },
+        null,
+      );
       const intent = coldFocusIntent(tabId, "pty-gone", focusedAt);
       const hook = mount(intent);
       await act(async () => {
@@ -3334,11 +3340,14 @@ describe("useEpicRouteSynchronization", () => {
       "tile-current",
     );
     const focusedAt = 4_201;
-    markOptionalFocusRequest({
-      epicId: EPIC_ID,
-      artifactId: "pty-absent",
-      focusedAt,
-    });
+    markOptionalFocusRequest(
+      {
+        epicId: EPIC_ID,
+        artifactId: "pty-absent",
+        focusedAt,
+      },
+      null,
+    );
     const optional = coldFocusIntent(TAB_ID, "pty-absent", focusedAt);
     const hook = renderHook(
       (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
@@ -3380,16 +3389,22 @@ describe("useEpicRouteSynchronization", () => {
       testState.records = [];
       const firstAt = 4_301;
       const secondAt = 4_302;
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-first",
-        focusedAt: firstAt,
-      });
-      markOptionalFocusRequest({
-        epicId: EPIC_ID,
-        artifactId: "pty-second",
-        focusedAt: secondAt,
-      });
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-first",
+          focusedAt: firstAt,
+        },
+        null,
+      );
+      markOptionalFocusRequest(
+        {
+          epicId: EPIC_ID,
+          artifactId: "pty-second",
+          focusedAt: secondAt,
+        },
+        null,
+      );
       const hook = mount(coldFocusIntent(tabId, "pty-second", secondAt));
       await act(async () => {
         await Promise.resolve();

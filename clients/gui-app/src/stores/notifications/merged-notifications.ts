@@ -76,6 +76,7 @@ import {
   cloudNotificationFeedId,
   hasConfirmedCloudEntryReadOverlay,
   isCloudEntryClearedInOverlay,
+  isServerEndedCloudNotificationKind,
   type CloudBulkClearScope,
   type CloudNotificationsState,
   useCloudNotificationsStore,
@@ -133,7 +134,7 @@ import {
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV110,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -179,6 +180,10 @@ export interface MergedNotificationRow {
   readonly requestKind?:
     | HostNotificationAgentRequestPayload["requestKind"]
     | null;
+  /** A team's review queue and how many messages wait in it, from an
+   * `a2a.review.pending` row's typed payload, so the row can name the team.
+   * Absent or `null` on every other row. */
+  readonly reviewQueue?: ReviewQueueDetail | null;
   /** Who a chat's row is from, as its host wrote it when the row was made:
    * the chat's kind and its bot. Absent or `null` on a row that carries none
    * (an older host, a chat whose kind was never stated) and on every row that
@@ -384,31 +389,43 @@ function nextCloudEntryReadOverlayToken(): string {
   return `cloud-entry-read-${cloudEntryReadOverlayTokenSequence}`;
 }
 
-function selectFallbackCloudUnreadEntryIds(
+/** The unread cloud rows a mark-all-read covers, split by who can reach them. */
+interface CloudUnreadEntryIds {
+  /** Server-ended rows, which the cloud's bulk read never reaches, so each is
+   * marked read by id. */
+  readonly serverEnded: ReadonlyArray<string>;
+  /** Every other row, marked by id only when the cloud cannot mark all read. */
+  readonly fallback: ReadonlyArray<string>;
+}
+
+function selectCloudUnreadEntryIds(
   cloudState: Pick<
     CloudNotificationsState,
     "rawSnapshot" | "rows" | "mutationOverlay"
   >,
-): ReadonlyArray<string> {
+): CloudUnreadEntryIds {
   const authoritativeRows =
     cloudState.rawSnapshot !== null
       ? cloudState.rawSnapshot.rowList
       : Object.values(cloudState.rows);
-  return authoritativeRows
-    .filter(
-      (row): row is HostNotificationsCloudFeedRowV110 =>
-        row !== undefined &&
-        row.entry.readAt === null &&
-        !isCloudEntryClearedInOverlay(
-          row.entryId,
-          cloudState.mutationOverlay,
-        ) &&
-        !hasConfirmedCloudEntryReadOverlay(
-          row.entryId,
-          cloudState.mutationOverlay,
-        ),
-    )
-    .map((row) => row.entryId);
+  const serverEnded: string[] = [];
+  const fallback: string[] = [];
+  for (const row of authoritativeRows) {
+    if (
+      row === undefined ||
+      row.entry.readAt !== null ||
+      isCloudEntryClearedInOverlay(row.entryId, cloudState.mutationOverlay) ||
+      hasConfirmedCloudEntryReadOverlay(row.entryId, cloudState.mutationOverlay)
+    ) {
+      continue;
+    }
+    if (isServerEndedCloudNotificationKind(row.entry.kind)) {
+      serverEnded.push(row.entryId);
+    } else {
+      fallback.push(row.entryId);
+    }
+  }
+  return { serverEnded, fallback };
 }
 
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
@@ -539,7 +556,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
           .filter(
-            (row): row is HostNotificationsCloudFeedRowV110 =>
+            (row): row is HostNotificationsCloudFeedRowV112 =>
               row !== undefined,
           )
           .filter((row) => !isAutomaticAgentRecovery(row.entry))
@@ -812,7 +829,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV110 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV112 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2552,30 +2569,37 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // deliberately leave unread.
           const cloudState = useCloudNotificationsStore.getState();
           if (cloudState.version !== cloudVersion) return;
-          const fallbackEntryIds =
-            selectFallbackCloudUnreadEntryIds(cloudState);
+          const unreadEntryIds = selectCloudUnreadEntryIds(cloudState);
           const readAt = Date.now();
-          const fallbackContext = captureCloudMutationContext();
+          const entryContext = captureCloudMutationContext();
           cloudState.markAllReadLocally(readAt);
-          const fallBackToEntryMutations = async (): Promise<void> => {
-            // An older cloud server cannot atomically include rows it did not
-            // render, but it can preserve the released per-entry behavior for
-            // every renderable row.
-            for (const entryId of fallbackEntryIds) {
-              if (!isCurrentCloudMutation(fallbackContext)) return;
+          /**
+           * Marks each entry read by id, in turn. `showReadUntilAnswered`
+           * keeps a row the local mark-all already showed read shown so
+           * while its read is in flight; without it, a row shows read only
+           * once its read is applied.
+           */
+          const markEntriesRead = async (
+            entryIds: ReadonlyArray<string>,
+            showReadUntilAnswered: boolean,
+          ): Promise<void> => {
+            for (const entryId of entryIds) {
+              if (!isCurrentCloudMutation(entryContext)) return;
               // Re-read per entry: this loop outlives the click by one
               // round-trip per row, which is longer than a demotion takes.
               if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
               if (!canMutateCloudEntry(entryId, originatingAccountId)) continue;
               const overlayToken = nextCloudEntryReadOverlayToken();
-              const currentStore = useCloudNotificationsStore.getState();
-              currentStore.beginEntryReadOverlay({
-                entryId,
-                readAt,
-                token: overlayToken,
-                accountId: originatingAccountId,
-                overlayEpoch: currentStore.overlayEpoch,
-              });
+              if (showReadUntilAnswered) {
+                const currentStore = useCloudNotificationsStore.getState();
+                currentStore.beginEntryReadOverlay({
+                  entryId,
+                  readAt,
+                  token: overlayToken,
+                  accountId: originatingAccountId,
+                  overlayEpoch: currentStore.overlayEpoch,
+                });
+              }
               try {
                 await cloudMarkRead.mutateAsync({
                   entryId,
@@ -2588,11 +2612,18 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
               } catch {
                 // Each per-entry marker is independent and idempotent. A
                 // transient failure must not prevent later entries from being
-                // persisted on the older relay.
+                // persisted.
                 continue;
               }
             }
           };
+          // The cloud's mark-all-read never reaches a server-ended row, so
+          // the rows of that kind on screen are marked by id whatever it
+          // answers, and each shows read only once its own read lands.
+          void markEntriesRead(unreadEntryIds.serverEnded, false);
+          // An older cloud server cannot atomically include rows it did not
+          // render, but it can preserve the released per-entry behavior for
+          // every renderable row.
           void cloudMarkAllRead
             .mutateAsync({
               observedVersion: cloudVersion,
@@ -2602,12 +2633,12 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             })
             .then(async (result) => {
               if (result.status === "unsupported") {
-                await fallBackToEntryMutations();
+                await markEntriesRead(unreadEntryIds.fallback, true);
               }
             })
             .catch(async (error: unknown) => {
               if (!isHostUnsupportedError(error)) return;
-              await fallBackToEntryMutations();
+              await markEntriesRead(unreadEntryIds.fallback, true);
             });
           return;
         }
@@ -2692,8 +2723,12 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         });
       },
       clear: (row) => {
+        // A server-ended row is ended only by the cloud, which ignores a
+        // clear for it.
         if (
           row.source !== "cloud" ||
+          (row.hostKind !== null &&
+            isServerEndedCloudNotificationKind(row.hostKind)) ||
           !canMutateCloudEntry(row.sourceId, originatingAccountId)
         )
           return;
@@ -3038,7 +3073,7 @@ export function rowFromGlobalEntry(
 }
 
 export function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV110,
+  row: HostNotificationsCloudFeedRowV112,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
   const known = knownPayloadOfHostEntry(row.entry);
@@ -3059,6 +3094,7 @@ export function rowFromCloudFeedRow(
     agentSurface: agentSurfaceOfKnown(known),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
     requestKind: requestKindOfKnown(known),
+    reviewQueue: reviewQueueOfKnown(known),
     chatSender: chatSenderOfKnown(known),
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
@@ -3219,6 +3255,20 @@ function requestKindOfKnown(
   return known?.kind === "agent_request" ? known.requestKind : null;
 }
 
+/** A team's waiting count, as a row names it. */
+export interface ReviewQueueDetail {
+  readonly environmentId: string;
+  readonly pendingCount: number;
+}
+
+function reviewQueueOfKnown(
+  known: HostNotificationKnownPayload | null,
+): ReviewQueueDetail | null {
+  return known?.kind === "a2a_review_pending"
+    ? { environmentId: known.environmentId, pendingCount: known.pendingCount }
+    : null;
+}
+
 /** The row's sender; a terminal agent's row is not a chat's and has none. */
 function chatSenderOfKnown(
   known: HostNotificationKnownPayload | null,
@@ -3283,21 +3333,6 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "bot_conversation",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
-type RowCompletePayload = Extract<
-  HostNotificationKnownPayload,
-  { readonly kind: (typeof ROW_COMPLETE_PAYLOAD_KINDS)[number] }
->;
-
-const ROW_COMPLETE_PAYLOAD_KIND_SET: ReadonlySet<
-  HostNotificationKnownPayload["kind"]
-> = new Set(ROW_COMPLETE_PAYLOAD_KINDS);
-
-function isRowCompletePayload(
-  known: HostNotificationKnownPayload,
-): known is RowCompletePayload {
-  return ROW_COMPLETE_PAYLOAD_KIND_SET.has(known.kind);
-}
-
 /** Never shown: readers drop these rows. */
 const UNSHOWN_PAYLOAD_KINDS = [
   "notification_hooks_removed",
@@ -3306,26 +3341,34 @@ const UNSHOWN_PAYLOAD_KINDS = [
   "secret_export_minted",
 ] as const;
 
-type UnshownPayload = Extract<
+/** A complete or never-shown row: nothing to open. */
+type UnnavigablePayload = Extract<
   HostNotificationKnownPayload,
-  { readonly kind: (typeof UNSHOWN_PAYLOAD_KINDS)[number] }
+  {
+    readonly kind:
+      | (typeof ROW_COMPLETE_PAYLOAD_KINDS)[number]
+      | (typeof UNSHOWN_PAYLOAD_KINDS)[number];
+  }
 >;
 
-const UNSHOWN_PAYLOAD_KIND_SET: ReadonlySet<
+const UNNAVIGABLE_PAYLOAD_KIND_SET: ReadonlySet<
   HostNotificationKnownPayload["kind"]
-> = new Set(UNSHOWN_PAYLOAD_KINDS);
+> = new Set([...ROW_COMPLETE_PAYLOAD_KINDS, ...UNSHOWN_PAYLOAD_KINDS]);
 
-function isUnshownPayload(
+function isUnnavigablePayload(
   known: HostNotificationKnownPayload,
-): known is UnshownPayload {
-  return UNSHOWN_PAYLOAD_KIND_SET.has(known.kind);
+): known is UnnavigablePayload {
+  return UNNAVIGABLE_PAYLOAD_KIND_SET.has(known.kind);
 }
 
 function navigationPayloadFromKnown(
   known: HostNotificationKnownPayload,
 ): NotificationPayload | null {
-  if (isRowCompletePayload(known) || isUnshownPayload(known)) return null;
+  if (isUnnavigablePayload(known)) return null;
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
+  if (isA2aReviewRowPayload(known)) {
+    return navigationPayloadForA2aReviewRow(known);
+  }
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known);
@@ -3383,6 +3426,54 @@ function navigationPayloadFromKnown(
     // the row itself.
     case "secret_grant_request":
       return navigationPayloadForSecretsRow(known.epicId, known.chatId);
+  }
+}
+
+const A2A_REVIEW_ROW_PAYLOAD_KINDS = [
+  "a2a_review_decided",
+  "a2a_review_pending",
+] as const satisfies readonly HostNotificationKnownPayload["kind"][];
+
+type A2aReviewRowPayload = Extract<
+  HostNotificationKnownPayload,
+  { readonly kind: (typeof A2A_REVIEW_ROW_PAYLOAD_KINDS)[number] }
+>;
+
+const A2A_REVIEW_ROW_PAYLOAD_KIND_SET: ReadonlySet<
+  HostNotificationKnownPayload["kind"]
+> = new Set(A2A_REVIEW_ROW_PAYLOAD_KINDS);
+
+function isA2aReviewRowPayload(
+  known: HostNotificationKnownPayload,
+): known is A2aReviewRowPayload {
+  return A2A_REVIEW_ROW_PAYLOAD_KIND_SET.has(known.kind);
+}
+
+/**
+ * A review decision opens the sending agent on the host it is bound to: the
+ * feed's server origin names no host. The row's `surface` rides along: a chat
+ * sender opens its chat whatever same-id terminal tile is open, and a terminal
+ * sender, which may have become a chat since, is resolved when the row is
+ * opened, never opened as a chat tile it may not be.
+ *
+ * A team's waiting count opens the team's review queue. The cloud row names
+ * no host, so the queue opens on the window's own, and it rechecks the
+ * reader's admin rights.
+ */
+function navigationPayloadForA2aReviewRow(
+  known: A2aReviewRowPayload,
+): NotificationPayload {
+  switch (known.kind) {
+    case "a2a_review_decided":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        hostId: known.hostId,
+        surface: known.surface,
+      };
+    case "a2a_review_pending":
+      return { kind: "a2aReviewQueue", environmentId: known.environmentId };
   }
 }
 
