@@ -190,16 +190,13 @@ export function SkillsSettingsPage(props: {
             })
           }
           openSource={(source) =>
-            sourceOpener(
-              list.data?.skills ?? [],
-              removedHere ?? [],
-              source,
-              openSkill,
-              (name) => {
+            sourceOpener(list.data?.skills ?? [], removedHere ?? [], source, {
+              skill: openSkill,
+              builtIn: (name) => {
                 setTab("built-in");
                 openManually({ kind: "built-in", name });
               },
-            )
+            })
           }
         />
       ) : null}
@@ -228,19 +225,21 @@ function sourceOpener(
   skills: readonly ListedSkill[],
   removedHere: readonly DeletedSkill[],
   source: SkillDerivation,
-  openSkill: (skill: ListedSkill) => void,
-  openBuiltIn: (name: string) => void,
+  open: {
+    readonly skill: (skill: ListedSkill) => void;
+    readonly builtIn: (name: string) => void;
+  },
 ): (() => void) | null {
   if (source.kind === "skill") {
     const listed = skills.find((skill) => skill.skillId === source.skillId);
-    return listed === undefined ? null : () => openSkill(listed);
+    return listed === undefined ? null : () => open.skill(listed);
   }
   if (removedHere.some((skill) => skill.builtIn && skill.name === source.name))
     return null;
   const listed = skills.find((skill) => skill.builtIn?.name === source.name);
   return listed === undefined
-    ? () => openBuiltIn(source.name)
-    : () => openSkill(listed);
+    ? () => open.builtIn(source.name)
+    : () => open.skill(listed);
 }
 
 function ReviewBack(props: { readonly onClose: () => void }): ReactNode {

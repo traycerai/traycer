@@ -60,10 +60,10 @@ function openSkillSaveInChat(
           epicId: agent.taskId,
           chatId: agent.chatId,
           blockId: agent.blockId,
+          confirmedChat: true,
         },
         Date.now(),
         { originHostId: chat.hostId, effectiveHostId },
-        true,
       );
     },
     {
