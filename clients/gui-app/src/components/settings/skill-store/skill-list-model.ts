@@ -184,8 +184,7 @@ export function listRows(
     const id = builtInIdOf(skill.builtIn);
     if (removedBuiltIns.has(id)) continue;
     const app = shippedById.get(id);
-    const [firstWaiting] = skill.waiting;
-    if (app === undefined && firstWaiting === undefined) continue;
+    if (app === undefined && skill.waiting.length === 0) continue;
     const { name } = skill.builtIn;
     rows.push({
       ...asShipped({ id, name }, app?.description ?? "", skill.owner),
@@ -194,20 +193,7 @@ export function listRows(
       frozen: skill.frozen,
       waiting: skill.waiting,
       notInUse: notInUse(skill, skills),
-      // Without a computer to read Traycer's text from, the detail cannot
-      // show, so the row opens its waiting change instead.
-      opens:
-        firstWaiting === undefined
-          ? { kind: "built-in", name }
-          : {
-              kind: "built-in",
-              name,
-              fallbackReview: {
-                kind: "review",
-                skillId: skill.skillId,
-                version: firstWaiting.version,
-              },
-            },
+      opens: followingOpens(skill, name),
     });
   }
   const owner = environmentOwner(environment);
@@ -218,6 +204,24 @@ export function listRows(
         notInUse: shippedNotInUse(app.name, skills),
       });
   return rows;
+}
+
+/**
+ * A following built-in opens its detail. Without a computer to read Traycer's
+ * text from, that detail cannot show, so a waiting change opens instead.
+ */
+function followingOpens(skill: ListedSkill, name: string): OpenOverList {
+  const waiting = skill.waiting.at(0);
+  if (waiting === undefined) return { kind: "built-in", name };
+  return {
+    kind: "built-in",
+    name,
+    fallbackReview: {
+      kind: "review",
+      skillId: skill.skillId,
+      version: waiting.version,
+    },
+  };
 }
 
 /**
