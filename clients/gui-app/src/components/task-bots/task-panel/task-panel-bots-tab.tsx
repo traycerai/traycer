@@ -83,15 +83,13 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
-import {
-  NO_TASK_BOTS,
-  type ArchivedTaskBot,
-  type TaskBotState,
-  type TaskBotSummary,
-  type TaskChatRow,
-  type TaskThreadSummary,
+import type {
+  ArchivedTaskBot,
+  TaskBotState,
+  TaskBotSummary,
+  TaskChatRow,
+  TaskThreadSummary,
 } from "./task-bots-model";
 import {
   TaskBotsSearchField,
@@ -104,7 +102,6 @@ import {
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
-  PanelLoadingRows,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -134,10 +131,7 @@ import {
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import { TaskBotsSearchingContext } from "./task-rail-context";
-import {
-  TeammateTaskBotsContext,
-  useTeammateTaskBotsAnswer,
-} from "./use-teammate-task-bots";
+import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
@@ -267,8 +261,6 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
-  const recordsAnswer = useEpicStore(chatRecordsAnswer);
-  const teammatesAnswer = useTeammateTaskBotsAnswer(epicId);
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
   const live = liveBotSection({
@@ -303,6 +295,7 @@ function TaskBotsList(
     () => supportByHost(restoreSupport),
     [restoreSupport],
   );
+  const empty = props.bots.length === 0 && !loaded;
   // A teammate's threads are listed under All threads only: the person
   // started none of them.
   const teammateRows = useMemo(
@@ -341,24 +334,14 @@ function TaskBotsList(
       }),
     [epicId, open, teammateBots, threadFilter],
   );
-  const emptyRow = emptyBotsRow({
-    noOwnBots: props.bots.length === 0,
-    // The archived section's heading and its "No archived bots." line are
-    // not bots: only an archived bot listed there keeps the sentence away.
-    nothingListed:
-      props.bots.length === 0 &&
-      teammateRows.length === 0 &&
-      archived.length === 0,
-    answer: listsAnswer(loaded, recordsAnswer, teammatesAnswer),
-  });
   const rows = useMemo(
     () => [
-      ...(emptyRow === null ? [] : [emptyRow]),
+      ...(empty ? [EMPTY_BOTS_ROW] : []),
       ...live.rows,
       ...teammateRows,
       ...removed.rows,
     ],
-    [emptyRow, live, removed, teammateRows],
+    [empty, live, removed, teammateRows],
   );
   const canFocusRow = useCallback(
     (key: string) =>
@@ -416,46 +399,8 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
   key: "empty:bots",
   nodeId: null,
   estimate: 28,
-  content: <PanelEmpty text={NO_TASK_BOTS} />,
+  content: <PanelEmpty text={null} action={null} />,
 };
-
-const LOADING_BOTS_ROW: PanelVirtualRow = {
-  key: "loading:bots",
-  nodeId: null,
-  estimate: 28,
-  content: <PanelLoadingRows />,
-};
-
-type ListAnswer = "pending" | "known" | "unknown";
-
-function chatRecordsAnswer(state: OpenEpicState): ListAnswer {
-  if (state.chatRecordListAuthoritative) return "known";
-  return state.chatRecordListFailed ? "unknown" : "pending";
-}
-
-/** Whether the task, its chat records and its teammates' bots have all answered. */
-function listsAnswer(
-  loaded: boolean,
-  records: ListAnswer,
-  teammates: ListAnswer,
-): ListAnswer {
-  if (!loaded) return "pending";
-  return records === "known" ? teammates : records;
-}
-
-/**
- * Loading rows while the lists are still to answer, and the sentence only
- * once all of them say there are none; nothing when one of them failed.
- */
-function emptyBotsRow(input: {
-  readonly noOwnBots: boolean;
-  readonly nothingListed: boolean;
-  readonly answer: ListAnswer;
-}): PanelVirtualRow | null {
-  if (input.noOwnBots && input.answer === "pending") return LOADING_BOTS_ROW;
-  if (input.nothingListed && input.answer === "known") return EMPTY_BOTS_ROW;
-  return null;
-}
 
 /**
  * Each section built once per list it draws, and shared by every mount of the
@@ -691,7 +636,7 @@ function archivedBotSection(
           key: "empty:archived",
           nodeId: null,
           estimate: 28,
-          content: <PanelEmpty text="No archived bots." />,
+          content: <PanelEmpty text="No archived bots." action={null} />,
         });
       for (const bot of archived) {
         const pinKey = `archived:${bot.chat.id}`;

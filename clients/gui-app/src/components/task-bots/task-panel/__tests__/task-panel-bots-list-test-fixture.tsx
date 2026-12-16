@@ -231,20 +231,6 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   return { view, panelTree };
 }
 
-export function setChatRecordListState(input: {
-  readonly authoritative: boolean;
-  readonly failed: boolean;
-}): void {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  act(() =>
-    handle.store.setState({
-      chatRecordListAuthoritative: input.authoritative,
-      chatRecordListFailed: input.failed,
-    }),
-  );
-}
-
 /** The chat ids of the bots the list draws, in order. */
 export function botRowIds(): string[] {
   return screen
