@@ -1,5 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -18,8 +19,17 @@ import {
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
+  WHOLE_ENVIRONMENT,
+  type ListedSkill,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import {
+  changeSkillListsLocally,
+  skillListQueryOptions,
+  useSkillStoreViewer,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -30,6 +40,8 @@ import {
 
 const TEAM_ENVIRONMENT = "env-a";
 const PERSONAL_ENVIRONMENT = "env-personal";
+/** Another person's Personal, which a shared task can show a change made in. */
+const OTHER_PERSONS_ENVIRONMENT = "env-elsewhere";
 /** When the host wrote every card here (epoch ms). */
 const WRITTEN_AT = 2_000;
 
@@ -130,6 +142,87 @@ function mountCards(shell: SkillStoreShell, cards: ReactNode): TeamPageHarness {
   return harness;
 }
 
+/**
+ * Draws its children once the person's environments are read: by the time a
+ * card shows in a chat the bell has read them, so the card finds them at its
+ * first render.
+ */
+function AfterEnvironmentsRead(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const environments = environmentReadData(useEnvironmentListQuery(true));
+  return environments === undefined ? null : props.children;
+}
+
+/**
+ * The bell's hold on the lists it has read: its observers keep them in the
+ * cache, where nothing else would (the test client drops an unobserved query
+ * at once).
+ */
+function BellKeepingLists(props: {
+  readonly environmentIds: readonly string[];
+}): ReactNode {
+  const { auth, userId } = useSkillStoreViewer();
+  useQueries({
+    queries: props.environmentIds.map((environmentId) => ({
+      ...skillListQueryOptions(auth, userId, environmentId),
+      enabled: false,
+    })),
+  });
+  return null;
+}
+
+/**
+ * Renders `cards` once the person's environments are read, with the lists
+ * the bell has read of them already in the cache.
+ */
+function renderAfterEnvironmentsRead(
+  harness: TeamPageHarness,
+  cards: ReactNode,
+  listsReadByBell: Readonly<Record<string, readonly ListedSkill[]>>,
+): void {
+  for (const [environmentId, skills] of Object.entries(listsReadByBell)) {
+    harness.queryClient.setQueryData(
+      skillStoreQueryKeys.list(SIGNED_IN_USER, environmentId),
+      skillListSchema.parse({ skills }),
+    );
+  }
+  render(
+    <harness.Wrapper>
+      <BellKeepingLists environmentIds={Object.keys(listsReadByBell)} />
+      <AfterEnvironmentsRead>{cards}</AfterEnvironmentsRead>
+    </harness.Wrapper>,
+  );
+}
+
+/** The environments the store's list was asked for, in the order the calls were sent. */
+function environmentsListed(shell: SkillStoreShell): string[] {
+  return shell.callsTo("list").flatMap(({ body }) => {
+    const { caller } = body;
+    return typeof caller === "object" &&
+      caller !== null &&
+      "environmentId" in caller &&
+      typeof caller.environmentId === "string"
+      ? [caller.environmentId]
+      : [];
+  });
+}
+
+/** A copy in use that the list names `name`, whatever the stamp says. */
+function inUseNamed(
+  skillId: string,
+  name: string,
+): NonNullable<ListedSkill["inUse"]> {
+  return {
+    version: `${skillId}-v1`,
+    name,
+    description: null,
+    places: [WHOLE_ENVIRONMENT],
+    changedAt: 1_000,
+    usedInstead: null,
+  };
+}
+
 function region(label: string): HTMLElement {
   return screen.getByRole("region", { name: label });
 }
@@ -139,9 +232,10 @@ async function settled(harness: TeamPageHarness): Promise<void> {
 }
 
 describe("the card of a skill an agent changed", () => {
-  it("draws the name, the kind line and the badge from the stamp before the store answers, with nothing to undo, and strikes a delete through", async () => {
+  it("draws only what the change did from the stamp before the store answers: the name and badge, a plain Skill kind line, nothing to open and no Review, and a delete made at once struck", async () => {
     const shell = new SkillStoreShell();
-    releases.push(shell.hold("list"));
+    const releaseList = shell.hold("list");
+    releases.push(releaseList);
     mountCards(
       shell,
       <>
@@ -157,6 +251,15 @@ describe("the card of a skill an agent changed", () => {
           "deleted",
           change({ skillId: "deleted-skill", operation: "delete" }),
         )}
+        {card(
+          "waiting",
+          change({
+            skillId: "waiting-skill",
+            operation: "update",
+            version: "w1",
+            waiting: true,
+          }),
+        )}
       </>,
     );
 
@@ -164,6 +267,7 @@ describe("the card of a skill an agent changed", () => {
       ["created", "created-skill", "Created"],
       ["updated", "updated-skill", "Updated"],
       ["deleted", "deleted-skill", "Deleted"],
+      ["waiting", "waiting-skill", "Updated"],
     ] as const;
     for (const [label, name, badge] of badges) {
       expect(within(region(label)).getByText(name)).toBeTruthy();
@@ -172,15 +276,35 @@ describe("the card of a skill an agent changed", () => {
     }
     expect(screen.queryByRole("button", { name: /undo|revert/i })).toBeNull();
 
-    // Once the page can open skills, the two live ones can be opened; the
-    // delete is struck through, says why, and has nothing to click.
+    // Even once the cards' own list read is out, with the change's environment
+    // known, the stamp offers nothing to open and no Review until it answers.
+    await waitFor(() => expect(shell.callsTo("list")).not.toHaveLength(0));
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    const deleted = within(region("deleted")).getByText("deleted-skill");
+    expect(deleted.className).toContain("line-through");
+    expect(tooltipTextNear(deleted)).toBe("This skill was deleted.");
+
+    // The answer lets the live ones open and the waiting one say so; the delete stays shut.
+    shell.skills = [
+      listedSkill({ skillId: "created-skill" }),
+      listedSkill({ skillId: "updated-skill" }),
+      listedSkill({ skillId: "deleted-skill" }),
+      listedSkill({
+        skillId: "waiting-skill",
+        waiting: [waitingChange({ version: "w1" })],
+      }),
+    ];
+    releaseList();
     await screen.findByRole("button", { name: "Open created-skill" });
     expect(
       screen.getByRole("button", { name: "Open updated-skill" }),
     ).toBeTruthy();
-    const deleted = within(region("deleted")).getByText("deleted-skill");
-    expect(deleted.className).toContain("line-through");
-    expect(tooltipTextNear(deleted)).toBe("This skill was deleted.");
+    expect(
+      within(region("waiting")).getByText("Skill · Waiting for approval"),
+    ).toBeTruthy();
+    expect(
+      within(region("waiting")).getByRole("button", { name: "Review" }),
+    ).toBeTruthy();
     expect(within(region("deleted")).queryByRole("button")).toBeNull();
   });
 
@@ -281,14 +405,7 @@ describe("the card of a skill an agent changed", () => {
     shell.skills = [
       listedSkill({
         skillId: "renamed-skill",
-        inUse: {
-          version: "renamed-skill-v1",
-          name: "new-name",
-          description: null,
-          places: [{ kind: "environment" }],
-          changedAt: 1_000,
-          usedInstead: null,
-        },
+        inUse: inUseNamed("renamed-skill", "new-name"),
       }),
     ];
     mountCards(
@@ -302,7 +419,7 @@ describe("the card of a skill an agent changed", () => {
     expect(within(region("renamed")).queryByText("old-name")).toBeNull();
   });
 
-  it("strikes a skill the list no longer holds through, with nothing to open, while a listed skill opens", async () => {
+  it("does not strike a skill the list no longer holds, which may no longer apply there, and offers nothing to open for it, while a listed skill opens", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "kept-skill" })];
     mountCards(
@@ -313,18 +430,69 @@ describe("the card of a skill an agent changed", () => {
       </>,
     );
 
-    // Until the list answers, a card that is not a delete reads as live.
+    // Both cards go by the one answer: the listed skill opens, the other has nothing to open.
     await screen.findByRole("button", { name: "Open kept-skill" });
-    await waitFor(() =>
-      expect(within(region("absent")).queryByRole("button")).toBeNull(),
+    const absent = within(region("absent")).getByText("absent-skill");
+    expect(absent.className).not.toContain("line-through");
+    expect(within(region("absent")).getByText("Skill")).toBeTruthy();
+    expect(within(region("absent")).queryByRole("button")).toBeNull();
+  });
+
+  it("reads a change that waited from History alone when the fresh list no longer holds its skill: Declined, a plain Skill with no entry, and a delete that took effect struck", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "other-skill" })];
+    shell.histories.set("declined-skill", [
+      historyVersion({ version: "d1", decided: "declined", shared: false }),
+    ]);
+    shell.histories.set("removed-skill", [
+      historyVersion({ version: "x1", decided: "accepted", shared: false }),
+    ]);
+    const harness = mountCards(
+      shell,
+      <>
+        {card(
+          "declined",
+          change({ skillId: "declined-skill", version: "d1", waiting: true }),
+        )}
+        {card(
+          "removed",
+          change({
+            skillId: "removed-skill",
+            operation: "delete",
+            version: "x1",
+            waiting: true,
+          }),
+        )}
+        {card(
+          "silent",
+          change({ skillId: "silent-skill", version: "s1", waiting: true }),
+        )}
+      </>,
     );
 
-    const struck = within(region("absent")).getByText("absent-skill");
-    expect(struck.className).toContain("line-through");
-    expect(tooltipTextNear(struck)).toBe("This skill was deleted.");
     expect(
-      screen.getByRole("button", { name: "Open kept-skill" }),
+      await within(region("declined")).findByText("Skill · Declined"),
     ).toBeTruthy();
+    expect(
+      within(region("declined")).getByText("declined-skill").className,
+    ).not.toContain("line-through");
+
+    await waitFor(() =>
+      expect(
+        within(region("removed")).getByText("removed-skill").className,
+      ).toContain("line-through"),
+    );
+    expect(
+      tooltipTextNear(within(region("removed")).getByText("removed-skill")),
+    ).toBe("This skill was deleted.");
+
+    // History answered with no entry of its version: nothing says more than the stamp.
+    await settled(harness);
+    expect(within(region("silent")).getByText("Skill")).toBeTruthy();
+    expect(
+      within(region("silent")).getByText("silent-skill").className,
+    ).not.toContain("line-through");
+    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
   it("offers no name to open for a new skill that only waits, though a reviewer still gets Review, and opens a built-in with nothing in use", async () => {
@@ -370,76 +538,541 @@ describe("the card of a skill an agent changed", () => {
     expect(screen.queryByRole("button", { name: "Open new-skill" })).toBeNull();
   });
 
-  it("offers nothing to open for an environment that is not one of the person's, though the store answers for it", async () => {
+  it("keeps a delete that took effect struck through and unopenable though its skill is listed again", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
-      listedSkill({ skillId: "team-skill" }),
-      listedSkill({ skillId: "elsewhere-skill" }),
+      listedSkill({
+        skillId: "restored-skill",
+        inUse: inUseNamed("restored-skill", "restored-name"),
+      }),
     ];
     mountCards(
       shell,
+      card(
+        "restored",
+        change({ skillId: "restored-skill", operation: "delete" }),
+      ),
+    );
+
+    // The listed name replaces the stamped one once the card goes by the list.
+    const restored = await within(region("restored")).findByText(
+      "restored-name",
+    );
+    expect(restored.className).toContain("line-through");
+    expect(tooltipTextNear(restored)).toBe("This skill was deleted.");
+    expect(within(region("restored")).queryByRole("button")).toBeNull();
+  });
+
+  it("reads a delete that waited from History: struck once it took effect, accepted or made live by an unfreeze, though its skill is listed again; Declined and not struck when it was declined; and none of them opens", async () => {
+    const shell = new SkillStoreShell();
+    const kinds = ["accepted", "unfrozen", "declined", "unanswered"];
+    shell.skills = kinds.map((kind) =>
+      listedSkill({
+        skillId: `${kind}-skill`,
+        inUse: inUseNamed(`${kind}-skill`, `${kind}-name`),
+      }),
+    );
+    // History's word on each version; the unanswered one has no entry.
+    shell.histories.set("accepted-skill", [
+      historyVersion({ version: "a1", decided: "accepted", shared: false }),
+    ]);
+    shell.histories.set("unfrozen-skill", [
+      historyVersion({ version: "u1", decided: null, shared: true }),
+    ]);
+    shell.histories.set("declined-skill", [
+      historyVersion({ version: "d1", decided: "declined", shared: false }),
+    ]);
+    const waitingDelete = (kind: string, version: string) =>
+      card(
+        kind,
+        change({
+          skillId: `${kind}-skill`,
+          operation: "delete",
+          version,
+          waiting: true,
+        }),
+      );
+    const harness = mountCards(
+      shell,
       <>
-        {card("team", change({ skillId: "team-skill" }))}
-        {card(
-          "elsewhere",
-          change({
-            skillId: "elsewhere-skill",
-            environmentId: "env-elsewhere",
-            name: "stamped-name",
-          }),
-        )}
+        {waitingDelete("accepted", "a1")}
+        {waitingDelete("unfrozen", "u1")}
+        {waitingDelete("declined", "d1")}
+        {waitingDelete("unanswered", "n1")}
       </>,
     );
 
-    // The environments are read once the team's card can open, and the
-    // store's answer once the stamped name gives way to the listed one.
-    await screen.findByRole("button", { name: "Open team-skill" });
-    await within(region("elsewhere")).findByText("elsewhere-skill");
-    expect(within(region("elsewhere")).queryByRole("button")).toBeNull();
-  });
-
-  it("shows the stamp alone while the list is read again if the cached list was read before the card was written, and trusts a cached list read after it", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      listedSkill({ skillId: "older-skill" }),
-      listedSkill({ skillId: "newer-skill" }),
-    ];
-    releases.push(shell.hold("list"));
-    const harness = prepareHarness(shell);
-    // Neither cached list holds the card's skill, as one read before it was made would not.
-    const cached = skillListSchema.parse({
-      skills: [listedSkill({ skillId: "other-skill" })],
-    });
-    harness.queryClient.setQueryData(
-      skillStoreQueryKeys.list(SIGNED_IN_USER, TEAM_ENVIRONMENT),
-      cached,
-      { updatedAt: WRITTEN_AT - 1_000 },
-    );
-    harness.queryClient.setQueryData(
-      skillStoreQueryKeys.list(SIGNED_IN_USER, PERSONAL_ENVIRONMENT),
-      cached,
-      { updatedAt: WRITTEN_AT + 1_000 },
-    );
-    render(
-      <harness.Wrapper>
-        {card("older", change({ skillId: "older-skill", operation: "create" }))}
-        {card(
-          "newer",
-          change({
-            skillId: "newer-skill",
-            operation: "create",
-            environmentId: PERSONAL_ENVIRONMENT,
-          }),
-        )}
-      </harness.Wrapper>,
-    );
+    for (const kind of ["accepted", "unfrozen"]) {
+      await waitFor(() =>
+        expect(
+          within(region(kind)).getByText(`${kind}-name`).className,
+        ).toContain("line-through"),
+      );
+      expect(
+        tooltipTextNear(within(region(kind)).getByText(`${kind}-name`)),
+      ).toBe("This skill was deleted.");
+      expect(within(region(kind)).queryByRole("button")).toBeNull();
+    }
 
     expect(
-      await screen.findByRole("button", { name: "Open older-skill" }),
+      await within(region("declined")).findByText("Skill · Declined"),
     ).toBeTruthy();
-    const newer = within(region("newer")).getByText("newer-skill");
-    expect(newer.className).toContain("line-through");
-    expect(within(region("newer")).queryByRole("button")).toBeNull();
+    expect(
+      within(region("declined")).getByText("declined-name").className,
+    ).not.toContain("line-through");
+
+    // History answered with no entry for this version: nothing says it took effect.
+    await settled(harness);
+    expect(within(region("unanswered")).getByText("Skill")).toBeTruthy();
+    expect(
+      within(region("unanswered")).getByText("unanswered-name").className,
+    ).not.toContain("line-through");
+    // A Deleted card never opens, whatever the list or History say.
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("reads another person's change from the viewer's own environment whose cached list holds the skill: an admin sees it wait, and Review and the name open that team's configuration", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "shared-skill",
+        reviewer: true,
+        waiting: [waitingChange({ version: "w3" })],
+      }),
+    ];
+    const releaseOwnRead = shell.hold("list");
+    releases.push(releaseOwnRead);
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      card(
+        "shared",
+        change({
+          skillId: "shared-skill",
+          environmentId: OTHER_PERSONS_ENVIRONMENT,
+          version: "w3",
+          waiting: true,
+        }),
+      ),
+      // The bell has read both lists; only the team's holds the skill.
+      {
+        [TEAM_ENVIRONMENT]: shell.skills,
+        [PERSONAL_ENVIRONMENT]: [listedSkill({ skillId: "other-skill" })],
+      },
+    );
+
+    // Until the team's list answers the viewer, the card claims nothing about where the change stands.
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(1));
+    expect(within(region("shared")).getByText("Skill")).toBeTruthy();
+    expect(within(region("shared")).queryByRole("button")).toBeNull();
+
+    releaseOwnRead();
+    const review = await screen.findByRole("button", { name: "Review" });
+    expect(
+      within(region("shared")).getByText("Skill · Waiting for approval"),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Open shared-skill" }));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: TEAM_ENVIRONMENT,
+    });
+    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+      section: "skills",
+      review: {
+        environmentId: TEAM_ENVIRONMENT,
+        skillId: "shared-skill",
+        version: null,
+      },
+    });
+
+    await user.click(review);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: TEAM_ENVIRONMENT,
+    });
+    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+      section: "skills",
+      review: {
+        environmentId: TEAM_ENVIRONMENT,
+        skillId: "shared-skill",
+        version: "w3",
+      },
+    });
+
+    // The cached lists were looked at, never read: the one read is the card's own, of the team's.
+    await settled(harness);
+    expect(new Set(environmentsListed(shell))).toEqual(
+      new Set([TEAM_ENVIRONMENT]),
+    );
+  });
+
+  it("claims nothing about where another person's change stands to a member of the team whose cached list holds the skill, whatever the list or History say: kind line Skill, no Review, and the name opens that team's configuration", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.reviewer = false;
+    // What the card would claim for a reviewer: one change waits, another was declined.
+    shell.skills = [
+      listedSkill({
+        skillId: "waits-skill",
+        reviewer: false,
+        inUse: inUseNamed("waits-skill", "waits-name"),
+        waiting: [waitingChange({ version: "w3" })],
+      }),
+      listedSkill({
+        skillId: "declined-skill",
+        reviewer: false,
+        inUse: inUseNamed("declined-skill", "declined-name"),
+        waiting: [],
+      }),
+    ];
+    shell.histories.set("declined-skill", [
+      historyVersion({ version: "d1", decided: "declined", shared: false }),
+    ]);
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      <>
+        {card(
+          "waits",
+          change({
+            skillId: "waits-skill",
+            environmentId: OTHER_PERSONS_ENVIRONMENT,
+            version: "w3",
+            waiting: true,
+          }),
+        )}
+        {card(
+          "declined",
+          change({
+            skillId: "declined-skill",
+            environmentId: OTHER_PERSONS_ENVIRONMENT,
+            version: "d1",
+            waiting: true,
+          }),
+        )}
+      </>,
+      { [TEAM_ENVIRONMENT]: shell.skills },
+    );
+
+    // The listed names replace the stamped ones once the cards go by the team's answer.
+    await screen.findByRole("button", { name: "Open declined-name" });
+    await user.click(
+      await screen.findByRole("button", { name: "Open waits-name" }),
+    );
+    await settled(harness);
+
+    for (const label of ["waits", "declined"]) {
+      expect(within(region(label)).getByText("Skill")).toBeTruthy();
+      expect(
+        within(region(label)).queryByText(/Waiting for approval|Declined/),
+      ).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: TEAM_ENVIRONMENT,
+    });
+    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+      section: "skills",
+      review: {
+        environmentId: TEAM_ENVIRONMENT,
+        skillId: "waits-skill",
+        version: null,
+      },
+    });
+  });
+
+  it("reads another person's change from Personal when only Personal's cached list holds the skill, and opens it as Personal", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "own-skill" })];
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      card(
+        "own",
+        change({
+          skillId: "own-skill",
+          environmentId: OTHER_PERSONS_ENVIRONMENT,
+        }),
+      ),
+      {
+        [TEAM_ENVIRONMENT]: [listedSkill({ skillId: "other-skill" })],
+        [PERSONAL_ENVIRONMENT]: shell.skills,
+      },
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Open own-skill" }),
+    );
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+      section: "skills",
+      review: {
+        environmentId: PERSONAL_ENVIRONMENT,
+        skillId: "own-skill",
+        version: null,
+      },
+    });
+    await settled(harness);
+    expect(new Set(environmentsListed(shell))).toEqual(
+      new Set([PERSONAL_ENVIRONMENT]),
+    );
+  });
+
+  it("claims nothing about where another person's change stands, offers nothing to open and sends no read when none of the viewer's cached lists holds the skill, though a delete made at once stays struck", async () => {
+    const shell = new SkillStoreShell();
+    // The store would answer for the skill, were it asked; it must not be.
+    shell.skills = [
+      listedSkill({
+        skillId: "unlisted-skill",
+        reviewer: true,
+        waiting: [waitingChange({ version: "w3" })],
+      }),
+    ];
+    const harness = prepareHarness(shell);
+    const withoutIt = [listedSkill({ skillId: "other-skill" })];
+    renderAfterEnvironmentsRead(
+      harness,
+      <>
+        {card(
+          "unlisted",
+          change({
+            skillId: "unlisted-skill",
+            environmentId: OTHER_PERSONS_ENVIRONMENT,
+            version: "w3",
+            waiting: true,
+            name: "stamped-name",
+          }),
+        )}
+        {card(
+          "removed",
+          change({
+            skillId: "removed-skill",
+            environmentId: OTHER_PERSONS_ENVIRONMENT,
+            operation: "delete",
+            name: "removed-name",
+          }),
+        )}
+      </>,
+      { [TEAM_ENVIRONMENT]: withoutIt, [PERSONAL_ENVIRONMENT]: withoutIt },
+    );
+
+    const stamped = await screen.findByText("stamped-name");
+    await settled(harness);
+
+    expect(within(region("unlisted")).getByText("Skill")).toBeTruthy();
+    expect(stamped.className).not.toContain("line-through");
+    expect(within(region("unlisted")).queryByRole("button")).toBeNull();
+    const removed = within(region("removed")).getByText("removed-name");
+    expect(removed.className).toContain("line-through");
+    expect(tooltipTextNear(removed)).toBe("This skill was deleted.");
+    expect(within(region("removed")).queryByRole("button")).toBeNull();
+    expect(shell.callsTo("list")).toEqual([]);
+  });
+
+  it("goes by a list read sent after the card was shown: a read already on its way, answering without the skill, leaves the card at its stamp until the card's own read answers", async () => {
+    const shell = new SkillStoreShell();
+    const releaseReadOnItsWay = shell.hold("list");
+    const harness = prepareHarness(shell);
+    // The bell's read of the team's list, out when the card first shows.
+    void harness.queryClient.prefetchQuery(
+      skillListQueryOptions(harness.auth, SIGNED_IN_USER, TEAM_ENVIRONMENT),
+    );
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(1));
+    renderAfterEnvironmentsRead(
+      harness,
+      card("new", change({ skillId: "new-skill", name: "stamped-name" })),
+      {},
+    );
+    await screen.findByText("stamped-name");
+    // The card's own read joined the one on its way.
+    expect(shell.callsTo("list")).toHaveLength(1);
+
+    // That read was sent before the skill existed, so it answers without it.
+    shell.skills = [listedSkill({ skillId: "other-skill" })];
+    releaseReadOnItsWay();
+    const releaseOwnRead = shell.hold("list");
+    releases.push(releaseOwnRead);
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(2));
+
+    // The answer that landed does not strike the card: it is still the stamp's.
+    expect(
+      within(region("new")).getByText("stamped-name").className,
+    ).not.toContain("line-through");
+    expect(within(region("new")).queryByRole("button")).toBeNull();
+
+    shell.skills = [
+      listedSkill({
+        skillId: "new-skill",
+        inUse: inUseNamed("new-skill", "listed-name"),
+      }),
+    ];
+    releaseOwnRead();
+    expect(
+      await screen.findByRole("button", { name: "Open listed-name" }),
+    ).toBeTruthy();
+    expect(within(region("new")).queryByText("stamped-name")).toBeNull();
+  });
+
+  it("goes by the first answer to the read its own mount sent when none was on its way, not by a list cached before it", async () => {
+    const shell = new SkillStoreShell();
+    // The store no longer lists the skill, and History says its change was declined.
+    shell.skills = [];
+    shell.histories.set("lost-skill", [
+      historyVersion({ version: "w1", decided: "declined", shared: false }),
+    ]);
+    const releaseOwnRead = shell.hold("list");
+    releases.push(releaseOwnRead);
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      card(
+        "lost",
+        change({
+          skillId: "lost-skill",
+          name: "stamped-name",
+          version: "w1",
+          waiting: true,
+        }),
+      ),
+      // A list read earlier, which still holds the skill with nothing waiting on it.
+      {
+        [TEAM_ENVIRONMENT]: [
+          listedSkill({
+            skillId: "lost-skill",
+            inUse: inUseNamed("lost-skill", "cached-name"),
+          }),
+        ],
+      },
+    );
+
+    // Until the card's own read answers, the stamp stands in for the cached list.
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(1));
+    expect(within(region("lost")).getByText("stamped-name")).toBeTruthy();
+    expect(within(region("lost")).getByText("Skill")).toBeTruthy();
+    expect(within(region("lost")).queryByText("cached-name")).toBeNull();
+    expect(within(region("lost")).queryByRole("button")).toBeNull();
+
+    // The answer without the skill ends the wait the cached list had still shown open.
+    releaseOwnRead();
+    expect(
+      await within(region("lost")).findByText("Skill · Declined"),
+    ).toBeTruthy();
+    expect(
+      within(region("lost")).getByText("stamped-name").className,
+    ).not.toContain("line-through");
+    expect(within(region("lost")).queryByRole("button")).toBeNull();
+    // Its first answer was enough: no second read was sent.
+    await settled(harness);
+    expect(shell.callsTo("list")).toHaveLength(1);
+  });
+
+  it("does not follow the app's own edit of the list while it waits for its own read, only that read's answer", async () => {
+    const shell = new SkillStoreShell();
+    const releaseOwnRead = shell.hold("list");
+    releases.push(releaseOwnRead);
+    const harness = prepareHarness(shell);
+    renderAfterEnvironmentsRead(
+      harness,
+      card("new", change({ skillId: "new-skill", name: "stamped-name" })),
+      {},
+    );
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(1));
+
+    // What a write's own settling does to the lists before any read shows it.
+    act(() => {
+      changeSkillListsLocally(harness.queryClient, SIGNED_IN_USER, () =>
+        skillListSchema.parse({
+          skills: [
+            listedSkill({
+              skillId: "new-skill",
+              inUse: inUseNamed("new-skill", "edited-name"),
+            }),
+          ],
+        }),
+      );
+    });
+    expect(
+      harness.queryClient.getQueryData(
+        skillStoreQueryKeys.list(SIGNED_IN_USER, TEAM_ENVIRONMENT),
+      ),
+    ).toMatchObject({ skills: [{ skillId: "new-skill" }] });
+    expect(within(region("new")).getByText("stamped-name")).toBeTruthy();
+    expect(within(region("new")).queryByText("edited-name")).toBeNull();
+    expect(within(region("new")).queryByRole("button")).toBeNull();
+
+    shell.skills = [
+      listedSkill({
+        skillId: "new-skill",
+        inUse: inUseNamed("new-skill", "listed-name"),
+      }),
+    ];
+    releaseOwnRead();
+    expect(
+      await screen.findByRole("button", { name: "Open listed-name" }),
+    ).toBeTruthy();
+  });
+
+  it("shares one read of the list between cards of the same environment shown while a read is on its way that answers without their skills: neither follows that answer, and both follow the one read sent after it", async () => {
+    const shell = new SkillStoreShell();
+    const releaseReadOnItsWay = shell.hold("list");
+    const harness = prepareHarness(shell);
+    void harness.queryClient.prefetchQuery(
+      skillListQueryOptions(harness.auth, SIGNED_IN_USER, TEAM_ENVIRONMENT),
+    );
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(1));
+    renderAfterEnvironmentsRead(
+      harness,
+      <>
+        {card("first", change({ skillId: "first-skill", name: "first-stamp" }))}
+        {card(
+          "second",
+          change({ skillId: "second-skill", name: "second-stamp" }),
+        )}
+      </>,
+      {},
+    );
+    await screen.findByText("first-stamp");
+    await screen.findByText("second-stamp");
+
+    // The read on its way answers without either skill.
+    shell.skills = [listedSkill({ skillId: "other-skill" })];
+    releaseReadOnItsWay();
+    const releaseOwnRead = shell.hold("list");
+    releases.push(releaseOwnRead);
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(2));
+    for (const [label, stamp] of [
+      ["first", "first-stamp"],
+      ["second", "second-stamp"],
+    ]) {
+      expect(within(region(label)).getByText(stamp).className).not.toContain(
+        "line-through",
+      );
+      expect(within(region(label)).queryByRole("button")).toBeNull();
+    }
+
+    shell.skills = [
+      listedSkill({
+        skillId: "first-skill",
+        inUse: inUseNamed("first-skill", "first-listed"),
+      }),
+      listedSkill({
+        skillId: "second-skill",
+        inUse: inUseNamed("second-skill", "second-listed"),
+      }),
+    ];
+    releaseOwnRead();
+    await screen.findByRole("button", { name: "Open first-listed" });
+    await screen.findByRole("button", { name: "Open second-listed" });
+    // Two cards, one read sent after the answer they did not take: no card cancelled or repeated it.
+    await settled(harness);
+    expect(shell.callsTo("list")).toHaveLength(2);
   });
 
   it("opens the skill on its environment's Skills page when the name is pressed, Personal's as Personal", async () => {
