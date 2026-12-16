@@ -1,5 +1,5 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { FileDiff, GripVertical, Sparkles } from "lucide-react";
+import { FileDiff, GripVertical } from "lucide-react";
 import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { v4 as uuidv4 } from "uuid";
 import type {
@@ -574,69 +574,87 @@ function isObjectCardKind(kind: EpicArtifactKind): kind is ObjectCardKind {
   return kind === "html" || kind === "canvas";
 }
 
+/** What a one-row card shows: an html page, a canvas, or a changed skill. */
+export type ObjectCardTone = ObjectCardKind | "skill";
+
 // The same card language as the markdown kinds above, in the hues the icon
-// colors already give these kinds: html sky, canvas violet.
-const OBJECT_KIND_CARD_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
+// colors already give these kinds: html sky, canvas violet; a skill teal.
+const OBJECT_KIND_CARD_CLASSES: Readonly<Record<ObjectCardTone, string>> = {
   html: "border-sky-400/45 border-l-2 shadow-sm shadow-sky-950/5 dark:border-sky-300/45",
   canvas:
     "border-violet-400/45 border-l-2 shadow-sm shadow-violet-950/5 dark:border-violet-300/45",
+  skill:
+    "border-teal-400/45 border-l-2 shadow-sm shadow-teal-950/5 dark:border-teal-300/45",
 };
-const OBJECT_KIND_SURFACE_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
+const OBJECT_KIND_SURFACE_CLASSES: Readonly<Record<ObjectCardTone, string>> = {
   html: "bg-sky-400/[0.07] dark:bg-sky-300/[0.08]",
   canvas: "bg-violet-400/[0.07] dark:bg-violet-300/[0.08]",
+  skill: "bg-teal-400/[0.07] dark:bg-teal-300/[0.08]",
 };
-const OBJECT_KIND_ICON_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
+const OBJECT_KIND_ICON_CLASSES: Readonly<Record<ObjectCardTone, string>> = {
   html: "border-sky-400/25 bg-sky-400/10 text-sky-700 dark:border-sky-300/25 dark:bg-sky-300/10 dark:text-sky-300",
   canvas:
     "border-violet-400/25 bg-violet-400/10 text-violet-700 dark:border-violet-300/25 dark:bg-violet-300/10 dark:text-violet-300",
+  skill:
+    "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300",
 };
-const OBJECT_KIND_HOVER_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
+const OBJECT_KIND_HOVER_CLASSES: Readonly<Record<ObjectCardTone, string>> = {
   html: "group-hover/artifact-card:bg-sky-400/[0.11]",
   canvas: "group-hover/artifact-card:bg-violet-400/[0.11]",
+  skill: "group-hover/artifact-card:bg-teal-400/[0.11]",
 };
 
-// A changed skill's card: the same card language, in teal.
-const SKILL_CARD_TONE: Readonly<{
-  card: string;
-  surface: string;
-  icon: string;
-  hover: string;
-}> = {
-  card: "border-teal-400/45 border-l-2 shadow-sm shadow-teal-950/5 dark:border-teal-300/45",
-  surface: "bg-teal-400/[0.07] dark:bg-teal-300/[0.08]",
-  icon: "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300",
-  hover: "group-hover/artifact-card:bg-teal-400/[0.11]",
+/** A card's drag source: the row it is attached to and its pointer listeners. */
+interface ObjectCardDrag {
+  readonly ref: (element: HTMLElement | null) => void;
+  readonly listeners: DraggableSyntheticListeners;
+  readonly draggable: boolean;
+  readonly isDragging: boolean;
+}
+
+const NO_CARD_DRAG: ObjectCardDrag = {
+  ref: () => undefined,
+  listeners: undefined,
+  draggable: false,
+  isDragging: false,
 };
 
 /**
- * The card of a skill an agent changed (`SkillChangeCard`), in the frame of
- * an html page's or a canvas's card: its icon, name and kind line, an action
- * beside the badge, and the badge. `onOpen` null: the name opens nothing, and
- * a deleted skill's is struck through.
+ * The frame of a one-row card: an html page's or a canvas's, and a changed
+ * skill's (`SkillChangeCard`). The icon, the title over its kind line, an
+ * action beside the badge, and the badge. `onOpen` null: the title opens
+ * nothing; a struck one says why in `struckLabel`. `drag` null: nothing is
+ * dragged from the card (a changed skill's).
  */
-export function SkillCardFrame(props: {
+export function ObjectCardFrame(props: {
+  readonly tone: ObjectCardTone;
   readonly findUnitId: string | null;
-  readonly operation: ArtifactOperationAction;
-  readonly name: string;
-  readonly deleted: boolean;
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly struck: boolean;
+  readonly struckLabel: string | undefined;
   readonly kindLine: ReactNode;
-  readonly onOpen: (() => void) | null;
+  readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
+  readonly drag: ObjectCardDrag | null;
   readonly action: ReactNode;
+  readonly operation: ArtifactOperationAction;
 }): ReactNode {
-  const summary = (
+  const { tone, onOpen } = props;
+  const drag = props.drag ?? NO_CARD_DRAG;
+  const content = (
     <>
       <span
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-md border",
-          SKILL_CARD_TONE.icon,
+          OBJECT_KIND_ICON_CLASSES[tone],
         )}
         aria-hidden
       >
-        <Sparkles className="size-3.5" />
+        {props.icon}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <TooltipWrapper
-          label={props.deleted ? "This skill was deleted." : undefined}
+          label={props.struck ? props.struckLabel : undefined}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -644,10 +662,10 @@ export function SkillCardFrame(props: {
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
-              props.deleted && "text-muted-foreground line-through",
+              props.struck && "text-muted-foreground line-through",
             )}
           >
-            {props.name}
+            {props.title}
           </span>
         </TooltipWrapper>
         <span className="truncate text-ui-xs text-muted-foreground">
@@ -661,32 +679,33 @@ export function SkillCardFrame(props: {
       data-chat-find-unit={props.findUnitId ?? undefined}
       className={cn(
         "group/artifact-card rounded-md border text-ui-sm transition-colors",
-        SKILL_CARD_TONE.card,
-        SKILL_CARD_TONE.surface,
+        OBJECT_KIND_CARD_CLASSES[tone],
+        OBJECT_KIND_SURFACE_CLASSES[tone],
       )}
     >
       <ArtifactCardHeaderRow
         sticky={false}
-        surfaceClassName={SKILL_CARD_TONE.surface}
-        stickySurfaceClassName={SKILL_CARD_TONE.surface}
-        hoverClassName={props.onOpen === null ? null : SKILL_CARD_TONE.hover}
-        dragRef={() => undefined}
-        dragListeners={undefined}
-        draggable={false}
-        isDragging={false}
+        surfaceClassName={OBJECT_KIND_SURFACE_CLASSES[tone]}
+        stickySurfaceClassName={OBJECT_KIND_SURFACE_CLASSES[tone]}
+        hoverClassName={onOpen === null ? null : OBJECT_KIND_HOVER_CLASSES[tone]}
+        dragRef={drag.ref}
+        dragListeners={drag.listeners}
+        draggable={drag.draggable}
+        isDragging={drag.isDragging}
       >
-        {props.onOpen === null ? (
+        {onOpen === null ? (
           <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-            {summary}
+            {content}
           </span>
         ) : (
           <button
             type="button"
-            onClick={props.onOpen}
-            aria-label={`Open ${props.name}`}
+            onClick={onOpen}
+            onAuxClick={onMiddleClick(onOpen)}
+            aria-label={`Open ${props.title}`}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           >
-            {summary}
+            {content}
           </button>
         )}
         {props.action}
@@ -821,71 +840,29 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
         />
       </FileArtifactCardShell>
     );
-  const content = (
-    <>
-      <span
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md border",
-          OBJECT_KIND_ICON_CLASSES[kind],
-        )}
-        aria-hidden
-      >
-        <StaticEpicNodeIcon type={kind} className="size-3.5" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
-            unavailable && "text-muted-foreground line-through",
-          )}
-        >
-          {openTitle}
-        </span>
-        <span className="truncate text-ui-xs text-muted-foreground">
-          {unavailable
-            ? `${EPIC_NODE_LABELS[kind]} · Unavailable`
-            : EPIC_NODE_LABELS[kind]}
-        </span>
-      </span>
-    </>
-  );
   return (
-    <div
-      data-chat-find-unit={props.findUnitId ?? undefined}
-      className={cn(
-        "group/artifact-card rounded-md border text-ui-sm transition-colors",
-        OBJECT_KIND_CARD_CLASSES[kind],
-        OBJECT_KIND_SURFACE_CLASSES[kind],
-      )}
-    >
-      <ArtifactCardHeaderRow
-        sticky={false}
-        surfaceClassName={OBJECT_KIND_SURFACE_CLASSES[kind]}
-        stickySurfaceClassName={OBJECT_KIND_SURFACE_CLASSES[kind]}
-        hoverClassName={canOpen ? OBJECT_KIND_HOVER_CLASSES[kind] : null}
-        dragRef={dragRef}
-        dragListeners={dragListeners}
-        draggable={canDrag}
-        isDragging={isDragging}
-      >
-        {canOpen ? (
-          <button
-            type="button"
-            onClick={openArtifact}
-            onAuxClick={onMiddleClick(openArtifact)}
-            aria-label={`Open ${openTitle}`}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {content}
-          </button>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-            {content}
-          </span>
-        )}
-        <ArtifactOperationBadge operation={props.operation} />
-      </ArtifactCardHeaderRow>
-    </div>
+    <ObjectCardFrame
+      tone={kind}
+      findUnitId={props.findUnitId}
+      icon={<StaticEpicNodeIcon type={kind} className="size-3.5" />}
+      title={openTitle}
+      struck={unavailable}
+      struckLabel={undefined}
+      kindLine={
+        unavailable
+          ? `${EPIC_NODE_LABELS[kind]} · Unavailable`
+          : EPIC_NODE_LABELS[kind]
+      }
+      onOpen={canOpen ? openArtifact : null}
+      drag={{
+        ref: dragRef,
+        listeners: dragListeners,
+        draggable: canDrag,
+        isDragging,
+      }}
+      action={null}
+      operation={props.operation}
+    />
   );
 }
 

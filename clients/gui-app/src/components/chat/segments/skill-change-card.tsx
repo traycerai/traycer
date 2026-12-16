@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Sparkles } from "lucide-react";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   openSkill,
@@ -19,7 +20,7 @@ import {
   skillName,
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { SkillCardFrame } from "./artifact-card-segment";
+import { ObjectCardFrame } from "./artifact-card-segment";
 
 const SKILL_KIND = "Skill";
 
@@ -46,11 +47,13 @@ export function SkillChangeCard(props: {
   const state = skillCardState(change, list.data?.skills ?? null);
   const skill = { environmentId: change.environmentId, skillId: change.skillId };
   return (
-    <SkillCardFrame
+    <ObjectCardFrame
+      tone="skill"
       findUnitId={props.findUnitId}
-      operation={change.operation}
-      name={state.name}
-      deleted={state.gone}
+      icon={<Sparkles className="size-3.5" />}
+      title={state.name}
+      struck={state.gone}
+      struckLabel="This skill was deleted."
       kindLine={<SkillKindLine change={change} state={state} />}
       onOpen={
         configurationId === null || state.gone
@@ -61,7 +64,6 @@ export function SkillChangeCard(props: {
         configurationId === null || !state.waiting || !state.reviewer ? null : (
           <Button
             type="button"
-            variant="outline"
             size="xs"
             className="shrink-0"
             onClick={() =>
@@ -75,6 +77,8 @@ export function SkillChangeCard(props: {
           </Button>
         )
       }
+      drag={null}
+      operation={change.operation}
     />
   );
 }
