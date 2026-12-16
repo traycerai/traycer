@@ -282,11 +282,26 @@ describe.skipIf(process.platform !== "darwin")(
       const load = createRequire(import.meta.url);
       const builder = createRequire(load.resolve("electron-builder"));
       const packager = createRequire(builder.resolve("app-builder-lib"));
-      const { extractFile } = packager("@electron/asar") as {
+      const { extractFile, statFile } = packager("@electron/asar") as {
+        statFile: (
+          archive: string,
+          file: string,
+          followLinks: boolean,
+        ) => {
+          offset?: string;
+          unpacked?: boolean;
+        };
         extractFile: (archive: string, file: string) => Buffer;
       };
       const archive = path.join(native, "Contents", "Resources", "app.asar");
-      const read = (file: string) => extractFile(archive, "dist/main/" + file);
+      const read = (file: string) => {
+        const member = "dist/main/" + file;
+        // extractFile alone also reads from app.asar.unpacked.
+        const entry = statFile(archive, member, false);
+        expect(entry.offset, member).toBeTypeOf("string");
+        expect(entry.unpacked, member).toBeFalsy();
+        return extractFile(archive, member);
+      };
       expect(read("index.js").toString()).toContain("main-code-cache.cjs");
       expect(read("main-code-cache.cjs").length).toBeGreaterThan(0);
       expect(
