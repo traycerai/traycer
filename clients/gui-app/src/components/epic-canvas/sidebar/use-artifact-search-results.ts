@@ -147,12 +147,12 @@ export function useArtifactSearchResults(args: {
     isUnservedMethodCode(query.error.code);
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
-  const results = useReadFilteredHits(epicId, filter.read, response);
+  const readFiltered = useReadFilteredHits(epicId, filter.read, response);
 
   return {
     searchActive,
-    results,
-    response,
+    results: readFiltered.results,
+    response: readFiltered.response,
     computerNeeded,
     isUnsupported,
     isError,
@@ -165,17 +165,24 @@ export function useArtifactSearchResults(args: {
 }
 
 /**
- * Hits after the renderer-only read filter. Where the task is read through
- * the index lane, each hit's pin says whether it is unread for this device;
- * elsewhere its authoritative `updatedAt` comes from the open-Epic
- * projection. A hit that cannot be classified yet (not in the projection, or
- * a pin not live) drops out whenever a read filter is active.
+ * Hits after the renderer-only read filter, and the response they answer.
+ * Where the task is read through the index lane, each hit's pin says whether
+ * it is unread for this device, or while it waits the last live answer
+ * heard; while any hit's pin has had no answer at all the filter has not
+ * answered the search yet, and the response reads as `null` (loading, not no
+ * matches). Elsewhere a hit's authoritative `updatedAt` comes from the
+ * open-Epic projection. A hit that is not live (not in the projection, or a
+ * pin answered `deleted` or `unknownId`) drops out whenever a read filter is
+ * active.
  */
 function useReadFilteredHits(
   epicId: string,
   readFilter: ArtifactReadFilter,
   response: SearchArtifactsResponse | null,
-): ReadonlyArray<SearchArtifactHit> {
+): {
+  readonly results: ReadonlyArray<SearchArtifactHit>;
+  readonly response: SearchArtifactsResponse | null;
+} {
   const indexSession = useArtifactIndexSession();
   const hitPins = useArtifactPins(
     indexSession,
@@ -195,18 +202,32 @@ function useReadFilteredHits(
       lastSeenByArtifact: s.lastSeenByArtifact,
     })),
   );
-  return useMemo<ReadonlyArray<SearchArtifactHit>>(() => {
-    if (response === null) return EMPTY_HITS;
-    if (readFilter === ARTIFACT_READ.All) return response.results;
-    if (indexSession !== null) {
-      return response.results.filter((hit) => {
-        const view = hitPins.get(hit.artifactId);
-        if (view?.state !== "live") return false;
-        const unread = view.row.unread === "self";
-        return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
-      });
+  return useMemo(() => {
+    if (response === null) return { results: EMPTY_HITS, response };
+    if (readFilter === ARTIFACT_READ.All) {
+      return { results: response.results, response };
     }
-    return response.results.filter((hit) => {
+    if (indexSession !== null) {
+      const answers = response.results.map((hit) => {
+        const view = hitPins.get(hit.artifactId) ?? null;
+        return view === null || view.state === "pending"
+          ? (view?.previous ?? null)
+          : view;
+      });
+      if (answers.some((answer) => answer === null)) {
+        return { results: EMPTY_HITS, response: null };
+      }
+      return {
+        results: response.results.filter((_hit, index) => {
+          const answer = answers[index];
+          if (answer?.state !== "live") return false;
+          const unread = answer.row.unread === "self";
+          return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
+        }),
+        response,
+      };
+    }
+    const results = response.results.filter((hit) => {
       if (!Object.hasOwn(artifactsById, hit.artifactId)) return false;
       const unread = isArtifactUnread({
         epicId,
@@ -217,6 +238,7 @@ function useReadFilteredHits(
       });
       return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
     });
+    return { results, response };
   }, [
     response,
     readFilter,

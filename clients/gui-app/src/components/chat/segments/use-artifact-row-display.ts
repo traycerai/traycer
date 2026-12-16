@@ -29,7 +29,8 @@ export interface ArtifactRowDisplay {
  * Shared resolution for an artifact change row (per-turn group + accumulated
  * panel): live title/kind by id (`useArtifactCardFacts`), with the captured
  * tag as fallback, plus an opener that adds the artifact tile to the
- * canvas. A deleted artifact (or one whose id has not resolved) is not openable.
+ * canvas. Only an artifact live now is openable: not a deleted one, one whose
+ * id has not resolved, or one drawn from the last answer while its pin waits.
  */
 export function useArtifactRowDisplay(input: {
   readonly artifactId: string | null;
@@ -37,15 +38,13 @@ export function useArtifactRowDisplay(input: {
   readonly fallbackTitle: string | null;
   readonly operation: CheckpointFileOperation;
 }): ArtifactRowDisplay {
-  const { live, fileViewer } = useArtifactCardFacts(input.artifactId);
+  const { live, shown, fileViewer } = useArtifactCardFacts(input.artifactId);
   const epicId = useOpenEpicId();
   const activeHostId = useTabHostId();
   const { openTile } = useEpicTileNavigation();
 
-  const { displayKind, title, isDeleted, canOpen } = rowDisplayFields(
-    live,
-    input,
-  );
+  const { displayKind, title, isDeleted } = rowDisplayFields(shown, input);
+  const canOpen = live !== null && !isDeleted;
 
   const openArtifact = (): void => {
     if (live === null || input.artifactId === null) {
@@ -82,30 +81,25 @@ export function sessionlessArtifactRowDisplay(input: {
 }): ArtifactRowDisplay {
   return {
     ...rowDisplayFields(null, input),
+    canOpen: false,
     fileViewer: null,
     openArtifact: () => undefined,
   };
 }
 
 function rowDisplayFields(
-  live: { readonly kind: EpicArtifactKind; readonly title: string } | null,
+  shown: { readonly kind: EpicArtifactKind; readonly title: string } | null,
   input: {
     readonly artifactKind: EpicArtifactKind | null;
     readonly fallbackTitle: string | null;
     readonly operation: CheckpointFileOperation;
   },
-): Omit<ArtifactRowDisplay, "fileViewer" | "openArtifact"> {
+): Pick<ArtifactRowDisplay, "displayKind" | "title" | "isDeleted"> {
   const displayKind: EpicArtifactKind =
-    live?.kind ?? input.artifactKind ?? "spec";
+    shown?.kind ?? input.artifactKind ?? "spec";
   const title =
-    nonEmpty(live?.title) ??
+    nonEmpty(shown?.title) ??
     nonEmpty(input.fallbackTitle) ??
     EPIC_NODE_LABELS[displayKind];
-  const isDeleted = input.operation === "delete";
-  return {
-    displayKind,
-    title,
-    isDeleted,
-    canOpen: live !== null && !isDeleted,
-  };
+  return { displayKind, title, isDeleted: input.operation === "delete" };
 }

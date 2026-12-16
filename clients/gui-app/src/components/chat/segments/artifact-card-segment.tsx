@@ -647,7 +647,7 @@ function FileArtifactCardShell(props: {
 }
 
 function ObjectArtifactCard(props: ObjectArtifactCardProps) {
-  const { live, tombstone, fileViewer } = useArtifactCardFacts(
+  const { live, shown, tombstone, fileViewer } = useArtifactCardFacts(
     props.artifactId,
   );
   const epicId = useOpenEpicId();
@@ -657,7 +657,7 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
   const kind = props.artifactKind;
   const unavailable = tombstone !== null || props.operation === "delete";
   const canOpen = live !== null && !unavailable;
-  const title = live?.title ?? tombstone?.title ?? props.title;
+  const title = shown?.title ?? tombstone?.title ?? props.title;
   const openTitle =
     title !== null && title.length > 0 ? title : EPIC_NODE_LABELS[kind];
   const {
@@ -815,16 +815,17 @@ function artifactCardDiffStateKey(props: ArtifactCardSegmentProps): string {
 
 function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const { operation, artifactKind, artifactId } = props;
-  const { live, tombstone, answered } = useArtifactCardFacts(artifactId);
+  const { live, shown, tombstone, absenceIsDeletion } =
+    useArtifactCardFacts(artifactId);
   const epicId = useOpenEpicId();
   const activeHostId = useTabHostId();
   const { openTile } = useEpicTileNavigation();
   const [diffOpen, setDiffOpen] = useState(false);
 
   // Prefer the tombstone for a delete (the live entry is already gone); else the
-  // live projection. Both null ⇒ pending/unavailable - render a graceful
+  // artifact as shown. Both null ⇒ pending/unavailable - render a graceful
   // placeholder; the subscription fills it in when the id syncs.
-  const resolved = tombstone ?? live;
+  const resolved = tombstone ?? shown;
   const displayKind = isMarkdownArtifactKind(resolved?.kind)
     ? resolved.kind
     : artifactKind;
@@ -832,10 +833,10 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const title = resolveArtifactTitle(projectionTitle, props.title);
   const hasLiveArtifact = live !== null;
   const hasTombstone = tombstone !== null;
-  // Absence is an answer only once the artifact's pin has one: a card whose
-  // pin still waits is not shown as gone.
+  // Through the index lane only a deletion marker says it was deleted: a pin
+  // that waits, or one answered `unknownId`, keeps the card's own label.
   const unavailableWithTitle =
-    answered &&
+    absenceIsDeletion &&
     isUnavailableDeletedArtifact({
       hasLiveArtifact,
       hasTombstone,

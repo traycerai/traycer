@@ -1,4 +1,5 @@
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   useArtifactById,
   useEpicDeletedArtifact,
@@ -11,19 +12,32 @@ import {
   useHeldIndexPin,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
+  drawableIndexArtifact,
   indexArtifactStatus,
+  liveIndexArtifact,
   pinnedFileViewer,
 } from "@/stores/epics/artifact-index/pinned-artifact";
 
+/** An artifact as a card draws it. */
+export interface ArtifactCardArtifact {
+  readonly id: string;
+  readonly kind: EpicArtifactKind;
+  readonly title: string;
+  readonly status: number | null;
+}
+
 /** What a chat card or change row shows of the artifact it names. */
 export interface ArtifactCardFacts {
-  /** The artifact as it is now, `null` when it is not live here. */
-  readonly live: {
-    readonly id: string;
-    readonly kind: EpicArtifactKind;
-    readonly title: string;
-    readonly status: number | null;
-  } | null;
+  /**
+   * The artifact as it is now, `null` unless it is live here: the only fact
+   * that may open or drag it.
+   */
+  readonly live: ArtifactCardArtifact | null;
+  /**
+   * What the card draws: `live`, or while the artifact's pin waits for a new
+   * answer the last live one this device heard.
+   */
+  readonly shown: ArtifactCardArtifact | null;
   /** Its deletion as recorded, `null` unless it was deleted. */
   readonly tombstone: {
     readonly kind: EpicArtifactKind;
@@ -33,18 +47,31 @@ export interface ArtifactCardFacts {
   /** The viewer a file opens in, for its glyph; `null` for another kind. */
   readonly fileViewer: ArtifactFileViewer | null;
   /**
-   * Whether `live` and `tombstone` are an answer. `false` only while the
-   * artifact's pin waits for its first answer, when neither says it is gone.
+   * Whether an artifact neither live nor deleted reads as deleted. The
+   * projection holds every deletion, so there it does. Through the index lane
+   * such an artifact is unanswered or unknown, and the card keeps its label.
    */
-  readonly answered: boolean;
+  readonly absenceIsDeletion: boolean;
+}
+
+function cardArtifact(
+  artifact: EpicIndexArtifact | null,
+): ArtifactCardArtifact | null {
+  return artifact === null
+    ? null
+    : {
+        id: artifact.id,
+        kind: artifact.kind,
+        title: artifact.title,
+        status: indexArtifactStatus(artifact),
+      };
 }
 
 /**
  * The artifact a card names in the open task: from its pin, held at the row
  * grade while the card is mounted, where the task is read through the index
  * lane; else from the task's projection, which holds every artifact and its
- * deletion. A pin answered `unknownId` reads as neither live nor deleted, so
- * the card falls back to the label it was captured with.
+ * deletion.
  */
 export function useArtifactCardFacts(
   artifactId: string | null,
@@ -58,26 +85,19 @@ export function useArtifactCardFacts(
   if (indexSession === null) {
     return {
       live: projected,
+      shown: projected,
       tombstone: projectedTombstone,
       fileViewer: projectedViewer,
-      answered: true,
+      absenceIsDeletion: true,
     };
   }
-  // While the pin waits, the last answer this device heard draws it.
   const view = artifactPinView(pin, "row");
+  // While the pin waits, the last answer this device heard draws it.
   const answer = view.state === "pending" ? view.previous : view;
-  const artifact = answer?.state === "live" ? answer.row.artifact : null;
   const marker = answer?.state === "deleted" ? answer.marker : null;
   return {
-    live:
-      artifact === null
-        ? null
-        : {
-            id: artifact.id,
-            kind: artifact.kind,
-            title: artifact.title,
-            status: indexArtifactStatus(artifact),
-          },
+    live: cardArtifact(liveIndexArtifact(view)),
+    shown: cardArtifact(drawableIndexArtifact(view)),
     tombstone:
       marker === null
         ? null
@@ -90,6 +110,6 @@ export function useArtifactCardFacts(
                 : null,
           },
     fileViewer: pinnedFileViewer(pin),
-    answered: answer !== null,
+    absenceIsDeletion: false,
   };
 }

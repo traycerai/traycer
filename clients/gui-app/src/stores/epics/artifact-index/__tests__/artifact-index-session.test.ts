@@ -660,6 +660,139 @@ describe("artifact index session: pins", () => {
   });
 });
 
+describe("artifact index session: awaiting a pin answer", () => {
+  function unpinnedIds(r: Rig): string[] {
+    return r.lane.session
+      .sentOfKind("unpin")
+      .flatMap((frame) => frame.artifactIds);
+  }
+
+  it("settles live on the lane's answer and releases the pin it took", async () => {
+    const r = openRig(rootEntries(2));
+    const outcome = r.session.awaitPinAnswer("a00000", "row", null);
+
+    r.settle();
+
+    await expect(outcome).resolves.toMatchObject({
+      state: "live",
+      row: { artifact: { id: "a00000" } },
+    });
+    r.settle();
+    expect(pinIds(r)).toEqual(["a00000"]);
+    expect(unpinnedIds(r)).toEqual(["a00000"]);
+    expect(indexPinOf(r.session.store.getState(), "a00000")).toBeNull();
+  });
+
+  it("settles deleted for an artifact the lane holds a marker for", async () => {
+    const r = openRig(rootEntries(2));
+    r.lane.remove([markerOf("gone")]);
+    const outcome = r.session.awaitPinAnswer("gone", "row", null);
+
+    r.settle();
+
+    await expect(outcome).resolves.toMatchObject({
+      state: "deleted",
+      marker: { id: "gone" },
+    });
+  });
+
+  it("settles unknownId for an id the lane never held", async () => {
+    const r = openRig(rootEntries(2));
+    const outcome = r.session.awaitPinAnswer("nope", "row", null);
+
+    r.settle();
+
+    await expect(outcome).resolves.toEqual({ state: "unknownId" });
+  });
+
+  it("settles cancelled when its signal aborts, and releases the pin", async () => {
+    const r = openRig(rootEntries(2));
+    const controller = new AbortController();
+    const outcome = r.session.awaitPinAnswer(
+      "a00000",
+      "row",
+      controller.signal,
+    );
+
+    controller.abort();
+
+    await expect(outcome).resolves.toEqual({ state: "cancelled" });
+    r.settle();
+    expect(indexPinOf(r.session.store.getState(), "a00000")).toBeNull();
+    expect(pinIds(r)).toEqual([]);
+  });
+
+  it("settles cancelled for an already-aborted signal without pinning", async () => {
+    const r = openRig(rootEntries(2));
+    const controller = new AbortController();
+    controller.abort();
+
+    const outcome = await r.session.awaitPinAnswer(
+      "a00000",
+      "row",
+      controller.signal,
+    );
+    r.settle();
+
+    expect(outcome).toEqual({ state: "cancelled" });
+    expect(pinIds(r)).toEqual([]);
+    expect(indexPinOf(r.session.store.getState(), "a00000")).toBeNull();
+  });
+
+  it("settles cancelled when the session is disposed", async () => {
+    const r = openRig(rootEntries(2));
+    const outcome = r.session.awaitPinAnswer("a00000", "row", null);
+
+    r.session.dispose();
+
+    await expect(outcome).resolves.toEqual({ state: "cancelled" });
+  });
+
+  it("waits pending past the pin budget, never answered gone, and is admitted once a slot frees", async () => {
+    const r = openRig(rootEntries(1));
+    const releases = Array.from({ length: EPIC_INDEX_MAX_PINS }, (_, index) =>
+      r.session.acquirePin(`r${String(index).padStart(4, "0")}`, "row"),
+    );
+    r.settle();
+    let settled = false;
+    const outcome = r.session
+      .awaitPinAnswer("a00000", "row", null)
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    r.settle();
+
+    expect(pinIds(r)).not.toContain("a00000");
+    expect(settled).toBe(false);
+    expect(
+      artifactPinView(indexPinOf(r.session.store.getState(), "a00000"), "row"),
+    ).toMatchObject({ state: "pending" });
+
+    releases[0]();
+    r.settle();
+
+    await expect(outcome).resolves.toMatchObject({ state: "live" });
+    expect(pinIds(r)).toContain("a00000");
+  });
+
+  it("admits a waiting content pin before a waiting row pin when a slot frees, and evicts none on the wire", () => {
+    const r = openRig([]);
+    const releases = Array.from({ length: EPIC_INDEX_MAX_PINS }, (_, index) =>
+      r.session.acquirePin(`r${String(index).padStart(4, "0")}`, "row"),
+    );
+    r.settle();
+    r.session.acquirePin("row-waiter", "row");
+    r.session.acquirePin("content-waiter", "content");
+
+    releases[0]();
+    r.settle();
+
+    expect(pinIds(r).slice(EPIC_INDEX_MAX_PINS)).toEqual(["content-waiter"]);
+    expect(unpinnedIds(r)).toEqual(["r0000"]);
+  });
+});
+
 describe("artifact index session: read marks", () => {
   function marksOf() {
     return useArtifactReadMarksStore.getState().marksByEpic[EPIC_ID];
