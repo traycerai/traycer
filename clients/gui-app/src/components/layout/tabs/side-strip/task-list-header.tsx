@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ListFilter, Plus } from "lucide-react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  TooltipsOnVisibleFocusContext,
-  TooltipWrapper,
-} from "@/components/ui/tooltip-wrapper";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
@@ -94,41 +91,55 @@ const VIEW_OPTIONS_LABEL = "View options";
 function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const groupBy = useSideTabStripStore((state) => state.groupBy);
+  // Whether the menu was last used with the pointer. A pick made that way
+  // leaves focus where it falls as the menu goes: handed back to the icon,
+  // that focus shows, and opens the icon's label over the list until focus
+  // moves on. A key's pick and Escape still hand focus back.
+  const usedByPointer = useRef(false);
   return (
     <DropdownMenu>
-      {/* Its label shows on hover and on a focus that shows, not on the
-          focus the menu hands back as it closes. */}
-      <TooltipsOnVisibleFocusContext.Provider value>
-        <DropdownMenuTrigger asChild>
-          <TooltipWrapper
-            label={VIEW_OPTIONS_LABEL}
-            side={placement?.side ?? "bottom"}
-            sideOffset={undefined}
-            align={placement?.align}
+      <DropdownMenuTrigger asChild>
+        <TooltipWrapper
+          label={VIEW_OPTIONS_LABEL}
+          side={placement?.side ?? "bottom"}
+          sideOffset={undefined}
+          align={placement?.align}
+        >
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-xs"
+            aria-label={VIEW_OPTIONS_LABEL}
+            data-testid="task-list-view-options"
+            data-grouped={groupBy === "none" ? undefined : true}
+            data-layout-passive
           >
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-xs"
-              aria-label={VIEW_OPTIONS_LABEL}
-              data-testid="task-list-view-options"
-              data-grouped={groupBy === "none" ? undefined : true}
-              data-layout-passive
-            >
-              <span className="relative flex">
-                <ListFilter aria-hidden className="size-4" />
-                {groupBy === "none" ? null : (
-                  <span
-                    aria-hidden
-                    className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
-                  />
-                )}
-              </span>
-            </Button>
-          </TooltipWrapper>
-        </DropdownMenuTrigger>
-      </TooltipsOnVisibleFocusContext.Provider>
-      <DropdownMenuContent align="end" className="w-48">
+            <span className="relative flex">
+              <ListFilter aria-hidden className="size-4" />
+              {groupBy === "none" ? null : (
+                <span
+                  aria-hidden
+                  className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
+                />
+              )}
+            </span>
+          </Button>
+        </TooltipWrapper>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-48"
+        onPointerDown={() => {
+          usedByPointer.current = true;
+        }}
+        onKeyDown={() => {
+          usedByPointer.current = false;
+        }}
+        onCloseAutoFocus={(event) => {
+          if (usedByPointer.current) event.preventDefault();
+          usedByPointer.current = false;
+        }}
+      >
         <DropdownMenuLabel>Group by</DropdownMenuLabel>
         <DropdownMenuRadioGroup
           value={groupBy}
