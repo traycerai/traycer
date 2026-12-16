@@ -57,7 +57,7 @@ export function SkillListTab(props: {
   readonly pick: SkillsPick;
   readonly list: UseQueryResult<SkillList | null>;
   readonly listing: PickListing;
-  /** The list or Deleted could not be read; with nothing to show, that is said. */
+  /** The list or Deleted could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
   readonly search: string;
@@ -81,8 +81,9 @@ export function SkillListTab(props: {
   )
     return (
       <div className="flex flex-col gap-4">
-        {/* A failed re-read keeps the last list, with Retry beside it. */}
-        {list.isError ? readFailure : null}
+        {/* A failed re-read of the list or Deleted keeps the last list, with
+            Retry beside it: built-in actions stay off until both read again. */}
+        {props.failed ? readFailure : null}
         <NeedsApproval
           lines={listing.list.waiting}
           reviewer={list.data.reviewer}

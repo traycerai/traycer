@@ -184,18 +184,30 @@ export function listRows(
     const id = builtInIdOf(skill.builtIn);
     if (removedBuiltIns.has(id)) continue;
     const app = shippedById.get(id);
-    if (app === undefined && skill.waiting.length === 0) continue;
+    const [firstWaiting] = skill.waiting;
+    if (app === undefined && firstWaiting === undefined) continue;
+    const { name } = skill.builtIn;
     rows.push({
-      ...asShipped(
-        { id, name: skill.builtIn.name },
-        app?.description ?? "",
-        skill.owner,
-      ),
+      ...asShipped({ id, name }, app?.description ?? "", skill.owner),
       skill,
       places: nonEmpty(skill.builtIn.places) ?? WHOLE_ENVIRONMENT,
       frozen: skill.frozen,
       waiting: skill.waiting,
       notInUse: notInUse(skill, skills),
+      // Without a computer to read Traycer's text from, the detail cannot
+      // show, so the row opens its waiting change instead.
+      opens:
+        firstWaiting === undefined
+          ? { kind: "built-in", name }
+          : {
+              kind: "built-in",
+              name,
+              fallbackReview: {
+                kind: "review",
+                skillId: skill.skillId,
+                version: firstWaiting.version,
+              },
+            },
     });
   }
   const owner = environmentOwner(environment);
