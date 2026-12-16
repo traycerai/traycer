@@ -1,16 +1,18 @@
 import { ListStart } from "lucide-react";
 import { useEffect, useId, type ReactNode } from "react";
 import { useStore } from "zustand";
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
-import { useResolvedTheme } from "@/providers/use-resolved-theme";
-import { cn } from "@/lib/utils";
+import { Drawer } from "@/components/ui/drawer";
 import {
   chatDockKey,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
 import { ChatDockCompactChip } from "./chat-dock-compact-chip";
 import type { ChatDockRequestsLine } from "./chat-dock-compact-context";
-import { NextStepsList, type LiveNextStepActions } from "./chat-next-steps";
+import {
+  NextStepsDrawerContent,
+  NextStepsList,
+  type LiveNextStepActions,
+} from "./chat-next-steps";
 import { useScopedChatSession } from "./use-open-chat-requests";
 
 export function useNextStepsDock(
@@ -29,7 +31,6 @@ export function useNextStepsDock(
       : null;
   });
   const setOpen = useChatDockOpenStore((state) => state.setNextStepsList);
-  const { resolvedTheme, themePreset } = useResolvedTheme();
   const offerId = offer?.id;
   useEffect(() => {
     if (openId !== null && openId !== offerId) setOpen(key, null);
@@ -96,13 +97,7 @@ export function useNextStepsDock(
           testId="chat-next-steps-sheet-chip"
           onClick={toggle}
         />
-        <DrawerContent
-          data-theme={themePreset}
-          className={cn(resolvedTheme === "dark" && "dark")}
-        >
-          <DrawerTitle className="sr-only">Next steps</DrawerTitle>
-          <div className="pb-safe-bottom-gutter">{list}</div>
-        </DrawerContent>
+        <NextStepsDrawerContent>{list}</NextStepsDrawerContent>
       </Drawer>
     ),
   };

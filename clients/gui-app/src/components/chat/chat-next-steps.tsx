@@ -4,17 +4,34 @@ import { useStore } from "zustand";
 import type { ChatNextStepOffer } from "@traycer/protocol/host/agent/gui/chat-next-steps";
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";
 import { Button } from "@/components/ui/button";
+import { DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useMessageTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import { useScopedChatSession } from "./use-open-chat-requests";
 
 export interface LiveNextStepActions {
   readonly canSend: boolean;
   readonly onSend: (setId: string, stepIndex: number, step: string) => void;
   readonly onDismiss: (setId: string) => void;
+}
+
+export function NextStepsDrawerContent(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const { resolvedTheme, themePreset } = useResolvedTheme();
+  return (
+    <DrawerContent
+      data-theme={themePreset}
+      className={cn(resolvedTheme === "dark" && "dark")}
+    >
+      <DrawerTitle className="sr-only">Next steps</DrawerTitle>
+      <div className="pb-safe-bottom-gutter">{props.children}</div>
+    </DrawerContent>
+  );
 }
 
 function NextStepRow(props: {
