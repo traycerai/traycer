@@ -2015,10 +2015,9 @@ export function createScreencastController(options: {
    * have moved, so only an edge that can change the document, lose the
    * press they follow, or let the keyboard go drops them: not a change of
    * field, nor a URL changed in place. They share the fate of that press:
-   * one dropped unsent is a lost press, and what is behind it leaves with it
-   * or is refused in its turn (`leaveHeldInputAtUrlUpdate`,
-   * `typingTargetLost`). Typing held with no press ahead of it was typed for
-   * the field focused then, and is retired at every edge.
+   * one dropped unsent is a lost press, and what is behind it is refused in
+   * its turn (`typingTargetLost`). Typing held with no press ahead of it was
+   * typed for the field focused then, and is retired at every edge.
    */
   const retiresFromGrant = (
     entry: PendingInput,
@@ -2064,7 +2063,8 @@ export function createScreencastController(options: {
         entry.frame.compositionId !== openWord
       )
         dropped.push(entry);
-      return why.kind === "retarget" && why.why === "navigated"
+      return why.kind === "retarget" &&
+        (why.why === "navigated" || why.why === "urlUpdated")
         ? [{ kind: "claim" }]
         : [];
     });
@@ -3628,31 +3628,19 @@ export function createScreencastController(options: {
   };
 
   /**
-   * A held mouse or pen press that left goes no further, nor does its
-   * pointer until it presses again.
-   */
-  const suppressHeldPointers = (): void => {
-    for (const [button, pointer] of pointerDowns) {
-      if (pointer.kind !== "held") continue;
-      pointerDowns.delete(button);
-      suppressedPointers.add(pointer.pointerId);
-    }
-  };
-
-  /**
-   * The page loaded under the input held for the grant, after the
-   * retirement (`retiresFromGrant`) left a claim in place of each piece of
-   * typing it dropped. Typing it spared names no field and stays, with its
-   * keys' releases. A held Tab leaves as a lost press: the document it would
-   * have moved focus in may be gone. A claim, and any other key left there
-   * that changes no text, go no further than taking control
-   * (`claimControl`). A click, a tap and a scroll name the frame they were
-   * made on, so they go as they were made and the host refuses them if that
-   * page is gone; an older host would land some of them, so there only a tap
-   * is kept, judged on its frame when it is replayed (`pressStillAimed`). A
-   * native touch is dropped, a lost press only if it could tap. A nav is a
-   * request about no page at all. A mirrored word stays in order with those
-   * requests until the host withdraws its target.
+   * The page navigated under the input held for the grant, after its typing
+   * was retired and left a claim in its place. Typing the retirement spared
+   * (`retiresFromGrant`) names no field and stays, with its keys' releases.
+   * A held Tab leaves as a lost press, since it could have moved focus. A
+   * claim, and any other key left there that changes no text, go no further
+   * than taking control (`claimControl`). A click, a tap and a scroll name the
+   * frame they were made on, so they go as they were made and the host
+   * refuses them if that page is gone; an older host would land some of
+   * them, so there only a tap is kept, judged on its frame when it is
+   * replayed (`pressStillAimed`). A native touch is dropped, a lost press
+   * only if it could tap. A nav is a request about no page at all. A mirrored
+   * word stays in order with those requests until the host withdraws its
+   * target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
@@ -3662,59 +3650,19 @@ export function createScreencastController(options: {
         isHeldTab(entry) ||
         (!judged && entry.kind === "pointer"),
     );
-    if (!judged) suppressHeldPointers();
+    if (!judged) {
+      for (const [button, pointer] of pointerDowns) {
+        if (pointer.kind !== "held") continue;
+        pointerDowns.delete(button);
+        suppressedPointers.add(pointer.pointerId);
+      }
+    }
     const held = pendingInput;
     pendingInput = [];
     const keptKeys = new Set<string>();
     for (const entry of held)
       retainInputAcrossNavigation(entry, judged, keptKeys);
     settlePressWaiters();
-  };
-
-  /**
-   * A URL changed in place is not a navigation for held input that names no
-   * picture: the page, its fields and its focus are the ones it was made
-   * for, so it stays held and goes in its order, keys included. What names
-   * a picture leaves only as at a load: a native touch, and a mouse or pen
-   * press the host cannot judge. Typing leaves where the retirement would
-   * drop it (`retiresFromGrant`). Nothing made for the page is delivered
-   * past a press or typing that leaves, since its meaning depends on what
-   * was ahead of it: what is behind leaves with it, a press as a lost press
-   * (`dropHeldInput`), a key with its release, typing told. A navigation
-   * command names the tab, not the page's focus, so it stays and goes in
-   * its turn, ending the loss there (`movesFocusOnPage`). Runs ahead of the
-   * retirement, which then finds no grant typing to drop. Answers whether
-   * typing left.
-   */
-  const leaveHeldInputAtUrlUpdate = (): boolean => {
-    const judged = readHostJudgesStalePress();
-    const why: TypingRetirement = { kind: "retarget", why: "urlUpdated" };
-    const left: PendingInput[] = [];
-    const leftKeys = new Set<string>();
-    let followsPress = false;
-    let gap = false;
-    dropHeldInput((entry) => {
-      const leaves =
-        entry.kind === "keyUp"
-          ? leftKeys.has(entry.identity)
-          : entry.kind !== "nav" &&
-            (gap ||
-              entry.kind === "touch" ||
-              (!judged && entry.kind === "pointer") ||
-              retiresFromGrant(entry, why, followsPress));
-      const press = startsPress(entry);
-      gap ||= leaves && (press || isGrantTyping(entry));
-      followsPress ||= press;
-      if (!leaves) return false;
-      left.push(entry);
-      if (entry.kind === "key") leftKeys.add(entry.identity);
-      return true;
-    });
-    if (!judged) suppressHeldPointers();
-    settlePressWaiters();
-    const typingLeft = left.some(isGrantTyping) || wordsLeaveText(left);
-    if (typingLeft) claimControl();
-    return typingLeft;
   };
 
   /**
@@ -6386,26 +6334,17 @@ export function createScreencastController(options: {
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
         invalidateLegacyTextTarget("navigated");
-        if (loading || navLoading) {
-          if (
-            settleTyping({
-              kind: "retire",
-              why: { kind: "retarget", why: "navigated" },
-            })
-          )
-            tellTypingDropped();
-          carryHeldInputAcrossNavigation();
-        } else {
-          const lost = leaveHeldInputAtUrlUpdate();
-          if (
-            settleTyping({
-              kind: "retire",
-              why: { kind: "retarget", why: "urlUpdated" },
-            }) ||
-            lost
-          )
-            tellTypingDropped();
-        }
+        if (
+          settleTyping({
+            kind: "retire",
+            why: {
+              kind: "retarget",
+              why: loading || navLoading ? "navigated" : "urlUpdated",
+            },
+          })
+        )
+          tellTypingDropped();
+        carryHeldInputAcrossNavigation();
       }
       navUrl = url;
       navLoading = loading;

@@ -2240,23 +2240,3 @@ export function keyMarks(code: string, readToken: string | null): string[] {
     `key keyUp ${code}`,
   ];
 }
-
-export const FRAME_7 = {
-  offsetTop: 0,
-  pageScaleFactor: 1,
-  deviceWidth: 800,
-  deviceHeight: 600,
-  scrollOffsetX: 0,
-  scrollOffsetY: 0,
-  timestamp: 8,
-} as const;
-
-/** A desktop tile with a presented frame and no arm yet: typing waits for the grant. */
-export function unarmedDesktop(): MountedController {
-  const mounted = mountController(undefined);
-  mounted.controller.setVisible(true);
-  const run = mounted.controller.noteFrameArrived(7, FRAME_7);
-  mounted.controller.notePresentedFrame({ sequence: 7, run });
-  mounted.imeInput.focus();
-  return mounted;
-}
