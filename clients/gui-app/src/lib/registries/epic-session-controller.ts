@@ -615,7 +615,6 @@ interface ControllerEntry {
 
 interface AttachedArtifactIndex {
   readonly handle: OpenEpicStoreHandle;
-  readonly source: ArtifactIndexLaneSource;
   /** Open once the lane is decided served; `null` before, and for good if not. */
   session: ArtifactIndexSession | null;
   /** Stops waiting for the decision; a no-op once it is made. */
@@ -832,31 +831,31 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * ONE index lane per live session, reconciled like the write-throughs:
-   * keyed on the handle the entry HOLDS, under the same identity fences, so
-   * every path that drops or replaces the handle closes the lane, and a
-   * re-point opens the replacement's own. Whether the session uses the lane
-   * is decided once, as soon as its transport can say, and holds for the
-   * handle's life.
+   * ONE index lane per live session, kept with the handle the entry HOLDS
+   * under the write-throughs' identity fences, so every path that drops or
+   * replaces the handle closes the lane, and a re-point opens the
+   * replacement's own.
+   *
+   * It starts only once that handle is published: a handle no consumer ever
+   * saw opens no lane and touches none of the device's read marks. Whether
+   * the session uses the lane is decided once, as soon as its transport can
+   * say, and the decision and the lane are held for the handle's life, a gap
+   * in the environment included.
    */
   function syncArtifactIndex(entry: ControllerEntry): void {
-    const wanted = writeThroughHandleFor(entry);
-    const source = environment?.artifactIndexLane ?? null;
+    const held = writeThroughHandleFor(entry);
     const attached = entry.artifactIndex;
-    if (
-      attached !== null &&
-      attached.handle === wanted &&
-      attached.source === source
-    ) {
-      return;
+    if (attached !== null) {
+      if (attached.handle === held) return;
+      detachArtifactIndex(entry);
     }
-    detachArtifactIndex(entry);
-    if (wanted === null || source === null) return;
-    const client = handleStreamClients.get(wanted);
+    if (held === null || entry.published !== held) return;
+    const source = environment?.artifactIndexLane ?? null;
+    if (source === null) return;
+    const client = handleStreamClients.get(held);
     if (client === undefined) return;
     const next: AttachedArtifactIndex = {
-      handle: wanted,
-      source,
+      handle: held,
       session: null,
       stopDeciding: () => undefined,
     };

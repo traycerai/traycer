@@ -42,11 +42,18 @@ export function HostedChatSurfaceContextBridge(props: {
   const hostId = getEpicSessionHandleHostId(
     environment.services.openEpicHandle,
   );
-  // Read off the tab's own session, which the published services do not carry.
-  const { artifactIndexSession } = useTabSessionSnapshot(
+  // Read off the tab's own session, which the published services do not
+  // carry, and only while it is the session they carry: across a re-point the
+  // controller publishes the successor before the slot republishes these
+  // services, and a retained environment can outlive its session.
+  const tabSession = useTabSessionSnapshot(
     environment.placement.epicId,
     environment.placement.viewTabId,
   );
+  const artifactIndexSession =
+    tabSession.handle === environment.services.openEpicHandle
+      ? tabSession.artifactIndexSession
+      : null;
   return (
     <EpicSessionContext.Provider value={environment.services.openEpicHandle}>
       {/* The session's reads (task hosts, collaborators) key on its host; a

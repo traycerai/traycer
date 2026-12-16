@@ -158,6 +158,9 @@ describe("EpicSessionController: the artifact index session", () => {
       });
     });
     await waitFor(() => expect(streams).toHaveLength(2));
+    // The successor candidate is not the published handle yet.
+    expect(lane.sessions).toHaveLength(1);
+    expect(lane.sessions[0].closed).toBe(false);
     act(() => deliverTestLegacyEpicSnapshot(streams[1], "room-b"));
     await waitFor(() => expect(lane.sessions).toHaveLength(2));
     await waitFor(() =>
@@ -184,10 +187,9 @@ describe("EpicSessionController: the artifact index session", () => {
       profile: null,
       contextMetadata: null,
     });
-    __getOpenEpicRegistryForTests().disposeAll();
 
+    // At once: the registry's own sweep must not be what closed it.
     expect(lane.sessions[0].closed).toBe(true);
-    useAuthStore.setState({ status: "signed-out" });
   });
 
   it("gains the session when the transport can say, and neither closes nor reopens it on a later change", async () => {
@@ -215,10 +217,12 @@ describe("EpicSessionController: the artifact index session", () => {
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
     expect(lane.sessions).toHaveLength(0);
 
+    expect(listeners.size).toBe(1);
     served = true;
     notify();
     const session = snapshotOf("t1").artifactIndexSession;
     expect(session).not.toBeNull();
+    expect(listeners.size).toBe(0);
     expect(lane.sessions).toHaveLength(1);
     served = false;
     notify();
@@ -226,5 +230,89 @@ describe("EpicSessionController: the artifact index session", () => {
     expect(snapshotOf("t1").artifactIndexSession).toBe(session);
     expect(lane.sessions).toHaveLength(1);
     expect(lane.sessions[0].closed).toBe(false);
+  });
+
+  it("stops waiting on the transport when the tab is left while the lane is undecided", async () => {
+    const listeners = new Set<() => void>();
+    setTestArtifactIndexLane({
+      serves: (client) => {
+        client.subscribeMethodSupport = (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        };
+        return null;
+      },
+      streamClientFor: () => {
+        throw new Error("an undecided lane has no stream client");
+      },
+    });
+    const detach = openSurface("t1");
+    await published("t1");
+    expect(listeners.size).toBe(1);
+
+    detach();
+    closeTestEpicTab("t1");
+
+    expect(listeners.size).toBe(0);
+  });
+
+  it("opens no lane for a handle no consumer ever saw, a late answer included", async () => {
+    const listeners = new Set<() => void>();
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    let served: boolean | null = null;
+    setTestArtifactIndexLane({
+      serves: (client) => {
+        client.subscribeMethodSupport = (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        };
+        return served;
+      },
+      streamClientFor: () => lane,
+    });
+    // Its only surface attaches and detaches in one turn, the tab left open:
+    // the session is built and retained warm, and never published.
+    openSurface("t1")();
+    await waitFor(() =>
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull(),
+    );
+
+    served = true;
+    for (const listener of [...listeners]) listener();
+
+    expect(lane.sessions).toHaveLength(0);
+    expect(snapshotOf("t1").artifactIndexSession).toBeNull();
+  });
+
+  it("opens no lane for an unpublished handle even when the transport can already say", async () => {
+    const lane = laneRig();
+
+    openSurface("t1")();
+    await waitFor(() =>
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull(),
+    );
+
+    expect(lane.sessions).toHaveLength(0);
+  });
+
+  it("keeps the same index session over a gap in the environment while the registry retains the handle", async () => {
+    const environment = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment(environment);
+    const lane = laneRig();
+    openSurface("t1");
+    await published("t1");
+    const session = snapshotOf("t1").artifactIndexSession;
+    expect(session).not.toBeNull();
+
+    getEpicSessionController().uninstallEnvironment(environment);
+    installTestEpicSessionEnvironment(environment);
+
+    expect(lane.sessions).toHaveLength(1);
+    expect(lane.sessions[0].closed).toBe(false);
+    expect(snapshotOf("t1").artifactIndexSession).toBe(session);
   });
 });

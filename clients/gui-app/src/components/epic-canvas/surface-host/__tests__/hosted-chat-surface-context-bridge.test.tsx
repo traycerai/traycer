@@ -54,6 +54,12 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 
+function assertTestHandle(
+  handle: OpenEpicStoreHandle | null,
+): asserts handle is OpenEpicStoreHandle {
+  if (handle === null) throw new Error("expected the tab's session handle");
+}
+
 const INSTANCE_ID = "chat-bridge-1";
 const VIEW_TAB_ID = "view-tab-bridge";
 const PANE_ID = "pane-bridge";
@@ -572,7 +578,7 @@ describe("HostedChatSurfaceContextBridge", () => {
       __resetEpicParkingForTests();
     });
 
-    it("re-provides the index session the controller opened for the tab", async () => {
+    async function openedTab() {
       const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
       setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
       const controller = getEpicSessionController();
@@ -583,16 +589,44 @@ describe("HostedChatSurfaceContextBridge", () => {
           controller.readTabSnapshot(EPIC_ID, VIEW_TAB_ID).artifactIndexSession,
         ).not.toBeNull(),
       );
+      return controller.readTabSnapshot(EPIC_ID, VIEW_TAB_ID);
+    }
+
+    it("re-provides the index session the controller opened for the tab, to an environment carrying the tab's own handle", async () => {
+      const snapshot = await openedTab();
+      assertTestHandle(snapshot.handle);
       const environment = buildEnvironment({
         canvasActivity: { tabSelected: true, canvasPaneActive: true },
+        services: {
+          openEpicHandle: snapshot.handle,
+          hostClient: HOST_CLIENT,
+          geometryAnchorElement: document.createElement("div"),
+          panePortalContainer: null,
+          isPaneFocusedNow: () => false,
+          mobileOpenTarget: null,
+          mobileHeaderChatId: null,
+        },
       });
 
       render(<HostedChatSurfaceContextBridge environment={environment} />);
 
       expect(capture.lastArtifactIndexSession).not.toBeNull();
       expect(capture.lastArtifactIndexSession).toBe(
-        controller.readTabSnapshot(EPIC_ID, VIEW_TAB_ID).artifactIndexSession,
+        snapshot.artifactIndexSession,
       );
+    });
+
+    it("provides no index session to an environment carrying another handle than the tab's, so a task's handle is never paired with another's session", async () => {
+      await openedTab();
+      const environment = buildEnvironment({
+        canvasActivity: { tabSelected: true, canvasPaneActive: true },
+      });
+
+      render(<HostedChatSurfaceContextBridge environment={environment} />);
+
+      expect(screen.getByTestId("hosted-bridge-probe")).not.toBeNull();
+      expect(capture.lastOpenEpicHandle).toBe(OPEN_EPIC_HANDLE);
+      expect(capture.lastArtifactIndexSession).toBeNull();
     });
   });
 });

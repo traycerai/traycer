@@ -52,7 +52,12 @@ export function artifactIndexLaneServed(
   client: IHostStreamClient<HostStreamRpcRegistry>,
 ): boolean | null {
   const state = client.getMethodSchemaVersion("epic.state.subscribe");
-  if (state === null) return null;
+  if (state === null) {
+    // A computer that refuses the state lane serves no index lane beside it.
+    return client.getMethodSupport("epic.state.subscribe") === "unsupported"
+      ? false
+      : null;
+  }
   if (state.major !== 2) return false;
   const lane = client.getMethodSupport("epic.index.subscribe");
   if (lane === "unknown") return null;
