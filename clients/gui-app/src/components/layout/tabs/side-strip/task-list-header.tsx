@@ -5,11 +5,9 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -23,25 +21,17 @@ import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
-import {
-  TASK_LIST_GROUPINGS,
-  type TaskListGroupBy,
-} from "./task-list-grouping";
+import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
 
 /**
  * The line over the task list: "Tasks" and how many rows it lists, then at
  * its end the view options and the plus. The label stays "Tasks" whatever
- * the grouping. The view options are drawn only while a grouping other than
- * "none" would split the list; the plus starts a new task as every other New
- * Task control does.
+ * the grouping. The plus starts a new task as every other New Task control
+ * does.
  */
 export function TaskListHeader(props: {
   /** The rows the list holds, the draft not counted. */
   readonly count: number;
-  /** The grouping drawn. */
-  readonly groupBy: TaskListGroupBy;
-  /** The groupings that split the list, "none" first. */
-  readonly groupings: readonly TaskListGroupBy[];
   readonly onNewTask: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
@@ -69,12 +59,7 @@ export function TaskListHeader(props: {
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-          {props.groupings.length > 1 ? (
-            <TaskListViewOptions
-              groupBy={props.groupBy}
-              groupings={props.groupings}
-            />
-          ) : null}
+          <TaskListViewOptions />
           <TooltipWrapper
             label={NEW_TASK_LABEL}
             side={placement?.side ?? "bottom"}
@@ -103,20 +88,12 @@ const NEW_TASK_LABEL = "New task";
 const VIEW_OPTIONS_LABEL = "View options";
 
 /**
- * The view icon and its menu: Group by, offering only the groupings that
- * split the list, then "Reset to default". The icon carries a dot while the
- * list is grouped.
+ * The view icon and its menu: Group by None, Environment or Ownership. The
+ * icon carries a dot while the list is grouped.
  */
-function TaskListViewOptions(props: {
-  readonly groupBy: TaskListGroupBy;
-  readonly groupings: readonly TaskListGroupBy[];
-}): ReactNode {
+function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
-  const offered = (groupBy: TaskListGroupBy): boolean =>
-    props.groupings.includes(groupBy);
-  const setGroupBy = (groupBy: TaskListGroupBy): void => {
-    useSideTabStripStore.getState().setGroupBy(groupBy);
-  };
+  const groupBy = useSideTabStripStore((state) => state.groupBy);
   return (
     <DropdownMenu>
       {/* Its label shows on hover and on a focus that shows, not on the
@@ -135,12 +112,12 @@ function TaskListViewOptions(props: {
               size="icon-xs"
               aria-label={VIEW_OPTIONS_LABEL}
               data-testid="task-list-view-options"
-              data-grouped={props.groupBy === "none" ? undefined : true}
+              data-grouped={groupBy === "none" ? undefined : true}
               data-layout-passive
             >
               <span className="relative flex">
                 <ListFilter aria-hidden className="size-4" />
-                {props.groupBy === "none" ? null : (
+                {groupBy === "none" ? null : (
                   <span
                     aria-hidden
                     className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
@@ -154,34 +131,24 @@ function TaskListViewOptions(props: {
       <DropdownMenuContent align="end" className="w-48">
         <DropdownMenuLabel>Group by</DropdownMenuLabel>
         <DropdownMenuRadioGroup
-          value={props.groupBy}
+          value={groupBy}
           onValueChange={(value) => {
-            const groupBy = TASK_LIST_GROUPINGS.find(
+            const chosen = TASK_LIST_GROUPINGS.find(
               (grouping) => grouping === value,
             );
-            if (groupBy !== undefined) setGroupBy(groupBy);
+            if (chosen !== undefined) {
+              useSideTabStripStore.getState().setGroupBy(chosen);
+            }
           }}
         >
           <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
-          {offered("environment") ? (
-            <DropdownMenuRadioItem value="environment">
-              Environment
-            </DropdownMenuRadioItem>
-          ) : null}
-          {offered("ownership") ? (
-            <DropdownMenuRadioItem value="ownership">
-              Ownership
-            </DropdownMenuRadioItem>
-          ) : null}
+          <DropdownMenuRadioItem value="environment">
+            Environment
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="ownership">
+            Ownership
+          </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            setGroupBy("none");
-          }}
-        >
-          Reset to default
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -162,19 +162,19 @@ export function TaskList(props: {
   // "Shared", which says nothing about whose it is, so none is marked.
   const peopleMarkedIds = useMemo(
     () =>
-      model.groupBy === "environment" || facts.viewerId === null
+      groupBy === "environment" || facts.viewerId === null
         ? NO_ROW_IDS
         : peopleMarkedIdsOf(model.environmentSections),
-    [facts.viewerId, model.environmentSections, model.groupBy],
+    [facts.viewerId, groupBy, model.environmentSections],
   );
   // A card names its task's environment only where that tells the person
   // something: they have more than one, and no heading of the list says it.
   const environmentNames = useMemo(
     () =>
-      model.groupBy === "environment" || !hasSeveralEnvironments(environments)
+      groupBy === "environment" || !hasSeveralEnvironments(environments)
         ? NO_ENVIRONMENT_NAMES
         : environmentNamesOf(model.environmentSections),
-    [environments, model.environmentSections, model.groupBy],
+    [environments, groupBy, model.environmentSections],
   );
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
@@ -255,8 +255,6 @@ export function TaskList(props: {
     <>
       <TaskListHeader
         count={rows.filter((row) => !row.draft).length}
-        groupBy={model.groupBy}
-        groupings={model.groupings}
         onNewTask={controller.onNewTab}
       />
       <div

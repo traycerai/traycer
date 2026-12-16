@@ -97,7 +97,6 @@ describe("none", () => {
       "none",
     );
 
-    expect(model.groupBy).toBe("none");
     expect(layout(model.sections)).toEqual([
       ["all", null, ["f1", "f2", "t1", "t2"]],
     ]);
@@ -116,7 +115,6 @@ describe("environment", () => {
   it("draws a heading for each environment that holds a row, in the directory's order, then Shared", () => {
     const model = group(rows, "environment");
 
-    expect(model.groupBy).toBe("environment");
     expect(layout(model.sections)).toEqual([
       ["personal", "Personal", ["pf", "p1"]],
       [TEAM.environmentId, "acme", ["t1"]],
@@ -153,7 +151,6 @@ describe("ownership", () => {
       "ownership",
     );
 
-    expect(model.groupBy).toBe("ownership");
     expect(layout(model.sections)).toEqual([
       ["mine", "Mine", ["p1", "t-mine"]],
       ["others", "By others", ["t-other", "s1"]],
@@ -204,17 +201,22 @@ describe("a direct grant for the viewer", () => {
   });
 });
 
-describe("the groupings offered", () => {
+describe("a chosen grouping", () => {
   it.each([
     {
       name: "one environment and only the viewer's own tasks",
       rows: [own("a"), own("b")],
-      offered: ["none"],
+      environment: [["personal", "Personal", ["a", "b"]]],
+      ownership: [["mine", "Mine", ["a", "b"]]],
     },
     {
       name: "two environments, all the viewer's own",
       rows: [own("a"), inTeam("b", VIEWER)],
-      offered: ["none", "environment"],
+      environment: [
+        ["personal", "Personal", ["a"]],
+        [TEAM.environmentId, "acme", ["b"]],
+      ],
+      ownership: [["mine", "Mine", ["a", "b"]]],
     },
     {
       name: "one environment, some by others",
@@ -225,43 +227,57 @@ describe("the groupings offered", () => {
           creatorId: OTHER,
         }),
       ],
-      offered: ["none", "ownership"],
+      environment: [["personal", "Personal", ["a", "b"]]],
+      ownership: [
+        ["mine", "Mine", ["a"]],
+        ["others", "By others", ["b"]],
+      ],
     },
     {
       name: "two environments and two owners",
       rows: [own("a"), shared("b")],
-      offered: ["none", "environment", "ownership"],
+      environment: [
+        ["personal", "Personal", ["a"]],
+        ["shared", "Shared", ["b"]],
+      ],
+      ownership: [
+        ["mine", "Mine", ["a"]],
+        ["others", "By others", ["b"]],
+      ],
     },
-  ] as const)("offers $offered for $name", ({ rows, offered }) => {
-    expect(group(rows, "none").groupings).toEqual(offered);
-  });
-
-  it("judges the environments by sent rows: a draft alone does not make a second", () => {
-    const model = group([inTeam("t1", VIEWER), draft("d1")], "none");
-
-    expect(model.groupings).toEqual(["none"]);
-  });
-
-  it("judges ownership with the draft among Mine", () => {
-    const model = group([shared("s1"), draft("d1")], "none");
-
-    expect(model.groupings).toEqual(["none", "ownership"]);
-  });
-
-  it.each(["environment", "ownership"] as const)(
-    "draws one run, under no heading, while the stored %s grouping would split nothing",
-    (groupBy) => {
-      const model = group([own("a"), own("b")], groupBy);
-
-      expect(model.groupBy).toBe("none");
-      expect(model.sections.map((section) => section.heading)).toEqual([null]);
-      expect(model.sections.flatMap((section) => section.tasks)).toHaveLength(
-        2,
-      );
+  ] as const)(
+    "draws its headings for $name, one heading where the rows fall in one",
+    ({ rows, environment, ownership }) => {
+      expect(layout(group(rows, "environment").sections)).toEqual(environment);
+      expect(layout(group(rows, "ownership").sections)).toEqual(ownership);
     },
   );
 
-  it("offers no Ownership while no viewer is known, however many people made the tasks", () => {
+  it("gives a draft no environment heading of its own, so it adds none to the ones drawn", () => {
+    const model = group([inTeam("t1", VIEWER), draft("d1")], "environment");
+
+    expect(layout(model.sections)).toEqual([
+      [TEAM.environmentId, "acme", ["t1"]],
+      ["draft", null, ["d1"]],
+    ]);
+  });
+
+  it("draws Mine for a draft alone among rows by others", () => {
+    const model = group([shared("s1"), draft("d1")], "ownership");
+
+    expect(layout(model.sections)).toEqual([
+      ["mine", "Mine", ["d1"]],
+      ["others", "By others", ["s1"]],
+    ]);
+  });
+
+  it("draws a draft alone apart, under no heading, with no heading for its environment", () => {
+    expect(layout(group([draft("d1")], "environment").sections)).toEqual([
+      ["draft", null, ["d1"]],
+    ]);
+  });
+
+  it("draws every row under one Mine heading while no viewer is known, whoever made it", () => {
     const model = groupTaskList({
       rows: [inTeam("t1", OTHER), inTeam("t2", VIEWER), shared("s1")],
       environments: ALL,
@@ -269,60 +285,38 @@ describe("the groupings offered", () => {
       groupBy: "ownership",
     });
 
-    expect(model.groupings).toEqual(["none", "environment"]);
-    expect(model.groupBy).toBe("none");
+    expect(layout(model.sections)).toEqual([
+      ["mine", "Mine", ["t1", "t2", "s1"]],
+    ]);
   });
 });
 
-describe("the key of the flat run", () => {
-  // The run takes the key of the one heading the stored grouping would draw,
-  // so the rows under the first heading keep their place as a second comes.
-  it.each([
-    { stored: "none", rows: [own("a")], key: "all" },
-    { stored: "environment", rows: [own("a")], key: "personal" },
-    {
-      stored: "environment",
-      rows: [inTeam("t", VIEWER)],
-      key: TEAM.environmentId,
-    },
-    { stored: "ownership", rows: [own("a")], key: "mine" },
-    { stored: "ownership", rows: [shared("s")], key: "others" },
-  ] as const)(
-    "is $key for the stored $stored grouping over $rows.length row",
-    ({ stored, rows, key }) => {
-      expect(
-        group(rows, stored).sections.map((section) => section.key),
-      ).toEqual([key]);
-    },
-  );
-
+describe("the key of a lone heading", () => {
+  // A heading is keyed by its environment or owner, alone or beside a second,
+  // so the rows under it keep their place in the tree, and with it their
+  // focus or an open rename, as a second heading comes or goes.
   it.each([
     {
-      stored: "environment",
+      chosen: "environment",
       one: [own("a")],
       two: [own("a"), inTeam("t", VIEWER)],
     },
     {
-      stored: "ownership",
+      chosen: "ownership",
       one: [own("a")],
       two: [own("a"), shared("s")],
     },
   ] as const)(
-    "is the first heading's key once a second heading arrives, for the stored $stored grouping",
-    ({ stored, one, two }) => {
-      const flat = group(one, stored).sections.map((section) => section.key);
-      const grouped = group(two, stored).sections.map((section) => section.key);
+    "is the first heading's key once a second arrives, under $chosen",
+    ({ chosen, one, two }) => {
+      const alone = group(one, chosen).sections.map((section) => section.key);
+      const beside = group(two, chosen).sections.map((section) => section.key);
 
-      expect(grouped.at(0)).toBe(flat.at(0));
-      expect(grouped).toHaveLength(2);
+      expect(alone).toHaveLength(1);
+      expect(beside).toHaveLength(2);
+      expect(beside.at(0)).toBe(alone.at(0));
     },
   );
-
-  it("is all while nothing the stored grouping would put under a heading is sent", () => {
-    expect(
-      group([draft("d")], "environment").sections.map(({ key }) => key),
-    ).toEqual(["all"]);
-  });
 });
 
 describe("the draft", () => {
@@ -370,7 +364,10 @@ describe("environmentSections", () => {
       "ownership",
     );
 
-    expect(model.groupBy).toBe("ownership");
+    expect(layout(model.sections)).toEqual([
+      ["mine", "Mine", ["t1", "d1"]],
+      ["others", "By others", ["t2", "s1"]],
+    ]);
     expect(layout(model.environmentSections)).toEqual([
       ["personal", "Personal", ["t1", "d1"]],
       [TEAM.environmentId, "acme", ["t2"]],
