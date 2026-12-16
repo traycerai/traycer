@@ -139,6 +139,7 @@ interface KeptHandBack {
   readonly handBack: MainDraftHandBack;
   readonly scope: ChatDraftSendScope;
   readonly messageId: string;
+  readonly queueEdit: true | undefined;
   readonly clientActionId: string | undefined;
 }
 
@@ -297,7 +298,10 @@ export function restoreDesktopDraft(
     : { kind: "refused" };
 }
 
-/** The host was told a claimed restore landed: main owes it nothing more. */
+/**
+ * What a claimed restore owed is settled (the host was told it landed, or its
+ * handoff released what it wrote): main owes it nothing more.
+ */
 export function acknowledgeDesktopDraftRestore(
   claim: ChatDraftRestoreClaim,
 ): void {
@@ -644,6 +648,7 @@ export function returnDesktopDraftTake(
       },
       scope,
       messageId,
+      queueEdit: evidence.queueEdit,
       clientActionId: evidence.clientActionId,
     });
   heard(answer);
@@ -725,6 +730,7 @@ export function peekMainDraftHandBack(
     kind: "read-chat-draft-return",
     scope: kept.scope,
     messageId: kept.messageId,
+    ...(kept.queueEdit === undefined ? {} : { queueEdit: kept.queueEdit }),
     ...(kept.clientActionId === undefined
       ? {}
       : { clientActionId: kept.clientActionId }),

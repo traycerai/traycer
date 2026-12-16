@@ -233,11 +233,11 @@ it("refuses when Main's clear revision moved: no acknowledgement, the prompt sta
 
 it("merges over a sibling's typing that reached Main after the restore read the slot, without overwriting it", async () => {
   const { main, ledger } = await newMain();
+  // w1 does not hear of the sibling's typing until after its restore.
+  const held = holdComposerProjections(main, "w1");
   const w1 = await openWindow(main, ledger, "w1");
   const { messageId, freshId } = await sendAndLeaveLeased(main, w1);
   const w2 = await openWindow(main, ledger, "w2");
-  // w1 does not hear of the sibling's typing until after its restore.
-  const held = holdComposerProjections(main, "w1");
   held.hold();
   withdraw(w1.renderer, messageId);
   w2.renderer.composer.useComposerDraftStore
@@ -245,6 +245,7 @@ it("merges over a sibling's typing that reached Main after the restore read the 
     .replaceDraft(address, SIBLING, null);
   w2.renderer.composer.recordComposerAuthoredEdit(address);
   await main.flush();
+  expect(held.count()).toBeGreaterThan(0);
 
   await w1.mountDelivery(plainTarget);
   held.release();
@@ -419,15 +420,16 @@ it("keeps the draft deliveries a row still owes and this window's canvas annotat
 
 it("keeps this window's canvas annotations when the restore lands over a sibling's later edit of the same row", async () => {
   const { main, ledger } = await newMain();
+  const held = holdComposerProjections(main, "w1");
   const w1 = await windowWithMetadata(main, ledger, "w1");
   const w2 = await openWindow(main, ledger, "w2");
-  const held = holdComposerProjections(main, "w1");
   held.hold();
   w2.renderer.composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, SIBLING, null);
   w2.renderer.composer.recordComposerAuthoredEdit(address);
   await main.flush();
+  expect(held.count()).toBeGreaterThan(0);
   const { composer } = w1.renderer;
 
   const result = composer.restoreComposerDraft(

@@ -189,3 +189,47 @@ it("does not move the custody revision when the window that ends made no take", 
   expect(published).toBe(0);
   expect(custodyRevision()).toBe(before);
 });
+
+it("answers a queue edit send's hand-back to the read that names it as a queue edit", () => {
+  const address = { kind: "chat-composer" as const, key: "epic:chat-1" };
+  theStore().call(
+    {
+      kind: "track-chat-draft-send",
+      send: {
+        ...SCOPE,
+        chatId: "chat-1",
+        messageId: "action-1",
+        queueEdit: true,
+        drafts: [
+          {
+            draftId: "draft-1",
+            target: TARGET,
+            source: {
+              address,
+              draftId: "draft-1",
+              row: JSON.stringify({ draftId: "draft-1", content: "prompt" }),
+              clearRevision: 0,
+              observedEditId: null,
+            },
+          },
+        ],
+      },
+    },
+    "w1",
+    NO_COPIES,
+  );
+  const read = (queueEdit: true | undefined) =>
+    theStore().call(
+      {
+        kind: "read-chat-draft-return",
+        scope: { ...SCOPE, chatId: "chat-1" },
+        messageId: "action-1",
+        ...(queueEdit === true ? { queueEdit } : {}),
+      },
+      "w1",
+      NO_COPIES,
+    ).response;
+
+  expect(read(true)).toMatchObject({ returned: "held" });
+  expect(read(undefined)).toMatchObject({ returned: "gone" });
+});

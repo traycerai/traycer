@@ -137,13 +137,19 @@ export type DraftRestoreExpectation = z.infer<
 >;
 
 /**
- * What a restore claims: one host-delivered prompt of one chat, restored once
- * on this device. A `message-delivery` restore owes the host an
- * acknowledgement; a `setup-interruption` restore owes nothing.
+ * What a restore claims: one prompt of one chat, restored once on this
+ * device. A `message-delivery` restore owes the host an acknowledgement, and
+ * a `refused-send` or `handoff-follow-ups` restore owes its handoff the
+ * release of what it wrote; a `setup-interruption` restore owes nothing.
  */
 export const chatDraftRestoreClaimSchema = z.strictObject({
   ...chatScopeFields,
-  kind: z.enum(["message-delivery", "setup-interruption"]),
+  kind: z.enum([
+    "message-delivery",
+    "setup-interruption",
+    "refused-send",
+    "handoff-follow-ups",
+  ]),
   id: idSchema,
 });
 export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
@@ -213,6 +219,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("read-chat-draft-return"),
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
+    /** The send is a queue edit's, named by its action id. */
+    queueEdit: z.literal(true).optional(),
     clientActionId: idSchema.optional(),
     /** Where the window last heard the draft went back, kept past the send. */
     returnedTo: z

@@ -5,10 +5,12 @@ import {
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
 import {
+  acknowledgeDesktopDraftRestore,
   consumeMainDraftHandBack,
   peekMainDraftHandBack,
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
+import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -166,11 +168,11 @@ export function useInitialChatHandoffDriver(
     delivery?.state.phase === "withdrawn" &&
     delivery.messageId === handoff.messageId;
   // Closing the last edit publishes to the staging store even if no folder
-  // was picked. Only a held restoration needs to listen for that change.
-  const held = withdrawing || (hasFollowUps && failedSendRestoration !== null);
+  // was picked. Follow-ups still to settle listen for that change: none of
+  // them goes back to the composer while an edit is open.
   const editing = useSyncExternalStore(
-    held ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
-    () => held && isQueueEditOpen(),
+    hasFollowUps ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
+    () => hasFollowUps && isQueueEditOpen(),
   );
   const sendContent = useSeededSendContent(
     handoff,
@@ -459,18 +461,33 @@ function settleFollowUps(
   // one whose queue edit is open.
   const draftAddress = input.draftAddress;
   if (draftAddress === null || input.isQueueEditOpen()) return false;
-  return restoreFollowUps(draftAddress, items) !== "refused";
+  return restoreFollowUps(input, draftAddress, items) !== "refused";
 }
 
+/**
+ * The handoff's follow-ups put back in the composer, claimed once for its
+ * opening: a pass after a restart that finds them saved there writes nothing
+ * again. The claim stays owed until the opening is consumed.
+ */
 function restoreFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
   draftAddress: ChatDraftAddress,
   items: readonly TaskFollowUp[],
 ): ComposerDraftRestore {
   return restoreComposerDraft(
     draftAddress,
     () => restoreTaskFollowUps(draftAddress, items, null),
-    null,
+    followUpsClaim(input),
   );
+}
+
+function followUpsClaim(
+  input: ApplyInitialChatHandoffStepInput,
+): ChatDraftRestoreClaim | null {
+  const messageId = input.handoff?.messageId ?? null;
+  return messageId === null
+    ? null
+    : input.state.draftRestoreClaim("handoff-follow-ups", messageId);
 }
 
 /**
@@ -501,9 +518,12 @@ function deliverFollowUps(
       deliveryPolicy: "after_turn",
     });
     if (sent !== null) continue;
+    // Kept off the composer while a queue edit is open, as a withdrawn
+    // opening's are; closing the edit settles them again.
     return (
       (draftAddress !== null &&
-        restoreFollowUps(draftAddress, unsent) !== "refused") ||
+        !input.isQueueEditOpen() &&
+        restoreFollowUps(input, draftAddress, unsent) !== "refused") ||
       keepUnsentFollowUps(input, handoff, unsent)
     );
   }
@@ -599,12 +619,16 @@ function consumeOpening(
   actionId: string | null,
 ): void {
   const handoff = input.handoff;
+  const followUps = handoff?.followUps?.length ? handoff.followUps : null;
   if (
-    handoff?.followUps?.length &&
-    !settleFollowUps(input, handoff, handoff.followUps)
+    handoff !== null &&
+    followUps !== null &&
+    !settleFollowUps(input, handoff, followUps)
   )
     return;
   useInitialChatHandoffStore.getState().consume(input.scope);
+  const claim = followUps === null ? null : followUpsClaim(input);
+  if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }
 
@@ -740,6 +764,9 @@ function restoreRefusedComposerDraft(
   const queued = refusedFollowUps(input, clientActionId, editing);
   if (queued === null) return;
   const key = refusedSendKey(input, clientActionId);
+  // Claimed once per send, so a pass after a restart that finds the write
+  // saved does not write it again; owed until the follow-ups are released.
+  const claim = input.state.draftRestoreClaim("refused-send", clientActionId);
   const written =
     writtenRefusedSends.get(key) ??
     writeRefusedPrompt({
@@ -749,11 +776,13 @@ function restoreRefusedComposerDraft(
       queued,
       handedBack,
       editing,
+      claim,
     });
   if (written === "refused") return;
   writtenRefusedSends.set(key, written);
   if (queued.length > 0 && !releaseRefusedFollowUps(input)) return;
   writtenRefusedSends.delete(key);
+  if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   consumeMainDraftHandBack(messageId, clientActionId);
   if (handBack?.outcome === "cleared") {
     // Cleared on purpose: nothing went back, and nothing is said.
@@ -784,6 +813,7 @@ function writeRefusedPrompt(back: {
   readonly queued: readonly TaskFollowUp[];
   readonly handedBack: "shown" | "elsewhere" | null;
   readonly editing: boolean;
+  readonly claim: ChatDraftRestoreClaim | null;
 }): ComposerDraftRestore | "kept" {
   const { input, restoration, draftAddress, queued, handedBack } = back;
   if (queued.length === 0) {
@@ -836,6 +866,6 @@ function writeRefusedPrompt(back: {
           restoration.browserAnnotations,
         );
     },
-    null,
+    back.claim,
   );
 }

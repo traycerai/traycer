@@ -182,8 +182,9 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
 });
 /**
  * A restore saved here before its row reached the preference file: the row
- * main installed, and whether the host has been told it landed. Put back on
- * the next launch if that write was lost, and answers the same claim from any
+ * main installed, and whether what the restore owes was settled (the host
+ * told it landed, or its handoff released what it wrote). Put back on the
+ * next launch if that write was lost, and answers the same claim from any
  * window as already restored.
  */
 const restoreReceiptSchema = z.strictObject({
@@ -234,12 +235,15 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
-  reinstallDraftRestore?(restored: {
-    readonly address: DraftTakeAddress;
-    readonly draftId: string;
-    readonly editId: string;
-    readonly row: string;
-  }): "present" | "reinstalled" | "superseded";
+  reinstallDraftRestore?(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly row: string;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): "present" | "reinstalled" | "superseded";
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
     address: DraftTakeAddress,
@@ -555,14 +559,19 @@ export class LandingSendStore {
       ({ accountId, sandboxReservation }) =>
         sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
+    // A retired account's saved restore would put its prompt back on launch.
+    const restoreReceipts = state.restoreReceipts.filter(
+      ({ claim }) => !this.isRetiredAccount(claim.accountId),
+    );
     if (
       deliveries === state.deliveries &&
-      chatSends.length === state.chatSends.length
+      chatSends.length === state.chatSends.length &&
+      restoreReceipts.length === state.restoreReceipts.length
     )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, deliveries, chatSends },
+        { ...state, deliveries, chatSends, restoreReceipts },
         "retire-account",
         fence.generation,
       )
@@ -1349,7 +1358,7 @@ export class LandingSendStore {
                 editId,
                 row: slot.row,
                 clearGeneration,
-                acknowledged: claim.kind !== "message-delivery",
+                acknowledged: claim.kind === "setup-interruption",
               },
             ]),
           },
@@ -1366,7 +1375,7 @@ export class LandingSendStore {
     });
   }
 
-  /** The host was told a claimed restore landed: nothing more is owed. */
+  /** What a claimed restore owed is settled: nothing more is owed. */
   private acknowledgeDraftRestore(
     claim: ChatDraftRestoreClaim,
   ): LandingSendsAnswer {
@@ -1397,18 +1406,42 @@ export class LandingSendStore {
   /**
    * Puts back each saved restore whose row a lost preference write left out,
    * and forgets acknowledged ones the preference file already holds or a
-   * later write replaced.
+   * later write replaced. Restores of one row are saved in order, each merged
+   * over the one before, so only the latest is put back, over nothing or over
+   * an earlier one of them; every claim stays saved. A retired account's
+   * restores are never put back.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();
     const { ledger } = this.options;
     if (state.restoreReceipts.length === 0) return;
     const cutoff = ledger.clearFence()?.cutoff ?? 0;
-    const kept = state.restoreReceipts.filter(
+    const live = state.restoreReceipts.filter(
       (receipt) =>
         receipt.clearGeneration >= cutoff &&
-        (ledger.reinstallDraftRestore?.(receipt) === "reinstalled" ||
-          !receipt.acknowledged),
+        !this.isRetiredAccount(receipt.claim.accountId),
+    );
+    const byRow = new Map<string, RestoreReceipt[]>();
+    for (const receipt of live) {
+      const row = JSON.stringify([
+        receipt.address.kind,
+        receipt.address.key,
+        receipt.draftId,
+      ]);
+      byRow.set(row, [...(byRow.get(row) ?? []), receipt]);
+    }
+    const reinstalled = new Set<RestoreReceipt>();
+    for (const saved of byRow.values()) {
+      const latest = saved[saved.length - 1];
+      const earlier = new Set(saved.slice(0, -1).map(({ editId }) => editId));
+      if (
+        latest !== undefined &&
+        ledger.reinstallDraftRestore?.(latest, earlier) === "reinstalled"
+      )
+        reinstalled.add(latest);
+    }
+    const kept = live.filter(
+      (receipt) => reinstalled.has(receipt) || !receipt.acknowledged,
     );
     if (kept.length !== state.restoreReceipts.length && this.retirementReady())
       this.commit({ ...state, restoreReceipts: kept }, "prune");
@@ -1425,7 +1458,7 @@ export class LandingSendStore {
     const send = {
       ...request.scope,
       messageId: request.messageId,
-      queueEdit: undefined,
+      queueEdit: request.queueEdit,
     };
     const matches = (row: TrackedChatSend): boolean =>
       sameChatSendAction(row, send) &&

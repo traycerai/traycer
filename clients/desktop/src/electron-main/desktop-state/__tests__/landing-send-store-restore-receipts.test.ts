@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type {
   ChatDraftRestoreClaim,
@@ -105,8 +106,14 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-/** A process start on the same folder: the service's slots are empty again. */
-async function startProcess(): Promise<Process> {
+/**
+ * A process start on the same folder: the service's slots are empty again.
+ * `seed` runs after the preference file loads and before the store reinstalls
+ * its saved restores.
+ */
+async function startProcessSeeded(
+  seed: (service: DesktopStateService) => void,
+): Promise<Process> {
   const clock = new FakeClock(10_000);
   const service = new DesktopStateService({
     directory,
@@ -116,6 +123,7 @@ async function startProcess(): Promise<Process> {
     logger: quiet,
   });
   await service.load();
+  seed(service);
   const store = new LandingSendStore({
     directory,
     fs,
@@ -129,17 +137,25 @@ async function startProcess(): Promise<Process> {
   return started;
 }
 
-function restoreRequest(
-  store: LandingSendStore,
-  claim: ChatDraftRestoreClaim | null,
-): LandingSendsRequest {
+function startProcess(): Promise<Process> {
+  return startProcessSeeded(() => undefined);
+}
+
+function allocateDraft(store: LandingSendStore): string {
   const allocated = store.call(
     { kind: "allocate-draft" },
     "w1",
     NO_COPIES,
   ).response;
   if (allocated.kind !== "draft-allocated") throw new Error("not allocated");
-  const { draftId } = allocated;
+  return allocated.draftId;
+}
+
+function restoreRequest(
+  store: LandingSendStore,
+  claim: ChatDraftRestoreClaim | null,
+): LandingSendsRequest {
+  const draftId = allocateDraft(store);
   return {
     kind: "restore-draft",
     accountId: ACCOUNT,
@@ -239,3 +255,140 @@ it("an acknowledged receipt whose row the preference file holds is forgotten at 
     reason: "draft restore refused",
   });
 });
+
+function editOf(
+  draftId: string,
+  editorId: string,
+  sequence: number,
+  content: string,
+) {
+  return {
+    address: ADDRESS,
+    draftId,
+    editorId,
+    sequence,
+    clearRevision: 0,
+    row: JSON.stringify({ draftId, content }),
+  };
+}
+
+/** Two claimed restores of one row, the second written over the first. */
+async function restoreRowTwice(): Promise<string> {
+  const first = await startProcess();
+  const draftId = allocateDraft(first.store);
+  answer(first.store, {
+    kind: "restore-draft",
+    accountId: ACCOUNT,
+    edit: editOf(draftId, "editor-1", 1, "first"),
+    expected: EMPTY_SLOT,
+    claim: { ...CLAIM, id: "message-1" },
+  });
+  answer(first.store, {
+    kind: "restore-draft",
+    accountId: ACCOUNT,
+    edit: editOf(draftId, "editor-1", 2, "second"),
+    expected: { kind: "row", draftId, editId: "editor-1:1" },
+    claim: { ...CLAIM, id: "message-2" },
+  });
+  first.store.dispose();
+  await first.service.flush();
+  return draftId;
+}
+
+/** The slot's row and edit id, read as the conflict a stale restore draws. */
+function slotOf({ service, store }: Process) {
+  const draftId = service.currentDraftSlotId(ADDRESS);
+  if (draftId === null) throw new Error("empty slot");
+  const conflict = answer(store, {
+    kind: "restore-draft",
+    accountId: ACCOUNT,
+    edit: editOf(draftId, "probe", 1, "probe"),
+    expected: { kind: "row", draftId, editId: "no-such-edit" },
+  });
+  if (conflict.kind !== "draft-restore-conflict") throw new Error("no probe");
+  return conflict;
+}
+
+it("puts back the latest of two restores of one row over the earlier one after a restart", async () => {
+  const draftId = await restoreRowTwice();
+
+  const second = await startProcessSeeded((service) => {
+    service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
+  });
+
+  expect(slotOf(second)).toMatchObject({
+    editId: "editor-1:2",
+    row: expect.stringContaining("second"),
+  });
+});
+
+it("keeps a sibling's later edit of the row over the saved restores at restart", async () => {
+  const draftId = await restoreRowTwice();
+
+  const second = await startProcessSeeded((service) => {
+    service.admitDraftAuthorEdit(editOf(draftId, "editor-2", 1, "sibling"));
+  });
+
+  expect(slotOf(second)).toMatchObject({
+    editId: "editor-2:1",
+    row: expect.stringContaining("sibling"),
+  });
+});
+
+it("drops a retired account's receipts and keeps another account's", async () => {
+  const other = "account-b";
+  const otherClaim: ChatDraftRestoreClaim = {
+    ...CLAIM,
+    accountId: other,
+    id: "message-b",
+  };
+  const otherRestore = (draftId: string): LandingSendsRequest => ({
+    kind: "restore-draft",
+    accountId: other,
+    edit: {
+      ...editOf(draftId, "editor-1", 1, "kept"),
+      address: { kind: "chat-composer", key: "epic:other" },
+    },
+    expected: EMPTY_SLOT,
+    claim: otherClaim,
+  });
+  const first = await startProcess();
+  answer(first.store, restoreRequest(first.store, CLAIM));
+  answer(first.store, otherRestore(allocateDraft(first.store)));
+  const fence = first.service.clearFence();
+  if (fence === null) throw new Error("expected a readable Clear fence");
+
+  first.store.retireAccount(credentialAccountHash(ACCOUNT), fence);
+  first.store.dispose();
+  await first.service.flush();
+  const second = await startProcess();
+
+  expect(answer(second.store, restoreRequest(second.store, CLAIM))).toEqual({
+    kind: "unavailable",
+    reason: "draft restore refused",
+  });
+  expect(
+    answer(second.store, otherRestore(allocateDraft(second.store))),
+  ).toMatchObject({ kind: "draft-restore-claimed" });
+});
+
+it.each(["refused-send", "handoff-follow-ups"] as const)(
+  "a %s receipt stays owed until its claim is acknowledged",
+  async (kind) => {
+    const { store } = await startProcess();
+    const claim: ChatDraftRestoreClaim = { ...CLAIM, kind, id: "event-1" };
+    answer(store, restoreRequest(store, claim));
+
+    expect(answer(store, restoreRequest(store, claim))).toEqual({
+      kind: "draft-restore-claimed",
+      acknowledged: false,
+    });
+
+    answer(store, { kind: "acknowledge-draft-restore", claim });
+
+    expect(answer(store, restoreRequest(store, claim))).toEqual({
+      kind: "draft-restore-claimed",
+      acknowledged: true,
+    });
+  },
+);

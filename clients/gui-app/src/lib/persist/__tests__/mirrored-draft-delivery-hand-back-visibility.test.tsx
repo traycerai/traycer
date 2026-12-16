@@ -351,3 +351,81 @@ it("a refused restore keeps the opening's unsent follow-ups on the handoff, and 
     renderer.session.handle.store.getState().failedSendRestoration,
   ).toBeNull();
 });
+
+it("a refused send claims its composer write once and acknowledges the claim only after the handoff releases the follow-ups", async () => {
+  const { main, ledger, renderer } = await start();
+  const seam = wire(renderer);
+  const seen: LandingSendsRequest[] = [];
+  seam.request = (request) => {
+    seen.push(request);
+    return request;
+  };
+  const { useInitialChatHandoffStore } =
+    await import("@/stores/epics/initial-chat-handoff-store");
+  const scope = {
+    hostId: identity.hostId,
+    userId: target.accountId,
+    epicId: address.epicId,
+  };
+  const handoffs = useInitialChatHandoffStore.getState();
+  handoffs.register({
+    ...scope,
+    chatId: address.chatId,
+    content: MESSAGE_CONTENT,
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: false,
+    messageId: "opening-message",
+    clientActionId: "opening-action",
+    createdAt: 1,
+  });
+  handoffs.markChatCreated(scope, address.chatId);
+  handoffs.markWaitingChat(scope);
+  expect(
+    handoffs.attachFollowUps(scope, address.chatId, "opening-message", [
+      {
+        text: FOLLOW_UP_TEXT,
+        messageId: "follow-up-message",
+        clientActionId: "follow-up-action",
+      },
+    ]),
+  ).toBe(true);
+  const { act } = await import("@testing-library/react");
+  await mountHandoffDriver(renderer, showing(address));
+  await main.flush();
+  // The handoff cannot release the follow-ups until the fault is lifted.
+  const attach = useInitialChatHandoffStore.getState().attachFollowUps;
+  let releaseFails = true;
+  useInitialChatHandoffStore.setState({
+    attachFollowUps: (...args) =>
+      releaseFails && args[3].length === 0 ? false : attach(...args),
+  });
+  const claim = { kind: "refused-send", id: "opening-action" };
+
+  act(() => reject(renderer, "opening-action"));
+  await main.flush();
+
+  expect(
+    seen.flatMap((request) =>
+      request.kind === "restore-draft" ? [request.claim] : [],
+    ),
+  ).toMatchObject([claim]);
+  expect(
+    seen.filter((request) => request.kind === "acknowledge-draft-restore"),
+  ).toEqual([]);
+
+  releaseFails = false;
+  await publishDraftProjection(harness, main, ledger, "w-projection");
+
+  expect(
+    seen.flatMap((request) =>
+      request.kind === "acknowledge-draft-restore" ? [request.claim] : [],
+    ),
+  ).toMatchObject([claim]);
+  const text = JSON.stringify(
+    renderer.composer.readComposerDraftSnapshot(address).content,
+  );
+  expect(text.split("fix the login bug")).toHaveLength(2);
+  expect(text.split(FOLLOW_UP_TEXT)).toHaveLength(2);
+});

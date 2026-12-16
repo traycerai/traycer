@@ -1157,6 +1157,63 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
   });
 });
 
+describe("initial-chat-handoff driver: a follow-up that cannot be sent meets a queue edit", () => {
+  it("keeps the follow-ups on the handoff while a queue edit is open, and puts them in the composer once when the edit closes", () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        {
+          text: "queued words",
+          messageId: "queued-1",
+          clientActionId: "queued-action-1",
+        },
+      ]);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    let editOpen = true;
+    mountDriver(handle, () => editOpen);
+
+    // The opening is accepted; the follow-up's send does not go out.
+    act(() => {
+      handle.store.setState({
+        sendSeededUserMessage: () => null,
+        messages: [
+          {
+            role: "user",
+            messageId: "msg-1",
+            sender: { type: "user", userId: USER_ID },
+            message: {
+              kind: "user",
+              content: textDoc("first message"),
+              browserAnnotations: [],
+            },
+            timestamp: 1,
+            sessionAnchor: null,
+          },
+        ],
+      });
+    });
+
+    expect(draftText()).toBe("");
+    expect(selectFollowUps().map((item) => item.messageId)).toEqual([
+      "queued-1",
+    ]);
+
+    editOpen = false;
+    act(() => {
+      useWorktreeIntentStagingStore.setState({});
+    });
+
+    expect(draftText()).toBe("queued words");
+    expect(selectFollowUps()).toEqual([]);
+  });
+});
+
 function selectFollowUps() {
   return (
     selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)

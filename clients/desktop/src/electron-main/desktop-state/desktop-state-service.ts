@@ -4423,24 +4423,36 @@ export class DesktopStateService {
 
   /**
    * A restore main saved a receipt for, put back after a restart when the
-   * preference write it queued did not land: only into a slot that holds no
-   * row, so nothing written since is replaced.
+   * preference write it queued did not land: into a slot that holds no row,
+   * or only an earlier restore of the same row (`earlierEditIds`), so nothing
+   * written since is replaced.
    */
-  reinstallDraftRestore(restored: {
-    readonly address: DraftTakeAddress;
-    readonly draftId: string;
-    readonly editId: string;
-    readonly row: string;
-  }): "present" | "reinstalled" | "superseded" {
+  reinstallDraftRestore(
+    restored: {
+      readonly address: DraftTakeAddress;
+      readonly draftId: string;
+      readonly editId: string;
+      readonly row: string;
+    },
+    earlierEditIds: ReadonlySet<string>,
+  ): "present" | "reinstalled" | "superseded" {
     const current = this.draftTakeSlot(restored.address);
-    if (current !== null && current.row !== null)
-      return current.draftId === restored.draftId ? "present" : "superseded";
+    if (current !== null && current.row !== null) {
+      if (current.draftId !== restored.draftId) return "superseded";
+      if (current.editId === restored.editId) return "present";
+      // Only an earlier restore of this row landed; anything else is newer.
+      if (current.editId === null || !earlierEditIds.has(current.editId))
+        return "superseded";
+    }
     this.installDraftTakeSlot(restored.address, {
       draftId: restored.draftId,
       row: restored.row,
       editId: restored.editId,
       used: true,
-      leased: current?.draftId === restored.draftId,
+      leased:
+        current !== null &&
+        current.draftId === restored.draftId &&
+        current.leased,
     });
     return "reinstalled";
   }

@@ -2830,9 +2830,11 @@ export interface ChatSessionState {
     resolve: () => ChatDraftAddress | null,
   ) => () => void;
   /**
-   * What a restore of this chat's delivered prompt claims on this device:
-   * the withdrawn message (`message-delivery`) or the setup interruption
-   * (`setup-interruption`) `id` names. `null` without a signed-in owner.
+   * What a restore into this chat's composer claims on this device: the
+   * withdrawn message (`message-delivery`), the setup interruption
+   * (`setup-interruption`), the refused send (`refused-send`) or the handoff
+   * opening whose follow-ups go back (`handoff-follow-ups`) `id` names.
+   * `null` without a signed-in owner.
    */
   draftRestoreClaim: (
     kind: ChatDraftRestoreClaim["kind"],
@@ -5801,10 +5803,17 @@ export function createChatSessionStoreWithNotificationDependencies(
      * Takes main put back in a slot after a reconnect whose hand-back waits
      * to be judged: the composers of this chat mounted here take no restore
      * yet, or main holds the draft in a composer's slot and the projection
-     * here does not show it yet. Judged again when a composer binds or a
-     * projection lands.
+     * here does not show it yet. Judged again when a composer binds or
+     * unbinds or a projection lands. Each keeps the desktop clear revision it
+     * first waited under.
      */
-    const pendingResumedHandBacks = new Map<string, ChatDraftTakeProjection>();
+    const pendingResumedHandBacks = new Map<
+      string,
+      {
+        readonly take: ChatDraftTakeProjection;
+        readonly clearRevision: number | null;
+      }
+    >();
     const resumedHandBackShown = (
       handBack: MainDraftHandBack | null,
     ): "shown" | "hidden" | "pending" => {
@@ -5827,17 +5836,23 @@ export function createChatSessionStoreWithNotificationDependencies(
      * take, not called restored. Main is read again at each judgement: the
      * draft can leave the slot while the composer is still opening.
      */
-    const settleResumedHandBack = (take: ChatDraftTakeProjection): void => {
+    const settleResumedHandBack = (
+      take: ChatDraftTakeProjection,
+      clearRevision: number | null,
+    ): void => {
       const shown = resumedHandBackShown(
         peekMainDraftHandBack(take.messageId, take.actionId),
       );
       if (shown === "pending") {
-        pendingResumedHandBacks.set(take.actionId, take);
+        pendingResumedHandBacks.set(take.actionId, { take, clearRevision });
         return;
       }
       pendingResumedHandBacks.delete(take.actionId);
       consumeMainDraftHandBack(take.messageId, take.actionId);
       if (shown === "hidden") {
+        // A clear applied since removed the hand-back on purpose: no copy
+        // brings back what it cleared.
+        if (currentDesktopClearRevision() !== clearRevision) return;
         const copy = submittedSendCopy(
           take.actionId,
           take.submitted,
@@ -5873,8 +5888,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
     const reviewPendingResumedHandBacks = (): void => {
       if (disposed) return;
-      for (const take of [...pendingResumedHandBacks.values()])
-        settleResumedHandBack(take);
+      for (const { take, clearRevision } of [
+        ...pendingResumedHandBacks.values(),
+      ])
+        settleResumedHandBack(take, clearRevision);
     };
     let resumedDraftDeadlineTimer: number | null = null;
     const resumedDraftDeadlinePassed = (
@@ -5913,7 +5930,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         }) !== "slot"
       )
         return;
-      settleResumedHandBack(take);
+      settleResumedHandBack(take, currentDesktopClearRevision());
     };
 
     const reviewResumedDraftTakes = (): void => {
@@ -16536,6 +16553,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         queueMicrotask(reviewPendingResumedHandBacks);
         return () => {
           composerRestoreTargets.delete(resolve);
+          // With no composer left to show it, a waiting return settles as a
+          // copy; another composer still resolving keeps it waiting.
+          queueMicrotask(reviewPendingResumedHandBacks);
         };
       },
       draftRestoreClaim,

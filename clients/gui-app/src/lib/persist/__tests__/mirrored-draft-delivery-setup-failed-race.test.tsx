@@ -10,6 +10,7 @@ import {
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import type { LandingSendsTestMain } from "./landing-sends-test-main";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
@@ -227,22 +228,41 @@ it("messageAccepted before setup.failed: not deferred, restored by the driver an
   expect(restored.draftId).not.toBeNull();
 });
 
-async function reloadWindow(
+/**
+ * The window reloaded, with a composer bound before the snapshot that
+ * resolves to `resolve`'s answer; `unbind` is that composer going away.
+ */
+async function reloadWindowBound(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
-  composer: "shown" | "hidden",
-): Promise<Renderer> {
+  resolve: (() => ChatDraftAddress | null) | null,
+): Promise<{ readonly renderer: Renderer; readonly unbind: () => void }> {
   const reloaded = await openRendererBeforeSnapshot(main, ledger, "w1", null);
-  if (composer === "shown")
-    reloaded.session.handle.store
-      .getState()
-      .bindComposerRestoreTarget(() => address);
+  const unbind =
+    resolve === null
+      ? () => undefined
+      : reloaded.session.handle.store
+          .getState()
+          .bindComposerRestoreTarget(resolve);
   reloaded.chat.emitLegacySnapshot(reloaded.session.callbacks(), identity, {
     pendingFallback: undefined,
     pendingReturn: undefined,
   });
   await main.flush();
-  return reloaded;
+  return { renderer: reloaded, unbind };
+}
+
+async function reloadWindow(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  composer: "shown" | "hidden",
+): Promise<Renderer> {
+  const { renderer } = await reloadWindowBound(
+    main,
+    ledger,
+    composer === "shown" ? () => address : null,
+  );
+  return renderer;
 }
 
 it("reload of the window while the setup failure is deferred: the take is recovered once onto its lease, and said to be restored only where a composer shows it", async () => {
@@ -389,4 +409,56 @@ it("a setup recovery main refuses leaves the failure unhandled and the send's re
     renderer.session.handle.store.getState().pendingActions[clientActionId]
       ?.restore ?? null,
   ).toBeNull();
+});
+
+it("reload whose only composer cannot yet resolve its slot: the take waits, then the composer going away gives the person the prompt to copy", async () => {
+  const { main, ledger, renderer } = await start();
+  await sentWithTake(renderer);
+  await main.flush();
+
+  renderer.session.handle.dispose();
+  const { renderer: reloaded, unbind } = await reloadWindowBound(
+    main,
+    ledger,
+    () => null,
+  );
+
+  const waiting = reloaded.session.handle.store.getState();
+  expect(waiting.errorNotices).toEqual([]);
+  expect(waiting.lastCopyPrompts).toEqual({});
+
+  unbind();
+  await main.flush();
+
+  const state = reloaded.session.handle.store.getState();
+  expect(state.errorNotices).toMatchObject([
+    { code: SEND_NOT_RECORDED_NOTICE_CODE },
+  ]);
+  expect(
+    Object.values(state.lastCopyPrompts).map((prompt) => prompt.content),
+  ).toEqual([MESSAGE_CONTENT]);
+});
+
+it("reload whose composer cannot yet resolve its slot, then the person clears their data: the cleared take is settled quietly, with no copy and no notice", async () => {
+  const { main, ledger, renderer } = await start();
+  await sentWithTake(renderer);
+  await main.flush();
+
+  renderer.session.handle.dispose();
+  const { renderer: reloaded } = await reloadWindowBound(
+    main,
+    ledger,
+    () => null,
+  );
+  await main.service.clear({ requestId: "clear-while-waiting" });
+  await main.flush();
+
+  reloaded.session.handle.store
+    .getState()
+    .bindComposerRestoreTarget(() => address);
+  await main.flush();
+
+  const state = reloaded.session.handle.store.getState();
+  expect(state.lastCopyPrompts).toEqual({});
+  expect(state.errorNotices).toEqual([]);
 });
