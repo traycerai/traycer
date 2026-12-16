@@ -527,17 +527,19 @@ export type EpicIndexFilter = z.infer<typeof epicIndexFilterSchema>;
  * `parentId` is anything else (a chat, a deleted artifact, an id the index
  * does not hold) is listed exactly as a root row is, grouped under the root's
  * folders by its `relativePath`, and still carries its true `parentId` on the
- * wire. When its parent becomes live, or stops being live, the parent's live
- * children move between the root level and the parent's own level.
+ * wire.
  *
  * A parent chain cannot loop in a task whose index is held in records: the
  * writer refuses a `parentId` that would close one. Where an older task's
- * shared document holds a loop, its member with the smallest id is treated as
- * a root row the same way, keeping its true `parentId`, and the other members
- * sit under it, so every live artifact is reached from the root.
+ * shared document holds a loop, the effective parent of its member with the
+ * smallest id (ascending id order, as everywhere here) is the task root, and
+ * every other member's effective parent is its `parentId`, so the loop is one
+ * chain under that member and every live artifact is reached from the root.
  *
- * Whatever walks the tree follows effective parents: `childCount`, a `locate`
- * chain, and the tree order and subtrees the questions read
+ * A row moves between the root level and a parent's level whenever its
+ * effective parent changes, its parent becoming live or no longer live
+ * included. Whatever walks the tree follows effective parents: `childCount`, a
+ * `locate` chain, and the tree order and subtrees the questions read
  * (`index-questions.ts`).
  */
 export const epicIndexLevelKeySchema = lazySchema(() =>

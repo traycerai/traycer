@@ -421,12 +421,13 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  *
  * A token stops matching exactly when an artifact joins or leaves the subtree,
  * a bound field or a member's lifetime changes, or the history changes; a
- * conversion of the task's records changes its history. Nothing else ends one:
- * a write outside the subtree, a title, status or body edit inside it and a
- * rebuild of the index leave it matching. Compacting the history a token was
- * read from ends every token minted before it. A token minted by one serving
- * computer is honoured by another only where both hold an identical history
- * and encoding.
+ * conversion of the task's records changes its history, and so does a
+ * compaction of its source history: the writer holds a compacted history as a
+ * new one, so every token minted before it stops matching. Nothing else ends
+ * one: a write outside the subtree, a title, status or body edit inside it and
+ * a rebuild of the serving computer's own index leave it matching. A token
+ * minted by one serving computer is honoured by another only where both hold
+ * an identical history and encoding.
  *
  * A token is evidence for the delete's check, which the writer makes again in
  * the write, and never proof that the history it names is still current: a

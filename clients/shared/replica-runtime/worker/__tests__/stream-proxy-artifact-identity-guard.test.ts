@@ -194,7 +194,7 @@ describe("the proxy host's artifact.subscribe opens", () => {
     },
   );
 
-  it("drops a later params push, send and close for a stream whose open could not pin", () => {
+  it("drops a later params push and close for a stream whose open could not pin", () => {
     const rig = proxy(false);
     rig.open("guard", true);
     const pushedBefore = rig.pushed.length;
