@@ -41,6 +41,7 @@ export interface PerWindowStateBridgeSurface {
   update(
     patch: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement | void>;
+  requestWrite(): void;
   clear(): Promise<void>;
   onChange(handler: Listener<PerWindowSnapshot>): Disposable;
 }
@@ -59,6 +60,12 @@ export function buildPerWindowStateBridge(): PerWindowStateBridgeSurface {
       invokeRunnerHost(RunnerHostInvoke.perWindowStateUpdate, patch).then(
         rejectUnwritten,
       ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
+    requestWrite: () => {
+      // A lost scheduling hint only leaves the normal batch timer in place.
+      void invokeRunnerHost(RunnerHostInvoke.perWindowStateRequestWrite).catch(
+        () => undefined,
+      );
+    },
     clear: () =>
       invokeRunnerHost(RunnerHostInvoke.perWindowStateClear)
         .then(rejectUnwritten)

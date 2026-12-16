@@ -9,6 +9,8 @@ export interface DesktopPerWindowProjectionBridge {
 }
 
 interface DesktopPerWindowProjectionTarget {
+  /** Optional on older shells. The original update still supplies the receipt. */
+  requestWrite?(): void;
   /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
 }
@@ -163,6 +165,17 @@ export function createDesktopPerWindowProjectionBridge(
   // A send settled during the flush's awaits can record a refusal.
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
+  // Typing may already have sent the patch before Send drained the editor.
+  const requestPendingWrite = (): void => {
+    if (inFlight.size > 0) target.requestWrite?.();
+  };
+
+  const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
+    const saved = send(patch);
+    requestPendingWrite();
+    return saved;
+  };
+
   const flush = async (): Promise<void> => {
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
@@ -171,6 +184,7 @@ export function createDesktopPerWindowProjectionBridge(
       sendCount <= unresolvedRefusal &&
       pendingPatch === null;
     sendPending();
+    requestPendingWrite();
     await Promise.all(inFlight);
     if (
       admission !== landingAdmission ||
@@ -185,12 +199,12 @@ export function createDesktopPerWindowProjectionBridge(
       );
       for (const [key] of entries) owed.delete(key);
       if (entries.length > 0)
-        await send({
+        await resend({
           ...patchOf(entries.map(([, entry]) => entry.value)),
           ...(admission === null ? {} : { landingAdmissionId: admission }),
         });
     } else if (unwrittenSend !== null) {
-      await send({});
+      await resend({});
     }
     if (
       admission !== landingAdmission ||

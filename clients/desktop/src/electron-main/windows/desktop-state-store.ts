@@ -335,6 +335,8 @@ export class DesktopStateStore {
     WindowSnapshotPublication
   >();
   private inFlight: Promise<void> | null = null;
+  private readonly queuedWindows = new Set<string>();
+  private writeAfterCurrent = false;
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
@@ -1797,6 +1799,8 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
+    if (this.unreadable === null)
+      for (const id of Object.keys(entries)) this.queuedWindows.add(id);
     return this.answerWrite(Object.values(entries), publication);
   }
 
@@ -1899,6 +1903,13 @@ export class DesktopStateStore {
     void this.scheduleWrite().catch(() => undefined);
   }
 
+  /** A window awaiting the running write cannot hurry another window's next batch. */
+  requestWrite(windowId: string): void {
+    if (!this.queuedWindows.has(windowId)) return;
+    if (this.inFlight === null) this.startWrite();
+    else this.writeAfterCurrent = true;
+  }
+
   /** Write every change now. Rejects when the last of them is not on disk. */
   async flush(): Promise<void> {
     while (this.inFlight !== null) {
@@ -1955,6 +1966,7 @@ export class DesktopStateStore {
       this.batchTimer = null;
     }
     this.cancelRetry();
+    this.queuedWindows.clear();
     const waiters = this.queued.splice(0);
     const publications = [...this.owedPublications.values()];
     const writtenChanges = this.changes;
@@ -2009,15 +2021,22 @@ export class DesktopStateStore {
     );
     void this.inFlight.finally(() => {
       this.inFlight = null;
+      const immediate = this.writeAfterCurrent;
+      this.writeAfterCurrent = false;
       const unreadable = this.unreadable;
       if (unreadable === null) {
         // A change answered while the file was unreadable queued no waiter
         // but is still owed; a failed write leaves it to the retry instead.
-        if (this.queued.length > 0 || (this.dirty && this.retryTimer === null))
+        if (immediate) this.startWrite();
+        else if (
+          this.queued.length > 0 ||
+          (this.dirty && this.retryTimer === null)
+        )
           this.startBatch();
         return;
       }
       // Changes made during the failed read wait for the retry with the rest.
+      this.queuedWindows.clear();
       for (const waiter of this.queued.splice(0)) waiter.reject(unreadable);
     });
   }

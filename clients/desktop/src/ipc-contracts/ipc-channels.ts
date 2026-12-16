@@ -230,6 +230,7 @@ export const RunnerHostInvoke = {
   perWindowStateGet: "runnerHost:windows:perWindowState:get",
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
+  perWindowStateRequestWrite: "runnerHost:windows:perWindowState:requestWrite",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
   pendingLandingReturnPrepare: "runnerHost:pendingLandingReturn:prepare",
   draftImagesPut: "runnerHost:draftImages:put",

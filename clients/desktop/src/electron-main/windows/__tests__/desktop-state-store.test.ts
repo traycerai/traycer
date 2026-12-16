@@ -441,6 +441,67 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("a window's projection through main to disk", () => {
+  it("keeps ordinary writes batched and flushes pending and in-flight projections", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+
+    const ordinary = projection.update({
+      landingDrafts: [draft("ordinary")],
+    });
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await ordinary;
+
+    const pending = projection.update({
+      landingDrafts: [draft("draft-a")],
+    });
+    const pendingFlush = projection.flush();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // The first write is in flight through its async filesystem setup. Queue a
+    // newer projection before it yields, so flush must also drain that write.
+    const behind = projection.update({
+      landingDrafts: [draft("draft-a"), draft("draft-b")],
+    });
+    const behindFlush = projection.flush();
+    await Promise.all([pending, pendingFlush, behind, behindFlush]);
+
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(
+      reopened
+        .getWindowSnapshots()
+        ["window-a"]?.landingDrafts.map((row) => row.id),
+    ).toEqual(["draft-a", "draft-b"]);
+    projection.dispose();
+  });
+
+  it("leaves another window's queued edit batched when the sender is already writing", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    const first = projection.update({ landingDrafts: [draft("a")] });
+    const writing = projection.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const later = windows.update("window-b", { landingDrafts: [draft("b")] });
+    await Promise.all([first, writing, projection.flush()]);
+    projection.dispose();
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS - 1);
+    expect(faults.tempOpens).toBe(1);
+    await afterBatch(later);
+    expect(faults.tempOpens).toBe(2);
+  });
+
   it("does not put back a draft main moved out after a projection whose write failed", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

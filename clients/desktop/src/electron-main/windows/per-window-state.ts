@@ -948,6 +948,10 @@ export class PerWindowState {
     );
   }
 
+  requestWrite(windowId: string): void {
+    this.store?.requestWrite(windowId);
+  }
+
   capabilities(): PerWindowStateCapabilities {
     return PER_WINDOW_STATE_CAPABILITIES;
   }
