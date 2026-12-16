@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -84,6 +85,7 @@ export function SecretsListRowOpener(props: {
       aria-label={props.ariaLabel}
       disabled={props.disabled}
       onClick={props.onToggle}
+      onKeyDown={ignoreHeldEnter}
       data-pending-focus={props.pendingFocus ? "" : undefined}
       data-testid={props.testId}
     >

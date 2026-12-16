@@ -192,6 +192,10 @@ interface HarnessState {
   nextAccessPutThrows: boolean;
   /** A destroy answers refused, and the key stays listed. */
   destroyRefused: boolean;
+  /** A destroy answers that only an older value went, and the key stays listed. */
+  destroyedOlderOnly: boolean;
+  /** A destroy waits for this before it answers. */
+  destroyGate: Promise<void> | null;
   /** The plain list read waits for this before it answers. */
   plainListGate: Promise<void> | null;
   /** Each `include=access` read waits for this before it answers. */
@@ -434,6 +438,8 @@ function mountSecretsPage(options: {
     nextStale: null,
     nextAccessPutThrows: false,
     destroyRefused: false,
+    destroyedOlderOnly: false,
+    destroyGate: null,
     plainListGate: null,
     accessGate: null,
     capabilitiesGate: null,
@@ -512,7 +518,11 @@ function mountSecretsPage(options: {
       },
       lastVerify: null,
     }),
-    "environment.secrets.destroy": (params) => {
+    "environment.secrets.destroy": async (params) => {
+      if (state.destroyGate !== null) await state.destroyGate;
+      if (state.destroyedOlderOnly) {
+        return { outcome: "destroyed" as const, destroyedAt: ADDED_AT };
+      }
       if (state.destroyRefused) {
         return {
           outcome: "refused" as const,
@@ -3730,9 +3740,9 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
     });
 
-    it("parks focus on the removed row's opener when Enter presses Retry cleanup, and gives it back to an enabled Retry after a refused destroy", async () => {
+    it("parks focus on the removed row's opener when Enter is held on Retry cleanup, keeps the row open, and gives focus back to an enabled Retry after a refused destroy that a fresh Enter repeats", async () => {
       const user = userEvent.setup();
-      const { state } = mountSecretsPage({
+      const { harness, state } = mountSecretsPage({
         source: personalPoolSource(),
         secrets: [],
         removed: [
@@ -3757,13 +3767,14 @@ describe("Secrets page where the environment takes keys by name", () => {
         retry.focus();
       });
 
-      await user.keyboard("{Enter}");
+      await user.keyboard("{Enter>3/}");
 
       await waitFor(() => {
         expect(retry).toHaveProperty("disabled", true);
       });
       expect(retry.hasAttribute("aria-disabled")).toBe(false);
       expect(document.activeElement).toBe(opener);
+      expect(within(row).getByTestId("removed-secret-retry")).toBe(retry);
       state.versionsGate = null;
       hold.resolve();
       await waitFor(() => {
@@ -3771,6 +3782,42 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
       await waitFor(() => {
         expect(document.activeElement).toBe(retry);
+      });
+      expect(within(row).getByTestId("removed-secret-retry")).toBe(retry);
+      const sent = harness.paramsOf("environment.secrets.destroy").length;
+      expect(sent).toBe(1);
+
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.secrets.destroy")).toHaveLength(2);
+      });
+    });
+
+    it("moves focus from the parked Remove panel to Close when the destroy answers that only an older value went", async () => {
+      const user = userEvent.setup();
+      const { state } = mountOne([]);
+      const row = await environmentRow("API_KEY");
+      const confirm = await openRemove(user, row);
+      const gate = openGate();
+      state.destroyGate = gate.promise;
+      state.destroyedOlderOnly = true;
+
+      await user.click(confirm);
+      await waitFor(() => {
+        expect(confirm).toHaveProperty("disabled", true);
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          screen.getByTestId("secret-inline-delete-panel"),
+        );
+      });
+      gate.resolve();
+
+      const close = await screen.findByTestId("secret-remove-cancel");
+      expect(close.textContent).toBe("Close");
+      expect(screen.queryByTestId("secret-remove-confirm")).toBeNull();
+      await waitFor(() => {
+        expect(document.activeElement).toBe(close);
       });
     });
 

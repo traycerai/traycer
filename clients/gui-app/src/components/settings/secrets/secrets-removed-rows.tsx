@@ -16,6 +16,7 @@ import {
 } from "@/components/settings/secrets/secrets-list-layout";
 import { useSecretVersions } from "@/components/settings/secrets/use-secret-row-actions";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -120,6 +121,7 @@ function RemovedKeyRow(props: {
                 size="sm"
                 className="ml-auto"
                 disabled={environmentId === null || retry.pending}
+                onKeyDown={ignoreHeldEnter}
                 aria-label={`${REMOVED_SECRET_RETRY_LABEL} of ${removed.name}`}
                 onClick={() => {
                   if (environmentId === null) return;

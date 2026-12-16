@@ -1335,7 +1335,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     ).toBeTruthy();
   });
 
-  it("marks the Replace form as the focus spot while Save is pending, natively disabled, and enables Save again after a refused answer with the panel open", async () => {
+  it("marks the Replace form as the focus spot while Save is pending, natively disabled, and enables Save again after a refused answer with the panel open, keeping its tabindex", async () => {
     const user = userEvent.setup();
     const mounted = mountSeededRow(environmentView({}), (state) => {
       state.replaceAnswers = [
@@ -1374,6 +1374,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
       expect(save).toHaveProperty("disabled", false);
     });
     expect(form.hasAttribute("data-pending-focus")).toBe(false);
+    expect(form.getAttribute("tabindex")).toBe("-1");
   });
 
   it("marks the Domain limits form as the focus spot while Save is pending, natively disabled, and enables Save again after a refused answer with the panel open", async () => {

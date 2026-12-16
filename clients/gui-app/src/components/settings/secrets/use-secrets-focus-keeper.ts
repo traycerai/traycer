@@ -20,17 +20,15 @@ function panelFocus(panel: Element): HTMLElement | null {
 }
 
 /**
- * Marks where focus waits while a control inside is disabled for its write:
- * focusable by script only, and only then.
+ * A form or panel where focus waits while a control inside is disabled for
+ * its write, marked only then. It stays focusable by script while mounted:
+ * a focused element that stops being focusable drops focus to the document.
  */
 export function pendingFocusProps(pending: boolean): {
-  readonly tabIndex: number | undefined;
+  readonly tabIndex: number;
   readonly "data-pending-focus": "" | undefined;
 } {
-  return {
-    tabIndex: pending ? -1 : undefined,
-    "data-pending-focus": pending ? "" : undefined,
-  };
+  return { tabIndex: -1, "data-pending-focus": pending ? "" : undefined };
 }
 
 /**
@@ -101,6 +99,19 @@ export function useSecretsFocusKeeper(
     if (!enabled || root === null) return;
     let held: HeldFocus | null = null;
     let parked: ParkedFocus | null = null;
+    const heldAt = (control: Element): HeldFocus => {
+      const row = control.closest("li");
+      return {
+        control,
+        panel: control.closest("[data-row-panel]"),
+        row: row !== null && root.contains(row) ? row : null,
+      };
+    };
+    // Focus still parked goes back to its control once the control is
+    // enabled. A write that ends without it (the control gone, or kept
+    // disabled with only Close or Cancel left) moves focus off a form or
+    // panel only script can focus, to that panel's own focus; a parked opener
+    // is a control and keeps it.
     const unpark = (): boolean => {
       if (parked === null) return false;
       const { from, at } = parked;
@@ -108,9 +119,20 @@ export function useSecretsFocusKeeper(
         parked = null;
         return false;
       }
-      if (!takesFocus(from)) return true;
+      if (takesFocus(from)) {
+        parked = null;
+        from.focus({ preventScroll: true });
+        return true;
+      }
+      if (from.isConnected && at.hasAttribute("data-pending-focus")) {
+        return true;
+      }
       parked = null;
-      from.focus({ preventScroll: true });
+      if (at.tabIndex < 0) {
+        focusTarget(heldAt(at), addSecret.current, root).focus({
+          preventScroll: true,
+        });
+      }
       return true;
     };
     const restore = (): void => {
@@ -140,12 +162,7 @@ export function useSecretsFocusKeeper(
         held = null;
         return;
       }
-      const row = control.closest("li");
-      held = {
-        control,
-        panel: control.closest("[data-row-panel]"),
-        row: row !== null && root.contains(row) ? row : null,
-      };
+      held = heldAt(control);
       // The header holds "Add secret" outside the page.
       if (control === add && add.parentElement !== null) {
         observer.observe(add.parentElement, { childList: true });
@@ -177,7 +194,7 @@ export function useSecretsFocusKeeper(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["disabled"],
+      attributeFilter: ["disabled", "data-pending-focus"],
     });
     hold(document.activeElement);
     document.addEventListener("focusin", onFocusIn);

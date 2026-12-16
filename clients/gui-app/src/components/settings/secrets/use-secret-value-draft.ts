@@ -30,7 +30,15 @@ export function useSecretValueDraft(): SecretValueDraft {
   return { value, revealed, setValue, setRevealed, clear };
 }
 
-function ignoreHeldEnter(event: KeyboardEvent): void {
+/**
+ * Enter held down repeats: only a fresh press acts. For a control a held key
+ * would reach once a write parks focus on it, or hands focus back to it.
+ */
+export function ignoreHeldEnter(event: {
+  readonly key: string;
+  readonly repeat: boolean;
+  readonly preventDefault: () => void;
+}): void {
   if (event.key === "Enter" && event.repeat) event.preventDefault();
 }
 
