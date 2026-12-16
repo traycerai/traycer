@@ -120,7 +120,6 @@ function shellWithAWorkersSave(): SkillStoreShell {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(10),
-        usedInstead: null,
       },
     }),
   ];

@@ -35,7 +35,6 @@ function skill(name: string, fields: Partial<ListedSkill>): ListedSkill {
       description: `What ${name} does.`,
       places: [{ kind: "environment" }],
       changedAt: Date.now() - 600_000,
-      usedInstead: null,
     },
     ...fields,
   });

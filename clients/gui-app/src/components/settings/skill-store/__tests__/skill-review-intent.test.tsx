@@ -26,6 +26,7 @@ import {
   listedSkill,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
+  shippedSkillsHandlers,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -948,7 +949,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Built-in tab", async () => {
+  it("opens a built-in that follows the app, with nothing waiting, as the shipped built-in on the Skills tab", async () => {
     const shell = shellWith([]);
     shell.skills = [
       skillWith([]),
@@ -961,14 +962,9 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
       }),
     ];
     mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          { name: "traycer-review", description: "Review instructions." },
-        ],
-      }),
+      ...shippedSkillsHandlers([
+        { name: "traycer-review", description: "Review instructions." },
+      ]),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
         id: name,
@@ -1000,7 +996,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(within(detail).queryByText("Customized")).toBeNull();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();
@@ -1047,16 +1043,14 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
       },
     ];
     // The catalog no longer ships the removed built-in, so it has no entry to open by name.
-    mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          { name: "traycer-review", description: "Review instructions." },
-        ],
-      }),
-    });
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      shippedSkillsHandlers([
+        { name: "traycer-review", description: "Review instructions." },
+      ]),
+    );
     await screen.findByRole("region", { name: "Needs approval" });
 
     act(() =>
@@ -1080,7 +1074,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();
