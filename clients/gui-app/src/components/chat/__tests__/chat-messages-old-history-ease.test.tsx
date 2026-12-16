@@ -1,5 +1,5 @@
 import { act, cleanup, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   FOLDED,
   TRANSCRIPT,
@@ -11,10 +11,6 @@ import {
   settle,
 } from "./chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "./legend-list-test-environment";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 beforeEach(installOldHistoryEnvironment);
 

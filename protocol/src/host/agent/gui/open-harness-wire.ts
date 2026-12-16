@@ -98,6 +98,7 @@ import {
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreExternalReply,
   toolCallCompletedEventSchemaPreConnectorProposal,
+  toolCallCompletedEventSchemaPreNextSteps,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -148,6 +149,7 @@ export {
   openMessageSchema,
   openMessageSchemaPreExternal,
   openMessageSchemaPreConnectorProposal,
+  openMessageSchemaPreNextSteps,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -409,7 +411,8 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPrePersonReaction
     | typeof toolCallCompletedEventSchemaPreExternalReply
-    | typeof toolCallCompletedEventSchemaPreConnectorProposal,
+    | typeof toolCallCompletedEventSchemaPreConnectorProposal
+    | typeof toolCallCompletedEventSchemaPreNextSteps,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -509,6 +512,13 @@ export const openRuntimeEventSchemaPreExternalReply = lazySchema(() =>
 export const openRuntimeEventSchemaPreConnectorProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreConnectorProposal),
+    requestStampedEventSchema,
+  ]),
+);
+/** The open runtime events `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openRuntimeEventSchemaPreNextSteps = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreNextSteps),
     requestStampedEventSchema,
   ]),
 );

@@ -2,6 +2,11 @@ import { holdChatNotificationPresence } from "@/lib/notifications/notification-p
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  sameUsedReplyNextSteps,
+  usedReplyNextSteps,
+  UsedReplyNextStepsContext,
+} from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import {
@@ -2017,11 +2022,19 @@ export function ChatMessages(props: ChatMessagesProps) {
   // commit structurally cannot (nothing here ever runs for a view that
   // never rendered).
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
+  // Once per transcript render, and kept by identity while no step's state
+  // moves, so a streamed flush re-renders no step.
+  const usedNextSteps = useStableValue(
+    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
+    sameUsedReplyNextSteps,
+  );
   return (
     <A2AOpenStoreProvider store={a2aOpenStore}>
       <ChatFindForceStoreProvider tileInstanceId={props.instanceId}>
         <ChatTranscriptProvider value={transcriptIdentity}>
-          <ChatMessagesInner {...props} identity={identity} />
+          <UsedReplyNextStepsContext value={usedNextSteps}>
+            <ChatMessagesInner {...props} identity={identity} />
+          </UsedReplyNextStepsContext>
         </ChatTranscriptProvider>
       </ChatFindForceStoreProvider>
     </A2AOpenStoreProvider>
@@ -3258,13 +3271,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
-  // Which rows hold a folded old chat's old conversation, for its pull request
-  // cards; `null` while nothing is folded.
-  const oldHistoryOldMessage = useMemo(() => {
-    const cut = oldHistoryCutNow;
-    if (cut?.kind !== "fold") return null;
-    return (message: ChatMessageModel) => isOldHistoryRow(cut, message);
-  }, [oldHistoryCutNow]);
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);
   // Which rows the list draws classic, and the fold's toggle.
@@ -5312,13 +5318,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // row-zero/clamped garbage. Fall back to that already-known-good
       // mirror instead of a live read whenever the surface cannot be
       // measured right now.
-      const list = chatTimelineRef.current;
-      const scrollableNode =
-        list === null ? null : getScrollableNodeOrNull(list);
-      const isMeasurable = isLaidOutScrollNode(scrollableNode);
-      const snapshot = isMeasurable
-        ? captureLiveChatTabScrollSnapshot()
-        : lastVisibleScrollSnapshotRef.current;
+      // Following the end has no anchor or offset. When both sources
+      // agree on it, neither a collapsed box nor a live read can change
+      // the saved position. Free readers still need the latest DOM scroll,
+      // which may have moved before the browser dispatched a scroll event.
+      const mirror = lastVisibleScrollSnapshotRef.current;
+      const snapshot =
+        timelineScrollModeRef.current === "following-end" &&
+        mirror?.mode === "following-end"
+          ? mirror
+          : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
       const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
       commit({ identity, ...snapshot });
@@ -8609,14 +8618,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   inert={subagentDrillIn.openId !== null}
                 >
                   {courierSkin ? (
-                    <CourierThreadProvider
-                      rows={chatRows}
-                      sourceRows={messages}
-                      isOldMessage={oldHistoryOldMessage}
-                      epicId={epicId}
-                      hostId={hostId}
-                      chatId={taskId}
-                    >
+                    <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierTouchLayer holdView={holdCourierView}>
                         {timeline}
                       </CourierTouchLayer>
@@ -8655,6 +8657,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       state={scrollToEndPillState}
                       onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
+                      // A bot's conversation says what the bot is doing in
+                      // its working line; its button is only an arrow.
+                      variant={courierSkin ? "arrow" : "words"}
                     />
                   ) : null}
                 </div>

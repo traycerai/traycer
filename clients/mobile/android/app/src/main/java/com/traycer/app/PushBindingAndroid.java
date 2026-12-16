@@ -357,11 +357,11 @@ final class PushBindingAndroid {
         }
 
         /**
-         * For an installation item (`control` its installation's signing
-         * alias), UnusableSecretException when its bytes do not parse or fail
-         * authentication, or its key is gone or permanently invalidated;
-         * anything else (Keystore busy, locked or unreachable, or an error it
-         * does not classify) may pass.
+         * An installation item is unusable if its bytes fail parsing or
+         * authentication, or its key is permanently invalidated. Two null
+         * key reads around a successful signing-key read prove the key is
+         * missing only on API 31+. Earlier versions can also return null
+         * on lookup failure. Ambiguous and transient failures are retryable.
          */
         private String openWithAlias(String sealed, String alias, String control) throws PushBindingStore.BindingException {
             boolean installation = control != null;
@@ -383,14 +383,15 @@ final class PushBindingAndroid {
                 SecretKey key;
                 if (installation) {
                     key = (SecretKey) keyStore.getKey(alias, null);
-                    // On API 26–30 a failed lookup can return null. A readable
-                    // signing key between two null item reads rules out some
-                    // outages, but two item-specific failures can still cause
-                    // replacement of an intact item.
                     if (key == null) {
                         if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
                         key = (SecretKey) keyStore.getKey(alias, null);
-                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key could not be read after a successful control read");
+                        if (key == null) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                            }
+                            throw new PushBindingStore.UnusableSecretException("the installation key is missing");
+                        }
                     }
                 } else {
                     // A missing alias may also mean Keystore is unavailable.

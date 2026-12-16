@@ -6858,6 +6858,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * request those abandon is one no answer will ever retire.
      */
     interface HydrationRequestMark {
+      readonly sentAt: number;
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
@@ -6866,6 +6867,22 @@ export function createChatSessionStoreWithNotificationDependencies(
       wait: HydrationRequest | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
+
+    // Keep timing for one more ledger's worth of late replies, never the
+    // authority to seat them or the records the request was tracking.
+    const retiredRangeTimes = new Map<
+      string,
+      { readonly sentAt: number; readonly reason: "evicted" | "reset" }
+    >();
+    const retireRangeTime = (id: string, reason: "evicted" | "reset"): void => {
+      const mark = hydrationRequestMarks.get(id);
+      if (mark === undefined) return;
+      if (retiredRangeTimes.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS) {
+        const oldest = retiredRangeTimes.keys().next();
+        if (!oldest.done) retiredRangeTimes.delete(oldest.value);
+      }
+      retiredRangeTimes.set(id, { sentAt: mark.sentAt, reason });
+    };
 
     // Writes belong to the snapshot being assembled. Its active turn can
     // start or finish before the store publishes the first tail.
@@ -7464,6 +7481,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
+      if (interviewEpoch === null) retiredRangeTimes.clear();
+      else
+        for (const id of hydrationRequestMarks.keys())
+          retireRangeTime(id, "reset");
       hydrationRequestMarks.clear();
       observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
@@ -8076,6 +8097,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // happens to hold when it lands.
       markedWriter = null;
       const requestMark = {
+        sentAt: performance.now(),
         write: activeTurnWriteMark,
         body: bodyWriteMark,
         completeIndex: get().transcriptWindow.skeletonComplete,
@@ -8132,6 +8154,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // evict at the cap, and none of it is visible to the ledger's own byte
         // accounting because these entries sit outside it.
         for (const entry of capEvicted) {
+          retireRangeTime(entry.requestId, "evicted");
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
           reconsiderPassiveRead(entry);
@@ -8154,6 +8177,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
+          sentAt: performance.now(),
           wait: null,
         });
         client.requestTranscriptRange({
@@ -8377,8 +8401,18 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
     };
 
+    const supersededReason = (requestId: string) => {
+      const request = recovery.range(requestId);
+      if (request === undefined)
+        return retiredRangeTimes.get(requestId)?.reason ?? "untracked";
+      if (request.epoch !== get().transcriptWindow.epoch)
+        return "epoch-changed";
+      if (request.superseded === "all") return "reindexed";
+      return "updated";
+    };
+
     /**
-     * Should this `range` response be thrown away rather than seated?
+     * Which evidence rules out seating this complete answer?
      *
      * Tested against what the response actually SERVED - a truncated answer
      * that stopped before the invalidated ordinal is still current, and
@@ -8397,7 +8431,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * question is what happened to the ordinals THIS request asked for, and
      * the request that replaced it in the slot cannot answer that.
      */
-    const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean => {
+    const rangeRejection = (response: OpenChatRangeResponse) => {
       if (
         recovery.rangeAnswerIsStale({
           requestId: response.requestId,
@@ -8405,16 +8439,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           servedCount: response.rowIds.length,
         })
       )
-        return true;
+        return supersededReason(response.requestId);
       if (
         recovery.rangeRecordBodiesAreStale(
           response.requestId,
           response.messages,
         )
       )
-        return true;
+        return "indexed-record";
       const mark = hydrationRequestMarks.get(response.requestId);
-      if (mark === undefined) return true;
+      if (mark === undefined) return "untracked";
       // Once this turn settles, the streaming catch-up path no longer
       // repairs a body that missed writes while its range was in flight.
       if (mark.writtenTurns !== null) {
@@ -8422,22 +8456,30 @@ export function createChatSessionStoreWithNotificationDependencies(
         for (const turn of mark.writtenTurns) {
           if (turn === active || !rangeSeatsActiveTurn(response, turn))
             continue;
-          if (!canReconcileWrittenInterview(response, turn)) return true;
+          if (!canReconcileWrittenInterview(response, turn))
+            return "finished-turn";
         }
       }
-      return (
-        mark.partialRewrites !== null &&
+      return mark.partialRewrites !== null &&
         partialRewriteMatcher(
           get().transcriptWindow,
           mark.partialRewrites,
         )(response)
-      );
+        ? "partial-rewrite"
+        : null;
     };
 
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
-      const stale = rangeResponseIsStale(response);
+      const receivedAt = performance.now();
+      const reason = rangeRejection(response);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
-      return { stale, sentUnderMark };
+      const sentAt =
+        sentUnderMark?.sentAt ??
+        retiredRangeTimes.get(response.requestId)?.sentAt;
+      retiredRangeTimes.delete(response.requestId);
+      const sendToAnswerMs =
+        sentAt === undefined ? null : Math.round(receivedAt - sentAt);
+      return { reason, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -12003,7 +12045,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             ? inFlightHydrationRequest
             : null;
         // Retire the mark even when the answer is stale or refused by the fold.
-        const { stale, sentUnderMark } = retireRangeAnswerMark(frame.range);
+        const { reason, sentUnderMark, sendToAnswerMs } = retireRangeAnswerMark(
+          frame.range,
+        );
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         const answered = recovery.closeRange(frame.range.requestId);
@@ -12022,7 +12066,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // outstanding replaces the slot, so the first answer back is already
         // one this store has moved on from.
         if (tracked !== null) clearInFlightHydration();
-        if (stale) {
+        if (reason !== null) {
           retainDiscardedInterviewProgress(
             frame.range,
             answered,
@@ -12037,6 +12081,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             // it); `true` is an answer superseded by an index change while it
             // was the one being waited for.
             awaited: tracked !== null,
+            reason,
+            sendToAnswerMs,
           });
           // Seat nothing. The ordinals stay unhydrated, so the re-plan below
           // asks for them again - which is the whole point: a discarded

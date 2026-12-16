@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { DiffLineCounts } from "@/lib/file-change-diff-hunks";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type { ChatDockPanel } from "@/lib/chat/chat-dock-sections";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
  * the one thing that says "background" wherever it appears. The panel's rows
  * keep their per-kind icons; that is where a kind is worth telling apart.
  */
-export type ChatDockCompactChipGlyph = ChatDockSection;
+export type ChatDockCompactChipGlyph = ChatDockPanel;
 
 /**
  * One section of the dock's line as data: a segment of the pill, the phone's
@@ -121,8 +121,9 @@ export const ChatDockPhoneLineContext = createContext<ChatDockPhoneLine | null>(
 );
 
 export interface ChatDockCompactChipModel {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly glyph: ChatDockCompactChipGlyph;
+  readonly tone?: "default" | "failure";
   /** This pill's Customize hotspot - it is the member's one anchor (L-142). */
   readonly hotspotRef: ((node: HTMLElement | null) => void) | null;
   /**
@@ -185,10 +186,10 @@ export interface ChatDockCompactStripValue {
    * One value, not a set: the pills are a switcher, so clicking another pill
    * REPLACES what is open rather than stacking a second panel on the composer.
    */
-  readonly openSection: ChatDockSection | null;
+  readonly openSection: ChatDockPanel | null;
   /** The DOM id of the attached panel, for the open pill's `aria-controls`. */
   readonly panelId: string;
-  readonly onToggle: (section: ChatDockSection) => void;
+  readonly onToggle: (section: ChatDockPanel) => void;
 }
 
 /**
@@ -223,7 +224,7 @@ export function useChatDockCompactStrip(): ChatDockCompactStripValue | null {
  * collapsible header entirely (the pill is its header) and sends its actions
  * to the pill row.
  */
-export function useChatDockSectionAttached(section: ChatDockSection): boolean {
+export function useChatDockSectionAttached(section: ChatDockPanel): boolean {
   const value = useChatDockCompactStrip();
   return value !== null && value.openSection === section;
 }

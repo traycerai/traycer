@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -19,10 +19,6 @@ import {
 
 const TASK_ID = "task-greeting-day";
 const CHAT_ID = "bot-greeting-day";
-
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
 
 /** Earlier today, so both the greeting and the first message read "Today". */
 const TODAY = new Date().setHours(0, 1, 0, 0);
@@ -53,16 +49,12 @@ function dayLabels(): ReadonlyArray<string> {
   const { getByTestId } = render(
     <ChatGreetingHeader taskId={TASK_ID} chatId={CHAT_ID} opening="other">
       <CourierThreadProvider
-        isOldMessage={null}
         rows={transcriptListRows({
           window: null,
           rendered: [message],
           splitLongTurns: true,
           oldHistory: null,
         })}
-        sourceRows={[message]}
-        epicId={TASK_ID}
-        hostId={null}
         chatId={CHAT_ID}
       >
         <Probe />
