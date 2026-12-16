@@ -518,44 +518,6 @@ describe("where Traycer's built-ins are listed", () => {
     const stock = rows.find((row) => row.skill === null);
     expect(stock?.notInUse).toEqual({ usedInstead: null });
   });
-
-  it("marks a following copy not in use when it applies to whole environments and a same-name skill reaches beyond a task or bot, and keeps the service's answer otherwise", () => {
-    const shipped: readonly ShippedSkill[] = [
-      {
-        id: "traycer-follow",
-        name: "traycer-follow",
-        description: "Shipped.",
-      },
-    ];
-    // The service names no winner: the copy follows the app, so the row
-    // takes the shipped mark only while it is given as the app's folder.
-    const followingOn = (places: readonly Place[]): ListedSkill =>
-      listedSkill({
-        skillId: "copy-follow",
-        owner: TEAM_OWNER,
-        builtIn: { name: "traycer-follow", settled: "s1", places },
-        inUse: null,
-        usedInstead: null,
-      });
-    const mark = (skills: readonly ListedSkill[]) =>
-      listRows(TEAM_ENVIRONMENT, answered(skills), shipped, []).find(
-        (row) => row.skill?.skillId === "copy-follow",
-      )?.notInUse;
-    const takenOnTheEnvironment = skillOn(TEAM_OWNER, "traycer-follow", [
-      WHOLE_ENVIRONMENT,
-    ]);
-    const takenOnTheBot = skillOn(TEAM_OWNER, "traycer-follow", [RELEASE_BOT]);
-
-    expect(
-      mark([followingOn([WHOLE_ENVIRONMENT]), takenOnTheEnvironment]),
-    ).toEqual({ usedInstead: null });
-    expect(mark([followingOn([RELEASE_BOT]), takenOnTheEnvironment])).toEqual(
-      null,
-    );
-    expect(mark([followingOn([WHOLE_ENVIRONMENT]), takenOnTheBot])).toEqual(
-      null,
-    );
-  });
 });
 
 describe("what Needs approval holds for a pick", () => {
