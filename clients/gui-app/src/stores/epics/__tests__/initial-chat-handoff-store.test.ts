@@ -457,4 +457,23 @@ describe("selectOpeningHandoff", () => {
     expect(openingOf({ ...CHAT, userId: "user-2" })).toBeNull();
     expect(openingOf({ ...CHAT, userId: null })).toBeNull();
   });
+
+  it("is null for a new task's saved first message that this window did not send, after a restart", () => {
+    // A record the store holds without this window's mark, as a restart leaves it.
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ opensNewTask: true }));
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.opensNewTask,
+    ).toBe(true);
+
+    expect(openingOf(CHAT)).toBeNull();
+
+    // The same record, sent from this window, is drawn.
+    useInitialChatHandoffStore.getState().resetForTests();
+    registerInitialChatHandoff(registration({ opensNewTask: true }));
+
+    expect(openingOf(CHAT)?.messageId).toBe("msg-1");
+  });
 });
