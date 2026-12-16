@@ -11,6 +11,7 @@ import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { legacyComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
@@ -438,7 +439,11 @@ it.each([
     expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
       id,
     );
-    if (connected) await expectUpsert(sibling, id, quoted);
+    const siblingHost = connected ? await connectedHost(sibling) : null;
+    bindSource(sibling);
+    const publish =
+      siblingHost === null ? null : await holdUpload(siblingHost.session, id);
+    if (siblingHost !== null) expect(siblingHost.upserts).toEqual([]);
     await main.flush();
     const submitted = editor.mirror.submitComposerDraft(address);
     await main.flush();
@@ -447,6 +452,13 @@ it.each([
     await submitted;
     await main.flush();
     if (upload !== null) await upload();
+    if (publish !== null) {
+      await publish();
+      expect(siblingHost?.upserts).toMatchObject([
+        { draftId: id, portable: { content: quoted } },
+      ]);
+      await main.flush();
+    }
     if (host !== null) {
       expect(host.deletes).toEqual([]);
       expect(host.upserts).toEqual([]);
@@ -760,9 +772,24 @@ it("holds the host delete until the clone and detach reach disk", async () => {
   const other = await connectedHost(sibling);
   expect(await savedKeys(main)).toEqual([key(address.chatId)]);
   expect([...host.deletes, ...other.deletes]).toEqual([]);
+  const store = editor.composer.useComposerDraftStore.getState();
+  for (const text of ["a", "ab"]) {
+    store.setSnapshot(address, typedDocument(text), null);
+    editor.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
+      typedDocument(text),
+    );
+  }
   fail = false;
   await main.flush();
-  expect(await savedKeys(main)).toEqual([key(clone.chatId)]);
+  expect(await savedKeys(main)).toEqual(
+    [key(clone.chatId), key(address.chatId)].sort(),
+  );
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    typedDocument("ab"),
+  );
   expect(host.deletes).toEqual([`draft-${address.chatId}`]);
 });
 
@@ -824,6 +851,65 @@ it("keeps Send invalid after a third window types into the empty source", async 
   const replacement = reader.composer.readComposerDraftSnapshot(address);
   expect(replacement.draftId).toBe(nextId);
   expect(replacement.resetEpoch).toBeGreaterThan(intent.resetEpoch);
+});
+
+it("retains the account on a legacy fork retract across restart", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(address.chatId)]: caretOnlyRow(address.chatId, {
+          draftId: "offline-fork",
+          content: typedDocument("fork"),
+          revision: 1,
+          supersedes: "legacy-composer-chat",
+        }),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    nodeDesktopStateFs,
+  );
+  const editor = await harness.openRenderer(main, ledger, "w1");
+  bindSource(editor);
+  await editor.mirror.submitComposerDraft(address);
+  await main.flush();
+  await ledger.close();
+  await main.quit();
+  const session = new DesktopStateTestAuthSession();
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    session,
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const reopened = await LandingSendsTestMain.attachWithDraftAccount(
+    restarted.service,
+    restarted.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = reopened;
+  restarted.setSignedIn("account-b", "b@example.test");
+  const reader = await harness.openRenderer(restarted, reopened, "w2");
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const original = useAuthStore.getState();
+  useAuthStore.setState({
+    contextMetadata: { userId: "account-b", username: "second" },
+  });
+  const other = await connectedHost(reader);
+  expect(other.retracts).toEqual([]);
+  const ancestor = legacyComposerDraftId("chat");
+  expect(reader.composer.pendingSubmittedDraftDelete(ancestor)).toEqual({
+    accountId: identity.userId,
+    hostId: identity.hostId,
+    retract: true,
+  });
+  reader.mirror.releaseDraftMirrorSession(identity.hostId);
+  restarted.setSignedIn(identity.userId, "a@example.test");
+  useAuthStore.setState(original);
+  const owner = await connectedHost(reader);
+  expect(owner.retracts).toEqual([ancestor]);
 });
 
 it("keeps the source delete with the cloning account across a delayed answer and reconnect", async () => {

@@ -224,6 +224,7 @@ export function mountSharedEchoHost(
 ) {
   let pause: ((signal: AbortSignal) => Promise<void>) | null = null;
   const deletes: string[] = [];
+  const retracts: string[] = [];
   const upserts: DraftWrite[] = [];
   const revisions = new Map<string, number>();
   const subscribed = Promise.withResolvers<void>();
@@ -274,6 +275,11 @@ export function mountSharedEchoHost(
           live?.set(write.draftId, document);
           return Promise.resolve({ draft: document });
         }
+        if (method === "drafts.retract") {
+          const { draftId } = params as { draftId: string };
+          retracts.push(draftId);
+          return Promise.resolve({ retracted: false });
+        }
         if (method === "drafts.delete") {
           const { draftId } = params as { draftId: string };
           deletes.push(draftId);
@@ -301,6 +307,7 @@ export function mountSharedEchoHost(
     },
     upserts,
     deletes,
+    retracts,
     subscribed: subscribed.promise,
     emitDelete: (draftId: string, revision: number) => {
       revisions.set(draftId, revision);

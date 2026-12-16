@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { chatDraftAddressFromKey } from "./chat-draft-address";
+import { parseMirroredDraftRow } from "./landing-send-operations";
+import { persistedComposerDraftId } from "./legacy-composer-draft-id";
 import {
   applyPreferenceFieldEdits,
   isFieldRecord,
@@ -129,16 +132,38 @@ export function applyDraftEntryOperation(
   operation: DraftEntryOperation,
 ): PreferenceFieldRecord | null {
   const before = isFieldRecord(record?.state) ? record.state : {};
-  // Keep the local detach over earlier writes replayed while the file is
-  // unavailable. Only main can add the receipt, after checking its live row.
   const state =
     operation.kind === "composer-detach"
-      ? applyPreferenceFieldEdits(before, [
-          { kind: "delete", path: ["drafts", operation.key] },
-        ])
+      ? withoutObservedSource(before, operation)
       : withFencesMoved(before, operation.moves);
   if (state === before) return null;
   return { ...record, state };
+}
+
+// While main waits for disk, a projection can already contain fresh
+// typing at the same address. Replay the clear only over its own source.
+function withoutObservedSource(
+  state: PreferenceFieldRecord,
+  operation: Extract<DraftEntryOperation, { kind: "composer-detach" }>,
+): PreferenceFieldRecord {
+  const { key, pendingEditId } = operation;
+  const address = chatDraftAddressFromKey(key);
+  if (address === null || !isFieldRecord(state.drafts)) return state;
+  const current = parseMirroredDraftRow(state.drafts[key]);
+  const observed = parseMirroredDraftRow(operation.observed);
+  if (current === null || observed === null) return state;
+  const admitted =
+    pendingEditId !== null && current.draftEditId === pendingEditId;
+  if (
+    !admitted &&
+    (persistedComposerDraftId(current, address.chatId) !== observed.draftId ||
+      (current.draftEditId ?? null) !== (observed.draftEditId ?? null))
+  )
+    return state;
+  if ((current.revision ?? 0) !== observed.revision) return state;
+  return applyPreferenceFieldEdits(state, [
+    { kind: "delete", path: ["drafts", key] },
+  ]);
 }
 
 /**
@@ -169,8 +194,10 @@ function withFencesMoved(
   let moved = false;
   for (const { from, to, fence } of moves) {
     if (!Object.hasOwn(fences, from)) continue;
+    // The stored receipt may have gained an account since this window read it.
+    const source = fences[from];
     delete fences[from];
-    if (!Object.hasOwn(fences, to)) fences[to] = fence;
+    if (!Object.hasOwn(fences, to)) fences[to] = source ?? fence;
     moved = true;
   }
   return moved ? { ...state, pendingSubmittedDraftDeletes: fences } : state;

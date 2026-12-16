@@ -448,7 +448,7 @@ function sendFenceMoves(moves: ReadonlyArray<FenceMove>): void {
       moves: moves.map(({ from, to, fence }) => ({
         from,
         to,
-        fence: { hostId: fence.hostId, retract: fence.retract },
+        fence: { ...fence },
       })),
     },
   });

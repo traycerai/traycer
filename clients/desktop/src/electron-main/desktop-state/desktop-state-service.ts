@@ -1,5 +1,8 @@
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
-import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
+import {
+  migratedLegacyComposerDraftId,
+  persistedComposerDraftId,
+} from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   authoredDraftEditId,
   draftTakeRecordKey,
@@ -4881,17 +4884,20 @@ export class DesktopStateService {
     const receipts = [current.draftId];
     // An offline fork still owes its ancestor a retract. Its last reference
     // disappears with the source, even if the submitting window closes.
+    const ancestor =
+      typeof current.supersedes === "string"
+        ? migratedLegacyComposerDraftId(current.supersedes)
+        : null;
     if (
-      typeof current.supersedes === "string" &&
-      current.supersedes !== current.draftId &&
-      asRecordValue(state?.pendingSubmittedDraftDeletes ?? null)?.[
-        current.supersedes
-      ] === undefined
+      ancestor !== null &&
+      ancestor !== current.draftId &&
+      asRecordValue(state?.pendingSubmittedDraftDeletes ?? null)?.[ancestor] ===
+        undefined
     ) {
-      receipts.push(current.supersedes);
+      receipts.push(ancestor);
       fields.push({
         kind: "set-if-missing",
-        path: ["pendingSubmittedDraftDeletes", current.supersedes],
+        path: ["pendingSubmittedDraftDeletes", ancestor],
         value: { hostId, accountId, retract: true },
       });
     }

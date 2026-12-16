@@ -97,6 +97,17 @@ describe("submitted-draft fences moved to the host's id", () => {
     expect(movedThenCompleted).toEqual(record);
   });
 
+  it("keeps the saved account when an older window moves an unscoped fence", () => {
+    const scoped = { ...FENCE, accountId: "owner" };
+    const moved = applied(
+      composerRecord({ pendingSubmittedDraftDeletes: { legacy: scoped } }),
+      [moveLegacyFence],
+    );
+    expect(moved).toEqual(
+      composerRecord({ pendingSubmittedDraftDeletes: { derived: scoped } }),
+    );
+  });
+
   it("keeps a fence already at the new id", () => {
     const other = { hostId: "host-2", retract: true };
 
