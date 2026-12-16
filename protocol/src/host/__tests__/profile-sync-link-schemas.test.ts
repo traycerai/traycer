@@ -57,13 +57,24 @@ describe("bounds and strictness", () => {
       }).success,
     ).toBe(false);
   });
+});
 
-  it("accepts a Claude API key", () => {
-    expect(
-      profileSyncCredentialSchema.safeParse({
-        kind: "claude-api-key",
-        apiKey: "synthetic-key",
-      }).success,
-    ).toBe(true);
+describe("credential kinds", () => {
+  it.each([
+    {
+      kind: "claude-oauth",
+      document: { accessToken: "t" },
+      account: { accountUuid: "a" },
+    },
+    { kind: "claude-api-key", apiKey: "synthetic-key" },
+    { kind: "codex-auth-file", document: { tokens: {} } },
+    { kind: "grok-api-key", apiKey: "synthetic-key" },
+    { kind: "grok-auth-file", document: { key: "k" } },
+    { kind: "antigravity-oauth", document: { token: "t" } },
+    { kind: "antigravity-api-key", apiKey: "key" },
+  ])("accepts a $kind sign-in", (credential) => {
+    expect(profileSyncCredentialSchema.safeParse(credential).success).toBe(
+      true,
+    );
   });
 });
