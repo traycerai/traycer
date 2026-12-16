@@ -155,3 +155,40 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
 export type ConnectorBindingSchema = z.infer<
   typeof connectorBindingDefinitionSchema
 >;
+
+/** GET /api/connector-bindings/usage. A missing install has no known count. */
+const usageInstall = lazySchema(() => {
+  const identity = {
+    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    installKey: identifier,
+  };
+  const bot = connectorBindingSchema
+    .pick({ taskId: true, botOwnerKey: true, botChatId: true })
+    .extend({ title: z.string().min(1).max(1_000) });
+  return z.discriminatedUnion("complete", [
+    z
+      .strictObject({
+        ...identity,
+        complete: z.literal(true),
+        bots: z.array(bot).max(1_000),
+        total: z.number().int().nonnegative(),
+      })
+      .refine((row) => row.total === row.bots.length),
+    z.strictObject({
+      ...identity,
+      complete: z.literal(false),
+      bots: z.tuple([]),
+      total: z.null(),
+    }),
+  ]);
+});
+
+export const connectorUsageResponseSchema = lazySchema(() =>
+  z.strictObject({
+    environmentId: identifier,
+    installs: z.array(usageInstall),
+  }),
+);
+export type ConnectorUsageResponse = z.infer<
+  typeof connectorUsageResponseSchema
+>;
