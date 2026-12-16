@@ -5171,6 +5171,41 @@ function pendingAnnotations(
   return result;
 }
 
+// Generations are local counters. A sibling reopening an edit can save
+// the same document as generation one. Translate an acknowledgement of
+// that document into its stored numbering and never mix the two pairs.
+function mergePendingGenerations(
+  merged: Record<string, unknown>,
+  current: Record<string, unknown>,
+  moved: Record<string, unknown>,
+): void {
+  if (
+    typeof current.generation !== "number" ||
+    typeof current.syncedGeneration !== "number"
+  )
+    return;
+  const changed = !jsonValuesEqual(current.content, moved.content);
+  const generation = changed
+    ? Math.max(current.generation, current.syncedGeneration) + 1
+    : current.generation;
+  const acknowledged =
+    typeof moved.generation === "number" &&
+    moved.generation === moved.syncedGeneration &&
+    typeof moved.hostRevision === "number" &&
+    moved.hostRevision > 0 &&
+    moved.ownerHostId === merged.ownerHostId;
+  merged.generation = generation;
+  merged.syncedGeneration = acknowledged
+    ? generation
+    : current.syncedGeneration;
+  if (
+    acknowledged &&
+    typeof merged.hostRevision === "number" &&
+    typeof moved.hostRevision === "number"
+  )
+    merged.hostRevision = Math.max(merged.hostRevision, moved.hostRevision);
+}
+
 // A missing authorship reply leaves two possible stamps. The slot alone
 // decides which write stands. Never persist the hint or let a provisional
 // ID replace an edit or quote that arrived in the meantime.
@@ -5232,17 +5267,7 @@ function resolvePendingComposerWrite(
   )
     merged.revision =
       current.revision + Math.max(0, moved.revision - original.revision);
-  // Reopening a row normalizes its generation. An ACK from that window
-  // covers the document before this write, never the next image hash.
-  if (
-    !jsonValuesEqual(current.content, moved.content) &&
-    typeof current.generation === "number" &&
-    typeof current.syncedGeneration === "number"
-  ) {
-    merged.generation =
-      Math.max(current.generation, current.syncedGeneration) + 1;
-    merged.syncedGeneration = current.syncedGeneration;
-  }
+  mergePendingGenerations(merged, current, moved);
   return { ...merged, draftEditId: slot.editId };
 }
 

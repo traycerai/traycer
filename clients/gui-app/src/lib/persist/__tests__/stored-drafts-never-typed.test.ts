@@ -1042,3 +1042,110 @@ it.each([true, false])(
     );
   },
 );
+
+it("mirrors a restored edit admitted before the composer binds its host", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {
+        [key(identity.chatId)]: { draftId: "successor", used: false },
+      },
+    },
+    null,
+  );
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  const host = mountEchoHost(editor, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  await host.session.refresh();
+  const content = typedDocument("confirmed");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    content,
+    { from: 1, to: 1 },
+  );
+  editor.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+  await main.flush();
+  await act(() => host.session.flush(null));
+  expect(host.upserts).toMatchObject([
+    { draftId: "successor", portable: { content } },
+  ]);
+});
+
+it("keeps a remapped acknowledgement clean after a sibling renumbers the row", async () => {
+  const { main, ledger, renderer: sender } = await harness.start();
+  sender.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("sent"),
+    { from: 1, to: 1 },
+  );
+  await main.flush();
+  const bridge = main.openWindow("w2");
+  const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  open.mockRestore();
+  const original = editor.composer.readComposerDraftSnapshot(address);
+  const receive = vi
+    .spyOn(bridge, "receive")
+    .mockImplementation(() => undefined);
+  dispatchCaptured(sender);
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("after"),
+    { from: 1, to: 1 },
+  );
+  await parked;
+  await main.flush();
+  const { draftId, generation } =
+    editor.composer.readComposerDraftSnapshot(address);
+  if (draftId === null || draftId === original.draftId)
+    throw new Error("expected successor");
+  expect(generation).toBeGreaterThan(1);
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .setComposerDraftTitles(address, "Chat", "Epic");
+  await main.flush();
+  editor.composer.composerDraftRememberSynced(
+    draftId,
+    1,
+    generation,
+    identity.hostId,
+  );
+  await main.flush();
+  receive.mockRestore();
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
+  const reopened = await harness.openRenderer(main, ledger, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    hostRevision: 1,
+    chatTitle: "Chat",
+  });
+  expect(reopened.composer.composerDraftIsDirty(draftId)).toBe(false);
+  const content = typedDocument("newer host text");
+  reopened.composer.applyComposerHostDocument({
+    ...mirroredDraft({
+      draftId,
+      kind: "chat-composer",
+      chatId: address.chatId,
+      content,
+    }),
+    revision: 2,
+  });
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
+});

@@ -160,6 +160,7 @@ import {
 } from "./stash-migration";
 import {
   setDraftLocalDeleteListener,
+  type ComposerEditNotice,
   setDraftLocalEditListener,
   setDraftLocalFlushListener,
   setLandingPlacementHostReader,
@@ -189,6 +190,7 @@ import {
 import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 
 type SessionEntry = {
+  readonly editsAwaitingBinding: Map<string, string>;
   readonly accountId: string | null;
   session: DraftMirrorSession;
   attemptedVersion: string | null;
@@ -621,7 +623,21 @@ export function bindComposerDraftHost(
   address: ChatDraftAddress,
   hostId: string,
 ): void {
-  composerHostByDraftKey.set(chatDraftKey(address), hostId);
+  const key = chatDraftKey(address);
+  composerHostByDraftKey.set(key, hostId);
+  const entry = sessions.get(hostId);
+  const id = entry?.editsAwaitingBinding.get(key);
+  if (entry === undefined || id === undefined) return;
+  entry.editsAwaitingBinding.delete(key);
+  const row = readComposerDraftSnapshot(address);
+  // A confirmation can precede this effect. Resume only its still-dirty
+  // row and recheck admission at dispatch across the binding boundary.
+  if (
+    row.draftId === id &&
+    row.generation > row.syncedGeneration &&
+    !composerSubmittedDraftDeleteIsPending(id)
+  )
+    entry.session.noteComposerEdit(id, "unconfirmed");
 }
 
 /**
@@ -1755,11 +1771,15 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
 
 function routeLocalEdit(
   draftId: string,
-  admission: "check" | "admitted" | "unconfirmed",
+  notice: "check" | ComposerEditNotice,
 ): void {
-  if (admission !== "check") {
-    if (!composerSubmittedDraftDeleteIsPending(draftId))
-      sessionForDraft(draftId)?.noteComposerEdit(draftId, admission);
+  if (notice !== "check") {
+    if (composerSubmittedDraftDeleteIsPending(draftId)) return;
+    if (!composerHostByDraftKey.has(notice.key))
+      sessions
+        .get(notice.hostId)
+        ?.editsAwaitingBinding.set(notice.key, draftId);
+    else sessionForDraft(draftId)?.noteComposerEdit(draftId, notice.admission);
     return;
   }
   const landing = useLandingDraftStore
@@ -2178,6 +2198,7 @@ function openDraftMirrorSession(
   sessionClients.set(args.hostId, args.client);
   if (existing === undefined) {
     sessions.set(args.hostId, {
+      editsAwaitingBinding: new Map(),
       accountId: currentDraftBlobOwnerId(),
       session,
       attemptedVersion: version,

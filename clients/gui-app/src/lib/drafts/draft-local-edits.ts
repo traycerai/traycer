@@ -1,8 +1,14 @@
 import type { WritePress } from "@/hooks/use-write-press";
 
+export interface ComposerEditNotice {
+  readonly key: string;
+  readonly hostId: string;
+  readonly admission: "admitted" | "unconfirmed";
+}
+
 type DraftLocalEditListener = (
   draftId: string,
-  admission: "check" | "admitted" | "unconfirmed",
+  notice: "check" | ComposerEditNotice,
 ) => void;
 type DraftLocalDeleteListener = (
   draftId: string,
@@ -58,9 +64,9 @@ export function notifyDraftLocalEdit(draftId: string): void {
 /** For a composer edit that already asked main about retirement. */
 export function notifyComposerEdit(
   draftId: string,
-  admission: "admitted" | "unconfirmed",
+  notice: ComposerEditNotice,
 ): void {
-  editListener?.(draftId, admission);
+  editListener?.(draftId, notice);
 }
 
 export function notifyDraftLocalDelete(

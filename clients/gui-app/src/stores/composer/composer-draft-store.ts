@@ -1357,10 +1357,11 @@ export function setAuthoredComposerSnapshot(
     },
   }));
   if (maySchedule !== false)
-    notifyComposerEdit(
-      draftId,
-      maySchedule === null ? "unconfirmed" : "admitted",
-    );
+    notifyComposerEdit(draftId, {
+      key,
+      hostId,
+      admission: maySchedule === null ? "unconfirmed" : "admitted",
+    });
 }
 
 function touchLocalComposerDraft(
