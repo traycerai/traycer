@@ -12,6 +12,7 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
+import { userEvent } from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import {
   afterEach,
@@ -19,6 +20,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -869,6 +871,73 @@ describe("tab appearance and grouping controls", () => {
           ["Factory of epic-a", "Mine", "Theirs"].includes(name),
         ),
       ).toEqual(["Mine", "Factory of epic-a"]);
+    });
+
+    it("gives a task of the account's own computer New label and the pencils before the host holds a label entry for it, and sends create, then attach", async () => {
+      const randomUuid = vi
+        .spyOn(crypto, "randomUUID")
+        .mockReturnValue("00000000-0000-4000-8000-000000000001");
+      onTestFinished(() => {
+        randomUuid.mockRestore();
+      });
+      // The host keeps no label entry for a task still on its owner's computer.
+      const organization = organizationFixture({
+        ...accountView([]),
+        taskLabels: {},
+      });
+      const command = vi.spyOn(organization, "command");
+      organizationState.organization = organization;
+      organizationState.loadTaskContext.mockResolvedValue(
+        taskContextsResponse([
+          {
+            kind: "local-home-found",
+            taskId: "epic-a",
+            title: "Alpha",
+            userId: "user-1",
+            recentAt: 1,
+            pinned: false,
+          },
+        ]),
+      );
+      const user = userEvent.setup();
+      renderMenu(false);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+      await user.click(
+        await screen.findByRole("button", { name: "New label" }),
+      );
+
+      expect(screen.getByRole("button", { name: "Edit Mine" })).toBeTruthy();
+      expect(
+        screen
+          .getByRole("menuitemcheckbox", { name: "Mine" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      await user.type(
+        screen.getByRole("textbox", { name: "Name of the new label" }),
+        "Chores{Enter}",
+      );
+      expect(command.mock.calls.map(([action]) => action)).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: "00000000-0000-4000-8000-000000000001",
+            name: "Chores",
+            color: "#8ab4f8",
+          },
+        },
+        {
+          kind: "labels",
+          taskId: "epic-a",
+          operations: [
+            {
+              operation: "attach",
+              labelId: "00000000-0000-4000-8000-000000000001",
+            },
+          ],
+        },
+      ]);
     });
   });
 

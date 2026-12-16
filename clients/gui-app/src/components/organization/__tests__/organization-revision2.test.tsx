@@ -1245,7 +1245,7 @@ describe("a History row's organize menus and their last row", () => {
   }
 
   it.each([
-    ["the phone's ⋯ dropdown", openDropdown],
+    ["the ⋯ dropdown", openDropdown],
     ["the right-click menu", () => Promise.resolve(renderRightClick())],
   ] as const)(
     "opens the Labels panel, with no Manage labels…, from %s",

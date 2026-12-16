@@ -4,6 +4,7 @@ import {
   fireEvent,
   render as renderUi,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
@@ -18,10 +19,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import type {
-  OrganizationAction,
-  OrganizationView,
-} from "@traycer/protocol/host/organization/contracts";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type {
   LabelDefinition,
   TaskLabel,
@@ -39,7 +43,13 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  OrganizationContext,
+  type OrganizationCommandAction,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { organizationViewSource } from "@/__tests__/organization-view-source";
 
 const TASK_ID = "task-1";
 const SYSTEM_NAME_REFUSAL =
@@ -66,76 +76,54 @@ const [, PINK] = COLORS[5];
 const [, PURPLE] = COLORS[6];
 const [, CYAN] = COLORS[7];
 
+interface TabRights {
+  readonly canEdit: boolean;
+  readonly rightsUnknown: boolean;
+  readonly isFetching: boolean;
+}
+
 const state = vi.hoisted(() => {
-  const view: OrganizationView = {
-    catalog: [],
-    groups: { version: "0", groups: [], memberships: [] },
-    appearances: [],
-    taskLabels: {},
-    ready: true,
-    authenticationRequired: false,
-    pending: [],
-    failures: [],
+  const tabRightsListeners = new Set<() => void>();
+  let tabRights: TabRights = {
+    canEdit: false,
+    rightsUnknown: false,
+    isFetching: false,
   };
-  const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
-    Promise.resolve(),
-  );
-  const organization = {
+  return {
     supported: true,
-    hostSupport: true,
-    userId: "user-1",
-    readView: (): OrganizationView => view,
-    subscribeView: () => () => undefined,
+    command: vi.fn<(action: OrganizationCommandAction) => Promise<void>>(() =>
+      Promise.resolve(),
+    ),
+    openDialog: vi.fn<(dialog: OrganizationDialog) => void>(),
     register: vi.fn(
       (_key: string, _taskIds: readonly string[]) => () => undefined,
     ),
-    openDialog: vi.fn<(dialog: OrganizationDialog) => void>(),
-    command,
-    editAppearance: () => Promise.resolve(),
-    refresh: () => Promise.resolve(),
-  };
-  return {
-    view,
-    command,
-    organization,
     collaboratorRows: [] as Array<{
       readonly userId: string;
       readonly displayName: string;
     }>,
     mobile: false,
     setTaskKind: vi.fn<(request: unknown) => Promise<void>>(),
+    /** A tab's rights to its task, as the sheet reads them while it is open. */
+    tabRights: {
+      read: (): TabRights => tabRights,
+      subscribe: (listener: () => void): (() => void) => {
+        tabRightsListeners.add(listener);
+        return () => {
+          tabRightsListeners.delete(listener);
+        };
+      },
+      set: (next: TabRights): void => {
+        tabRights = next;
+        for (const listener of tabRightsListeners) listener();
+      },
+    },
   };
 });
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-
-function render(ui: ReactNode) {
-  return renderUi(
-    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
-  );
-}
-
-vi.mock("@/hooks/organization/organization-context", async (load) => {
-  const actual =
-    await load<typeof import("@/hooks/organization/organization-context")>();
-  const { organizationViewHookOverrides } =
-    await import("@/__tests__/organization-view-source");
-  return {
-    ...actual,
-    useOrganization: () => state.organization,
-    useOrganizationTasks: () => state.organization,
-    ...organizationViewHookOverrides(
-      () => state.organization.readView(),
-      actual.taskOrganization,
-    ),
-  };
-});
-
-vi.mock("@/lib/host", () => ({
-  useHostClient: () => ({}),
-}));
 
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
@@ -147,6 +135,16 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
   useIsMobileViewport: () => state.mobile,
 }));
+
+// The tab's own lookup of its task is covered with the tab's menu
+// (tab-appearance-menu.test.tsx); the sheet only has to read what it says.
+vi.mock("@/components/layout/tabs/tab-task-rights", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useTabTaskRights: () =>
+      useSyncExternalStore(state.tabRights.subscribe, state.tabRights.read),
+  };
+});
 
 // The Factory row is the real one. The task list and the computer it reads a
 // task's kind from are not stood up here (its own cases are in
@@ -194,6 +192,17 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: () => null,
 }));
 
+/** Inert: nothing in the panel sends a request through the client itself. */
+const organizationClient = new HostClient<HostRpcRegistry>({
+  registry: hostRpcRegistry,
+  invalidator: { invalidateHostScope: () => undefined },
+  messenger: new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "request-1",
+    handlers: {},
+  }),
+});
+
 function ownLabel(
   labelId: string,
   name: string,
@@ -206,6 +215,23 @@ function ownLabel(
     systemKey: null,
     name,
     color,
+    version: "0",
+  };
+}
+
+/** A label another person put on the task. */
+function otherPersonsLabel(
+  ownerId: string,
+  labelId: string,
+  name: string,
+): LabelDefinition {
+  return {
+    ownerId,
+    labelId,
+    kind: "custom",
+    systemKey: null,
+    name,
+    color: CYAN,
     version: "0",
   };
 }
@@ -232,33 +258,187 @@ function onTask(definition: LabelDefinition): TaskLabel {
 const BUG = ownLabel("bug", "Bug", BLUE);
 const DOCS = ownLabel("docs", "Docs", RED);
 const BACKEND = ownLabel("backend", "Backend", YELLOW);
-/** A label another person put on the task. */
-const ROADMAP: LabelDefinition = {
-  ownerId: "user-2",
-  labelId: "roadmap",
-  name: "Roadmap",
-  color: CYAN,
-  kind: "custom",
-  systemKey: null,
-  version: "0",
-};
+const ROADMAP = otherPersonsLabel("user-2", "roadmap", "Roadmap");
+
+/**
+ * The organization view with `catalog`, and the labels on the task: `null`
+ * for a task with no entry, as the host has none for a task still on its
+ * owner's computer.
+ */
+function viewOf(
+  catalog: readonly LabelDefinition[],
+  onTheTask: readonly LabelDefinition[] | null,
+): OrganizationView {
+  return {
+    catalog: [...catalog],
+    groups: { version: "0", groups: [], memberships: [] },
+    appearances: [],
+    taskLabels:
+      onTheTask === null
+        ? {}
+        : { [TASK_ID]: { labels: onTheTask.map(onTask), removed: [] } },
+    ready: true,
+    authenticationRequired: false,
+    pending: [],
+    failures: [],
+  };
+}
+
+/** The view as the host holds it once it has taken `action`. */
+function viewAfter(
+  view: OrganizationView,
+  action: OrganizationCommandAction,
+): OrganizationView {
+  if (action.kind === "catalog") {
+    const { command } = action;
+    if (command.operation === "create")
+      return {
+        ...view,
+        catalog: [
+          ...view.catalog,
+          ownLabel(command.labelId, command.name, command.color),
+        ],
+      };
+    if (command.operation === "update")
+      return {
+        ...view,
+        catalog: view.catalog.map((label) =>
+          label.labelId === command.labelId
+            ? { ...label, name: command.name, color: command.color }
+            : label,
+        ),
+      };
+    if (command.operation === "delete")
+      return {
+        ...view,
+        catalog: view.catalog.filter(
+          (label) => label.labelId !== command.labelId,
+        ),
+        taskLabels: Object.fromEntries(
+          Object.entries(view.taskLabels).map(([taskId, entry]) => [
+            taskId,
+            {
+              ...entry,
+              labels: entry.labels.filter(
+                (label) => label.labelId !== command.labelId,
+              ),
+            },
+          ]),
+        ),
+      };
+    return view;
+  }
+  if (action.kind !== "labels") return view;
+  const entry = view.taskLabels[action.taskId] ?? { labels: [], removed: [] };
+  let labels = entry.labels;
+  for (const operation of action.operations) {
+    if (operation.operation === "attach") {
+      const label = view.catalog.find(
+        (candidate) => candidate.labelId === operation.labelId,
+      );
+      if (label !== undefined) labels = [...labels, onTask(label)];
+    } else
+      labels = labels.filter(
+        (label) =>
+          label.ownerId !== operation.ownerId ||
+          label.labelId !== operation.labelId,
+      );
+  }
+  return {
+    ...view,
+    taskLabels: { ...view.taskLabels, [action.taskId]: { ...entry, labels } },
+  };
+}
+
+let viewSource = organizationViewSource(viewOf([], []));
+
+/** Publishes `view` as the host's next frame, through the subscription the panel reads. */
+function publish(view: OrganizationView): void {
+  act(() => {
+    viewSource.publish(view);
+  });
+}
 
 /** The labels the person can see, and which of them are on the task. */
 function seedLabels(
   catalog: readonly LabelDefinition[],
-  onTheTask: readonly LabelDefinition[],
+  onTheTask: readonly LabelDefinition[] | null,
 ): void {
-  state.view.catalog = [...catalog];
-  state.view.taskLabels = {
-    [TASK_ID]: { labels: onTheTask.map(onTask), removed: [] },
+  viewSource.publish(viewOf(catalog, onTheTask));
+}
+
+/** Every command the panel sends is taken by the host, and shown in the next view. */
+function hostTakesCommands(): void {
+  state.command.mockImplementation((action) => {
+    const current = viewSource.readView();
+    if (current !== undefined) viewSource.publish(viewAfter(current, action));
+    return Promise.resolve();
+  });
+}
+
+/** A command that stays out until the returned function lets it through. */
+function holdNextCommand(): () => Promise<void> {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  state.command.mockImplementationOnce(() => held);
+  return async () => {
+    await act(async () => {
+      release();
+      await held;
+    });
   };
+}
+
+function organizationValue(): OrganizationContextValue {
+  return {
+    client: organizationClient,
+    supported: state.supported,
+    hostSupport: true,
+    userId: "user-1",
+    readView: viewSource.readView,
+    subscribeView: viewSource.subscribeView,
+    register: state.register,
+    openDialog: (dialog) => state.openDialog(dialog),
+    command: (action) => state.command(action),
+    editAppearance: () => Promise.resolve(undefined),
+    refresh: () => Promise.resolve(undefined),
+  };
+}
+
+/** What the provider does with `openDialog`: the real host shows the dialog. */
+function DialogShell(props: {
+  readonly initial: OrganizationDialog | null;
+  readonly children: ReactNode;
+}) {
+  const [dialog, setDialog] = useState<OrganizationDialog | null>(
+    props.initial,
+  );
+  state.openDialog.mockImplementation(setDialog);
+  return (
+    <>
+      {props.children}
+      <OrganizationDialogHost dialog={dialog} onClose={() => setDialog(null)} />
+    </>
+  );
+}
+
+function render(ui: ReactNode, initial: OrganizationDialog | null) {
+  return renderUi(
+    <QueryClientProvider client={queryClient}>
+      <OrganizationContext value={organizationValue()}>
+        <DialogShell initial={initial}>{ui}</DialogShell>
+      </OrganizationContext>
+    </QueryClientProvider>,
+  );
 }
 
 beforeEach(() => {
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
-  state.organization.openDialog.mockReset();
-  state.organization.supported = true;
+  state.openDialog.mockReset();
+  state.supported = true;
   state.setTaskKind.mockReset();
   // A refused write settles the Factory row at once, so no pressed state
   // outlives the case that pressed it.
@@ -267,7 +447,12 @@ beforeEach(() => {
   );
   state.mobile = false;
   state.collaboratorRows.length = 0;
-  seedLabels([BUG, DOCS, BACKEND], []);
+  state.tabRights.set({
+    canEdit: false,
+    rightsUnknown: false,
+    isFetching: false,
+  });
+  viewSource = organizationViewSource(viewOf([BUG, DOCS, BACKEND], []));
   const randomUuid = vi
     .spyOn(crypto, "randomUUID")
     .mockReturnValue(NEW_LABEL_ID);
@@ -305,6 +490,7 @@ function renderContextMenu(options: MenuOptions): void {
         />
       </ContextMenuContent>
     </ContextMenu>,
+    null,
   );
   fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
 }
@@ -312,14 +498,21 @@ function renderContextMenu(options: MenuOptions): void {
 function renderDropdown(): void {
   render(
     <TaskOrganizationDropdown taskId={TASK_ID} canEdit title="Fix login" />,
+    null,
   );
 }
 
-/** The task's right-click menu with its Labels panel open. */
-async function openPanel(options: MenuOptions): Promise<UserEvent> {
+/**
+ * The task's right-click menu with its Labels panel open. It is opened by a
+ * click that sends no pointer events: jsdom has no layout for Radix's pointer
+ * grace to follow, so a pointer that travelled from the Labels row into the
+ * panel would be read as leaving the submenu (the pointer cases below lay the
+ * menu out themselves).
+ */
+function openPanel(options: MenuOptions): UserEvent {
   const user = userEvent.setup();
   renderContextMenu(options);
-  await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
   return user;
 }
 
@@ -328,7 +521,7 @@ async function openDropdownPanel(): Promise<UserEvent> {
   const user = userEvent.setup();
   renderDropdown();
   await user.click(screen.getByRole("button", { name: "Organize Fix login" }));
-  await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
   return user;
 }
 
@@ -343,7 +536,14 @@ function ownRow(name: string | RegExp): HTMLElement {
   return screen.getByRole("menuitemcheckbox", { name });
 }
 
-function commands(): readonly OrganizationAction[] {
+/** The names of the person's own labels, in the order the panel lists them. */
+function listedNames(): readonly (string | null)[] {
+  return [...document.querySelectorAll("[data-label-id]")].map(
+    (row) => row.textContent,
+  );
+}
+
+function commands(): readonly OrganizationCommandAction[] {
   return state.command.mock.calls.map(([action]) => action);
 }
 
@@ -398,6 +598,43 @@ async function openLabelEditor(
 ): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: `Edit ${name}` }));
   return editorForm(`Edit ${name}`);
+}
+
+/**
+ * Boxes for what jsdom does not lay out, with the Labels panel at the right
+ * of the menu and "Task appearance" just under "Labels": what Radix builds
+ * the pointer grace area from.
+ */
+function layOutMenu(): void {
+  const place = (element: Element, box: DOMRect): void => {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(box);
+  };
+  place(
+    screen.getByRole("menuitem", { name: "Labels" }),
+    new DOMRect(0, 0, 200, 32),
+  );
+  place(
+    screen.getByRole("menuitem", { name: "Task appearance" }),
+    new DOMRect(0, 32, 200, 32),
+  );
+  const panel = screen.getByRole("menu", { name: /Labels/ });
+  place(panel, new DOMRect(204, 0, 240, 300));
+  // Without a viewport, Radix's placement has no room to the right of the
+  // menu and moves the panel to its left, away from the pointer's path.
+  const root = document.documentElement;
+  Object.defineProperty(root, "clientWidth", {
+    configurable: true,
+    value: 1024,
+  });
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    value: 768,
+  });
+  onTestFinished(() => {
+    Reflect.deleteProperty(root, "clientWidth");
+    Reflect.deleteProperty(root, "clientHeight");
+  });
+  panel.dataset.side = "right";
 }
 
 describe("the Labels panel in a task's menu", () => {
@@ -469,24 +706,76 @@ describe("the Labels panel in a task's menu", () => {
     });
   });
 
+  describe("the pointer crossing the menu", () => {
+    it("keeps the panel open when the pointer goes from Labels toward it across Task appearance, and its field takes focus on arrival", async () => {
+      const user = openPanel(EDITOR);
+      layOutMenu();
+      const labels = screen.getByRole("menuitem", { name: "Labels" });
+      const taskAppearance = screen.getByRole("menuitem", {
+        name: "Task appearance",
+      });
+
+      await user.pointer({
+        target: labels,
+        coords: { clientX: 100, clientY: 16 },
+      });
+      await user.pointer({
+        target: taskAppearance,
+        coords: { clientX: 150, clientY: 45 },
+      });
+
+      expect(searchField()).toBeTruthy();
+      expect(document.activeElement).not.toBe(taskAppearance);
+
+      await user.pointer({
+        target: searchField(),
+        coords: { clientX: 260, clientY: 20 },
+      });
+
+      expect(document.activeElement).toBe(searchField());
+    });
+
+    it("keeps the panel and the draft of a label being edited while the pointer crosses the menu beside it, and gives the name field focus back on return", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+      await user.type(nameField(form), "Chor");
+      layOutMenu();
+      const taskAppearance = screen.getByRole("menuitem", {
+        name: "Task appearance",
+      });
+
+      await user.pointer({
+        target: taskAppearance,
+        coords: { clientX: 60, clientY: 45 },
+      });
+
+      expect(document.activeElement).toBe(taskAppearance);
+      expect(editorForm("New label")).toBe(form);
+      expect(nameField(form).value).toBe("Chor");
+
+      await user.pointer({
+        target: form,
+        coords: { clientX: 260, clientY: 20 },
+      });
+
+      expect(document.activeElement).toBe(nameField(form));
+      expect(nameField(form).value).toBe("Chor");
+    });
+  });
+
   describe("search", () => {
     it("only filters: it hides what does not match, ignoring case, and creates nothing", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       await user.type(searchField(), "BAC");
 
-      expect(
-        screen.queryByRole("menuitemcheckbox", { name: "Bug" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("menuitemcheckbox", { name: "Docs" }),
-      ).toBeNull();
-      expect(ownRow("Backend")).toBeTruthy();
+      expect(listedNames()).toEqual(["Backend"]);
       expect(state.command).not.toHaveBeenCalled();
     });
 
     it("ticks the first match on Enter, keeps the menu open, and clears the field", async () => {
-      const user = await openPanel(EDITOR);
+      hostTakesCommands();
+      const user = openPanel(EDITOR);
 
       await user.type(searchField(), "b{Enter}");
 
@@ -494,17 +783,18 @@ describe("the Labels panel in a task's menu", () => {
         {
           kind: "labels",
           taskId: TASK_ID,
-          operations: [{ operation: "attach", labelId: "bug" }],
+          operations: [{ operation: "attach", labelId: "backend" }],
         },
       ]);
       expect(screen.getByRole("menu", { name: /Labels/ })).toBeTruthy();
       expect(searchField().value).toBe("");
-      expect(ownRow("Docs")).toBeTruthy();
+      expect(ownRow("Backend").getAttribute("aria-checked")).toBe("true");
     });
 
     it("unticks a first match that is already on the task", async () => {
+      hostTakesCommands();
       seedLabels([BUG, DOCS, BACKEND], [BUG]);
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       await user.type(searchField(), "bug{Enter}");
 
@@ -517,17 +807,16 @@ describe("the Labels panel in a task's menu", () => {
           ],
         },
       ]);
+      expect(ownRow("Bug").getAttribute("aria-checked")).toBe("false");
     });
 
     it("says no label matches and creates nothing on Enter", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       await user.type(searchField(), "zebra{Enter}");
 
       expect(screen.getByRole("status").textContent).toBe("No labels match.");
-      expect(
-        screen.queryByRole("menuitemcheckbox", { name: "Bug" }),
-      ).toBeNull();
+      expect(listedNames()).toEqual([]);
       expect(state.command).not.toHaveBeenCalled();
     });
 
@@ -536,7 +825,7 @@ describe("the Labels panel in a task's menu", () => {
         [BUG, ROADMAP],
         [ROADMAP, systemLabel("imported", "Imported")],
       );
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       expect(groupNames()).toEqual(["Labels from others", "System labels"]);
 
       await user.type(searchField(), "road");
@@ -554,11 +843,163 @@ describe("the Labels panel in a task's menu", () => {
       await user.type(searchField(), "bug");
       expect(groupNames()).toEqual([]);
     });
+
+    it("highlights no first match, and ticks nothing on Enter, while a label is being edited", async () => {
+      const user = openPanel(EDITOR);
+      await user.type(searchField(), "b");
+      expect(document.querySelector("[data-active]")).not.toBeNull();
+
+      await openNewLabelEditor(user);
+      expect(document.querySelector("[data-active]")).toBeNull();
+      await user.click(searchField());
+      await user.keyboard("{Enter}");
+
+      expect(state.command).not.toHaveBeenCalled();
+    });
+
+    it("leaves the keys of an input method's composition to it", async () => {
+      const user = openPanel(EDITOR);
+      await user.type(searchField(), "b");
+
+      fireEvent.keyDown(searchField(), { key: "Enter", isComposing: true });
+      // Safari reports the Enter that confirms composed text only by its key code.
+      fireEvent.keyDown(searchField(), { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(searchField(), { key: "ArrowDown", isComposing: true });
+
+      expect(document.activeElement).toBe(searchField());
+      // A press that ticked would reach the host a moment later.
+      await user.click(searchField());
+      expect(state.command).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the order of the list", () => {
+    it("lists the person's labels by name, ignoring case, whatever order the host sends them", () => {
+      seedLabels(
+        [
+          ownLabel("c", "cherry", BLUE),
+          ownLabel("b", "Banana", RED),
+          ownLabel("a", "apple", YELLOW),
+        ],
+        [],
+      );
+      openPanel(EDITOR);
+
+      expect(listedNames()).toEqual(["apple", "Banana", "cherry"]);
+    });
+
+    it("puts a new label in its place at once, and leaves it there when the host's copy lands", async () => {
+      hostTakesCommands();
+      seedLabels([BACKEND, DOCS], []);
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+
+      await user.type(nameField(form), "Chores{Enter}");
+
+      expect(listedNames()).toEqual(["Backend", "Chores", "Docs"]);
+    });
+
+    it("lists labels from others by owner, then by name", () => {
+      const alexsZeta = otherPersonsLabel("user-3", "zeta", "Zeta");
+      seedLabels(
+        [BUG],
+        [ROADMAP, alexsZeta, otherPersonsLabel("user-2", "alpha", "Alpha")],
+      );
+      state.collaboratorRows.push(
+        { userId: "user-2", displayName: "Priya Shah" },
+        { userId: "user-3", displayName: "Alex Kim" },
+      );
+      openPanel(EDITOR);
+
+      expect(
+        within(screen.getByRole("group", { name: "Labels from others" }))
+          .getAllByRole("menuitem")
+          .map((row) => row.getAttribute("aria-label")),
+      ).toEqual([
+        "Copy Zeta from Alex Kim to my labels",
+        "Copy Alpha from Priya Shah to my labels",
+        "Copy Roadmap from Priya Shah to my labels",
+      ]);
+    });
+
+    it("tells two people's labels of one name apart by their owner", () => {
+      seedLabels(
+        [BUG],
+        [
+          otherPersonsLabel("user-2", "urgent-2", "Urgent"),
+          otherPersonsLabel("user-3", "urgent-3", "Urgent"),
+        ],
+      );
+      state.collaboratorRows.push(
+        { userId: "user-2", displayName: "Priya Shah" },
+        { userId: "user-3", displayName: "Alex Kim" },
+      );
+      openPanel(EDITOR);
+
+      expect(
+        screen.getByRole("menuitem", {
+          name: "Copy Urgent from Priya Shah to my labels",
+        }),
+      ).not.toBe(
+        screen.getByRole("menuitem", {
+          name: "Copy Urgent from Alex Kim to my labels",
+        }),
+      );
+    });
+  });
+
+  describe("ticking", () => {
+    it("ticks a label and shows it ticked once the host has taken it", async () => {
+      hostTakesCommands();
+      const user = openPanel(EDITOR);
+      expect(ownRow("Bug").getAttribute("aria-checked")).toBe("false");
+
+      await user.click(ownRow("Bug"));
+
+      expect(commands()).toEqual([
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: "bug" }],
+        },
+      ]);
+      expect(screen.getByRole("menu", { name: /Labels/ })).toBeTruthy();
+      expect(ownRow("Bug").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("lets another label be ticked while one is on its way, and only the one on its way refuses presses", async () => {
+      const release = holdNextCommand();
+      const user = openPanel(EDITOR);
+
+      await user.click(ownRow("Bug"));
+      await user.click(ownRow("Docs"));
+      await user.click(ownRow("Bug"));
+
+      expect(commands()).toEqual([
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: "bug" }],
+        },
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: "docs" }],
+        },
+      ]);
+      expect(ownRow("Bug").getAttribute("aria-disabled")).toBe("true");
+      expect(ownRow("Docs").getAttribute("aria-disabled")).toBeNull();
+
+      await release();
+      await waitFor(() =>
+        expect(ownRow("Bug").getAttribute("aria-disabled")).toBeNull(),
+      );
+    });
   });
 
   describe("New label", () => {
     it("opens an editor under the list on the next colour the person has not used", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       const form = await openNewLabelEditor(user);
 
@@ -587,7 +1028,7 @@ describe("the Labels panel in a task's menu", () => {
       ],
     ] as const)("starts on %s", async (_title, catalog, expected) => {
       seedLabels(catalog, []);
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       expect(chosenColor(await openNewLabelEditor(user))).toBe(expected);
     });
@@ -596,14 +1037,15 @@ describe("the Labels panel in a task's menu", () => {
       ["what was searched when nothing matched", "  zebra ", "zebra"],
       ["empty when something matched", "bug", ""],
     ] as const)("starts its name as %s", async (_title, search, expected) => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       await user.type(searchField(), search);
 
       expect(nameField(await openNewLabelEditor(user)).value).toBe(expected);
     });
 
-    it("creates the label and puts it on the task with Enter, then clears the search", async () => {
-      const user = await openPanel(EDITOR);
+    it("creates the label and puts it on the task with Enter, shows it ticked, and clears the search", async () => {
+      hostTakesCommands();
+      const user = openPanel(EDITOR);
       await user.type(searchField(), "zebra");
       const form = await openNewLabelEditor(user);
       expect(document.activeElement).toBe(nameField(form));
@@ -629,11 +1071,12 @@ describe("the Labels panel in a task's menu", () => {
       ]);
       expect(screen.queryByRole("form")).toBeNull();
       expect(searchField().value).toBe("");
+      expect(ownRow("Chores").getAttribute("aria-checked")).toBe("true");
     });
 
     it("keeps the editor and what was typed when the host refuses the label", async () => {
       state.command.mockRejectedValueOnce(new Error("refused"));
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
 
       await user.type(nameField(form), "Chores{Enter}");
@@ -642,8 +1085,26 @@ describe("the Labels panel in a task's menu", () => {
       expect(nameField(editorForm("New label")).value).toBe("Chores");
     });
 
+    it("closes the editor and leaves the new label unticked when only its attach is refused", async () => {
+      state.command.mockImplementation((action) => {
+        if (action.kind === "labels") return Promise.reject(new Error("no"));
+        const current = viewSource.readView();
+        if (current !== undefined)
+          viewSource.publish(viewAfter(current, action));
+        return Promise.resolve();
+      });
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+
+      await user.type(nameField(form), "Chores{Enter}");
+
+      expect(commands()).toHaveLength(2);
+      expect(screen.queryByRole("form")).toBeNull();
+      expect(ownRow("Chores").getAttribute("aria-checked")).toBe("false");
+    });
+
     it("sends nothing when cancelled, and focus goes back to New label", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "Chores");
 
@@ -659,20 +1120,23 @@ describe("the Labels panel in a task's menu", () => {
 
   describe("editing a label", () => {
     it("opens in place of the row and renames and recolours it", async () => {
-      const user = await openPanel(EDITOR);
+      hostTakesCommands();
+      const user = openPanel(EDITOR);
 
-      const form = await openLabelEditor(user, "Docs");
+      const form = await openLabelEditor(user, "Bug");
 
       expect(
-        screen.queryByRole("menuitemcheckbox", { name: "Docs" }),
+        screen.queryByRole("menuitemcheckbox", { name: "Bug" }),
       ).toBeNull();
-      expect(form.previousElementSibling?.contains(ownRow("Bug"))).toBe(true);
-      expect(form.nextElementSibling?.contains(ownRow("Backend"))).toBe(true);
-      expect(nameField(form).value).toBe("Docs");
-      expect(chosenColor(form)).toBe("Red");
+      expect(form.previousElementSibling?.contains(ownRow("Backend"))).toBe(
+        true,
+      );
+      expect(form.nextElementSibling?.contains(ownRow("Docs"))).toBe(true);
+      expect(nameField(form).value).toBe("Bug");
+      expect(chosenColor(form)).toBe("Blue");
 
       await user.clear(nameField(form));
-      await user.type(nameField(form), "Guides");
+      await user.type(nameField(form), "Defect");
       await user.click(colorRadio(form, "Purple"));
       await user.click(within(form).getByRole("button", { name: "Save" }));
 
@@ -681,18 +1145,18 @@ describe("the Labels panel in a task's menu", () => {
           kind: "catalog",
           command: {
             operation: "update",
-            labelId: "docs",
-            name: "Guides",
+            labelId: "bug",
+            name: "Defect",
             color: PURPLE,
           },
         },
       ]);
       expect(screen.queryByRole("form")).toBeNull();
-      expect(document.activeElement).toBe(ownRow("Docs"));
+      expect(document.activeElement).toBe(ownRow("Defect"));
     });
 
     it("just closes when saved unchanged", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.click(within(form).getByRole("button", { name: "Save" }));
@@ -702,7 +1166,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("asks once before deleting, and Keep sends nothing", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.click(within(form).getByRole("button", { name: "Delete" }));
@@ -717,8 +1181,9 @@ describe("the Labels panel in a task's menu", () => {
       );
     });
 
-    it("deletes the label from the catalog once the question is answered Delete", async () => {
-      const user = await openPanel(EDITOR);
+    it("deletes the label once the question is answered Delete, and the list drops it", async () => {
+      hostTakesCommands();
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
       await user.click(within(form).getByRole("button", { name: "Delete" }));
 
@@ -728,6 +1193,36 @@ describe("the Labels panel in a task's menu", () => {
         { kind: "catalog", command: { operation: "delete", labelId: "docs" } },
       ]);
       expect(screen.queryByRole("form")).toBeNull();
+      expect(listedNames()).toEqual(["Backend", "Bug"]);
+    });
+
+    it("sends nothing while the delete question is open, whatever is pressed in the editor", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Docs");
+      await user.click(within(form).getByRole("button", { name: "Delete" }));
+
+      await user.click(colorRadio(form, "Purple"));
+      await user.keyboard("{Enter}");
+      fireEvent.submit(form);
+
+      expect(state.command).not.toHaveBeenCalled();
+    });
+
+    it("closes the editor, and hands the search its focus, when the label goes before its delete is answered", async () => {
+      const release = holdNextCommand();
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Docs");
+      await user.click(within(form).getByRole("button", { name: "Delete" }));
+      await user.click(within(form).getByRole("button", { name: "Delete" }));
+      expect(commands()).toHaveLength(1);
+
+      publish(viewOf([BUG, BACKEND], []));
+
+      expect(screen.queryByRole("form")).toBeNull();
+      expect(document.activeElement).toBe(searchField());
+      await release();
+      await user.type(searchField(), "zebra");
+      expect(screen.getByRole("status").textContent).toBe("No labels match.");
     });
   });
 
@@ -743,7 +1238,7 @@ describe("the Labels panel in a task's menu", () => {
         "You already have a label named “Bug”.",
       ],
     ] as const)("%s on a new label", async (_title, typed, message) => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
 
       await user.type(nameField(form), `${typed}{Enter}`);
@@ -754,7 +1249,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("withdraws its refusal as soon as the name changes", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       await user.type(nameField(form), "bug{Enter}");
       expect(within(form).getByRole("alert")).toBeTruthy();
@@ -765,7 +1260,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("refuses renaming a label to another of the person's labels", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.clear(nameField(form));
@@ -777,8 +1272,42 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
+    it("refuses renaming a label to a system label's name", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Docs");
+
+      await user.clear(nameField(form));
+      await user.type(nameField(form), "Factory{Enter}");
+
+      expect(within(form).getByRole("alert").textContent).toBe(
+        SYSTEM_NAME_REFUSAL,
+      );
+      expect(state.command).not.toHaveBeenCalled();
+    });
+
+    it("lets a label that already has a system label's name keep it through a recolour", async () => {
+      seedLabels([ownLabel("factory", "Factory", BLUE), DOCS], []);
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Factory");
+
+      await user.click(colorRadio(form, "Red"));
+      await user.click(within(form).getByRole("button", { name: "Save" }));
+
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "update",
+            labelId: "factory",
+            name: "Factory",
+            color: RED,
+          },
+        },
+      ]);
+    });
+
     it("lets a label change the case of its own name", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.clear(nameField(form));
@@ -804,7 +1333,7 @@ describe("the Labels panel in a task's menu", () => {
         [
           BUG,
           ROADMAP,
-          { ...ROADMAP, labelId: "elsewhere", name: "Elsewhere" },
+          otherPersonsLabel("user-2", "elsewhere", "Elsewhere"),
           systemLabel("imported", "Imported"),
         ],
         [
@@ -819,9 +1348,9 @@ describe("the Labels panel in a task's menu", () => {
       });
     }
 
-    it("puts the system labels last, after the labels from others", async () => {
+    it("puts the system labels last, after the labels from others", () => {
       seedSharedImportedTask();
-      await openPanel(EDITOR);
+      openPanel(EDITOR);
 
       expect(groupNames()).toEqual(["Labels from others", "System labels"]);
       const newLabel = screen.getByRole("button", { name: "New label" });
@@ -838,7 +1367,7 @@ describe("the Labels panel in a task's menu", () => {
 
     it("shows Factory and a locked Imported there, and never Automation", async () => {
       seedSharedImportedTask();
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const system = screen.getByRole("group", { name: "System labels" });
       const imported = within(system).getByRole("menuitemcheckbox", {
         name: "Imported",
@@ -857,9 +1386,9 @@ describe("the Labels panel in a task's menu", () => {
       expect(screen.queryByText("Automation")).toBeNull();
     });
 
-    it("leaves Imported out of a task that does not carry it", async () => {
+    it("leaves Imported out of a task that does not carry it", () => {
       seedLabels([BUG, systemLabel("imported", "Imported")], []);
-      await openPanel(EDITOR);
+      openPanel(EDITOR);
 
       const system = screen.getByRole("group", { name: "System labels" });
       expect(within(system).getAllByRole("menuitemcheckbox")).toHaveLength(1);
@@ -869,7 +1398,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("makes the task a factory from Factory, and closes the menu as it always has", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       await user.click(ownRow(/^Factory/));
 
@@ -882,9 +1411,9 @@ describe("the Labels panel in a task's menu", () => {
       expect(screen.queryByRole("menu")).toBeNull();
     });
 
-    it("lists what others put on the task read-only, with the owner's name", async () => {
+    it("lists what others put on the task read-only, with the owner's name", () => {
       seedSharedImportedTask();
-      await openPanel(EDITOR);
+      openPanel(EDITOR);
       const others = screen.getByRole("group", { name: "Labels from others" });
 
       expect(within(others).getByText("Roadmap")).toBeTruthy();
@@ -897,35 +1426,48 @@ describe("the Labels panel in a task's menu", () => {
       expect(screen.queryByText("Elsewhere")).toBeNull();
     });
 
-    it("names an owner the task's people list lacks by their account", async () => {
+    it("names an owner the task's people list lacks by their account", () => {
       seedSharedImportedTask();
       state.collaboratorRows.length = 0;
-      await openPanel(EDITOR);
+      openPanel(EDITOR);
 
-      expect(screen.getByText("Shared · user-2")).toBeTruthy();
+      expect(
+        screen.getByRole("menuitem", {
+          name: "Copy Roadmap from Shared · user-2 to my labels",
+        }),
+      ).toBeTruthy();
     });
 
     it("copies another person's label through the copy window, and closes the menu", async () => {
       seedSharedImportedTask();
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
 
       await user.click(
-        screen.getByRole("menuitem", { name: "Copy Roadmap to my labels" }),
+        screen.getByRole("menuitem", {
+          name: "Copy Roadmap from Priya Shah to my labels",
+        }),
       );
 
-      expect(state.organization.openDialog).toHaveBeenCalledExactlyOnceWith({
+      expect(state.openDialog).toHaveBeenCalledExactlyOnceWith({
         kind: "copy-label",
         taskId: TASK_ID,
         label: onTask(ROADMAP),
       });
       expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen.getByRole("dialog", { name: "Copy to my labels" }),
+      ).toBeTruthy();
     });
   });
 
   describe("keyboard", () => {
     it("walks the field and the rows with Up and Down, skipping pencils, and wraps", async () => {
       seedLabels([BUG, DOCS, BACKEND, ROADMAP], [ROADMAP]);
-      const user = await openPanel(EDITOR);
+      state.collaboratorRows.push({
+        userId: "user-2",
+        displayName: "Priya Shah",
+      });
+      const user = openPanel(EDITOR);
       searchField().focus();
       const seen: Array<string | null> = [];
 
@@ -936,11 +1478,11 @@ describe("the Labels panel in a task's menu", () => {
 
       expect(seen).toEqual([
         "Search labels",
+        "Backend",
         "Bug",
         "Docs",
-        "Backend",
         "New label",
-        "Copy Roadmap to my labels",
+        "Copy Roadmap from Priya Shah to my labels",
         "FactorySystem",
       ]);
       expect(focused()).toBe("Search labels");
@@ -949,10 +1491,10 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("sends a character typed on a row to the search field", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       searchField().focus();
       await user.keyboard("{ArrowDown}");
-      expect(focused()).toBe("Bug");
+      expect(focused()).toBe("Backend");
 
       await user.keyboard("d");
 
@@ -961,7 +1503,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("keeps Tab inside the panel, from its last control to its first and back", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       screen.getByRole("button", { name: "New label" }).focus();
 
       await user.tab();
@@ -974,7 +1516,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("reaches a label's pencil with Tab", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       ownRow("Bug").focus();
 
       await user.tab();
@@ -985,7 +1527,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("offers the nine colours by name, Tab stops on the chosen one, and Left and Right choose", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
       expect(
         within(form)
@@ -1013,7 +1555,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("steps back one level per Escape: the question, the editor, the panel, then the menu", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Bug");
       await user.click(within(form).getByRole("button", { name: "Delete" }));
       expect(form.textContent).toContain("from every task?");
@@ -1042,6 +1584,41 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
+    it("closes the editor, not the panel, on an Escape pressed on a row of the list", async () => {
+      const user = openPanel(EDITOR);
+      await openLabelEditor(user, "Bug");
+      ownRow("Docs").focus();
+
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("form")).toBeNull();
+      expect(searchField()).toBeTruthy();
+    });
+
+    it("closes the delete question, not the editor, on an Escape pressed on a row of the list", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Bug");
+      await user.click(within(form).getByRole("button", { name: "Delete" }));
+      ownRow("Docs").focus();
+
+      await user.keyboard("{Escape}");
+
+      expect(form.textContent).not.toContain("from every task?");
+      expect(editorForm("Edit Bug")).toBe(form);
+    });
+
+    it("steps the panel back from an Escape pressed in the menu beside it", async () => {
+      const user = openPanel(EDITOR);
+      const form = await openLabelEditor(user, "Bug");
+      screen.getByRole("menuitem", { name: "Task appearance" }).focus();
+
+      await user.keyboard("{Escape}");
+
+      expect(form.isConnected).toBe(false);
+      expect(searchField()).toBeTruthy();
+      expect(screen.getAllByRole("menu").length).toBeGreaterThan(0);
+    });
+
     it("steps back from the panel to Labels, not out of the menu, in the dropdown too", async () => {
       const user = await openDropdownPanel();
       searchField().focus();
@@ -1056,7 +1633,7 @@ describe("the Labels panel in a task's menu", () => {
     });
 
     it("creates a label with the keyboard alone, choosing its colour with the arrow keys", async () => {
-      const user = await openPanel(EDITOR);
+      const user = openPanel(EDITOR);
       searchField().focus();
       await user.keyboard("{ArrowUp}{ArrowUp}");
       expect(focused()).toBe("New label");
@@ -1090,9 +1667,9 @@ describe("the Labels panel in a task's menu", () => {
 
     it("shows the labels read-only: rows disabled, no pencils, no New label, Enter ticks nothing", async () => {
       seedLabels([BUG, DOCS, BACKEND], [BUG]);
-      const user = await openPanel(READ_ONLY);
+      const user = openPanel(READ_ONLY);
 
-      for (const name of ["Bug", "Docs", "Backend"])
+      for (const name of ["Backend", "Bug", "Docs"])
         expect(ownRow(name).hasAttribute("disabled")).toBe(true);
       expect(ownRow("Bug").getAttribute("aria-checked")).toBe("true");
       expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
@@ -1106,31 +1683,35 @@ describe("the Labels panel in a task's menu", () => {
 
     it("still copies another person's label", async () => {
       seedLabels([BUG, ROADMAP], [ROADMAP]);
-      const user = await openPanel(READ_ONLY);
+      const user = openPanel(READ_ONLY);
 
       await user.click(
-        screen.getByRole("menuitem", { name: "Copy Roadmap to my labels" }),
+        screen.getByRole("menuitem", {
+          name: /^Copy Roadmap from .* to my labels$/,
+        }),
       );
 
-      expect(state.organization.openDialog).toHaveBeenCalledOnce();
+      expect(state.openDialog).toHaveBeenCalledOnce();
     });
 
-    it("cannot change or copy anything while the host does not take organization commands", async () => {
+    it("cannot change or copy anything while the host does not take organization commands", () => {
       seedLabels([BUG, ROADMAP], [ROADMAP]);
-      state.organization.supported = false;
-      await openPanel(EDITOR);
+      state.supported = false;
+      openPanel(EDITOR);
 
       expect(
         screen
-          .getByRole("menuitem", { name: "Copy Roadmap to my labels" })
+          .getByRole("menuitem", {
+            name: /^Copy Roadmap from .* to my labels$/,
+          })
           .getAttribute("aria-disabled"),
       ).toBe("true");
       expect(ownRow("Bug").hasAttribute("disabled")).toBe(true);
       expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
     });
 
-    it("keeps a tab's labels read-only while a computer serves, even where the cloud lists the task", async () => {
-      await openPanel({ canEdit: false, poolLabelFallback: true });
+    it("keeps a tab's labels read-only while a computer serves, even where the cloud lists the task", () => {
+      openPanel({ canEdit: false, poolLabelFallback: true });
 
       expect(ownRow("Bug").hasAttribute("disabled")).toBe(true);
     });
@@ -1146,7 +1727,7 @@ describe("the Labels panel in a task's menu", () => {
           },
         ],
       });
-      const user = await openPanel({ canEdit: false, poolLabelFallback: true });
+      const user = openPanel({ canEdit: false, poolLabelFallback: true });
 
       expect(ownRow("Bug").hasAttribute("disabled")).toBe(false);
       await user.click(ownRow("Bug"));
@@ -1156,6 +1737,23 @@ describe("the Labels panel in a task's menu", () => {
           taskId: TASK_ID,
           operations: [{ operation: "attach", labelId: "bug" }],
         },
+      ]);
+    });
+  });
+
+  describe("a task with no label entry yet", () => {
+    it("offers its own editor New label and the pencils, and holds ticking until the entry exists", async () => {
+      seedLabels([BUG, DOCS, BACKEND], null);
+      const user = openPanel(EDITOR);
+
+      expect(ownRow("Bug").hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name: "Edit Bug" })).toBeTruthy();
+      const form = await openNewLabelEditor(user);
+      await user.type(nameField(form), "Chores{Enter}");
+
+      expect(commands().map((action) => action.kind)).toEqual([
+        "catalog",
+        "labels",
       ]);
     });
   });
@@ -1186,56 +1784,17 @@ describe("the Labels sheet on a phone", () => {
     rights: { kind: "row", canEdit: true },
   } as const satisfies OrganizationDialog;
 
-  function renderSheet(dialog: OrganizationDialog): () => void {
-    const onClose = vi.fn();
-    render(<OrganizationDialogHost dialog={dialog} onClose={onClose} />);
-    return onClose;
-  }
-
   beforeEach(() => {
     state.mobile = true;
   });
 
-  it("makes Labels one row of the right-click menu that asks for the sheet", async () => {
+  it("opens from the Labels row of the right-click menu, which is no submenu there", async () => {
     const user = userEvent.setup();
-    renderContextMenu({ canEdit: false, poolLabelFallback: true });
+    renderContextMenu(EDITOR);
 
     const labels = screen.getByRole("menuitem", { name: "Labels" });
     expect(labels.getAttribute("aria-haspopup")).toBeNull();
     await user.click(labels);
-
-    expect(state.organization.openDialog).toHaveBeenCalledExactlyOnceWith({
-      kind: "task-labels-sheet",
-      taskId: TASK_ID,
-      canEdit: false,
-      poolLabelFallback: true,
-      rightsUnknown: false,
-      title: "Fix login",
-    });
-    expect(screen.queryByRole("textbox")).toBeNull();
-  });
-
-  it("does the same from the dropdown", async () => {
-    const user = userEvent.setup();
-    renderDropdown();
-    await user.click(
-      screen.getByRole("button", { name: "Organize Fix login" }),
-    );
-
-    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(state.organization.openDialog).toHaveBeenCalledExactlyOnceWith({
-      kind: "task-labels-sheet",
-      taskId: TASK_ID,
-      canEdit: true,
-      poolLabelFallback: false,
-      rightsUnknown: false,
-      title: "Fix login",
-    });
-  });
-
-  it("is titled Labels with the task's title, and its rows are checkboxes", () => {
-    renderSheet(sheet);
 
     const dialog = screen.getByRole("dialog", { name: "Labels" });
     expect(within(dialog).getByText("Fix login")).toBeTruthy();
@@ -1245,8 +1804,79 @@ describe("the Labels sheet on a phone", () => {
     expect(document.activeElement).not.toBe(searchField());
   });
 
+  it("opens from the dropdown too", async () => {
+    const user = userEvent.setup();
+    renderDropdown();
+    await user.click(
+      screen.getByRole("button", { name: "Organize Fix login" }),
+    );
+
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
+  });
+
+  it("is read-only for a row the person may not change", async () => {
+    const user = userEvent.setup();
+    renderContextMenu({ canEdit: false, poolLabelFallback: false });
+
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(
+      screen.getByRole("checkbox", { name: "Bug" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+  });
+
+  it("reads a tab's rights while it is open: New label and the ticks arrive with them", async () => {
+    const user = userEvent.setup();
+    renderContextMenu({ canEdit: false, poolLabelFallback: true });
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+    expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
+    expect(
+      screen.getByRole("checkbox", { name: "Bug" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    act(() => {
+      state.tabRights.set({
+        canEdit: true,
+        rightsUnknown: false,
+        isFetching: false,
+      });
+    });
+
+    expect(screen.getByRole("button", { name: "New label" })).toBeTruthy();
+    expect(
+      screen.getByRole("checkbox", { name: "Bug" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("closes an editor that is open when the tab's rights go", async () => {
+    state.tabRights.set({
+      canEdit: true,
+      rightsUnknown: false,
+      isFetching: false,
+    });
+    const user = userEvent.setup();
+    renderContextMenu({ canEdit: false, poolLabelFallback: true });
+    await user.click(screen.getByRole("menuitem", { name: "Labels" }));
+    await openLabelEditor(user, "Bug");
+
+    act(() => {
+      state.tabRights.set({
+        canEdit: false,
+        rightsUnknown: false,
+        isFetching: false,
+      });
+    });
+
+    expect(screen.queryByRole("form")).toBeNull();
+  });
+
   it("ticks a label and stays open", async () => {
-    const onClose = renderSheet(sheet);
+    hostTakesCommands();
+    render(null, sheet);
 
     await userEvent
       .setup()
@@ -1259,42 +1889,62 @@ describe("the Labels sheet on a phone", () => {
         operations: [{ operation: "attach", labelId: "bug" }],
       },
     ]);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Bug" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   it("closes from Done", async () => {
-    const onClose = renderSheet(sheet);
+    render(null, sheet);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Done" }));
 
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("closes once a Factory press has switched the task's kind", async () => {
-    const onClose = renderSheet(sheet);
+    render(null, sheet);
 
     await userEvent
       .setup()
       .click(screen.getByRole("checkbox", { name: /^Factory/ }));
 
     expect(state.setTaskKind).toHaveBeenCalledOnce();
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("steps back one level per Escape and closes at the last", async () => {
     const user = userEvent.setup();
-    const onClose = renderSheet(sheet);
+    render(null, sheet);
     await openLabelEditor(user, "Bug");
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("form")).toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
     expect(document.activeElement).toBe(
       screen.getByRole("checkbox", { name: "Bug" }),
     );
 
     await user.keyboard("{Escape}");
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("steps back from an Escape pressed on Done: the open editor closes first, then the sheet", async () => {
+    const user = userEvent.setup();
+    render(null, sheet);
+    await openLabelEditor(user, "Bug");
+    screen.getByRole("button", { name: "Done" }).focus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
+
+    screen.getByRole("button", { name: "Done" }).focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("gives focus back to the row whose menu opened it, once the menu item that asked has gone", async () => {
@@ -1327,7 +1977,7 @@ describe("the Labels sheet on a phone", () => {
       );
     }
     const user = userEvent.setup();
-    render(<Harness />);
+    render(<Harness />, null);
     await user.click(screen.getByRole("button", { name: "Labels item" }));
 
     await user.click(screen.getByRole("button", { name: "Done" }));
@@ -1340,52 +1990,28 @@ describe("the Labels sheet on a phone", () => {
 
   it("turns the sheet into the copy window when another person's label is copied", async () => {
     seedLabels([BUG, ROADMAP], [ROADMAP]);
-    function Harness() {
-      const [dialog, setDialog] = useState<OrganizationDialog | null>(sheet);
-      state.organization.openDialog.mockImplementation(setDialog);
-      return (
-        <OrganizationDialogHost
-          dialog={dialog}
-          onClose={() => setDialog(null)}
-        />
-      );
-    }
-    render(<Harness />);
+    render(null, sheet);
 
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Copy Roadmap to my labels" }));
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: /^Copy Roadmap from .* to my labels$/,
+      }),
+    );
 
     expect(
       screen.getByRole("dialog", { name: "Copy to my labels" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   });
-
-  it("is read-only for a task the person may not change", () => {
-    renderSheet({ ...sheet, rights: { kind: "row", canEdit: false } });
-
-    expect(
-      screen.getByRole("checkbox", { name: "Bug" }).hasAttribute("disabled"),
-    ).toBe(true);
-    expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
-  });
 });
 
 describe("the copy window a labels-from-others row opens", () => {
   it("copies the label into the person's own, under its own name", async () => {
-    const onClose = vi.fn();
-    render(
-      <OrganizationDialogHost
-        dialog={{
-          kind: "copy-label",
-          taskId: TASK_ID,
-          label: onTask(ROADMAP),
-        }}
-        onClose={onClose}
-      />,
-    );
+    render(null, {
+      kind: "copy-label",
+      taskId: TASK_ID,
+      label: onTask(ROADMAP),
+    });
     expect(
       screen.getByRole("dialog", { name: "Copy to my labels" }),
     ).toBeTruthy();
@@ -1406,6 +2032,6 @@ describe("the copy window a labels-from-others row opens", () => {
         },
       },
     ]);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

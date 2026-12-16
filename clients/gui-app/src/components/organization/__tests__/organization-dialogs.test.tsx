@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -704,6 +704,59 @@ describe("organization dialogs", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(state.command).not.toHaveBeenCalled();
+  });
+
+  describe("a label named like a system label", () => {
+    async function openLabelEditor(name: string): Promise<UserEvent> {
+      const user = userEvent.setup();
+      renderDialog({ kind: "manage-labels" });
+      await user.click(
+        screen.getByRole("button", { name: `Options for ${name}` }),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Edit label" }));
+      return user;
+    }
+
+    it("can still be recoloured: its name was free before Factory was listed as a system label", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "factory", name: "Factory" }),
+      ];
+      const user = await openLabelEditor("Factory");
+
+      await user.click(screen.getByRole("button", { name: "Choose color" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+      expect(state.command.mock.calls[0]?.[0]).toEqual({
+        kind: "catalog",
+        command: {
+          operation: "update",
+          labelId: "factory",
+          name: "Factory",
+          color: "#445566",
+        },
+      });
+    });
+
+    it("is refused to another label that is renamed to it", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "docs", name: "Docs" }),
+      ];
+      const user = await openLabelEditor("Docs");
+
+      await user.clear(screen.getByLabelText("Name"));
+      await user.type(screen.getByLabelText("Name"), "factory");
+
+      expect(
+        screen.getByText(
+          "This name belongs to a system label. Choose another name.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+      ).toBe(true);
+      expect(state.command).not.toHaveBeenCalled();
+    });
   });
 
   it("shows complete read-only group and label ownership details to a viewer", () => {

@@ -142,6 +142,44 @@ test("the keyboard moving to another row closes a submenu a resting pointer held
   ).toHaveCount(1);
 });
 
+test.describe("at a desktop width", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("a diagonal move from Labels down toward the panel, across the rows under it, keeps the panel open with its search field focused", async ({
+    page,
+  }) => {
+    await openStrip(page);
+    await openRowMenuAtEdge(page);
+    const menu = page.getByRole("menu").first();
+    const labels = menu.getByRole("menuitem", { name: "Labels", exact: true });
+    const taskAppearance = menu.getByRole("menuitem", {
+      name: "Task appearance",
+      exact: true,
+    });
+    await labels.hover();
+    await expect(page.getByRole("menu")).toHaveCount(2);
+    const search = page.getByRole("textbox", { name: "Search labels" });
+    await expect(search).toBeFocused();
+    await nextFrames(page, 4);
+
+    // From the left of the Labels row to the lower part of the panel: the
+    // path leaves the menu across "Task appearance" and the rows after it, in
+    // a few steps, as a hand makes it within Radix's 300 ms of pointer grace.
+    const from = await labels.boundingBox();
+    const panel = await page.getByRole("menu").last().boundingBox();
+    if (from === null || panel === null) throw new Error("nothing to move on");
+    await page.mouse.move(from.x + 24, from.y + from.height / 2);
+    await page.mouse.move(panel.x + 40, panel.y + panel.height * 0.9, {
+      steps: 10,
+    });
+    await nextFrames(page, 10);
+
+    await expect(page.getByRole("menu")).toHaveCount(2);
+    await expect(search).toBeFocused();
+    await expect(taskAppearance).not.toHaveAttribute("aria-expanded", "true");
+  });
+});
+
 test.describe("on touch", () => {
   test.use({ hasTouch: true, isMobile: true });
 

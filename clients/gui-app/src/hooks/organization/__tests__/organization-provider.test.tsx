@@ -108,11 +108,8 @@ const state = vi.hoisted(() => {
   // What the pool tier resolves the surface's stream to. `null` is the
   // no-pool plan, where the answer is the surface's own stream.
   const poolStream: { current: FakeStreamClient | null } = { current: null };
-  // The dialog the provider last asked its host to show.
-  const shownDialog: { current: unknown } = { current: null };
   return {
     viewFromCache: false,
-    shownDialog,
     client,
     identity,
     view,
@@ -220,11 +217,15 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({ mutateAsync: state.mutateAsync }),
 }));
 
-vi.mock("@/components/organization/organization-dialogs", () => ({
-  OrganizationDialogHost: (props: { readonly dialog: unknown }) => {
-    state.shownDialog.current = props.dialog;
-    return null;
-  },
+// The dialogs are the real ones. The sheet portals to <body> and re-asserts
+// the app theme there, and its Factory row reads the task list and the
+// computer, which this file does not stand up.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({ resolvedTheme: "light", themePreset: "neutral" }),
+}));
+vi.mock("@/components/task-bots/factory-label", () => ({
+  FactoryLabelItem: () => null,
+  FactoryLabelSheetRow: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (load) => {
@@ -291,7 +292,6 @@ function resetStores(): void {
     }),
   );
   state.view = emptyView();
-  state.shownDialog.current = null;
 }
 
 function OrganizationStateProbe() {
@@ -1800,12 +1800,12 @@ describe("OrganizationProvider dialogs", () => {
 
     openDialog(LABELS_SHEET);
 
-    expect(state.shownDialog.current).toEqual(LABELS_SHEET);
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeTruthy();
   });
 
   it.each([
-    { hostSupport: true, shown: { kind: "manage-labels" } },
-    { hostSupport: false, shown: null },
+    { hostSupport: true, shown: true },
+    { hostSupport: false, shown: false },
   ])(
     "shows the Manage labels window only while the host takes organization commands ($hostSupport)",
     ({ hostSupport, shown }) => {
@@ -1813,7 +1813,9 @@ describe("OrganizationProvider dialogs", () => {
 
       openDialog({ kind: "manage-labels" });
 
-      expect(state.shownDialog.current).toEqual(shown);
+      expect(
+        screen.queryByRole("dialog", { name: "Manage Labels" }) !== null,
+      ).toBe(shown);
     },
   );
 });
