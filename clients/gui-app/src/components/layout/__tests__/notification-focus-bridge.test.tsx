@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
 import {
   act,
   cleanup,
@@ -56,22 +57,9 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     >();
   return {
     ...actual,
-    useMergedNotificationsActions: () => ({
+    useNotificationReadActions: () => ({
       markAsRead,
       markCloudEntryRead,
-      markAllAsRead: vi.fn(),
-      loadMoreHost: vi.fn(),
-      canLoadMoreHost: false,
-      isLoadingMoreHost: false,
-      hasHostLoadError: false,
-      loadMoreAttention: vi.fn(),
-      canLoadMoreAttention: false,
-      isLoadingMoreAttention: false,
-      hasAttentionLoadError: false,
-      loadMoreUnreadRecent: vi.fn(),
-      canLoadMoreUnreadRecent: false,
-      isLoadingMoreUnreadRecent: false,
-      hasUnreadRecentLoadError: false,
     }),
   };
 });
@@ -135,7 +123,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV111,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationPayload } from "@/lib/notifications/payload";
 
@@ -191,7 +179,7 @@ function hostDoneEntry(id: string): HostNotificationEntry {
 function cloudDoneRow(
   id: string,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV110 {
+): HostNotificationsCloudFeedRowV111 {
   const entry = { ...hostDoneEntry(id), readAt };
   return {
     entryId: id,
@@ -233,7 +221,7 @@ function recordSuccessfulCloudClick(entryId: string): void {
 
 function serveCloudLane(
   accountId: string,
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV110> | undefined,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV111> | undefined,
 ): void {
   const currentRows = rows ?? [];
   act(() => {
@@ -739,6 +727,53 @@ describe("NotificationFocusBridge", () => {
       "pre-sign-in-row",
       "user-b",
     );
+  });
+
+  it("skips an unrelated cloud row and delivers a queued account-less read once its row arrives", async () => {
+    notificationFeedModeRef.value = "cloud";
+    const bridgeCommits = { current: 0 };
+    render(
+      <Profiler
+        id="notification-focus-bridge"
+        onRender={() => {
+          bridgeCommits.current += 1;
+        }}
+      >
+        <QueryClientProvider client={createTestQueryClient()}>
+          <NotificationFocusBridge />
+        </QueryClientProvider>
+      </Profiler>,
+    );
+    recordSuccessfulCloudClick("pre-sign-in-row");
+    act(() => setSignedInUser("user-b"));
+    serveCloudLane("user-b", []);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    const commitsBeforeUnrelatedRow = bridgeCommits.current;
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDoneRow("unrelated-row", null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 2,
+      });
+    });
+    expect(bridgeCommits.current).toBe(commitsBeforeUnrelatedRow);
+    expect(markCloudEntryRead).not.toHaveBeenCalled();
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudDoneRow("pre-sign-in-row", null)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 3,
+      });
+    });
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    expect(markCloudEntryRead).toHaveBeenCalledWith(
+      "pre-sign-in-row",
+      "user-b",
+    );
+    await settleMarks();
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
   });
 
   it("holds an exact browser route until discovery lists its origin", () => {

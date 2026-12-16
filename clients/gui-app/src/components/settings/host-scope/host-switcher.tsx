@@ -1,6 +1,12 @@
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
-import { useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   HOST_FROZEN_WORD,
   HOST_KIND_WORDS,
@@ -27,7 +33,7 @@ import {
 } from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
@@ -94,7 +100,7 @@ interface HostSwitcherActionPresentation {
   readonly emptyTestId: string;
 }
 
-/** Staging and fork actions owned by the composer or new-terminal surface. */
+/** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
   readonly viewerUserId: string | null;
   readonly showConnectComputer: boolean;
@@ -117,8 +123,8 @@ export interface HostSwitcherComposerMode {
   readonly stagedBusy: boolean;
   /** The host named by an existing stage, even if its registration disappears. */
   readonly stagedHostId?: string | null;
-  /** A chat opens a fork on every host pick, including an awake computer. */
-  readonly pickMode?: "stage" | "fork";
+  /** A chat transfers to the picked host without staging a draft. */
+  readonly pickMode?: "stage" | "transfer";
   readonly stageWakeHint?: string | null;
   /** A refused pick keeps the menu open. True confirms an existing-host stage. */
   readonly onPickHost: (host: HostScopeOption) => boolean | void;
@@ -722,8 +728,8 @@ function HostSwitcherMenu(
       props.readHostAtDispatch,
     );
     if (host === null) return;
-    // A fork onto the chat's own host does nothing, including when it sleeps.
-    if (composer?.pickMode === "fork" && hostId === selectedId) {
+    // A transfer to the chat's own host does nothing, including when it sleeps.
+    if (composer?.pickMode === "transfer" && hostId === selectedId) {
       onDismiss();
       return;
     }
@@ -733,7 +739,10 @@ function HostSwitcherMenu(
     if (accepted === false) return;
     if (composer === null && props.intent !== "view")
       wakeSandboxOnPick(host, null);
-    if (composer?.pickMode !== "fork" && [accepted, staged].includes(true)) {
+    if (
+      composer?.pickMode !== "transfer" &&
+      [accepted, staged].includes(true)
+    ) {
       props.onAccepted?.(hostId);
     }
     onDismiss();
@@ -824,16 +833,29 @@ function HostSwitcherStagedBusy(props: {
  * which remounts the trigger and drops keyboard focus, so the name is always
  * the label and the tooltip opens only while that name is cut off.
  */
-function useHostSwitcherTriggerTooltip(isTruncated: boolean): {
-  readonly open: boolean;
-  readonly onOpenChange: (next: boolean) => void;
-} {
-  const [tooltipOpen, setTooltipOpen] = useState(false);
-  if (!isTruncated && tooltipOpen) setTooltipOpen(false);
+function useHostSwitcherTriggerTooltip(
+  label: string,
+  nameRef: RefObject<HTMLSpanElement | null>,
+) {
+  const [open, setOpen] = useState(false);
+  // A closed trigger needs no layout. While open, the name can start
+  // fitting either because the label changed or the trigger grew.
+  useLayoutEffect(() => {
+    const name = nameRef.current;
+    if (!open || name === null) return;
+    const closeIfFits = (): void => {
+      if (!isTextTruncated(name)) setOpen(false);
+    };
+    closeIfFits();
+    const observer = new ResizeObserver(closeIfFits);
+    observer.observe(name);
+    return () => observer.disconnect();
+  }, [label, nameRef, open]);
   return {
-    open: isTruncated && tooltipOpen,
-    onOpenChange: (next) => {
-      if (isTruncated) setTooltipOpen(next);
+    open,
+    onOpenChange: (next: boolean) => {
+      const name = nameRef.current;
+      setOpen(next && name !== null && isTextTruncated(name));
     },
   };
 }
@@ -849,10 +871,8 @@ function HostSwitcherTrigger(props: {
   const { selected } = props;
   const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
   const triggerStatus = text.status;
-  const { ref: nameRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
-    text.label,
-  );
-  const tooltip = useHostSwitcherTriggerTooltip(isTruncated);
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const tooltip = useHostSwitcherTriggerTooltip(text.label, nameRef);
 
   return (
     <TooltipWrapper

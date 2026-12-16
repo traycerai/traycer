@@ -297,8 +297,8 @@ describe("mention menu dismissal", () => {
 });
 
 describe("mention selection", () => {
-  it.each(["hosts", "Studio", "machine-42"])(
-    "opens Hosts for %s with the appropriate query",
+  it.each(["hosts", "Laptop", "machine-42"])(
+    "handles @%s with one Enter from the root",
     async (query) => {
       const { editor, pickerStore } = makeFixture();
       const source = {
@@ -331,12 +331,19 @@ describe("mention selection", () => {
         retryLoad: null,
       });
       pressKey(editor, "Enter");
+      if (query !== "hosts") {
+        expect(editor.getJSON().content[0].content?.[0]).toMatchObject({
+          attrs: { contextType: "host", id: "machine-42" },
+        });
+        unmount();
+        return;
+      }
       const state = pickerStore.getState();
       expect(state.step).toMatchObject({
         kind: "provider",
         providerId: "hosts",
       });
-      expect(state.query).toBe(query === "hosts" ? "" : query);
+      expect(state.query).toBe("");
       rerender({ step: state.step, search: state.query });
       expect(result.current.entries.map((entry) => entry.id)).toEqual([
         "mention-back",

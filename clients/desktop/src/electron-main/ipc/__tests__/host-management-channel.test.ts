@@ -485,16 +485,6 @@ class FakeHostController implements IpcHostController {
     this.calls.push({ method: "installVersion", args: [pin, force] });
     return this.installVersionResult;
   }
-  async installVersionFromSettingsFallback(
-    pin: string,
-    force: boolean,
-  ): Promise<MutationOutcome<InstallVersionOk>> {
-    this.calls.push({
-      method: "installVersionFromSettingsFallback",
-      args: [pin, force],
-    });
-    return this.installVersionResult;
-  }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {
     this.calls.push({ method: "registerService", args: [] });
     return this.registerServiceResult;

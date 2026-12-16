@@ -23,7 +23,10 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
-import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneSurfaceActivityContext,
+  usePanePortalContainer,
+} from "@/components/epic-tabs/pane-visibility-context";
 import {
   MobileTileOpenTargetContext,
   type MobileTileOpenTarget,
@@ -65,6 +68,8 @@ interface CaptureState {
   lastPaneActivationFocusIntent: PaneActivationFocusIntent | null;
   lastMobileOpenTarget: MobileTileOpenTarget | null;
   lastMobileHeaderChatId: string | null;
+  renderTileCalls: number;
+  lastPaneActivity: { visible: boolean; focused: boolean } | null;
 }
 
 const capture = vi.hoisted((): CaptureState => ({
@@ -79,6 +84,8 @@ const capture = vi.hoisted((): CaptureState => ({
   lastPaneActivationFocusIntent: null,
   lastMobileOpenTarget: null,
   lastMobileHeaderChatId: null,
+  renderTileCalls: 0,
+  lastPaneActivity: null,
 }));
 
 interface PermissionRoleState {
@@ -163,6 +170,7 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
     readonly isActive: boolean;
     readonly viewTabId: string;
   }): ReactNode => {
+    capture.renderTileCalls += 1;
     capture.lastIsActive = args.isActive;
     // Probe lives under every context the bridge re-provides; reading them
     // here proves the provider wiring without mounting ChatTile.
@@ -175,6 +183,7 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
       capture.lastPaneActivationFocusIntent = usePaneActivationFocusIntent();
       capture.lastMobileOpenTarget = use(MobileTileOpenTargetContext);
       capture.lastMobileHeaderChatId = useMobileHeaderChatId();
+      capture.lastPaneActivity = use(PaneSurfaceActivityContext);
       return (
         <div
           data-testid="hosted-bridge-probe"
@@ -254,6 +263,8 @@ function resetCapture(): void {
   capture.lastPaneActivationFocusIntent = null;
   capture.lastMobileOpenTarget = null;
   capture.lastMobileHeaderChatId = null;
+  capture.renderTileCalls = 0;
+  capture.lastPaneActivity = null;
   permissionRole.role = "owner";
 }
 
@@ -396,10 +407,13 @@ describe("HostedChatSurfaceContextBridge", () => {
     ).toBe("true");
   });
 
-  it("computes isActive = false when canvasPaneActive is false", () => {
+  it.each([
+    { tabSelected: true, canvasPaneActive: false },
+    { tabSelected: false, canvasPaneActive: true },
+  ])("computes isActive = false for %o", (canvasActivity) => {
     permissionRole.role = "owner";
     const environment = buildEnvironment({
-      canvasActivity: { tabSelected: true, canvasPaneActive: false },
+      canvasActivity,
     });
     render(<HostedChatSurfaceContextBridge environment={environment} />);
 
@@ -417,6 +431,51 @@ describe("HostedChatSurfaceContextBridge", () => {
     render(<HostedChatSurfaceContextBridge environment={environment} />);
 
     expect(capture.lastIsActive).toBe(false);
+  });
+
+  it("updates pane consumers for presentation changes without redrawing the tile subtree", () => {
+    const environment = buildEnvironment({
+      canvasActivity: { tabSelected: true, canvasPaneActive: true },
+    });
+    const view = render(
+      <HostedChatSurfaceContextBridge environment={environment} />,
+    );
+    expect(capture.renderTileCalls).toBe(1);
+    expect(capture.lastPaneActivity?.visible).toBe(true);
+
+    const initialActivity = capture.lastPaneActivity;
+    view.rerender(
+      <HostedChatSurfaceContextBridge
+        environment={{
+          ...environment,
+          presentation: { ...environment.presentation },
+        }}
+      />,
+    );
+    expect(capture.lastPaneActivity).toBe(initialActivity);
+
+    view.rerender(
+      <HostedChatSurfaceContextBridge
+        environment={{
+          ...environment,
+          presentation: { topLevelVisible: false, topLevelFocused: true },
+        }}
+      />,
+    );
+    expect(capture.lastPaneActivity).toEqual({ visible: false, focused: true });
+    expect(capture.renderTileCalls).toBe(1);
+
+    view.rerender(
+      <HostedChatSurfaceContextBridge
+        environment={{
+          ...environment,
+          presentation: { topLevelVisible: false, topLevelFocused: true },
+          canvasActivity: { tabSelected: true, canvasPaneActive: false },
+        }}
+      />,
+    );
+    expect(capture.lastIsActive).toBe(false);
+    expect(capture.renderTileCalls).toBe(2);
   });
 
   it("design-review F5: re-provides the REAL panePortalContainer value, not the slot's own geometry anchor", () => {

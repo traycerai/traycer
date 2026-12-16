@@ -78,8 +78,10 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import {
   type CloudNotificationsConnectionState,
+  isServerEndedCloudNotificationKind,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -207,6 +209,30 @@ function isMarkAllReadDisabled(input: {
   );
 }
 
+/** The feed a pending Clear all confirmation was asked over. */
+interface ClearAllConfirmation {
+  readonly accountId: string | null;
+  readonly sessionEpoch: number;
+  readonly feedMode: NotificationFeedMode;
+}
+
+/**
+ * Whether a pending confirmation was asked over the feed shown now. Another
+ * account or feed session dismisses it, and the epoch never repeats, so it
+ * cannot come back to clear a feed the person did not see.
+ */
+function confirmsShownFeed(
+  confirmation: ClearAllConfirmation | null,
+  shown: ClearAllConfirmation,
+): boolean {
+  return (
+    confirmation !== null &&
+    confirmation.accountId === shown.accountId &&
+    confirmation.sessionEpoch === shown.sessionEpoch &&
+    confirmation.feedMode === shown.feedMode
+  );
+}
+
 /**
  * What "Clear all" is about to do, which since the mixed-mode fan-out is not
  * always what the old unconditional sentence claimed.
@@ -230,12 +256,19 @@ function clearAllConfirmDescription(input: {
   readonly cloudHasSnapshot: boolean;
   readonly cloudConnectionState: CloudNotificationsConnectionState;
   readonly cloudHasRowsOnScreen: boolean;
+  readonly cloudHasReviewNoticeOnScreen: boolean;
   readonly hasRetainedHostRows: boolean;
 }): string {
   const cloudRowsStayBehind =
     input.feedMode === "cloud" &&
     input.cloudHasRowsOnScreen &&
     (!input.cloudHasSnapshot || input.cloudConnectionState !== "connected");
+  // Only the cloud ends a team's review notice, so it stays through a clear.
+  // When every cloud row stays behind anyway, the sentences below say so.
+  const reviewNoticeStays =
+    input.feedMode === "cloud" && input.cloudHasReviewNoticeOnScreen
+      ? " Messages waiting for your team's review stay until they're reviewed."
+      : "";
   if (cloudRowsStayBehind && input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except the cloud ones and " +
@@ -252,17 +285,21 @@ function clearAllConfirmDescription(input: {
   if (input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except notifications " +
-      "retained from an unavailable host. Those stay in the list."
+      "retained from an unavailable host. Those stay in the list." +
+      reviewNoticeStays
     );
   }
-  return "This permanently clears every notification currently visible in this feed.";
+  return (
+    "This permanently clears every notification currently visible in this feed." +
+    reviewNoticeStays
+  );
 }
 
 function isClearAllDisabled(input: {
   readonly feedMode: NotificationFeedMode;
   readonly cloudHasSnapshot: boolean;
   readonly cloudConnectionState: CloudNotificationsConnectionState;
-  readonly cloudTotalCount: number;
+  readonly cloudClearableCount: number;
   readonly hasActiveHost: boolean;
   readonly hasLoadedHostNotifications: boolean;
   readonly hasRendererLocalRows: boolean;
@@ -282,7 +319,7 @@ function isClearAllDisabled(input: {
     const cloudWork =
       input.cloudHasSnapshot &&
       input.cloudConnectionState === "connected" &&
-      input.cloudTotalCount > 0;
+      input.cloudClearableCount > 0;
     return !cloudWork && !cloudIndependentWork;
   }
   return !cloudIndependentWork;
@@ -337,7 +374,7 @@ export function NotificationsPopover(
   } = props;
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
-  const allNeedsYouItems = useNeedsYouItems();
+  const allNeedsYouItems = useNeedsYouItems("all");
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
   // No notification row stands for a skill request, so the center draws
   // them under Needs you too, where the drawer draws its prompts.
@@ -351,9 +388,21 @@ export function NotificationsPopover(
   const listedUnread = useListedNotificationUnreadCounts();
   const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
-  const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);
+  const [clearAllConfirmation, setClearAllConfirmation] =
+    useState<ClearAllConfirmation | null>(null);
   const hostState = useNotificationCenterHostState();
   const feedMode = useNotificationFeedMode();
+  const accountId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const cloudSessionEpoch = useCloudNotificationsStore(
+    (state) => state.sessionEpoch,
+  );
+  const clearAllConfirmOpen = confirmsShownFeed(clearAllConfirmation, {
+    accountId,
+    sessionEpoch: cloudSessionEpoch,
+    feedMode,
+  });
   const cloudConnectionState = useCloudNotificationsStore(
     (state) => state.connectionState,
   );
@@ -366,11 +415,22 @@ export function NotificationsPopover(
   const cloudHasRowsOnScreen = useCloudNotificationsStore((state) =>
     Object.values(state.rows).some((row) => row !== undefined),
   );
-  // Cloud-lane total, kept separate from the merged occurrence order so the
-  // cloud-only "Clear all" can be gated on the rows it would actually clear.
-  const cloudTotalCount = useCloudNotificationsStore(
-    (state) => state.summary?.totalCount ?? 0,
+  const cloudReviewNoticeCount = useCloudNotificationsStore(
+    (state) =>
+      Object.values(state.rows).filter(
+        (row) =>
+          row !== undefined &&
+          isServerEndedCloudNotificationKind(row.entry.kind),
+      ).length,
   );
+  const cloudHasReviewNoticeOnScreen = cloudReviewNoticeCount > 0;
+  // Cloud-lane total, kept separate from the merged occurrence order so the
+  // cloud-only "Clear all" can be gated on the rows it would actually clear:
+  // the whole lane, off-screen rows included, less the review notices, which
+  // a clear never reaches.
+  const cloudClearableCount =
+    useCloudNotificationsStore((state) => state.summary?.totalCount ?? 0) -
+    cloudReviewNoticeCount;
   const cloudPresentationState = cloudStateForFeedMode(
     feedMode,
     cloudConnectionState,
@@ -584,13 +644,21 @@ export function NotificationsPopover(
   }, [actions, hostState.isPartial, unreadCount]);
 
   const handleClearAll = useCallback(() => {
-    setClearAllConfirmOpen(true);
-  }, []);
+    setClearAllConfirmation({
+      accountId,
+      sessionEpoch: cloudSessionEpoch,
+      feedMode,
+    });
+  }, [accountId, cloudSessionEpoch, feedMode]);
 
   const handleConfirmClearAll = useCallback(() => {
-    actions.clearAll();
-    setClearAllConfirmOpen(false);
-  }, [actions]);
+    if (clearAllConfirmOpen) actions.clearAll();
+    setClearAllConfirmation(null);
+  }, [actions, clearAllConfirmOpen]);
+
+  const handleClearAllConfirmOpenChange = useCallback((open: boolean) => {
+    if (!open) setClearAllConfirmation(null);
+  }, []);
 
   const handleUnreadOnlyChange = useCallback(
     (next: boolean) => {
@@ -702,7 +770,7 @@ export function NotificationsPopover(
             feedMode,
             cloudHasSnapshot,
             cloudConnectionState,
-            cloudTotalCount,
+            cloudClearableCount,
             hasActiveHost: notificationHostId !== null,
             hasLoadedHostNotifications,
             hasRendererLocalRows,
@@ -782,13 +850,14 @@ export function NotificationsPopover(
       <ConfirmDestructiveDialog
         blockedReason={null}
         open={clearAllConfirmOpen}
-        onOpenChange={setClearAllConfirmOpen}
+        onOpenChange={handleClearAllConfirmOpenChange}
         title="Clear all notifications?"
         description={clearAllConfirmDescription({
           feedMode,
           cloudHasSnapshot,
           cloudConnectionState,
           cloudHasRowsOnScreen,
+          cloudHasReviewNoticeOnScreen,
           hasRetainedHostRows,
         })}
         cascadeSummary={null}

@@ -159,7 +159,7 @@ function DownloadableFileChip(props: {
       },
       {
         // The bytes have been handed to the save route; holding them on the
-        // mutation would keep up to 22 MB of base64 alive for as long as the
+        // mutation would keep up to 85 MiB of base64 alive for as long as the
         // message is on screen.
         onSuccess: (response) => {
           if (response.ok) reset();

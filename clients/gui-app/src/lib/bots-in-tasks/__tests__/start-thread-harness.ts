@@ -153,7 +153,12 @@ export interface App {
  * How the host answers `epic.createChat`: at once, never, when the test
  * says, or refusing it (`CreateChatRefusal`).
  */
-export type CreateChatAnswer = "answer" | "never" | "held" | CreateChatRefusal;
+export type CreateChatAnswer =
+  | "answer"
+  | "never"
+  | "held"
+  | "transport-error"
+  | CreateChatRefusal;
 
 /**
  * A create the host refuses and writes nothing for: a thread the task's chat
@@ -266,6 +271,9 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             return new Promise<{ chatId: string }>((resolve) => {
               heldCreates.push(() => resolve({ chatId: request.chatId }));
             });
+          }
+          if (createChat === "transport-error") {
+            throw new Error("The connection was lost.");
           }
           return { chatId: request.chatId };
         },
@@ -473,6 +481,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
                   draftBlobBridgeSupported: () => true,
                   requestTranscriptRange: () => undefined,
                   requestResnapshot: () => undefined,
+                  heldRecordsLine: () => null,
                   close: () => undefined,
                 };
               },

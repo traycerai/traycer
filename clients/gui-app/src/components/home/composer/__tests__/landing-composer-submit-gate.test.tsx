@@ -1246,7 +1246,6 @@ function StagedHostChip(): ReactElement {
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,
-    forkOnNew: null,
   });
   return (
     <HostSwitcher

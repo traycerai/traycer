@@ -232,6 +232,10 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
         .object({
           preview: z.string(),
           burstAt: z.number().int().optional(),
+          /** Grouped replies retain the first unread IDs above and the preview target here. */
+          latest: z
+            .object({ messageId: idSchema, blockId: idSchema.optional() })
+            .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
         })
@@ -1419,6 +1423,52 @@ export type HostNotificationCollabThreadDeletedPayload = z.infer<
   typeof hostNotificationCollabThreadDeletedPayloadSchema
 >;
 
+/**
+ * A team's reviewer decided a message the person's agent sent to that team's
+ * bot. `epicId`, `chatId` and `hostId` name the SENDING agent (its Task, its
+ * chat, the host the chat is bound to), the one link its owner can open.
+ * `surface` says how to open it when the notice was written: `"chat"` when
+ * `chatId` names a chat in `epicId` (a terminal agent converted to a chat
+ * keeps its id), `"terminal"` when it names a published terminal agent that
+ * is not a chat, or no sender row remained.
+ * Strict: the message, the reviewer's comment and any account id never ride.
+ */
+export const hostNotificationA2aReviewDecidedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("a2a_review_decided"),
+      reviewId: idSchema,
+      decision: z.enum(["approved", "rejected", "withheld"]),
+      epicId: idSchema,
+      chatId: idSchema,
+      hostId: idSchema,
+      surface: z.enum(["chat", "terminal"]),
+    })
+    .strict(),
+);
+export type HostNotificationA2aReviewDecidedPayload = z.infer<
+  typeof hostNotificationA2aReviewDecidedPayloadSchema
+>;
+
+/**
+ * How many messages wait for review in a team's environment, as its Admins
+ * are told. `revision` is the queue's, so a reader can tell two counts apart.
+ * Strict: no message text, comment, sender or bot ever rides.
+ */
+export const hostNotificationA2aReviewPendingPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("a2a_review_pending"),
+      environmentId: idSchema,
+      pendingCount: z.number().int().nonnegative(),
+      revision: z.number().int().nonnegative(),
+    })
+    .strict(),
+);
+export type HostNotificationA2aReviewPendingPayload = z.infer<
+  typeof hostNotificationA2aReviewPendingPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1461,6 +1511,8 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationCollabCommentAddedPayloadSchema,
     hostNotificationCollabThreadResolvedPayloadSchema,
     hostNotificationCollabThreadDeletedPayloadSchema,
+    hostNotificationA2aReviewDecidedPayloadSchema,
+    hostNotificationA2aReviewPendingPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1586,5 +1638,9 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "collab_thread_resolved";
     case "collab.thread.deleted":
       return payloadKind === "collab_thread_deleted";
+    case "a2a.review.decided":
+      return payloadKind === "a2a_review_decided";
+    case "a2a.review.pending":
+      return payloadKind === "a2a_review_pending";
   }
 }

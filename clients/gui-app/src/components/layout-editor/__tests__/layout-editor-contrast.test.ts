@@ -369,8 +369,9 @@ const COLUMN_LAYER = (() => {
  * to one of them fails here instead of drifting.
  */
 const SAMPLE_TAB_COLOR = (() => {
-  const source = read("stores/tabs/kinds/sample-workspace.tsx");
-  const value = /appearance:\s*\{\s*color:\s*"([^"]+)"/.exec(source)?.[1];
+  const value = tabAppearance(sampleWorkspaceTabModule.build(null))?.colors.at(
+    0,
+  );
   if (value === undefined) {
     throw new Error("sample-workspace.tsx: no appearance colour to measure");
   }

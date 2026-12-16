@@ -41,7 +41,7 @@ import {
   type SeededTask,
 } from "./listed-tasks-seed";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
-import { seedTaskLabels } from "./organization-seed";
+import { seedTaskLabelNames } from "./organization-seed";
 import { ViewerContext } from "./viewer-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -270,7 +270,7 @@ window.__appColumnTopProbe = {
     );
     if (search.get("labels") === "1") {
       tasks.forEach((task, index) => {
-        seedTaskLabels(task.id, seededLabels(index));
+        seedTaskLabelNames({ kind: "epic", id: task.id }, seededLabels(index));
       });
     }
     const refs: TabRef[] = tasks.map((task) => {

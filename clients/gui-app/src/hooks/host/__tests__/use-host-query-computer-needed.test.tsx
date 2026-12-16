@@ -7,8 +7,16 @@ import {
   onTestFinished,
 } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -202,6 +210,41 @@ function useProvidersQuery() {
     options: null,
   });
 }
+
+it("does not render a computer-only provider query for either serving manifest", async () => {
+  mountTestSelectionAuthority({
+    hosts: [relayComputer(COMPUTER_A)],
+    readyComputers: [COMPUTER_A],
+  });
+  const { Wrapper, messenger } = await mountWorld([COMPUTER_A]);
+  onTestFinished(() => {
+    resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
+  });
+  let renders = 0;
+  const query = renderHook(
+    () => {
+      renders += 1;
+      return useProvidersQuery();
+    },
+    { wrapper: Wrapper },
+  );
+  await waitFor(() => expect(query.result.current.isSuccess).toBe(true));
+  const settled = renders;
+  act(() => {
+    recordNegotiatedStreamMethodVersions(
+      COMPUTER_A,
+      new Map([["chat.subscribe", { major: 1, minor: 0 }]]),
+    );
+  });
+  act(() => {
+    recordNegotiatedHostMethods(COMPUTER_A, ["providers.list"]);
+  });
+  expect(renders).toBe(settled);
+  expect(messenger.calls.map((call) => call.authority.endpoint.hostId)).toEqual(
+    [COMPUTER_A],
+  );
+});
 
 describe("a computer-only read while Traycer cloud serves", () => {
   it("settles at once with computerNeeded and sends nothing when no computer is effective", async () => {

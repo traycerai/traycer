@@ -145,18 +145,4 @@ describe("a draft opened through openNewEpicIntent", () => {
       container.querySelector('[data-composer-placement="top"]'),
     ).not.toBeNull();
   });
-
-  it("opens in a tab group the same way", () => {
-    activateTabIntent(
-      makeNavigate(),
-      { ...openNewEpicIntent(), groupId: "group-1" },
-      undefined,
-    );
-
-    const open = useLandingDraftStore
-      .getState()
-      .drafts.filter(isOpenLandingDraft);
-    expect(open).toHaveLength(1);
-    expect(open[0].intro).toBeUndefined();
-  });
 });

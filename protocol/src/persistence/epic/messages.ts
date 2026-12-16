@@ -343,6 +343,11 @@ export const externalUserMessageSchema = lazySchema(() =>
     late: z.boolean(),
     /** The vendor event's time; the row timestamp continues to order arrivals. */
     occurredAt: z.number().finite().optional(),
+    /**
+     * The sender is the account authn linked to this vendor user and is the
+     * chat's consent person (creator, else owner) at admission. Absent: not.
+     */
+    fromCreator: z.literal(true).optional(),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

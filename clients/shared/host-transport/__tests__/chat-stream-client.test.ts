@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -1722,6 +1723,27 @@ describe("ChatStreamClient windowed line", () => {
     client.close();
     client.requestResnapshot();
     expect(windowed.session.sentFrames).toEqual([]);
+  });
+
+  it.each([
+    { minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR - 1, line: null },
+    {
+      minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+      line: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+    },
+  ])("reports the held-records line on 1.$minor", ({ minor, line }) => {
+    const stub = stubClientAtVersion({ major: 1, minor });
+    const client = new ChatStreamClient({
+      wsStreamClient: stub.wsStreamClient,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
+      callbacks: recordingCallbacks().callbacks,
+    });
+    expect(client.heldRecordsLine()).toBe(line);
+    client.close();
   });
 });
 

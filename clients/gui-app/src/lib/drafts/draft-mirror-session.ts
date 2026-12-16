@@ -90,6 +90,8 @@ export interface DraftListing {
   ): Promise<QueuedDraftUpsert>;
   /** Install the rows queued so far, in the order they were queued. */
   install(): void;
+  /** The IDs that can be acknowledged together after all installs settled. */
+  allowedSyncIds?(ids: string[]): ReadonlySet<string> | null;
   /** `DraftMirrorSink.rememberSynced` for each of `syncs`, in order. */
   rememberSynced(syncs: ReadonlyArray<DraftSync>): void;
 }
@@ -828,7 +830,7 @@ export class DraftMirrorSession {
   }
 
   private rememberIncomingSynced(document: DraftDocument): void {
-    const sync = this.incomingSync(document);
+    const sync = this.incomingSync(document, null);
     if (sync === null) return;
     this.sink.rememberSynced(
       sync.draftId,
@@ -839,13 +841,19 @@ export class DraftMirrorSession {
   }
 
   /** The acknowledgement an applied host document earns, if any. */
-  private incomingSync(document: DraftDocument): DraftSync | null {
+  private incomingSync(
+    document: DraftDocument,
+    allowed: ReadonlySet<string> | null,
+  ): DraftSync | null {
     const held = this.held.get(document.draftId);
     // Awaiting images can admit a newer frame or local edit. An old apply
     // must neither lower the frontier nor acknowledge those unsent edits.
     if (
       this.isAbandoned() ||
-      this.writeIsRetired(document.draftId) ||
+      (allowed === null
+        ? this.writeIsRetired(document.draftId)
+        : this.retiredDraftIds.has(document.draftId) ||
+          !allowed.has(document.draftId)) ||
       held?.kind !== "row" ||
       held.revision !== document.revision ||
       this.sink.isDirty(document.draftId)
@@ -1174,9 +1182,17 @@ export class DraftMirrorSession {
     if (queued.length === 0) return true;
     const landed = await Promise.all(queued.map((row) => row.landed));
     if (!this.isSupersededBoot(generation, bootOwner)) {
+      const allowed =
+        listing.allowedSyncIds?.(
+          queued.flatMap(({ document }, i) =>
+            landed[i] ? [document.draftId] : [],
+          ),
+        ) ?? null;
       listing.rememberSynced(
         queued.flatMap(({ document }, index) => {
-          const sync = landed[index] ? this.incomingSync(document) : null;
+          const sync = landed[index]
+            ? this.incomingSync(document, allowed)
+            : null;
           return sync === null ? [] : [sync];
         }),
       );

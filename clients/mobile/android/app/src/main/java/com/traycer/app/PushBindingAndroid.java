@@ -357,11 +357,10 @@ final class PushBindingAndroid {
         }
 
         /**
-         * For an installation item (`control` its installation's signing
-         * alias), UnusableSecretException when its bytes do not parse or fail
-         * authentication, or its key is gone or permanently invalidated;
-         * anything else (Keystore busy, locked or unreachable, or an error it
-         * does not classify) may pass.
+         * Two null reads around a readable signer prove absence only on API 31+.
+         * On older releases this signal shares the staged repair path with
+         * permanent key failures and failed authentication tags. Malformed
+         * ciphertext and a known missing alias retain immediate replacement.
          */
         private String openWithAlias(String sealed, String alias, String control) throws PushBindingStore.BindingException {
             boolean installation = control != null;
@@ -383,14 +382,15 @@ final class PushBindingAndroid {
                 SecretKey key;
                 if (installation) {
                     key = (SecretKey) keyStore.getKey(alias, null);
-                    // On API 26–30 a failed lookup can return null. A readable
-                    // signing key between two null item reads rules out some
-                    // outages, but two item-specific failures can still cause
-                    // replacement of an intact item.
                     if (key == null) {
                         if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
                         key = (SecretKey) keyStore.getKey(alias, null);
-                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key could not be read after a successful control read");
+                        if (key == null) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                throw new PushBindingStore.AmbiguousKeyException();
+                            }
+                            throw new PushBindingStore.UnusableSecretException("the installation key is missing");
+                        }
                     }
                 } else {
                     // A missing alias may also mean Keystore is unavailable.
@@ -402,17 +402,32 @@ final class PushBindingAndroid {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
                 return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-            } catch (KeyPermanentlyInvalidatedException error) {
-                if (installation) throw new PushBindingStore.UnusableSecretException("the installation key is invalidated");
-                throw new PushBindingStore.BindingException("the sealing key is unavailable");
-            } catch (UnrecoverableKeyException error) {
-                throw new PushBindingStore.BindingException("the sealing key is unavailable");
-            } catch (AEADBadTagException error) {
-                throw unreadable(installation);
             } catch (GeneralSecurityException | IOException | RuntimeException error) {
-                // Anything else (the Keystore busy or unavailable) may pass.
+                if (installation && error instanceof GeneralSecurityException &&
+                        definitiveKeyLoss((GeneralSecurityException) error)) {
+                    throw new PushBindingStore.DefinitiveKeyException();
+                }
+                if (error instanceof AEADBadTagException) throw unreadable(false);
+                if (error instanceof KeyPermanentlyInvalidatedException || error instanceof UnrecoverableKeyException) {
+                    throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                }
                 throw new PushBindingStore.BindingException("the sealed value could not be opened now");
             }
+        }
+
+        private static boolean definitiveKeyLoss(GeneralSecurityException error) {
+            if (error instanceof KeyPermanentlyInvalidatedException || error instanceof AEADBadTagException) return true;
+            // AndroidKeyStoreSpi reports invalidation as a bare exception. The
+            // provider also wraps service failures in the same type with a cause.
+            Throwable cause = error.getCause();
+            if (error instanceof UnrecoverableKeyException && cause == null) return true;
+            if (cause instanceof KeyPermanentlyInvalidatedException) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cause instanceof android.security.KeyStoreException) {
+                int code = ((android.security.KeyStoreException) cause).getNumericErrorCode();
+                return code == android.security.KeyStoreException.ERROR_KEY_CORRUPTED ||
+                    code == android.security.KeyStoreException.ERROR_KEY_DOES_NOT_EXIST;
+            }
+            return false;
         }
 
         /** Whether `keyStore` reads the private key at `alias`; any failure is a no. */

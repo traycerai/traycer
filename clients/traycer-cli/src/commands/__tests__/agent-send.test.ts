@@ -91,7 +91,7 @@ const PREV_EPIC = process.env.TRAYCER_EPIC_ID;
 
 beforeEach(() => {
   rpcMock.mockReset();
-  rpcMock.mockResolvedValue({ responseId: null });
+  rpcMock.mockResolvedValue({ responseId: null, screening: null });
   delete process.env.TRAYCER_EPIC_ID;
 });
 
@@ -260,14 +260,76 @@ describe("agent send human output", () => {
   ] as const)(
     "with responseId %j says exactly %j",
     async (responseId, human) => {
-      rpcMock.mockResolvedValue({ responseId });
+      rpcMock.mockResolvedValue({ responseId, screening: null });
 
       const result = await send(null);
 
       expect(result.human).toBe(human);
-      expect(result.data).toEqual({ responseId });
+      expect(result.data).toEqual({ responseId, screening: null });
       expect(result.human).not.toMatch(/sent|deliver|queued/i);
       expect(result.exitCode).toBe(0);
     },
   );
+});
+
+describe("agent send to a bot held for its team's review", () => {
+  it.each([
+    {
+      status: "pending",
+      decisionAfterConversion: false,
+      human:
+        "Message held for review by agent_2's team (review: review_7). It was not sent to the bot; the team's decision will arrive as a message from Traycer.",
+    },
+    {
+      status: "decided",
+      decisionAfterConversion: false,
+      human:
+        "agent_2's team has already decided this message (review: review_7). Its decision has reached this agent, or will, as a message from Traycer.",
+    },
+    {
+      status: "pending",
+      decisionAfterConversion: true,
+      human:
+        "Message held for review by agent_2's team (review: review_7). It was not sent to the bot; the team's decision will arrive as a message from Traycer after this agent moves into a chat.",
+    },
+    {
+      status: "decided",
+      decisionAfterConversion: true,
+      human:
+        "agent_2's team has already decided this message (review: review_7). Its decision will arrive as a message from Traycer after this agent moves into a chat.",
+    },
+  ] as const)(
+    "names the review ($status, after conversion $decisionAfterConversion), claims neither sent nor accepted, and returns it in data",
+    async ({ status, decisionAfterConversion, human }) => {
+      const screening = {
+        reviewId: "review_7",
+        status,
+        decisionAfterConversion,
+      };
+      rpcMock.mockResolvedValue({ responseId: null, screening });
+
+      const result = await send(null);
+
+      expect(result.human).toBe(human);
+      expect(result.human).not.toContain("accepted");
+      expect(result.data).toEqual({ responseId: null, screening });
+      expect(result.exitCode).toBe(0);
+    },
+  );
+
+  it("never calls a decided message pending or unsent", async () => {
+    rpcMock.mockResolvedValue({
+      responseId: null,
+      screening: {
+        reviewId: "review_7",
+        status: "decided",
+        decisionAfterConversion: false,
+      },
+    });
+
+    const result = await send(null);
+
+    expect(result.human).not.toContain("held for review");
+    expect(result.human).not.toContain("not sent");
+  });
 });

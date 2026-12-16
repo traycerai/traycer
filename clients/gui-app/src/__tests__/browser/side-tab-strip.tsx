@@ -52,7 +52,6 @@ import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   moveSideStripLongListTask,
-  seedSideStripIdleGroup,
   seedSideStripLongList,
   seedSideStripMarks,
   seedSideStripPairs,
@@ -71,8 +70,8 @@ import "@/index.css";
  * input.
  *
  * The real `SideTabStrip` at `?edge=left|right` inside the real
- * `RootDndProvider`, over a seeded tabs store (six tabs, one split, one
- * group), so the row list's scroller, its frames and the rows' drag handles
+ * `RootDndProvider`, over a seeded tabs store (six tabs, one split), so the
+ * row list's scroller, its frames and the rows' drag handles
  * are the ones the provider measures. The driver drags rows along y (a
  * reorder with neighbours displacing, a drop on a row's half that pairs two
  * tabs into a split, a split dragged whole) and sideways out of the strip
@@ -101,10 +100,6 @@ import "@/index.css";
  * `?scene=sections&tasks=20` is that view over twenty tasks, enough to overflow
  * the list, and `moveTask` puts one of them in another section as its state
  * changing would.
- *
- * `?tasks=idle-group` is the owner's grouping report instead: four idle tasks,
- * the second alone in an organization's group, in either view (add
- * `scene=sections` for the Activity view).
  *
  * `?tasks=pairs` is the split pairs' boards: a task, the current pair, a second
  * pair and Start Page, in either view.
@@ -166,8 +161,6 @@ const SECTIONS_SCENE =
 const LONG_LIST =
   new URLSearchParams(window.location.search).get("tasks") === "20";
 const RAIL = new URLSearchParams(window.location.search).get("rail") === "1";
-const IDLE_GROUP =
-  new URLSearchParams(window.location.search).get("tasks") === "idle-group";
 const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
@@ -188,7 +181,7 @@ const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 /**
  * `?form=expanded`: the strip as the phone shell draws it, expanded, which
- * keeps the open tabs' rows and group headers rather than the task list.
+ * keeps the open tabs' rows rather than the task list.
  */
 const PHONE_FORM: MobileStripForm | null =
   new URLSearchParams(window.location.search).get("form") === "expanded"
@@ -219,8 +212,7 @@ function seedScene(): void {
       arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
     });
   }
-  if (IDLE_GROUP) seedSideStripIdleGroup();
-  else if (PAIRS) seedSideStripPairs();
+  if (PAIRS) seedSideStripPairs();
   else if (MARKS) seedSideStripMarks(MARK_NAMES);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
@@ -385,8 +377,6 @@ export function StripFixture(): ReactNode {
   const shell = (
     <div className="flex h-dvh bg-canvas text-canvas-foreground md:bg-shell-ground">
       <TabNavigationRouteBridge />
-      {/* The drivers here drag rows into and out of the seeded group, which
-          the drop refuses to write unless the account can be told. */}
       <FixtureOrganizationContext>
         <RootDndProvider>
           {EDGE === "left" ? margin : content}

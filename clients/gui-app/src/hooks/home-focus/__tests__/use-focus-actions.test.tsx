@@ -57,24 +57,11 @@ vi.mock("@/hooks/notifications/use-notification-activation", () => ({
 }));
 
 vi.mock("@/stores/notifications/merged-notifications", () => ({
-  useMergedNotificationsActions: () => ({
+  useNotificationReadActions: () => ({
     markAsRead: markAsReadMock,
     clear: vi.fn(),
     clearAll: vi.fn(),
-    markAllAsRead: vi.fn(),
     markEntityAsRead: vi.fn(),
-    loadMoreHost: vi.fn(),
-    canLoadMoreHost: false,
-    isLoadingMoreHost: false,
-    hasHostLoadError: false,
-    loadMoreAttention: vi.fn(),
-    canLoadMoreAttention: false,
-    isLoadingMoreAttention: false,
-    hasAttentionLoadError: false,
-    loadMoreUnreadRecent: vi.fn(),
-    canLoadMoreUnreadRecent: false,
-    isLoadingMoreUnreadRecent: false,
-    hasUnreadRecentLoadError: false,
   }),
 }));
 

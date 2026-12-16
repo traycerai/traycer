@@ -46,6 +46,12 @@ export interface HostRequestSpec<
 > {
   readonly method: Method;
   readonly params: RequestOfMethod<Registry, Method>;
+  /**
+   * This request's own cache identity, in place of the batch's
+   * `cacheKeyIdentity`, for a request whose entry must not be shared with an
+   * earlier one of the same params.
+   */
+  readonly cacheKeyIdentity?: string;
 }
 
 export interface UseHostQueriesOptions<
@@ -311,13 +317,14 @@ export function hostQueryOptions<
   const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
     baseOptions;
 
+  const identity = request.cacheKeyIdentity ?? args.cacheKeyIdentity;
   const queryKey: QueryKey = [
     ...queryKeys.hostMethod<Registry, Method>(
       readiness.hostId,
       request.method,
       request.params,
     ),
-    ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
+    ...(identity === undefined ? [] : [identity]),
   ];
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
   // non-control-flow throws from caller-supplied `mapResponse` are

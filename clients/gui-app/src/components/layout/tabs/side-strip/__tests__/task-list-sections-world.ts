@@ -297,15 +297,12 @@ export function controller(): TabStripController {
     ...HANDLERS,
     headerItemIds: itemIds,
     layoutItems: world.items.map(layoutItemOf),
-    groups: undefined,
-    customizations: undefined,
     tabs: world.tabs,
     activeItemId: world.active,
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
     dropIndicatorIndex: null,
-    dropGroupId: null,
     dragSourceItemId: null,
     offsets: new Map(),
     indicators: {
@@ -316,7 +313,6 @@ export function controller(): TabStripController {
     },
     onNewTab: vi.fn(),
     onHomeTab: vi.fn(),
-    onCloseGroup: vi.fn(),
     dialogs: null,
   };
 }

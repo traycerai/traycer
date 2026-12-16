@@ -1189,6 +1189,51 @@ describe("<LandingTerminalPanel />", () => {
     });
   });
 
+  it("does not measure or subscribe to the virtual keyboard while closed on desktop", () => {
+    mocks.activeHostId = "host-a";
+    mocks.clientActiveHostId = "host-a";
+    mocks.primaryWorkspacePath = "/workspace/project";
+    mocks.probeData = emptyList("/Users/dev");
+    mocks.freshProbeData = mocks.probeData;
+    const viewport = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const scale = vi.fn(() => 1);
+    const height = vi.fn(() => 800);
+    const offsetTop = vi.fn(() => 0);
+    Object.defineProperties(viewport, {
+      scale: { get: scale },
+      height: { get: height },
+      offsetTop: { get: offsetTop },
+    });
+    const previousViewport = Object.getOwnPropertyDescriptor(
+      window,
+      "visualViewport",
+    );
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: viewport,
+    });
+    onTestFinished(() => {
+      if (previousViewport === undefined) {
+        Reflect.deleteProperty(window, "visualViewport");
+      } else {
+        Object.defineProperty(window, "visualViewport", previousViewport);
+      }
+    });
+
+    render(panelUi());
+
+    expect(screen.getByTestId("landing-terminal-panel").dataset.open).toBe(
+      "false",
+    );
+    expect(scale).not.toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
+    expect(offsetTop).not.toHaveBeenCalled();
+    expect(viewport.addEventListener).not.toHaveBeenCalled();
+  });
+
   it("shows exactly one collapse affordance while open, and the reveal one while closed", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";

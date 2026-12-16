@@ -89,23 +89,15 @@ function latestUnreadTimesOf(
 export function useStripSections(
   controller: StripItemsSource,
 ): ReadonlyArray<StripSectionGroup> {
-  const { headerItemIds, layoutItems, groups, customizations, tabs } =
-    controller;
+  const { headerItemIds, layoutItems, tabs } = controller;
   const { byEpic, rowless } = useContext(StripNeedsYouContext);
   const indicators = useNotificationIndicatorsSnapshot();
   const localRows = useAppLocalNotificationsStore((state) => state.byId);
   const coverage = useAccountActivityCoverage();
   const notificationRows = useMergedNotificationRows();
   const stripItems = useMemo(
-    () =>
-      stripItemTabsOf({
-        headerItemIds,
-        layoutItems,
-        groups,
-        customizations,
-        tabs,
-      }),
-    [headerItemIds, layoutItems, groups, customizations, tabs],
+    () => stripItemTabsOf({ headerItemIds, layoutItems, tabs }),
+    [headerItemIds, layoutItems, tabs],
   );
   // The waiting-reason subscriptions are keyed on the ids' identity, which
   // holds until they or their order change, though any tab's change rebuilds
@@ -171,7 +163,6 @@ export function useStripSections(
         section: members
           .map((member) => member.row.section)
           .reduce(moreUrgentSection),
-        group: item.group,
         members,
       };
     });

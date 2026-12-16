@@ -29,6 +29,20 @@ function near(a: Rgb, b: Rgb, tolerance: number): boolean {
   return a.every((channel, index) => Math.abs(channel - b[index]) <= tolerance);
 }
 
+function average(samples: readonly Rgb[]): Rgb {
+  return [
+    Math.round(
+      samples.reduce((sum, sample) => sum + sample[0], 0) / samples.length,
+    ),
+    Math.round(
+      samples.reduce((sum, sample) => sum + sample[1], 0) / samples.length,
+    ),
+    Math.round(
+      samples.reduce((sum, sample) => sum + sample[2], 0) / samples.length,
+    ),
+  ];
+}
+
 async function screenshotPixels(
   page: Page,
   clip: {
@@ -47,6 +61,7 @@ async function screenshotPixels(
     canvas.height = image.height;
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("could not read screenshot pixels");
+    context.drawImage(image, 0, 0);
     const rgba = context.getImageData(0, 0, image.width, image.height).data;
     const pixels: number[] = [];
     for (let index = 0; index < rgba.length; index += 4) {
@@ -167,8 +182,8 @@ async function expectWholeHairline(
 ): Promise<void> {
   const box = await capsule.boundingBox();
   if (box === null) throw new Error("the shown capsule has no box");
-  const left = Math.floor(box.x);
-  const top = Math.floor(box.y);
+  const left = Math.round(box.x);
+  const top = Math.round(box.y);
   const width = Math.ceil(box.width);
   const height = Math.ceil(box.height);
   const pixels = await screenshotPixels(page, {
@@ -179,20 +194,33 @@ async function expectWholeHairline(
   });
   const shotWidth = width + 8;
   const middleY = Math.floor(height / 2) + 4;
-  const fill = pixelAt(pixels, shotWidth, 6, middleY);
-  let hairline = pixelAt(pixels, shotWidth, 4, middleY);
-  for (let x = 1; x <= 6; x += 1) {
-    const sample = pixelAt(pixels, shotWidth, x, middleY);
-    if (difference(sample, fill) > difference(hairline, fill))
-      hairline = sample;
-  }
   const middleX = Math.floor(width / 2) + 4;
-  const topSamples = Array.from({ length: 6 }, (_, y) =>
-    pixelAt(pixels, shotWidth, middleX, y),
+  const fill = pixelAt(pixels, shotWidth, 10, middleY);
+  const sideProfile = [-2, -1, 0, 1, 2].map((offset) =>
+    average(
+      [-1, 0, 1].map((row) =>
+        pixelAt(pixels, shotWidth, 4 + offset, middleY + row),
+      ),
+    ),
+  );
+  const topProfile = [-2, -1, 0, 1, 2].map((offset) =>
+    average(
+      [-1, 0, 1].map((column) =>
+        pixelAt(pixels, shotWidth, middleX + column, 4 + offset),
+      ),
+    ),
+  );
+  const profilesMatch = topProfile.every((sample, index) => {
+    let tolerance = 8;
+    if (index < 2) tolerance = 16;
+    return near(sample, sideProfile[index], tolerance);
+  });
+  const sideHasEdge = sideProfile.some(
+    (sample) => difference(sample, fill) > 8,
   );
   expect(
-    topSamples.some((sample) => near(sample, hairline, 6)),
-    `The top edge should show the side hairline ${JSON.stringify(hairline)}; sampled ${JSON.stringify(topSamples)}`,
+    profilesMatch && sideHasEdge,
+    `Top profile ${JSON.stringify(topProfile)} should match side profile ${JSON.stringify(sideProfile)}; fill ${JSON.stringify(fill)}`,
   ).toBe(true);
 }
 

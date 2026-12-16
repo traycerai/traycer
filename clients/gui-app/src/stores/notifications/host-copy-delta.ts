@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-import type { HostNotificationsCloudFeedRowV110 } from "@traycer/protocol/host/notifications/contracts";
+import { lruMemoize, weakMapMemoize } from "reselect";
+import { useSyncExternalStore } from "react";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import {
   isDroppedNotification,
@@ -119,16 +120,26 @@ export function joinMarkerPatch(
 /** One copy row under a delta: `null` when hidden, patched when a patch
  * names it, else the row itself. */
 export function copyRowUnderDelta(
-  row: HostNotificationsCloudFeedRowV110,
+  row: HostNotificationsCloudFeedRowV112,
   delta: CopyDeltaJoin | null,
-): HostNotificationsCloudFeedRowV110 | null {
+): HostNotificationsCloudFeedRowV112 | null {
   if (delta === null) return row;
   if (delta.hiddenIds.has(row.entryId)) return null;
   const patch = delta.patches.get(row.entryId);
   if (patch === undefined) return row;
-  const entry = joinMarkerPatch(row.entry, patch);
-  return entry === row.entry ? row : { ...row, entry };
+  return patchedCopyRow(row, patch.readAt, patch.resolvedAt);
 }
+
+const patchedCopyRow = weakMapMemoize(
+  (
+    row: HostNotificationsCloudFeedRowV112,
+    readAt: number | null,
+    resolvedAt: number | null,
+  ): HostNotificationsCloudFeedRowV112 => {
+    const entry = joinMarkerPatch(row.entry, { readAt, resolvedAt });
+    return entry === row.entry ? row : { ...row, entry };
+  },
+);
 
 /** The copy rows under a delta (`copyRowUnderDelta` for each); the rows
  * object itself without one. */
@@ -137,7 +148,7 @@ export function copyRowsUnderDelta(
   delta: CopyDeltaJoin | null,
 ): CloudCopyRows {
   if (delta === null) return copyRows;
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> = {};
   for (const [key, row] of Object.entries(copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, delta);
@@ -383,16 +394,18 @@ export interface NotificationHostPlane {
   readonly otherOrigins: ReadonlyArray<OtherOriginPlane>;
 }
 
+interface HostPlaneSlice {
+  readonly copyReport: number | null;
+  readonly copyDelta: HostNotificationsCopyDelta | null;
+  readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
+}
+
 /** The planes from the two stores' state: one reading and one merge for the
  * notification host's slice and every other origin's. */
 export function notificationHostPlaneOf(input: {
   readonly cloudRows: CloudCopyRows;
   readonly currentCopyVersion: number | null;
-  readonly host: {
-    readonly copyReport: number | null;
-    readonly copyDelta: HostNotificationsCopyDelta | null;
-    readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
-  };
+  readonly host: HostPlaneSlice;
   readonly otherOrigins: Readonly<Record<string, HostOriginSlice>>;
 }): NotificationHostPlane {
   const reading = hostPlaneReadingOf(input.host, input.currentCopyVersion);
@@ -423,65 +436,57 @@ export function notificationHostPlaneOf(input: {
   };
 }
 
-export function useNotificationHostPlane(): NotificationHostPlane {
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
-  );
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
-  const copyReport = useHostNotificationsStore((state) => state.copyReport);
-  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
-  return useMemo(
-    () =>
-      notificationHostPlaneOf({
-        cloudRows,
-        currentCopyVersion,
-        host: { copyReport, copyDelta, byId: hostById },
-        otherOrigins,
-      }),
-    [
+// Reports can advance indefinitely while the host map stays empty.
+// All readers use the current store, so keep just the latest report.
+const hostSlice = lruMemoize(
+  (
+    byId: NotificationHostPlane["hostById"],
+    copyDelta: HostNotificationsCopyDelta | null,
+    copyReport: number | null,
+  ) => ({ byId, copyDelta, copyReport }),
+);
+
+const sharedPlane = weakMapMemoize(
+  (
+    cloudRows: CloudCopyRows,
+    host: HostPlaneSlice,
+    otherOrigins: Readonly<Record<string, HostOriginSlice>>,
+    currentCopyVersion: number | null,
+  ) =>
+    notificationHostPlaneOf({
       cloudRows,
-      hostById,
-      copyDelta,
-      copyReport,
       currentCopyVersion,
+      host,
       otherOrigins,
-    ],
+    }),
+);
+
+export function getNotificationHostPlane(): NotificationHostPlane {
+  const cloud = useCloudNotificationsStore.getState();
+  const host = useHostNotificationsStore.getState();
+  return sharedPlane(
+    cloud.rows,
+    hostSlice(host.byId, host.copyDelta, host.copyReport),
+    host.otherOrigins,
+    cloud.copyVersion,
   );
 }
 
-/**
- * Every accepted delta's join alone, for a reader of one copy row: the
- * same join `useNotificationHostPlane` applies, without subscribing to the
- * whole copy.
- */
-export function useAppliedCopyDeltaJoin(): CopyDeltaJoin | null {
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
+export function subscribeNotificationPlanes(notify: () => void): () => void {
+  const cloud = useCloudNotificationsStore.subscribe(notify);
+  const host = useHostNotificationsStore.subscribe(notify);
+  return () => {
+    cloud();
+    host();
+  };
+}
+
+function useNotificationHostPlane(): NotificationHostPlane {
+  return useSyncExternalStore(
+    subscribeNotificationPlanes,
+    getNotificationHostPlane,
+    getNotificationHostPlane,
   );
-  const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
-  const copyReport = useHostNotificationsStore((state) => state.copyReport);
-  const hostRowsEmpty = useHostNotificationsStore(
-    (state) => Object.keys(state.byId).length === 0,
-  );
-  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
-  return useMemo(() => {
-    const hostReading = hostPlaneReading({
-      copyReport,
-      copyDelta,
-      currentCopyVersion,
-      hostRowsEmpty,
-    });
-    return joinCopyDeltas([
-      hostReading === "delta" ? copyDelta : null,
-      ...Object.values(otherOrigins).map((slice) =>
-        otherOriginReading(slice, currentCopyVersion) === "delta"
-          ? slice.copyDelta
-          : null,
-      ),
-    ]);
-  }, [copyDelta, copyReport, currentCopyVersion, hostRowsEmpty, otherOrigins]);
 }
 
 const NO_ROWS: Readonly<Partial<Record<string, CloudIndicatorRow>>> = {};
@@ -521,7 +526,15 @@ export function useCloudIndicatorRows(): {
   const deltaOriginIds = useHostNotificationsStore(
     (state) => state.deltaOriginIds,
   );
-  return useMemo(() => {
+  return cloudIndicatorRows(plane, servingHostId, deltaOriginIds);
+}
+
+const cloudIndicatorRows = weakMapMemoize(
+  (
+    plane: NotificationHostPlane,
+    servingHostId: string | null,
+    deltaOriginIds: Readonly<Record<string, true>>,
+  ) => {
     const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
     if (servingHostId !== null && plane.reading !== "released") {
@@ -565,5 +578,5 @@ export function useCloudIndicatorRows(): {
       deltaRows,
       forkOnlyHostIds,
     };
-  }, [plane, servingHostId, deltaOriginIds]);
-}
+  },
+);

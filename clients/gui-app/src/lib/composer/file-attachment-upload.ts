@@ -81,7 +81,7 @@ export interface PutFileBlobVariables {
 /**
  * One `drafts.putBlob` of a file, dispatched through the surface's host
  * mutation (`useDraftsPutFileBlob`), which carries the file identity key, the `@1.2`
- * floor and the two-minute budget.
+ * floor and the four-minute budget.
  */
 export type PutFileBlob = (
   variables: PutFileBlobVariables,
@@ -113,7 +113,7 @@ function hostFileAttachmentSupport(
  * - `cancelled`: the person removed the node first, or the draft moved on.
  *
  * Kept outside the editor because an upload outlives the composer that started
- * it: a tab switch unmounts the editor, and a 16 MiB upload over a relay is
+ * it: a tab switch unmounts the editor, and a large upload over a relay is
  * still running when it comes back. The outcome is written into the draft
  * (`FileNodeSettle`) and applied by the node view to whichever editor shows
  * the node, whichever happens first.
@@ -165,7 +165,7 @@ export function cancelFileAttachmentUpload(id: string): void {
 
 /**
  * ONE file on the wire at a time, across every composer in this renderer. A
- * 16 MiB file is about 22 MB of base64 string; two at once on a phone is the
+ * 64 MiB file is about 85 MiB of base64; two at once on a phone is the
  * memory spike this exists to prevent.
  */
 let uploadQueue: Promise<unknown> = Promise.resolve();

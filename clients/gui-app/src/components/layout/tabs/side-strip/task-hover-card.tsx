@@ -57,7 +57,11 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useTaskOrganization } from "@/hooks/organization/organization-context";
+import {
+  drawnTaskLabels,
+  useOrganization,
+  useTaskOrganization,
+} from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
 import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
 import {
@@ -388,7 +392,7 @@ function cardBotsShown(
 function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYouPrompts = useNeedsYouPrompts(task.id);
   const failures = useTaskChatFailures(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const viewerId = useThreadReadStore((state) => state.viewerId);
@@ -534,17 +538,19 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
 
 /**
  * Under the task's name: the environment it is in, then its labels as chips,
- * each only when there is something to show. The labels are the person's
- * own and their collaborators', as the Labels menu reads them; the system
- * markers are left out.
+ * each only when there is something to show. The chips are the labels the
+ * row's colour bar draws, in the same order (`drawnTaskLabels`).
  */
 function CardEnvironmentAndLabels(props: {
   readonly taskId: string;
   readonly environmentName: string | null;
 }): ReactNode {
-  const organization = useTaskOrganization(props.taskId, undefined);
-  const labels = (organization?.labels ?? []).filter(
-    (label) => label.kind === "custom",
+  const userId = useOrganization()?.userId ?? null;
+  const taskLabels = useTaskOrganization(props.taskId, undefined)?.labels;
+  // The row's colour bar draws these same labels, in this order.
+  const labels = useMemo(
+    () => drawnTaskLabels(taskLabels ?? [], userId),
+    [taskLabels, userId],
   );
   return (
     <>

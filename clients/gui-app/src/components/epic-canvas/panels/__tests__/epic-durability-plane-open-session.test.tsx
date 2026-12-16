@@ -1,5 +1,5 @@
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import * as Y from "yjs";
 import "../../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -63,6 +64,7 @@ import {
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { useSampledNow } from "@/lib/relative-time";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
@@ -561,6 +563,12 @@ function StatusPill(props: {
       {props.children}
     </>
   );
+}
+
+function DurabilityClockProbe(props: { readonly onRender: () => void }) {
+  const durability = useEpicDurabilityPlane();
+  useLayoutEffect(() => props.onRender());
+  return <output data-testid="clock-sentence">{durability?.sentence}</output>;
 }
 
 function renderStatus(handle: OpenedStoreForTest, children: ReactNode) {
@@ -1407,6 +1415,65 @@ describe("open-session durability status in the connection pill", () => {
       });
       expectNoRedDot();
     } finally {
+      handle.dispose();
+    }
+  });
+
+  it("skips the clock without a shown reconciliation time and resumes when one appears", async () => {
+    const { handle, callbacks } = await openStatusRig(
+      "computer-serving-epic",
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      null,
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const clock = renderHook(useSampledNow);
+    const renders = vi.fn();
+    try {
+      renderStatus(handle, <DurabilityClockProbe onRender={renders} />);
+      await waitForPill();
+      const clockBefore = clock.result.current;
+      renders.mockClear();
+
+      advanceClock(60_000);
+
+      expect(clock.result.current).not.toBe(clockBefore);
+      expect(renders).not.toHaveBeenCalled();
+      expect(screen.getByTestId("clock-sentence").textContent).not.toContain(
+        "synced now",
+      );
+
+      const reconciledAtEpochMs = Date.now();
+      await act(async () => {
+        callbacks.onSnapshot(
+          parseStatusSnapshot({
+            ...POOL_SNAPSHOT,
+            authorityEpoch: "computer-time-epoch-2",
+            dirty: false,
+            localProtection: "armed",
+            freshness: {
+              kind: "lastCloudSyncAt",
+              reconciledAtEpochMs,
+              state: "stale",
+            },
+          }),
+          true,
+        );
+        await drain(handle);
+      });
+      expect(screen.getByTestId("clock-sentence").textContent).toContain(
+        "synced now",
+      );
+      renders.mockClear();
+
+      advanceClock(60_000);
+
+      expect(screen.getByTestId("clock-sentence").textContent).toContain(
+        "synced 1m",
+      );
+      expect(renders).toHaveBeenCalled();
+    } finally {
+      cleanup();
       handle.dispose();
     }
   });

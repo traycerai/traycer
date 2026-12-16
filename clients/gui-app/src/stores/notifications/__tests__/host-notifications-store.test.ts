@@ -1,3 +1,6 @@
+import { renderHook } from "@testing-library/react";
+import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
+import { compareFeedIdAscending } from "@/lib/notifications/notification-lifecycle";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -8,7 +11,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsSubscribeClientFrameSchema,
-  type HostNotificationCloudEntryV210,
+  type HostNotificationCloudEntryV212,
   type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -37,15 +40,22 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   __resetHostNotificationsStoreForTests,
-  compareHostNotificationEntries,
   HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS,
   openHostNotificationsStream,
-  selectHostNotificationIds,
   useHostNotificationsStore,
   type HostNotificationsCloudLane,
 } from "@/stores/notifications/host-notifications-store";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+
+function listedHostIds(): string[] {
+  const hook = renderHook(() => useMergedNotificationRows());
+  const ids = hook.result.current
+    .filter((row) => row.source === "host")
+    .map((row) => row.sourceId);
+  hook.unmount();
+  return ids;
+}
 
 const reconnectEngine = createHostReconnectEngine();
 type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
@@ -59,7 +69,7 @@ function entry(
   id: string,
   updatedAt: number,
   readAt: number | null,
-): HostNotificationCloudEntryV210 {
+): HostNotificationCloudEntryV212 {
   return {
     id,
     updatedAt,
@@ -113,7 +123,7 @@ function attentionCursor(
 }
 
 function defaultSummaryFor(
-  entries: ReadonlyArray<HostNotificationCloudEntryV210>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
 ): HostNotificationsSummaryV110 {
   return {
     unreadCount: entries.filter((item) => item.readAt === null).length,
@@ -126,7 +136,7 @@ function defaultSummaryFor(
 }
 
 function applySimpleSnapshot(input: {
-  readonly entries: ReadonlyArray<HostNotificationCloudEntryV210>;
+  readonly entries: ReadonlyArray<HostNotificationCloudEntryV212>;
   readonly summary: HostNotificationsSummaryV110;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionNext: HostNotificationsAttentionCursor | null;
@@ -355,7 +365,7 @@ describe("host notifications store", () => {
     });
 
     const state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["target", "older"]);
+    expect(listedHostIds()).toEqual(["target", "older"]);
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
     expect(state.recentCursor).toEqual(chronologicalCursor(10, "older"));
     expect(state.attentionCursor).toBeNull();
@@ -498,7 +508,7 @@ describe("host notifications store", () => {
       });
 
     let state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["target"]);
+    expect(listedHostIds()).toEqual(["target"]);
     expect(state.byId.gone).toBeUndefined();
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
 
@@ -537,7 +547,7 @@ describe("host notifications store", () => {
 
     const state = useHostNotificationsStore.getState();
     expect(state.byId["pruned-self"]).toBeUndefined();
-    expect(selectHostNotificationIds(state)).toEqual(["kept"]);
+    expect(listedHostIds()).toEqual(["kept"]);
     expect(state.summary).toEqual({ unreadCount: 1, attentionCount: 0 });
   });
 
@@ -716,7 +726,7 @@ describe("host notifications store", () => {
       );
 
     const state = useHostNotificationsStore.getState();
-    expect(selectHostNotificationIds(state)).toEqual(["same", "top", "older"]);
+    expect(listedHostIds()).toEqual(["same", "top", "older"]);
     expect(state.byId.same.updatedAt).toBe(130);
     expect(state.recentCursor).toEqual(chronologicalCursor(80, "older"));
     expect(state.attentionCursor).toBeNull();
@@ -1785,28 +1795,11 @@ describe("host notifications store", () => {
       attentionNext: null,
     });
 
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["mid", "Z", "a", "old"]);
+    expect(listedHostIds()).toEqual(["mid", "Z", "a", "old"]);
 
-    expect(
-      compareHostNotificationEntries(
-        entry("Z", 100, null),
-        entry("a", 100, null),
-      ),
-    ).toBeLessThan(0);
-    expect(
-      compareHostNotificationEntries(
-        entry("a", 100, null),
-        entry("Z", 100, null),
-      ),
-    ).toBeGreaterThan(0);
-    expect(
-      compareHostNotificationEntries(
-        entry("same", 100, null),
-        entry("same", 100, null),
-      ),
-    ).toBe(0);
+    expect(compareFeedIdAscending("Z", "a")).toBeLessThan(0);
+    expect(compareFeedIdAscending("a", "Z")).toBeGreaterThan(0);
+    expect(compareFeedIdAscending("same", "same")).toBe(0);
   });
 
   it("reset clears every host replica field except the monotonic lifecycle tokens", () => {
@@ -1920,9 +1913,7 @@ describe("host notifications store", () => {
       summary: { unreadCount: 1, attentionCount: 0 },
     });
 
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["new"]);
+    expect(listedHostIds()).toEqual(["new"]);
     expect(useHostNotificationsStore.getState().summary).toEqual({
       unreadCount: 1,
       attentionCount: 0,
@@ -1971,7 +1962,7 @@ describe("host notifications store", () => {
 
   it("uses channelEmission as the only host-source display path", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV212>> = [];
     const liveEntry = entry("live", 200, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -1996,9 +1987,7 @@ describe("host notifications store", () => {
     });
 
     expect(displayed).toEqual([]);
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual(["live"]);
+    expect(listedHostIds()).toEqual(["live"]);
 
     client.session.emitServerFrame({
       kind: "channelEmission",
@@ -2016,12 +2005,12 @@ describe("host notifications store", () => {
 
   it("uses the latest feed copy for renderer channel emissions", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV212>> = [];
     const staleEmissionEntry = entry("live", 200, null);
     if (staleEmissionEntry.kind !== "agent.stopped") {
       throw new Error("Expected an agent-stopped notification fixture");
     }
-    const richFeedEntry: HostNotificationCloudEntryV210 = {
+    const richFeedEntry: HostNotificationCloudEntryV212 = {
       ...staleEmissionEntry,
       updatedAt: 201,
       payload: {
@@ -2067,7 +2056,7 @@ describe("host notifications store", () => {
 
   it("ignores non-renderer channelEmission frames for in-app display", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV212>> = [];
     const liveEntry = entry("webhook-live", 240, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -2094,9 +2083,7 @@ describe("host notifications store", () => {
     });
 
     expect(displayed).toEqual([]);
-    expect(
-      selectHostNotificationIds(useHostNotificationsStore.getState()),
-    ).toEqual([]);
+    expect(listedHostIds()).toEqual([]);
     close();
   });
 

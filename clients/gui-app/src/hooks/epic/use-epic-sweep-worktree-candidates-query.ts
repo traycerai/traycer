@@ -106,7 +106,7 @@ const EMPTY_ROWS: ReadonlyArray<EpicSweepWorktreeRow> = [];
  * listing. The host serves resolved rows indefinitely with `forceRefresh:
  * false` (steady-state liveness is manual-refresh-owned), so a worktree that
  * was clean+Landed when last probed but was edited from an external terminal
- * since would still read "proven safe" from cache — and `worktree.deleteByPath`
+ * since would still read "proven safe" from cache — and `worktree.deleteBatchByPath`
  * force-removes a dirty tree (its busy-check only covers Traycer-registered
  * owners). The dialog therefore re-proves before offering: a cheap un-probed
  * walk finds the Task's paths, then ONE selection-mode `listAllForHost` with
@@ -138,7 +138,7 @@ const EMPTY_ROWS: ReadonlyArray<EpicSweepWorktreeRow> = [];
  * snapshot on re-open, but the caller must keep selection and Sweep disabled
  * until `isPending` and `isError` are both false. Pass `null` (or an empty
  * selection) while the dialog is closed to disable the query. The host-side
- * busy-check on `worktree.deleteByPath` remains the authoritative backstop.
+ * busy-check on `worktree.deleteBatchByPath` remains the authoritative backstop.
  *
  * Sweep-candidate rows against a caller-resolved client. The proof (and the
  * sweep it authorises, whose host id is frozen from it) is per HOST: the

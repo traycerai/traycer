@@ -58,6 +58,7 @@ function createHarness(chatId: string): Harness {
         managedCommandsOpenOnlyProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

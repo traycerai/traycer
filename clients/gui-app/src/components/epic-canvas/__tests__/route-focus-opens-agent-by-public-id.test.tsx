@@ -307,6 +307,7 @@ function RouteAnswerSignal(props: {
     focusedAt: intent.focusedAt,
     activeArtifactId: null,
     activeArtifactRef: null,
+    boundHostId: null,
   });
   useEffect(() => {
     if (!asking) routeAnswered.resolve();
@@ -358,6 +359,7 @@ function TileLeaves(props: {
     focusedAt: intent.focusedAt,
     activeArtifactId: null,
     activeArtifactRef: null,
+    boundHostId: null,
   });
   const happened = useRef(false);
   useEffect(() => {

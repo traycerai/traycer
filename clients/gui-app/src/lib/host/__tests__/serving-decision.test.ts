@@ -1,6 +1,7 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -280,6 +281,65 @@ describe("useHostServingDecision across a stream re-handshake", () => {
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
     resetNegotiatedStreamVersions();
+    resetNegotiatedManifests();
+  });
+
+  it("follows both handshakes after switching from an account read to a stream family", () => {
+    const peer = remoteEntry("personal", null);
+    const plan = createHostRpcTierPlan(pool);
+    useSelectionAuthorityStore.setState({
+      servingPeer: { kind: "computer", hostId: peer.hostId },
+    });
+    let renders = 0;
+    const hook = renderHook(
+      (method: string) => {
+        renders += 1;
+        const serving = useHostServingDecision(() => peer, method);
+        return hostRpcServingTierHostId(
+          method,
+          null,
+          plan,
+          null,
+          serving,
+          null,
+        );
+      },
+      { initialProps: "epic.listTasks" },
+    );
+    const initial = renders;
+    act(() => {
+      recordNegotiatedStreamMethodVersions(
+        peer.hostId,
+        new Map([["organization.subscribe", { major: 1, minor: 1 }]]),
+      );
+    });
+    expect(renders).toBe(initial);
+    hook.rerender("organization.read");
+    expect(hook.result.current).toBe(peer.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, ["organization.read"]);
+    });
+    expect(hook.result.current).toBe(pool.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, [
+        "organization.read",
+        "organization.refresh",
+        "organization.command",
+      ]);
+    });
+    expect(hook.result.current).toBe(peer.hostId);
+    act(() => {
+      recordNegotiatedStreamMethodVersions(peer.hostId, new Map());
+    });
+    expect(hook.result.current).toBe(pool.hostId);
+
+    hook.rerender("epic.listTasks");
+    expect(hook.result.current).toBe(pool.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, ["epic.listTasks"]);
+    });
+    expect(hook.result.current).toBe(peer.hostId);
+    hook.unmount();
   });
 
   function mountDecision() {
@@ -293,8 +353,9 @@ describe("useHostServingDecision across a stream re-handshake", () => {
     let renders = 0;
     const hook = renderHook(() => {
       renders += 1;
-      return useHostServingDecision((hostId) =>
-        hostId === teamComputer.hostId ? teamComputer : null,
+      return useHostServingDecision(
+        (hostId) => (hostId === teamComputer.hostId ? teamComputer : null),
+        null,
       );
     });
     return { hook, renders: () => renders };
@@ -334,5 +395,120 @@ describe("useHostServingDecision across a stream re-handshake", () => {
       minor: 10,
     });
     hook.unmount();
+  });
+});
+
+describe("useHostServingDecision environment query subscriptions", () => {
+  afterEach(() => {
+    queryClient.clear();
+    useSelectionAuthorityStore.getState().reset();
+    resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["no peer", null],
+    ["Traycer cloud", { kind: "pool" }],
+    ["a non-team computer", { kind: "computer", hostId: "personal" }],
+  ] as const)(
+    "does not subscribe to query data for %s",
+    (_label, servingPeer) => {
+      const personal = remoteEntry("personal", null);
+      useSelectionAuthorityStore.setState({ servingPeer });
+      const cache = queryClient.getQueryCache();
+      const subscribe = vi.spyOn(cache, "subscribe");
+      const hook = renderHook(() =>
+        useHostServingDecision(
+          (hostId) => (hostId === personal.hostId ? personal : null),
+          null,
+        ),
+      );
+
+      expect(subscribe).not.toHaveBeenCalled();
+      hook.unmount();
+      subscribe.mockRestore();
+    },
+  );
+
+  it("re-reads team environment bindings only for matching cache changes and reflects add, update, and remove", () => {
+    useSelectionAuthorityStore.setState({
+      servingPeer: { kind: "computer", hostId: teamComputer.hostId },
+    });
+    const cache = queryClient.getQueryCache();
+    const findAll = vi.spyOn(cache, "findAll");
+    const hook = renderHook(() =>
+      useHostServingDecision(
+        (hostId) => (hostId === teamComputer.hostId ? teamComputer : null),
+        null,
+      ),
+    );
+    expect(hook.result.current.servingPeerEnvironmentId).toBeNull();
+    const initialReads = findAll.mock.calls.length;
+
+    queryClient.setQueryData(["unrelated", "value"], "changed");
+    expect(findAll).toHaveBeenCalledTimes(initialReads);
+
+    const bindingKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "environment.binding.read"
+    >(pool.hostId, "environment.binding.read", {
+      hostId: teamComputer.hostId,
+    });
+    const binding = (environmentId: string) => ({
+      hostId: teamComputer.hostId,
+      environment: {
+        environmentId,
+        ownerKind: "organization" as const,
+        ownerId: "team-1",
+        roomId: `room-${environmentId}`,
+        label: "Team",
+      },
+      explicit: true,
+      enrolledByUserId: "viewer-1",
+      canUnbind: false,
+    });
+
+    act(() => {
+      queryClient.setQueryData(bindingKey, binding("environment-a"));
+    });
+    expect(hook.result.current.servingPeerEnvironmentId).toBe("environment-a");
+
+    act(() => {
+      queryClient.setQueryData(bindingKey, binding("environment-b"));
+    });
+    expect(hook.result.current.servingPeerEnvironmentId).toBe("environment-b");
+
+    const observerOptions = {
+      queryKey: bindingKey,
+      queryFn: () => Promise.resolve(binding("environment-b")),
+      enabled: false,
+    };
+    const observer = new QueryObserver(queryClient, observerOptions);
+    const readsBeforeObserverOptions = findAll.mock.calls.length;
+    observer.setOptions({ ...observerOptions, staleTime: 5_000 });
+    expect(findAll).toHaveBeenCalledTimes(readsBeforeObserverOptions);
+    observer.destroy();
+
+    act(() => queryClient.removeQueries({ queryKey: bindingKey, exact: true }));
+    expect(hook.result.current.servingPeerEnvironmentId).toBeNull();
+
+    const hostBindingKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "environment.host.read"
+    >(teamComputer.hostId, "environment.host.read", {});
+    act(() => {
+      queryClient.setQueryData(hostBindingKey, binding("environment-host"));
+    });
+    expect(hook.result.current.servingPeerEnvironmentId).toBe(
+      "environment-host",
+    );
+    act(() =>
+      queryClient.removeQueries({ queryKey: hostBindingKey, exact: true }),
+    );
+    expect(hook.result.current.servingPeerEnvironmentId).toBeNull();
+
+    hook.unmount();
+    findAll.mockRestore();
   });
 });

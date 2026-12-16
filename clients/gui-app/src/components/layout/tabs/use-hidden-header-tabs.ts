@@ -22,7 +22,7 @@ interface HiddenTabsState {
   readonly hasOverflow: boolean;
 }
 
-/** Observe the rendered tabs, including split members, but not collapsed groups. */
+/** Observe the rendered tabs, including split members. */
 export function useHiddenHeaderTabs(layout: TaskTabLayout) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [{ hiddenTabKeys, hasOverflow }, setHiddenTabs] =

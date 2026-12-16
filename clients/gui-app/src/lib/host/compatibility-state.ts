@@ -291,6 +291,17 @@ export function useHostCompatibilityProbeForClient(
   client: HostRequester<HostRpcRegistry> | null,
   probedHostId: string | null,
 ): HostCompatibility {
+  // The completed fetch must notify the authority when the session changes,
+  // even if the query reuses the previous response. A retry without held
+  // data also needs fetch notifications to show its progress.
+  const observed = useRef<{
+    sessionId: string | null;
+    failedWithoutData: boolean;
+  } | null>(null);
+  const successSession = () =>
+    probedHostId === null
+      ? null
+      : (compatAnchorAtSuccess.get(probedHostId) ?? null);
   const probe = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "host.status",
@@ -318,6 +329,12 @@ export function useHostCompatibilityProbeForClient(
       return args.response;
     },
     options: {
+      notifyOnChangeProps: () => {
+        const last = observed.current;
+        return last?.failedWithoutData || last?.sessionId !== successSession()
+          ? ["data", "error", "isError", "isFetching"]
+          : ["data", "error", "isError"];
+      },
       // Retry a transient failure a couple of times so a momentary blip never
       // reads as incompatible, but fail fast on a terminal compat verdict
       // (retrying an INCOMPATIBLE handshake cannot change the answer) and on a
@@ -389,14 +406,8 @@ export function useHostCompatibilityProbeForClient(
     },
   });
   const { data, error, isError, refetch } = probe;
-  // The verdict is rebuilt only when something it carries changes. It carries
-  // four fields of the answer, and the answer itself moves on every poll
-  // (update progress, store counters), so it depends on those four rather than
-  // on the answer object, and on the error: a fetch starting, or an answer
-  // whose four fields repeat, leaves it - and every `useHostCompatibility()`
-  // consumer - as it was. `retrying` is the one fetch-state field a verdict
-  // carries, and only the failed verdict: `isFetching` is read there alone so
-  // the query does not re-render this hook when a healthy poll starts.
+  // Observe the full answer but keep the verdict stable for consumers
+  // when only unrelated host counters change.
   const busy = data?.busy;
   const busySessionCount = data?.busySessionCount;
   const busyBreakdown = data?.busyBreakdown;
@@ -406,7 +417,11 @@ export function useHostCompatibilityProbeForClient(
       hostStatusSnapshot(busy, busySessionCount, busyBreakdown, hostVersion),
     [busy, busySessionCount, busyBreakdown, hostVersion],
   );
-  const retrying = data === undefined && isError && probe.isFetching;
+  const failedWithoutData = data === undefined && isError;
+  useEffect(() => {
+    observed.current = { sessionId: successSession(), failedWithoutData };
+  });
+  const retrying = failedWithoutData && probe.isFetching;
   return useMemo(
     () =>
       compatibilityVerdict({

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
@@ -16,6 +17,10 @@ import {
   openNotificationsStream,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
+import {
+  globalFeedId,
+  useMergedNotificationRow,
+} from "@/stores/notifications/merged-notifications";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -89,6 +94,10 @@ describe("notifications store", () => {
     __resetNotificationsStoreForTests();
   });
 
+  afterEach(() => {
+    cleanup();
+  });
+
   it("projects a snapshot into entries via the shared schema", () => {
     const { factory, handle } = fakeFactory();
     openNotificationsStream(reconnectEngine, factory, null);
@@ -143,6 +152,44 @@ describe("notifications store", () => {
       "ids-2",
       "ids-1",
     ]);
+  });
+
+  it("keeps another global row and its consumer stable when one entry is read", () => {
+    const { factory, handle } = fakeFactory();
+    openNotificationsStream(reconnectEngine, factory, null);
+    act(() => {
+      handle().callbacks.onSnapshot(
+        { schemaVersion: "2" },
+        buildSnapshotBytes([
+          invitedEntry("row-a", 1, null, "epic-a"),
+          invitedEntry("row-b", 2, null, "epic-b"),
+        ]),
+      );
+    });
+
+    const entryA = useNotificationsStore
+      .getState()
+      .entries.find((entry) => entry.id === "row-a");
+    expect(entryA).toBeDefined();
+    const renders = { current: 0 };
+    const { result } = renderHook(() => {
+      renders.current += 1;
+      return useMergedNotificationRow(globalFeedId("row-a"));
+    });
+    const rowA = result.current;
+    expect(rowA?.globalEntry).toBe(entryA);
+
+    act(() => {
+      useNotificationsStore.getState().markAsRead("row-b");
+    });
+
+    expect(
+      useNotificationsStore
+        .getState()
+        .entries.find((entry) => entry.id === "row-a"),
+    ).toBe(entryA);
+    expect(result.current).toBe(rowA);
+    expect(renders.current).toBe(1);
   });
 
   it("markAsRead mutates readAt on the typed entry map and emits upstream", () => {

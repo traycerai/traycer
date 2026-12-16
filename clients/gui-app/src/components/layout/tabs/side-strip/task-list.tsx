@@ -55,7 +55,7 @@ import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
-import { blockDropEdge, rowDropSide, stripDropLine } from "../strip-drop-line";
+import { rowDropSide, stripDropLine } from "../strip-drop-line";
 import type { TabStripController } from "../tab-strip-controller";
 import { stripRowsOf } from "../tab-strip-rows";
 import { useStripScroller } from "../use-strip-scroller";
@@ -70,8 +70,6 @@ import {
   SIDE_STRIP_LIST_CLASS,
   TASK_LIST_SECTION_ROWS_CLASS,
 } from "./side-strip-tokens";
-import { SideTabGroupBlock } from "./side-tab-group-block";
-import { SideTabGroupLabel } from "./side-tab-group-label";
 import {
   groupTaskList,
   type TaskListEnvironmentOption,
@@ -136,19 +134,8 @@ export function TaskList(props: {
   );
   const items = useHeaderStripItems();
   const stripRows = useMemo(
-    () =>
-      stripRowsOf(
-        controller.headerItemIds,
-        controller.layoutItems,
-        controller.groups,
-        controller.customizations,
-      ),
-    [
-      controller.headerItemIds,
-      controller.layoutItems,
-      controller.groups,
-      controller.customizations,
-    ],
+    () => stripRowsOf(controller.headerItemIds, controller.layoutItems),
+    [controller.headerItemIds, controller.layoutItems],
   );
   const introDrafts = useOpenIntroDrafts();
   const { rows, facts } = useTaskListRows({
@@ -189,7 +176,7 @@ export function TaskList(props: {
         : environmentNamesOf(model.environmentSections),
     [environments, model.environmentSections, model.groupBy],
   );
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
   const needsYou = useMemo(
@@ -613,44 +600,6 @@ function TaskListSectionHeader(props: {
 const STRIP_SECTION_HEADER_CLASS = "h-9";
 const DRAWER_SECTION_HEADER_CLASS = "mt-1.5 h-8.5";
 
-/** A run of rows in one tab group, or a row in none. */
-type SectionSegment =
-  | { readonly kind: "row"; readonly row: TaskListTabRow }
-  | {
-      readonly kind: "group";
-      readonly key: string;
-      readonly start: NonNullable<TaskListTabRow["group"]>;
-      readonly rows: readonly TaskListTabRow[];
-    };
-
-function segmentsOf(
-  rows: readonly TaskListTabRow[],
-): readonly SectionSegment[] {
-  const segments: SectionSegment[] = [];
-  let open: TaskListTabRow[] | null = null;
-  let openGroupId: string | null = null;
-  for (const row of rows) {
-    const groupId = row.group?.groupId ?? null;
-    if (row.group === null) {
-      open = null;
-      openGroupId = null;
-      segments.push({ kind: "row", row });
-    } else if (open !== null && openGroupId === groupId) {
-      open.push(row);
-    } else {
-      open = [row];
-      openGroupId = groupId;
-      segments.push({
-        kind: "group",
-        key: row.itemId,
-        start: row.group,
-        rows: open,
-      });
-    }
-  }
-  return segments;
-}
-
 /**
  * One lane's rows: a section's factories, or its tasks. A tab dragged inside
  * the lane reorders among the rows it draws, so its drop line counts them and
@@ -672,9 +621,8 @@ function TaskListLaneRows(props: {
     draggedPosition < 0
       ? null
       : stripDropLine(
-          laneRows.map((row) => row.group?.groupId ?? null),
+          laneRows.length,
           controller.dropIndicatorIndex,
-          controller.dropGroupId,
           draggedPosition,
         );
   const dropIndicatorOfRow = (row: TaskListTabRow): DropIndicator =>
@@ -685,40 +633,17 @@ function TaskListLaneRows(props: {
           controller.headerItemIds.length - 1,
         )
       : rowDropSide(dropLine, laneRows.indexOf(row));
-  const item = (row: TaskListTabRow): ReactNode => (
-    <TaskListRowItem
-      key={row.itemId}
-      row={row}
-      lane={lane}
-      dropIndicator={dropIndicatorOfRow(row)}
-      context={context}
-    />
-  );
-  const rows = segmentsOf(laneRows).map((segment) => {
-    if (segment.kind === "row") return item(segment.row);
-    return (
-      <SideTabGroupBlock
-        key={segment.key}
-        groupId={segment.start.groupId}
-        color={segment.start.group.color}
-        collapsed={null}
-        lane={lane}
-        dropEdge={blockDropEdge(dropLine, segment.start.groupId)}
-        header={
-          <SideTabGroupLabel
-            groupId={segment.start.groupId}
-            group={segment.start.group}
-            onClose={controller.onCloseGroup}
-          />
-        }
-      >
-        {segment.rows.map((row) => item(row))}
-      </SideTabGroupBlock>
-    );
-  });
   return (
     <div data-strip-section className={TASK_LIST_SECTION_ROWS_CLASS}>
-      {rows}
+      {laneRows.map((row) => (
+        <TaskListRowItem
+          key={row.itemId}
+          row={row}
+          lane={lane}
+          dropIndicator={dropIndicatorOfRow(row)}
+          context={context}
+        />
+      ))}
     </div>
   );
 }
@@ -745,7 +670,6 @@ function TaskListRowItem(props: {
         isActive={isActive}
         dropIndicator={props.dropIndicator}
         variant="expanded"
-        inBlock={row.group !== null}
         lane={props.lane}
         members={null}
         handlers={context.handlers}

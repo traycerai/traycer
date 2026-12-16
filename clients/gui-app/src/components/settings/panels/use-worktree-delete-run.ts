@@ -2,23 +2,21 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
-import type { WorktreeDeleteDeclinedKind } from "@traycer/protocol/host/worktree-delete-batch-stream";
-import { worktreeDeleteDeclineMessage } from "@traycer-clients/shared/worktree/worktree-delete-decline-copy";
 import type {
-  WorktreeDeleteOutputChannel,
-  WorktreeDeletePhase,
-} from "@traycer/protocol/host/worktree-delete-stream";
+  WorktreeDeleteBatchOutputChannel,
+  WorktreeDeleteBatchPhase,
+  WorktreeDeleteDeclinedKind,
+} from "@traycer/protocol/host/worktree-delete-batch-stream";
+import { worktreeDeleteDeclineMessage } from "@traycer-clients/shared/worktree/worktree-delete-decline-copy";
 import type { WorktreeHostEntry } from "@traycer/protocol/host/index";
 import type { WorktreeEntryScripts } from "@traycer/protocol/host/worktree-schemas";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import { WorktreeDeleteStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-stream-client";
 import { WorktreeDeleteBatchStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
 import { useWritePress } from "@/hooks/use-write-press";
 import type { WorktreeDeleteStreamOpener } from "@/lib/host/use-worktree-delete-stream-transport";
-import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   Analytics,
   AnalyticsEvent,
@@ -28,7 +26,7 @@ import {
 export interface LogSegment {
   /** Monotonic per-run id (append-only), so React keys are stable. */
   readonly id: number;
-  readonly channel: WorktreeDeleteOutputChannel;
+  readonly channel: WorktreeDeleteBatchOutputChannel;
   readonly text: string;
 }
 
@@ -36,7 +34,7 @@ export interface WorktreeDeleteRunState {
   readonly status: "queued" | "running" | "complete" | "failed";
   /** Whether a teardown step runs - known once the `started` frame arrives. */
   readonly hasTeardown: boolean;
-  readonly activePhase: WorktreeDeletePhase | null;
+  readonly activePhase: WorktreeDeleteBatchPhase | null;
   readonly log: readonly LogSegment[];
   readonly deleted: boolean;
   /**
@@ -72,10 +70,6 @@ const QUEUED_RUN: WorktreeDeleteRunState = {
   status: "queued",
 };
 
-// Fan-out cap for the FALLBACK path only (an older host with no batch
-// command method). On a current host the same cap lives on the host, where it
-// can actually bound the machine rather than one window's share of it.
-const MAX_PARALLEL_DELETE_STREAMS = 2;
 const CONNECTION_LOST_MESSAGE =
   "Lost connection to the host before the delete finished.";
 // A target the host settled while this client was disconnected. The host does
@@ -89,9 +83,6 @@ const REATTACHED_MESSAGE =
 // the authority on whether this worktree was removed.
 const DROPPED_AFTER_START_MESSAGE =
   "Lost connection to the host before this delete was confirmed. Check the refreshed list to see whether this worktree was removed.";
-// Its press's sign-in ended before its stream opened, so nothing was sent.
-const SIGN_IN_ENDED_MESSAGE =
-  "The sign-in ended before this delete was sent. Delete it again.";
 
 export interface WorktreeDeleteRunRecord {
   readonly key: string;
@@ -415,50 +406,26 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
 }));
 
 /**
- * Module-level registry for live per-target delete stream clients (the
- * older-host fallback only). Each host/worktree pair owns its own stream, so
- * backgrounding one delete does not release or overwrite another in-flight
- * delete.
- */
-const clientRefs = new Map<string, { close(): void }>();
-
-/**
- * Live command streams, keyed by command id. One entry per user action on a
- * current host, however many worktrees it covers.
+ * Live command streams, keyed by command id. One entry per user action,
+ * however many worktrees it covers.
  */
 const commandRefs = new Map<string, { close(): void }>();
 
 /**
- * Every run key (host + worktree path) currently owned by a command or by the
- * fallback queue.
- *
- * Replaces the old "is there a `clientRefs` entry or a queue entry" check,
- * which no longer answers the question: a target inside a batch command has
- * neither of those, yet starting a second delete for it would be exactly the
- * duplicate destructive action the check exists to prevent.
+ * Every run key (host + worktree path) currently owned by a command. A target
+ * inside a command has no stream of its own, yet starting a second delete for
+ * it would be exactly the duplicate destructive action this set prevents.
  */
 const activeTargetKeys = new Set<string>();
 
-interface QueuedWorktreeDelete {
-  readonly key: string;
-  readonly hostId: string;
-  readonly target: WorktreeHostEntry;
-  readonly scripts: WorktreeEntryScripts | null;
-  readonly stopOwners: boolean;
-  readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
-  readonly onSettled: () => void;
-}
-
-const queuedDeletes: QueuedWorktreeDelete[] = [];
-let activeDeleteStreamCount = 0;
 let activeCommandCount = 0;
 const pendingSettledCallbacks = new Set<() => void>();
 
 /**
- * Owns `worktree.deleteByPath` stream lifecycles for Settings deletes. Each
- * stream is started imperatively from the confirm action (a user event, fired
- * exactly once) rather than a mount effect, so a StrictMode double-invoke can
- * never open the stream twice and trigger two server-side deletes.
+ * Owns `worktree.deleteBatchByPath` command lifecycles for Settings deletes.
+ * Each command is started imperatively from the confirm action (a user event,
+ * fired exactly once) rather than a mount effect, so a StrictMode double-invoke
+ * can never open the stream twice and trigger two server-side deletes.
  *
  * The run state is global to the Settings surface instead of section-local:
  * switching Settings sections or closing/reopening Settings must not abort a
@@ -522,18 +489,14 @@ export function useWorktreeDeleteRun(
     setBackgrounded(visibleRecord.key, true);
   }, [setBackgrounded, visibleRecord]);
 
-  // Dismisses the modal's record. On the fallback path that also drops the
-  // target's own socket (its historical abort-on-close behaviour, which
-  // settles the run and releases its key through the status handler). A target
-  // inside a command has no socket of its own, and closing the command's
-  // stream here would silence its SIBLINGS - so the command keeps running and
-  // releases the key when the target actually settles, which is both the
-  // detach-not-cancel contract and what stops a dismissed modal from letting
-  // the same worktree be deleted twice concurrently.
+  // Dismisses the modal's record. A target inside a command has no socket of
+  // its own, and closing the command's stream here would silence its SIBLINGS
+  // - so the command keeps running and releases the key when the target
+  // actually settles, which is both the detach-not-cancel contract and what
+  // stops a dismissed modal from letting the same worktree be deleted twice
+  // concurrently.
   const close = useCallback(() => {
     if (visibleRecord === null) return;
-    closeDeleteClient(visibleRecord.key);
-    discardQueuedDelete(visibleRecord.key);
     clear(visibleRecord.key);
   }, [clear, visibleRecord]);
 
@@ -546,8 +509,8 @@ export function useWorktreeDeleteRun(
       // Freeze the settle callback at start so a host swap mid-delete can't
       // redirect the cache invalidation to the wrong host scope (the live
       // `onSettledRef` would otherwise rebind to the newly-selected host).
-      // Every stream of this action, the fallback's queued ones included,
-      // opens on this press: none opens once its sign-in ended.
+      // The action's stream opens on this press: it does not open once its
+      // sign-in ended.
       startWorktreeDeleteCommand({
         hostId,
         batchKey,
@@ -612,13 +575,9 @@ export function useWorktreeDeleteRun(
 }
 
 export function __resetWorktreeDeleteRunForTests(): void {
-  clientRefs.forEach((client) => client.close());
-  clientRefs.clear();
   commandRefs.forEach((client) => client.close());
   commandRefs.clear();
   activeTargetKeys.clear();
-  queuedDeletes.length = 0;
-  activeDeleteStreamCount = 0;
   activeCommandCount = 0;
   pendingSettledCallbacks.clear();
   batchSequence = 0;
@@ -663,31 +622,22 @@ function shouldOfferForceDelete(
 
 /**
  * Opens ONE host-owned deletion command for a user action - a single delete or
- * a bulk selection alike.
- *
- * This replaces the renderer-side queue of N sockets as the primary path. The
- * queue was never really scheduling: it was the only place that knew a bulk
- * delete was one user action, so nothing durable could ever describe it. Here
- * the host holds that identity, which is what lets the work outlive this
- * window and produce one completion notification instead of N or zero.
- *
- * The old queue survives underneath as the older-host fallback, entered only
- * on `onUnsupported` - i.e. only when the host proved it has no such method,
- * before it was asked to delete anything.
+ * a bulk selection alike. The host holds the action's identity, which is what
+ * lets the work outlive this window and produce one completion notification
+ * instead of N or zero.
  */
 function startWorktreeDeleteCommand(
   input: StartWorktreeDeleteCommandInput,
 ): void {
-  const accepted = input.targets.filter(
-    (item) =>
-      !activeTargetKeys.has(
-        worktreeDeleteRunKey(input.hostId, item.target.worktreePath),
-      ),
+  const keyFor = (worktreePath: string): string =>
+    worktreeDeleteRunKey(input.hostId, worktreePath);
+  const batchTargets = input.targets.filter(
+    (item) => !activeTargetKeys.has(keyFor(item.target.worktreePath)),
   );
-  if (accepted.length === 0) return;
+  if (batchTargets.length === 0) return;
 
-  accepted.forEach((item) => {
-    const key = worktreeDeleteRunKey(input.hostId, item.target.worktreePath);
+  batchTargets.forEach((item) => {
+    const key = keyFor(item.target.worktreePath);
     activeTargetKeys.add(key);
     input.begin({
       key,
@@ -699,18 +649,7 @@ function startWorktreeDeleteCommand(
     });
   });
 
-  startBatchDeleteCommand(input, accepted);
-}
-
-/** Opens a batch over already-reserved targets. */
-function startBatchDeleteCommand(
-  input: StartWorktreeDeleteCommandInput,
-  batchTargets: ReadonlyArray<WorktreeDeleteRequestTarget>,
-): void {
-  const hasForceTargets = batchTargets.some((item) => item.stopOwners);
   const commandId = crypto.randomUUID();
-  const keyFor = (worktreePath: string): string =>
-    worktreeDeleteRunKey(input.hostId, worktreePath);
   const unsettled = new Set(
     batchTargets.map((item) => keyFor(item.target.worktreePath)),
   );
@@ -719,7 +658,7 @@ function startBatchDeleteCommand(
   // A holder rather than a plain `let`: the settle happens inside callbacks the
   // stream client owns, and the post-build guard below has to read the value as
   // of THEN, not as of the last assignment the compiler can see.
-  const command = { settled: false, startSent: false };
+  const command = { settled: false };
   /**
    * Ends the command and drives every target that never reported a terminal
    * frame into `unsettledReason`.
@@ -746,54 +685,6 @@ function startBatchDeleteCommand(
     });
     unsettled.clear();
     pendingSettledCallbacks.add(input.onSettled);
-    drainDeleteQueue();
-    flushSettledCallbacksIfIdle();
-  };
-  /**
-   * Ends the command WITHOUT settling anything: this host has no such method,
-   * so the fallback queue is about to run the work per target instead.
-   *
-   * Only STILL-UNSETTLED targets are handed over. On the common path that is
-   * all of them - the compatibility check rejects the very first openAck,
-   * before anything can settle. It matters on the path where the host is
-   * replaced mid-command by a build without the method: the observe session's
-   * compat check reports unsupported, and re-queueing a target that already
-   * reported a terminal frame would let a stale entry act on whatever record
-   * holds that path LATER. If the user has since started a fresh delete for it,
-   * that record is `queued`, and the stale entry would start a second,
-   * uncoordinated per-target stream for someone else's run. Filtering here
-   * keeps the invariant local instead of leaning on store state observed from
-   * the drain.
-   *
-   * Reservations stay held across the hand-off rather than being released and
-   * re-acquired, which would let a concurrent action slip a second delete for
-   * the same path in between. The settled-callback flush deliberately happens
-   * after the queue has the items, so an earlier run's pending invalidation
-   * cannot fire in the gap where the system looks idle but is not.
-   */
-  const handOffToFallback = (): void => {
-    if (command.settled) return;
-    if (command.startSent) {
-      settleCommand(REATTACHED_MESSAGE);
-      return;
-    }
-    command.settled = true;
-    activeCommandCount = Math.max(0, activeCommandCount - 1);
-    closeCommandClient(commandId);
-    const remaining = batchTargets.filter((item) =>
-      unsettled.has(keyFor(item.target.worktreePath)),
-    );
-    if (remaining.length === 0) {
-      pendingSettledCallbacks.add(input.onSettled);
-    } else if (hasForceTargets) {
-      const force = remaining.filter((item) => item.stopOwners);
-      const normal = remaining.filter((item) => !item.stopOwners);
-      if (force.length > 0) enqueueFallbackDeletes(input, force);
-      if (normal.length > 0) startBatchDeleteCommand(input, normal);
-    } else {
-      enqueueFallbackDeletes(input, remaining);
-    }
-    drainDeleteQueue();
     flushSettledCallbacksIfIdle();
   };
 
@@ -876,12 +767,10 @@ function startBatchDeleteCommand(
             // whose own frames were missed while this client was away.
             onCommandComplete: () => settleCommand(REATTACHED_MESSAGE),
             onCommandFailed: (reason) => settleCommand(reason),
-            onUnsupported: () => handOffToFallback(),
             // The run waits through backoff as through any reconnect: only a
             // terminal close ends it.
             onBackoffEntered: () => {},
             onConnectionStatus: ({ status, reason, startSent }) => {
-              command.startSent = startSent;
               // Only a terminal stream close BEFORE the command's terminal
               // frame ends it. A recoverable drop surfaces as "reconnecting",
               // and the batch client answers it by re-opening in observe mode
@@ -907,33 +796,6 @@ function startBatchDeleteCommand(
   } catch (error) {
     settleCommand(startStreamErrorMessage(error));
   }
-}
-
-/**
- * Older-host fallback: hand the command's targets to the per-target queue that
- * predates the batch method.
- *
- * Safe to run after `onUnsupported` precisely because that signal comes from
- * the openAck compatibility check - the host never received a subscribe frame,
- * so no deletion was attempted and re-issuing the work cannot double it.
- */
-function enqueueFallbackDeletes(
-  input: StartWorktreeDeleteCommandInput,
-  accepted: ReadonlyArray<WorktreeDeleteRequestTarget>,
-): void {
-  accepted.forEach((item) => {
-    queuedDeletes.push({
-      key: worktreeDeleteRunKey(input.hostId, item.target.worktreePath),
-      hostId: input.hostId,
-      target: item.target,
-      scripts: item.scripts,
-      stopOwners: item.stopOwners,
-      openStreamTransport: input.openStreamTransport,
-      onSettled: input.onSettled,
-    });
-  });
-  // Draining is the caller's, so the enqueue → drain → flush ordering stays
-  // visible in one place.
 }
 
 /**
@@ -1027,170 +889,9 @@ export function worktreeDeleteProgressDetail(
   return `${counts}. ${worktreeDeleteDeclineMessage(summary.declinedKind, summary.failed)}`;
 }
 
-function drainDeleteQueue(): void {
-  while (
-    activeDeleteStreamCount < MAX_PARALLEL_DELETE_STREAMS &&
-    queuedDeletes.length > 0
-  ) {
-    const next = queuedDeletes.shift();
-    if (next === undefined) return;
-    const record = useWorktreeDeleteRunStore
-      .getState()
-      .runs.find((candidate) => candidate.key === next.key);
-    if (record === undefined || record.run.status !== "queued") {
-      // Dropped before it ever ran (its modal was dismissed, or the record was
-      // pruned). Nothing started, so the reservation has to go with it -
-      // otherwise that host+worktree pair stays un-deletable for the rest of
-      // the session. Before commands existed the queue entry WAS the
-      // reservation and shifting it released it; now the two are separate and
-      // the release has to be explicit.
-      releaseTargetKey(next.key);
-      continue;
-    }
-    startQueuedDelete(next);
-  }
-}
-
-function startQueuedDelete(item: QueuedWorktreeDelete): void {
-  activeDeleteStreamCount += 1;
-  useWorktreeDeleteRunStore
-    .getState()
-    .updateRun(item.key, (run) => ({ ...run, status: "running" }));
-
-  let settled = false;
-  const settle = (): void => {
-    if (settled) return;
-    settled = true;
-    activeDeleteStreamCount = Math.max(0, activeDeleteStreamCount - 1);
-    releaseTargetKey(item.key);
-    pendingSettledCallbacks.add(item.onSettled);
-    drainDeleteQueue();
-    flushSettledCallbacksIfIdle();
-  };
-
-  try {
-    const client = openOwnedDurableStreamClient(
-      item.openStreamTransport,
-      item.hostId,
-      (wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>) =>
-        new WorktreeDeleteStreamClient({
-          wsStreamClient,
-          worktreePath: item.target.worktreePath,
-          scripts: item.scripts,
-          stopOwners: item.stopOwners,
-          callbacks: {
-            onStarted: (hasTeardown) =>
-              useWorktreeDeleteRunStore
-                .getState()
-                .updateRun(item.key, (run) => ({ ...run, hasTeardown })),
-            onPhase: (phase) =>
-              useWorktreeDeleteRunStore
-                .getState()
-                .updateRun(item.key, (run) => ({ ...run, activePhase: phase })),
-            onOutput: (channel, chunk) =>
-              useWorktreeDeleteRunStore
-                .getState()
-                .updateRun(item.key, (run) => ({
-                  ...run,
-                  log: [
-                    ...run.log,
-                    { id: run.log.length, channel, text: chunk },
-                  ],
-                })),
-            onComplete: (deleted) => {
-              useWorktreeDeleteRunStore
-                .getState()
-                .completeRun(item.key, deleted, null, undefined);
-              closeDeleteClient(item.key);
-              settle();
-            },
-            onFailed: (reason, holders, code) => {
-              if (shouldOfferForceDelete(item.stopOwners, holders, code)) {
-                useWorktreeDeleteRunStore
-                  .getState()
-                  .setPendingBusyHolders(item.key, holders);
-                closeDeleteClient(item.key);
-                settle();
-                return;
-              }
-              useWorktreeDeleteRunStore
-                .getState()
-                .failRun(item.key, reason, undefined);
-              closeDeleteClient(item.key);
-              settle();
-            },
-            onDroppedAfterStart: () => {
-              useWorktreeDeleteRunStore
-                .getState()
-                .failRun(item.key, DROPPED_AFTER_START_MESSAGE, undefined);
-              closeDeleteClient(item.key);
-              settle();
-            },
-            // The run waits through backoff as through any reconnect: only a
-            // terminal close ends it.
-            onBackoffEntered: () => {},
-            onConnectionStatus: (status, reason) => {
-              // Only a terminal stream close BEFORE an app-level terminal frame
-              // is an error. A drop before the request went out surfaces as
-              // "reconnecting" and is retried by the transport.
-              if (status !== "closed" || reason === null) return;
-              useWorktreeDeleteRunStore
-                .getState()
-                .failRun(item.key, CONNECTION_LOST_MESSAGE, undefined);
-              closeDeleteClient(item.key);
-              settle();
-            },
-          },
-        }),
-    );
-    clientRefs.set(item.key, client);
-  } catch (error) {
-    if (error instanceof SettingsSaveSignInEndedError) {
-      refuseEndedTarget(item.key, error);
-    } else {
-      useWorktreeDeleteRunStore
-        .getState()
-        .failRun(item.key, startStreamErrorMessage(error), undefined);
-    }
-    settle();
-  }
-}
-
-/**
- * A target whose stream was refused because its press's sign-in ended: nothing
- * was sent. Said only where that press's notice shows, as a failure that ends
- * with the notice; elsewhere its record goes unsaid.
- */
-function refuseEndedTarget(
-  key: string,
-  ended: SettingsSaveSignInEndedError,
-): void {
-  const store = useWorktreeDeleteRunStore.getState();
-  if (!ended.notice.shows()) {
-    store.clear(key);
-    return;
-  }
-  store.failRun(key, SIGN_IN_ENDED_MESSAGE, undefined);
-  const runNow = (): WorktreeDeleteRunState | undefined =>
-    useWorktreeDeleteRunStore
-      .getState()
-      .runs.find((record) => record.key === key)?.run;
-  const refused = runNow();
-  // Only this refusal: the same worktree may have been pressed again since.
-  ended.notice.hold(() => {
-    if (refused !== undefined && runNow() === refused) store.clear(key);
-  });
-}
-
 function startStreamErrorMessage(error: unknown): string {
   const detail = error instanceof Error ? error.message : "Unknown error.";
   return `Failed to start delete stream. ${detail}`;
-}
-
-function closeDeleteClient(key: string): void {
-  const client = clientRefs.get(key);
-  clientRefs.delete(key);
-  client?.close();
 }
 
 function closeCommandClient(commandId: string): void {
@@ -1201,19 +902,6 @@ function closeCommandClient(commandId: string): void {
 
 function releaseTargetKey(key: string): void {
   activeTargetKeys.delete(key);
-}
-
-/**
- * Drops a fallback-queue entry that has not started yet and frees its
- * reservation. No-op for a target inside a command (never queued) and for one
- * whose stream is already live - both settle through their own paths, and a
- * live delete must keep its reservation until it actually ends.
- */
-function discardQueuedDelete(key: string): void {
-  const index = queuedDeletes.findIndex((queued) => queued.key === key);
-  if (index === -1) return;
-  queuedDeletes.splice(index, 1);
-  releaseTargetKey(key);
 }
 
 function summarizeProgress(
@@ -1316,13 +1004,7 @@ function successfulProgressGroupKeys(
 }
 
 function flushSettledCallbacksIfIdle(): void {
-  if (
-    activeDeleteStreamCount > 0 ||
-    activeCommandCount > 0 ||
-    queuedDeletes.length > 0
-  ) {
-    return;
-  }
+  if (activeCommandCount > 0) return;
   const callbacks = [...pendingSettledCallbacks];
   pendingSettledCallbacks.clear();
   callbacks.forEach((callback) => callback());

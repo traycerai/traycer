@@ -1,39 +1,56 @@
+import { createElement, type ReactNode } from "react";
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
+import {
+  customTaskLabel,
+  labelsView,
+  organizationContextOf,
+  ownTaskLabel,
+  systemTaskLabel,
+} from "@/__tests__/organization-label-fixtures";
 import { useHeaderTabAppearance } from "@/hooks/appearance/use-header-tab-appearance";
-import { emptyTabStripLayout, tabRefKey } from "@/stores/tabs/layout";
+import { OrganizationContext } from "@/hooks/organization/organization-context";
+import { emptyTabStripLayout } from "@/stores/tabs/layout";
 import { TAB_KINDS } from "@/stores/tabs/registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabAppearance, type HeaderTab } from "@/stores/tabs/types";
 
 /**
- * The three tiers of a tab's paint, through the real hook and the real store.
+ * The tiers of a tab's paint, through the real hook, the real store and an
+ * organization view that carries the task's labels.
  *
- * The sample workspace is the tab that made this matter: its amber cap is a
- * property of the KIND (L-87), and the hook used to replace the whole
- * appearance object with what it found in `customizations`, so a kind that
- * shipped one had it erased on the way to the strip.
+ * The sample workspace is the tab that made the kind's own tier matter: its
+ * amber cap is a property of the KIND (L-87), so a hook that replaced the
+ * whole appearance object with the labels' colours would erase a kind's own on
+ * the way to the strip.
  */
 
 const SAMPLE_TAB: HeaderTab = TAB_KINDS["sample-workspace"].build(null);
-const SAMPLE_KEY = tabRefKey({
-  kind: "sample-workspace",
-  id: "sample-workspace",
+const TASK_ID = "task-1";
+const TASK_TAB: HeaderTab = TAB_KINDS.epic.build({
+  view: { tabId: "tab-1", epicId: TASK_ID, name: "Task" },
+  hostId: null,
 });
 
-/** What the strip item reads off the tab the hook hands back. */
-function painted(tab: HeaderTab): {
-  color: string | null;
-  icon: string | null;
-} {
-  const { result } = renderHook(() => useHeaderTabAppearance(tab));
+const BLUE = "#8ab4f8";
+const RED = "#f28b82";
+const GREEN = "#81c995";
+const ORANGE = "#fcad70";
+
+/** The colours the strip paints a tab with, in order, for `labels` on its task. */
+function paintedWith(
+  tab: HeaderTab,
+  labels: ReadonlyArray<TaskLabel>,
+): readonly string[] {
+  const context = organizationContextOf(labelsView({ [TASK_ID]: labels }));
+  const { result } = renderHook(() => useHeaderTabAppearance(tab), {
+    wrapper: (props: { readonly children: ReactNode }) =>
+      createElement(OrganizationContext, { value: context }, props.children),
+  });
   const resolved = result.current;
   if (resolved === null) throw new Error("the hook dropped the tab");
-  const appearance = tabAppearance(resolved);
-  return {
-    color: appearance?.color ?? null,
-    icon: appearance?.icon ?? null,
-  };
+  return tabAppearance(resolved)?.colors ?? [];
 }
 
 afterEach(() => {
@@ -41,83 +58,48 @@ afterEach(() => {
 });
 
 describe("useHeaderTabAppearance", () => {
-  it("keeps a kind's own appearance when the tab has no customization", () => {
+  it("keeps a kind's own colours when the tab's task has no label", () => {
     // Read off the kind rather than restated, so this measures whatever the
     // sample tab actually ships.
-    expect(tabAppearance(SAMPLE_TAB)?.color).not.toBeNull();
+    const own = tabAppearance(SAMPLE_TAB)?.colors ?? [];
+    expect(own).not.toHaveLength(0);
 
-    expect(painted(SAMPLE_TAB).color).toBe(tabAppearance(SAMPLE_TAB)?.color);
+    expect(paintedWith(SAMPLE_TAB, [])).toEqual(own);
   });
 
-  /**
-   * No kind ships an `icon` today - the sample workspace sets it `null` and
-   * draws its lucide glyph through the separate `icon` field - so this is the
-   * hook's CONTRACT rather than a live path. It is pinned because the two
-   * fields are one object: an appearance whose colour survives and whose icon
-   * is silently dropped is the same bug this hook just had, waiting for the
-   * next kind that ships one.
-   */
-  it("keeps a kind's own icon on the same terms as its colour", () => {
-    const badged: HeaderTab = {
-      ...SAMPLE_TAB,
-      appearance: { color: "var(--warning-foreground)", icon: "🧪" },
-    };
-
-    expect(painted(badged).icon).toBe("🧪");
+  it("paints a task's own labels in name order, ignoring case", () => {
+    expect(
+      paintedWith(TASK_TAB, [
+        ownTaskLabel("beta", RED),
+        ownTaskLabel("Alpha", BLUE),
+        ownTaskLabel("charlie", GREEN),
+      ]),
+    ).toEqual([BLUE, RED, GREEN]);
   });
 
-  it("lets the account's customization win over the kind's own appearance", () => {
-    useTabsStore.setState({
-      customizations: {
-        [SAMPLE_KEY]: {
-          color: "#81c995",
-          icon: "🚀",
-          groupId: null,
-          organizationOwnerId: "user-1",
-        },
-      },
-    });
-
-    expect(painted(SAMPLE_TAB)).toEqual({ color: "#81c995", icon: "🚀" });
+  it("lists other people's labels after the viewer's own, by owner and then by name", () => {
+    expect(
+      paintedWith(TASK_TAB, [
+        customTaskLabel({ ownerId: "user-zed", name: "Alpha", color: ORANGE }),
+        customTaskLabel({ ownerId: "user-aaa", name: "Zulu", color: GREEN }),
+        customTaskLabel({ ownerId: "user-aaa", name: "Mike", color: RED }),
+        ownTaskLabel("Omega", BLUE),
+      ]),
+    ).toEqual([BLUE, RED, GREEN, ORANGE]);
   });
 
-  it("does not draw a customization the account did not write: the kind's own appearance shows", () => {
-    const badged: HeaderTab = {
-      ...SAMPLE_TAB,
-      appearance: { color: "var(--warning-foreground)", icon: "🧪" },
-    };
-    // No `organizationOwnerId`: the retired machine-local colour and icon.
-    useTabsStore.setState({
-      customizations: {
-        [SAMPLE_KEY]: { color: "#81c995", icon: "🚀", groupId: null },
-      },
-    });
-
-    expect(painted(badged)).toEqual({
-      color: "var(--warning-foreground)",
-      icon: "🧪",
-    });
+  it("adds nothing for a system label or a label with no colour", () => {
+    expect(
+      paintedWith(TASK_TAB, [
+        systemTaskLabel("imported"),
+        systemTaskLabel("automation"),
+        ownTaskLabel("Plain", null),
+        ownTaskLabel("Blue", BLUE),
+      ]),
+    ).toEqual([BLUE]);
   });
 
-  it("lets a group's colour win over both", () => {
-    useTabsStore.setState({
-      customizations: {
-        [SAMPLE_KEY]: { color: "#81c995", icon: null, groupId: "group-1" },
-      },
-      groups: {
-        "group-1": {
-          name: "Work",
-          color: "#8ab4f8",
-          collapsed: false,
-          organizationOwnerId: "user-1",
-        },
-      },
-    });
-
-    expect(painted(SAMPLE_TAB).color).toBe("#8ab4f8");
-  });
-
-  it("still paints nothing for a kind that ships no appearance", () => {
+  it("paints nothing for a kind that ships no appearance", () => {
     const history = TAB_KINDS.history.build({
       id: "history",
       kind: "history",
@@ -126,6 +108,6 @@ describe("useHeaderTabAppearance", () => {
     });
     expect(tabAppearance(history)).toBeNull();
 
-    expect(painted(history)).toEqual({ color: null, icon: null });
+    expect(paintedWith(history, [ownTaskLabel("A", BLUE)])).toEqual([]);
   });
 });

@@ -9,7 +9,7 @@ import { useManagedCommandStop } from "@/hooks/managed-command/use-managed-comma
 import { useNotificationActivation } from "@/hooks/notifications/use-notification-activation";
 import { routeNotificationForHost } from "@/lib/notifications";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
-import { useMergedNotificationsActions } from "@/stores/notifications/merged-notifications";
+import { useNotificationReadActions } from "@/stores/notifications/merged-notifications";
 import { parseManagedCommandRowKey } from "@/lib/home-focus/focus-background";
 import type {
   FocusBackgroundRow,
@@ -114,7 +114,7 @@ export function useFocusActions(): FocusActions {
   const navigate = useNavigate();
   const effectiveHostId = useEffectiveHostId();
   const { activate } = useNotificationActivation();
-  const notificationActions = useMergedNotificationsActions();
+  const notificationActions = useNotificationReadActions();
   const markAsRead = notificationActions.markAsRead;
   const stopAgentMutation = useFocusStopAgent();
   const stopManagedCommandMutation = useManagedCommandStop();
