@@ -1,4 +1,5 @@
 import {
+  sameTranscriptContent,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -99,7 +100,7 @@ function windowCanProveTail(
   hidesIndexedRow: IndexedRowOmission | undefined,
 ): boolean {
   return (
-    window === currentWindow &&
+    sameTranscriptContent(window, currentWindow) &&
     !window.invalidated &&
     window.carriedSkeleton.length === 0 &&
     window.skeletonComplete &&

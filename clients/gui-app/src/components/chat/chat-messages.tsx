@@ -75,6 +75,7 @@ import {
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
   planTranscriptHydration,
+  sameTranscriptContent,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
 import {
@@ -1220,7 +1221,9 @@ function isFollowWindowRowCurrent(input: {
 }): boolean {
   const { state, window, row, view, readerId } = input;
   if (window === null) return row.kind === "hydrated";
-  if (window !== state.transcriptWindow) return false;
+  // A viewport report updates eviction metadata without replacing the
+  // displayed rows. Any other change still needs a committed render.
+  if (!sameTranscriptContent(window, state.transcriptWindow)) return false;
   let proven: boolean;
   switch (row.kind) {
     case "placeholder":
@@ -4035,7 +4038,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (
         state === undefined ||
         window === null ||
-        window !== state.transcriptWindow ||
+        !sameTranscriptContent(window, state.transcriptWindow) ||
         !hasCurrentFollowBaseline(state, baselineEpoch) ||
         pendingScrollRequestLandingRef.current !== null ||
         !resolvedRowSliceRef.current.touchesTail
@@ -7777,7 +7780,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           restoreAuthorityRef.current.store === store &&
           restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
           transcriptWindowRef.current === window &&
-          state.transcriptWindow === window &&
+          sameTranscriptContent(window, state.transcriptWindow) &&
           hasCurrentFollowBaseline(state, baselineEpoch) &&
           currentRestoreOwner(window, row) &&
           currentRestoreDestination(window, chatRowsRef.current)
@@ -7785,7 +7788,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       };
       const state = store.getState();
       if (
-        state.transcriptWindow !== window ||
+        !sameTranscriptContent(window, state.transcriptWindow) ||
         !hasCurrentFollowBaseline(state, baselineEpoch) ||
         !currentRestoreOwner(window, row)
       )
@@ -7810,7 +7813,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           restoreAuthorityRef.current.store === store &&
           restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
           transcriptWindowRef.current === window &&
-          state.transcriptWindow === window &&
+          sameTranscriptContent(window, state.transcriptWindow) &&
           hasCurrentFollowBaseline(state, baselineEpoch) &&
           window.skeleton[row.ordinal]?.rowId === row.key &&
           hasCurrentUnavailableDeclaration(window, row.ordinal, row.key)
@@ -7853,7 +7856,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         restoreAuthorityRef.current.store === store &&
         restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
         transcriptWindowRef.current === window &&
-        state.transcriptWindow === window &&
+        sameTranscriptContent(window, state.transcriptWindow) &&
         hasCurrentFollowBaseline(state, baselineEpoch)
       );
     };

@@ -93,6 +93,7 @@ import {
   applyRangeResponse,
   emptyTranscriptWindow,
   planTranscriptHydration,
+  touchTranscriptRange,
   withholdUnavailableProofForTurn,
 } from "@/stores/chats/transcript-window";
 import {
@@ -7868,6 +7869,75 @@ describe("ChatMessages scroll policy", () => {
       });
       return handle;
     }
+
+    it("keeps passive follow proof across viewport reports but rejects a new transcript", async () => {
+      const messages = makeCompletedTranscript(30);
+      const tailOrdinal = messages.length - 1;
+      const tail = messages.at(-1);
+      if (tail === undefined) throw new Error("Expected a transcript tail");
+      const renderedWindow: TranscriptWindow = {
+        ...completeWindow(messages),
+        spans: [
+          {
+            fromOrdinal: tailOrdinal,
+            rowIds: [tail.id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          },
+        ],
+      };
+      const instanceId = "passive-follow-viewport-touch";
+      const hostId = "passive-follow-host";
+      const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+      const hostClient = vi
+        .spyOn(namedHostHooks, "useHostClientForHostId")
+        .mockReturnValue(null);
+      const handle = openRestoreProofSession(
+        identity,
+        renderedWindow,
+        () => undefined,
+      );
+      const latch = vi.spyOn(followLatchModule, "useChatTimelineFollowLatch");
+      const provesTail = () =>
+        latch.mock.lastCall?.[3].isPassiveReattachProven?.(tail.id);
+      let view: { unmount(): void } | null = null;
+      try {
+        view = renderChatMessages({
+          messages,
+          instanceId,
+          hostId,
+          readerSession: handle,
+          baselineEpoch: 0,
+          transcriptWindow: renderedWindow,
+        });
+        await waitForNavigationSettle();
+        expect(provesTail()).toBe(true);
+
+        // The list still shows the original window after a viewport report.
+        const live = touchTranscriptRange(renderedWindow, {
+          fromOrdinal: tailOrdinal,
+          toOrdinal: tailOrdinal + 1,
+        });
+        act(() => handle.store.setState({ transcriptWindow: live }));
+        expect(live).not.toBe(renderedWindow);
+        expect(provesTail()).toBe(true);
+
+        // A newer window has not yet been drawn, even if it has the same tail.
+        act(() =>
+          handle.store.setState({
+            transcriptWindow: { ...live, epoch: live.epoch + 1 },
+          }),
+        );
+        expect(provesTail()).toBe(false);
+      } finally {
+        view?.unmount();
+        latch.mockRestore();
+        handle.dispose();
+        hostClient.mockRestore();
+      }
+    });
 
     it.each(["cold body", "fenced body", "withheld absence"] as const)(
       "refreshes an omitted final reaction when proof is held by %s",
