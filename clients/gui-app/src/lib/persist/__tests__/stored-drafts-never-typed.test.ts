@@ -1511,29 +1511,33 @@ it.each([true, false])(
   },
 );
 
-function addNote(renderer: Renderer) {
+function browserNote() {
   const { payload } = createStubBrowserAnnotationPayloadFor({
     annotationId: "new-note",
     tabId: "tab",
     sessionId: "session",
     comment: "new note",
   });
+  return {
+    ...payload,
+    kind: "browser-annotation",
+    source: {
+      kind: "browser",
+      tabId: payload.tabId,
+      sessionId: payload.sessionId,
+      origin: payload.origin,
+      pageUrl: payload.pageUrl,
+      pageTitle: payload.pageTitle,
+    },
+    imageHash: "a".repeat(64),
+    imageFileName: "note.png",
+  } as const;
+}
+
+function addNote(renderer: Renderer) {
   renderer.composer.useComposerDraftStore
     .getState()
-    .addBrowserAnnotation(address, {
-      ...payload,
-      kind: "browser-annotation",
-      source: {
-        kind: "browser",
-        tabId: payload.tabId,
-        sessionId: payload.sessionId,
-        origin: payload.origin,
-        pageUrl: payload.pageUrl,
-        pageTitle: payload.pageTitle,
-      },
-      imageHash: "a".repeat(64),
-      imageFileName: "note.png",
-    });
+    .addBrowserAnnotation(address, browserNote());
 }
 
 it.each([true, false])(
@@ -2270,3 +2274,152 @@ it("publishes the restored sibling quote after an earlier upload was dispatched"
   );
   expect(reader.composer.composerDraftIsDirty(id)).toBe(false);
 });
+
+async function blockedRecovery(source: string, file: string) {
+  let blocked = true;
+  const result = await launchOverSeededFile(
+    {
+      drafts: { [key(address.chatId)]: source },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    null,
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        blocked && path.endsWith("/" + file)
+          ? Promise.reject(
+              Object.assign(new Error("cannot read"), { code: "EACCES" }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
+  return {
+    ...result,
+    recover: async () => {
+      blocked = false;
+      await result.main.flush();
+    },
+  };
+}
+
+it.each([COMPOSER_FILE, "import.json"])(
+  "allows a recovered annotation-only draft to move after a lost reply reading %s",
+  async (file) => {
+    const { main, ledger, recover } = await blockedRecovery(
+      caretOnlyRow(address.chatId, {
+        draftId: null,
+        revision: 1,
+        browserAnnotations: [browserNote()],
+      }),
+      file,
+    );
+    const { editor } = await openCarryEditor(main, ledger);
+    bindSource(editor);
+    ledger.loseNextReply("w2", "author-draft");
+    authorSource(editor);
+    const first = await import("../../drafts/carry-composer-draft");
+    first.carryComposerDraft(address, { ...address, chatId: "first" });
+    await main.flush();
+    await recover();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: null,
+      browserAnnotations: [{ annotationId: "new-note" }],
+    });
+    bindSource(reader);
+    const second = await import("../../drafts/carry-composer-draft");
+    const clone = { ...address, chatId: "second" };
+    second.carryComposerDraft(address, clone);
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w4");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(clone).browserAnnotations,
+    ).toMatchObject([{ annotationId: "new-note" }]);
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).browserAnnotations,
+    ).toEqual([]);
+  },
+);
+
+it.each([
+  { later: "unchanged", source: "text" },
+  { later: "quote", source: "text" },
+  { later: "typing", source: "text" },
+  { later: "quote", source: "note" },
+  { later: "quote", source: "same ID" },
+  { later: "unchanged", source: "ledger" },
+])(
+  "checks a delayed confirmed write after file recovery ($source, $later)",
+  async ({ later, source }) => {
+    const { main, ledger, recover } = await blockedRecovery(
+      source === "note"
+        ? caretOnlyRow(address.chatId, {
+            draftId: null,
+            revision: 1,
+            browserAnnotations: [browserNote()],
+          })
+        : typedRow(address.chatId, "on disk"),
+      source === "ledger" ? "import.json" : COMPOSER_FILE,
+    );
+    const { editor, bridge } = await openCarryEditor(main, ledger);
+    bindSource(editor);
+    if (source === "same ID") {
+      const { composerDocument } =
+        await import("../../drafts/__tests__/draft-listing-test-support");
+      editor.composer.applyComposerHostDocument({
+        ...composerDocument(`draft-${address.chatId}`, 1, address),
+        ownerHostId: identity.hostId,
+      });
+    }
+    const write = bridge.setItem.bind(bridge);
+    const gate = Promise.withResolvers<void>();
+    let delayed = false;
+    const spy = vi.spyOn(bridge, "setItem").mockImplementation((request) => {
+      if (
+        request.edit?.fields.some(
+          (field) =>
+            field.kind === "set" &&
+            field.path[1] === key(address.chatId) &&
+            typeof field.value === "string" &&
+            field.value.includes('"draftEditId":'),
+        )
+      ) {
+        delayed = true;
+        return gate.promise.then(() => write(request));
+      }
+      return write(request);
+    });
+    harness.cleanup.push(() => spy.mockRestore());
+    const id = authorSource(editor);
+    await main.flush();
+    expect(delayed).toBe(true);
+    await recover();
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    const store = sibling.composer.useComposerDraftStore.getState();
+    const newer = typedDocument("newer");
+    if (later === "quote") store.replaceDraft(address, newer, null);
+    if (later === "typing") {
+      store.setSnapshot(address, newer, null);
+      sibling.composer.recordComposerAuthoredEdit(address);
+    }
+    await main.flush();
+    gate.resolve();
+    await Promise.resolve();
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w4");
+    const restored = reader.composer.readComposerDraftSnapshot(address);
+    expect(restored.content).toEqual(
+      later === "unchanged" ? typedDocument("typed") : newer,
+    );
+    if (later === "unchanged") {
+      expect(restored.draftId).toBe(id);
+      bindSource(reader);
+      await reader.mirror.submitComposerDraft(address);
+      await main.flush();
+      expect(reader.composer.pendingSubmittedDraftDelete(id)?.hostId).toBe(
+        identity.hostId,
+      );
+    }
+  },
+);

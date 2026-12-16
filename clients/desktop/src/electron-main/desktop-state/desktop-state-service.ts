@@ -614,6 +614,18 @@ export class DesktopStateService {
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
+  // A confirmed renderer write can arrive after the recovery replay. It
+  // may supersede only the exact row that displaced its admitted edit.
+  private readonly displacedComposerEdits = new Map<
+    string,
+    {
+      readonly editId: string;
+      readonly pending: {
+        readonly slot: DraftTakeSlot;
+        readonly recovered: string;
+      } | null;
+    }
+  >();
   private readonly uncommittedDetaches = new Map<string, DetachedComposer>();
   // A sibling may have collected a write before a carry. It can outlive
   // the receipt, which disappears as soon as the host answers the delete.
@@ -1982,6 +1994,7 @@ export class DesktopStateService {
   ): void {
     this.clearRevision = revision;
     this.draftTakeSlots.clear();
+    this.displacedComposerEdits.clear();
     this.pendingDraftSlots.clear();
     this.detachedComposerIds.clear();
     this.takenDraftAddresses.clear();
@@ -2913,6 +2926,8 @@ export class DesktopStateService {
     }
     this.startupNames = [];
 
+    const composers = this.records.get("composer-drafts-by-task");
+    const admitted = composers?.current.value;
     for (const unit of this.records.values()) {
       unit.blocked = false;
       unit.undiscovered = false;
@@ -2926,7 +2941,13 @@ export class DesktopStateService {
     if (phase === "retry") await this.commitScopedDeletes();
     this.ledger.blocked = false;
     if (phase === "retry") {
+      // Reloading the import ledger can replace the same live composer
+      // record as a direct file reread. Restore before replay in both cases.
+      if (composers !== undefined && admitted != null && !composers.blocked)
+        this.restoreAdmittedComposerRows(composers, admitted);
       await this.finishLedgerRecovery();
+      if (composers !== undefined && !composers.blocked)
+        this.reconcileRecoveredComposerSlots(composers);
     } else {
       for (const unit of this.records.values()) {
         if (unit.unlinkOwed) await this.writeRecord(unit);
@@ -3163,11 +3184,40 @@ export class DesktopStateService {
       if (slot === undefined || this.pendingDraftSlots.has(slotKey)) continue;
       const recovered = this.draftTakeSlot(address);
       if (
-        recovered !== null &&
-        recovered.row !== null &&
-        (recovered.draftId !== slot.draftId || recovered.editId !== slot.editId)
+        recovered?.draftId === slot.draftId &&
+        recovered.editId === slot.editId
       )
-        this.draftTakeSlots.set(slotKey, recovered);
+        continue;
+      // An annotation-only row has no id and no typing stamp to guard.
+      if (recovered?.row == null) this.draftTakeSlots.delete(slotKey);
+      else this.draftTakeSlots.set(slotKey, recovered);
+      const raw = rows?.[key];
+      if (slot.editId !== null && typeof raw === "string")
+        this.displacedComposerEdits.set(key, {
+          editId: slot.editId,
+          pending: { slot, recovered: raw },
+        });
+    }
+  }
+
+  private finishDisplacedComposerEdits(value: DesktopStateRecordValue): void {
+    const state = asRecordValue(value.state ?? null);
+    const rows = asRecordValue(state?.drafts ?? null);
+    for (const [key, { editId, pending }] of this.displacedComposerEdits) {
+      const raw = rows?.[key];
+      if (pending === null || raw === pending.recovered) continue;
+      const row = parseMirroredDraftRow(raw);
+      if (row?.draftId === pending.slot.draftId && row.draftEditId === editId) {
+        this.draftTakeSlots.set(
+          draftTakeSlotKey({ kind: "chat-composer", key }),
+          pending.slot,
+        );
+        this.displacedComposerEdits.delete(key);
+      } else {
+        // A quote can replace the recovered row without acquiring a
+        // typing stamp. Remember just the displaced stamp to refuse it.
+        this.displacedComposerEdits.set(key, { editId, pending: null });
+      }
     }
   }
 
@@ -4327,6 +4377,11 @@ export class DesktopStateService {
       value: this.withoutUnadmittedMirroredDrafts(unit, value, "persist"),
       revision: this.nextRevision(),
     };
+    if (
+      unit.route.file === "composer-drafts-by-task" &&
+      this.displacedComposerEdits.size > 0
+    )
+      this.finishDisplacedComposerEdits(value);
     unit.editSeq += 1;
     unit.dirty = true;
     if (unit.batch !== null || unit.retry !== null) return;
@@ -4733,6 +4788,8 @@ export class DesktopStateService {
     slot: DraftTakeSlot,
   ): void {
     const slotKey = draftTakeSlotKey(address);
+    if (address.kind === "chat-composer")
+      this.displacedComposerEdits.delete(address.key);
     this.draftTakeSlots.set(slotKey, slot);
     this.pendingDraftSlots.add(slotKey);
     this.runTurn(() => {
@@ -5170,6 +5227,14 @@ export class DesktopStateService {
         }
         if (row !== null && retirements.retiredState(row.draftId) === "retired")
           return [];
+        if (kind === "chat-composer" && row !== null) {
+          const displaced = this.displacedComposerEdits.get(key);
+          if (displaced !== undefined && displaced.editId === row.draftEditId)
+            return displaced.pending?.slot.draftId === row.draftId &&
+              displaced.pending.recovered === rows?.[key]
+              ? [field]
+              : [];
+        }
         if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
