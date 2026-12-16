@@ -15648,7 +15648,7 @@ describe("<ChatTile />", () => {
       ]) {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
-      expect(screen.getByTestId("pause-queue-button")).toBeTruthy();
+      expect(screen.queryByTestId("pause-queue-button")).toBeNull();
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
@@ -15707,12 +15707,113 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
     });
 
-    it("keeps a paused message in the queue, with Resume, and does not say Sending for it", async () => {
+    function expectHeldQueueRow(): void {
+      expect(
+        screen.getByTestId("queued-message-status-badge").textContent,
+      ).toBe("Paused");
+      expect(
+        screen.queryByRole("button", {
+          name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+        }),
+      ).toBeNull();
+    }
+
+    it("keeps a paused message in the queue and does not say Sending for it", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+    });
+
+    it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
+      const messageId = "persisted-legacy-prompt";
+      const item = waitingPrompt("legacy", {
+        messageId,
+        delivery: "next_turn",
+        status: "paused",
+        targetTurnId: null,
+      });
+      await openWith([]);
+      const frame = poolWindowedSnapshot({ canAct: true });
+      act(() => {
+        chatHarness.callbacks().onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            queue: { status: "paused", pausedReason: "user", items: [item] },
+          },
+        });
+      });
+
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      expect(handle.store.getState().transcriptDerived).not.toBeNull();
+      const resumeButton = () =>
+        screen.queryByRole("button", { name: "Resume queue" });
+
+      const existingRow = {
+        ...skeletonEntry("pool-window-message"),
+        role: "user" as const,
+      };
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            rowCount: 2,
+            skeleton: [existingRow, undefined],
+            skeletonComplete: false,
+            invalidated: false,
+          },
+        }));
+      });
+      expect(resumeButton()).toBeNull();
+
+      const otherRow = {
+        ...skeletonEntry("other-message"),
+        role: "user" as const,
+      };
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            skeleton: [existingRow, otherRow],
+            skeletonComplete: true,
+            invalidated: true,
+          },
+        }));
+      });
+      expect(resumeButton()).toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, invalidated: false },
+        }));
+      });
+      expect(resumeButton()).not.toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            skeleton: [
+              existingRow,
+              { ...skeletonEntry(messageId), role: "user" },
+            ],
+          },
+        }));
+      });
+      expect(
+        handle.store
+          .getState()
+          .messages.some((message) => message.messageId === messageId),
+      ).toBe(false);
+      expect(screen.getByTestId("queued-message-row")).not.toBeNull();
+      expect(resumeButton()).toBeNull();
     });
 
     it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
@@ -15732,11 +15833,11 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
-    it("keeps an agent's paused message in the queue, with Resume, and does not say Sending for it", async () => {
+    it("keeps an agent's paused message in the queue and does not say Sending for it", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
@@ -15750,12 +15851,12 @@ describe("<ChatTile />", () => {
       const rows = screen.getAllByTestId("queued-message-row");
       expect(rows).toHaveLength(1);
       // The one row is the person's paused message: it names no sender, as an
-      // agent's message does, and it is the one held with Resume.
+      // agent's message does.
       expect(
         within(rows[0]).queryByTestId("queued-message-sender-badge"),
       ).toBeNull();
       expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(waitingBars()).toHaveLength(2);
     });
 
@@ -15831,7 +15932,7 @@ describe("<ChatTile />", () => {
       }
     });
 
-    it("keeps shell output in a paused queue as a row with Resume", async () => {
+    it("keeps shell output in a paused queue as a paused row", async () => {
       await openWith([shellOutput("shell-a", {})]);
       act(() => {
         chatHarness.callbacks().onQueueChanged({
@@ -15853,7 +15954,7 @@ describe("<ChatTile />", () => {
       const rows = screen.getAllByTestId("queued-message-row");
       expect(rows).toHaveLength(1);
       expect(within(rows[0]).getByText("Shell output")).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
     });
 
     function emitQueue(
@@ -15956,7 +16057,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it("draws a paused person send as a row with Resume and lets go of it the moment the host pops it", async () => {
+    it("draws a paused person send as a row and lets go of it the moment the host pops it", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -15966,7 +16067,7 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
 
       emitQueue({ status: "idle", items: [] });
 

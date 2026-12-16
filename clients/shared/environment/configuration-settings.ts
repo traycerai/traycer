@@ -66,6 +66,7 @@ import {
 } from "./environment-cloud";
 import { readConfigurationHistory } from "./configuration-hosts";
 import { isHostNotBound } from "./expected-host";
+import { ConnectorStartRefusal } from "./configuration-connectors";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -76,6 +77,14 @@ function mutationOutcome(answer: EnvironmentAnswer): {
   // Any other answer, a 401 or 5xx too, is the write's refusal.
   if (isRedirect(answer)) throw settingsRefusal(answer);
   return { outcome: "refused", reason: errorBodyCode(answer.body) };
+}
+
+function mcpServerCreateOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentConfigurationWriteResponse {
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  return mutationOutcome(answer);
 }
 
 /** Authoritative even with zero hosts; never derived from a host or item rows. */
@@ -624,7 +633,7 @@ export async function putConfigurationMcpServer(
     `${path}/mcp-servers`,
     withRenderedFence({ ...body, ...credentialBody(credential, true) }, fence),
   );
-  const written = mutationOutcome(answer);
+  const written = mcpServerCreateOutcome(answer);
   if (written.outcome !== "saved") return { ...written, serverId: null };
   const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
   // The row reaches hosts only through its item: a row whose item cannot be written
@@ -659,6 +668,13 @@ export async function putConfigurationMcpServer(
     return { outcome: "saved", reason: null, serverId: saved.id };
   }
   await rollBack();
+  if (itemAnswer.status === 401 || itemAnswer.status === 403) {
+    return {
+      outcome: "refused",
+      reason: itemAnswer.status === 401 ? "unauthorized" : "forbidden",
+      serverId: null,
+    };
+  }
   if (isRedirect(itemAnswer)) throw settingsRefusal(itemAnswer);
   return {
     outcome: "refused",
@@ -687,14 +703,25 @@ export async function connectConfigurationMcpServer(
           actionSnapshot: fence.actionSnapshot,
         },
   );
-  if (answer.status === 409) {
+  if (!isSuccess(answer)) {
     const reason = errorBodyCode(answer.body);
     if (
-      reason === "connector_credential_conflict" ||
-      reason === "oauth_client_unconfigured" ||
-      reason === "revision_conflict"
+      (answer.status === 403 && reason === "environment_action_forbidden") ||
+      (answer.status === 404 && reason === "environment_not_found")
     ) {
-      return { authorizationUrl: null, reason };
+      const refusal = settingsRefusal(answer);
+      throw new ConnectorStartRefusal(refusal.kind, reason, refusal.message);
+    }
+    switch (reason) {
+      case "connector_credential_conflict":
+      case "connector_not_ready":
+      case "mcp_server_not_found":
+      case "oauth_client_unconfigured":
+      case "oauth_not_enabled":
+      case "revision_conflict":
+      case "relay_unavailable":
+      case "broker_unavailable":
+        return { authorizationUrl: null, reason };
     }
   }
   return {
@@ -734,7 +761,7 @@ export async function createConfigurationOAuthMcpServer(
       fence,
     ),
   );
-  const result = mutationOutcome(answer);
+  const result = mcpServerCreateOutcome(answer);
   if (result.outcome !== "saved") return { ...result, serverId: null };
   return {
     ...result,

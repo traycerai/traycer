@@ -54,3 +54,14 @@ export function openSkillReview(
   openSkillsPage(environmentPick(environment));
   armSkillReviewOpenIntent(review);
 }
+
+/**
+ * Opens an environment's Skills page with a skill open over it, as a click on
+ * the skill's row does: from anywhere, as {@link openSkillReview} does.
+ */
+export function openSkill(
+  environment: SkillsPickEnvironment,
+  skill: { readonly environmentId: string; readonly skillId: string },
+): void {
+  openSkillReview(environment, { ...skill, version: null });
+}

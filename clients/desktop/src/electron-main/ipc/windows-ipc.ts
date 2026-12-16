@@ -469,7 +469,7 @@ async function openDraftInNewWindow(
           return;
         }
         move.started = true;
-        const transfer = bridge.perWindowState.moveLandingDraft(
+        const transfer = await bridge.perWindowState.moveLandingDraftWhenReady(
           sourceWindowId,
           windowId,
           request,

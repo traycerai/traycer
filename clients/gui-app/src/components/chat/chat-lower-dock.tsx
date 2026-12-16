@@ -188,14 +188,10 @@ export interface ChatLowerDockProps {
   readonly backgroundSessionStopPending: boolean;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly canAct: boolean;
-  readonly queueResumeRequested: boolean;
-  readonly queueKeepPausedRequested: boolean;
   readonly readOnly: boolean;
   readonly editingQueueItemId: string | null;
   readonly topSpacing: ChatPinnedStackTopSpacing;
   readonly scrollRegionMaxHeightClass: string;
-  readonly onQueuePause: () => string | null;
-  readonly onQueueResume: () => string | null;
   readonly onQueueEdit: (item: OpenChatQueuedPromptItem) => void;
   readonly onQueueCancel: (item: OpenChatQueuedItem) => void;
   readonly onQueueAbortSteer: (item: OpenChatQueuedPromptItem) => void;
@@ -203,6 +199,7 @@ export interface ChatLowerDockProps {
     item: OpenChatQueuedItem,
     beforeQueueItemId: string | null,
   ) => void;
+  readonly onQueueLegacyResume: (() => string | null) | null;
   readonly onQueueSteerNow: (item: OpenChatQueuedPromptItem) => void;
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
   readonly onBackgroundItemStop: (taskId: string) => string | null;
@@ -493,15 +490,12 @@ const NO_LINE_SECTIONS: ReadonlyArray<ChatDockLineSection> = [];
 const noDockElement = (): void => undefined;
 const dockLineSettled = (): void => undefined;
 
-const noQueueAnswer = (): string | null => null;
 const noQueueAction = (): void => undefined;
 
 /** The queue's controls before the chat can act on them: drawn, inert. */
 const OPENING_QUEUE_DOCK = {
   activeTurnStatus: "running",
   canAct: true,
-  queueResumeRequested: false,
-  queueKeepPausedRequested: false,
   readOnly: false,
   editingQueueItemId: null,
   scrollRegionMaxHeightClass: lowerScrollRegionMaxHeightClass({
@@ -512,8 +506,7 @@ const OPENING_QUEUE_DOCK = {
     sandboxesVisible: false,
     approvalVisible: false,
   }),
-  onQueuePause: noQueueAnswer,
-  onQueueResume: noQueueAnswer,
+  onQueueLegacyResume: null,
   onQueueEdit: noQueueAction,
   onQueueCancel: noQueueAction,
   onQueueAbortSteer: noQueueAction,
@@ -987,20 +980,17 @@ function ChatDockQueuePanel(props: {
       queue={dock.queue}
       activeTurnStatus={dock.activeTurnStatus}
       canAct={dock.canAct}
-      resumeRequested={dock.queueResumeRequested}
-      keepPausedRequested={dock.queueKeepPausedRequested}
       readOnly={dock.readOnly}
       editingQueueItemId={dock.editingQueueItemId}
       scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
       separated={props.separated}
       open={!collapsed}
       onOpenChange={onOpenChange}
-      onPause={dock.onQueuePause}
-      onResume={dock.onQueueResume}
       onEdit={dock.onQueueEdit}
       onCancel={dock.onQueueCancel}
       onAbortSteer={dock.onQueueAbortSteer}
       onReorder={dock.onQueueReorder}
+      onLegacyResume={dock.onQueueLegacyResume}
       onSteerNow={dock.onQueueSteerNow}
     />
   );

@@ -102,7 +102,6 @@ interface HostSwitcherActionPresentation {
 
 /** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
-  readonly viewerUserId: string | null;
   readonly showConnectComputer: boolean;
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;

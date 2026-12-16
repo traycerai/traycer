@@ -18,7 +18,7 @@ import type { SurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 
 function linkHostChoice(host: HostScopeOption, inTask: boolean): HostChoice {
-  const selectedOnly = hostOptionPickerGroup(host, false, null) === "hidden";
+  const selectedOnly = hostOptionPickerGroup(host, false) === "hidden";
   const disabled =
     host.health.state === "removed" ||
     selectedOnly ||

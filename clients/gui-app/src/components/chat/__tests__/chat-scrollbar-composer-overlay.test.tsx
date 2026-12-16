@@ -224,8 +224,6 @@ function renderBackgroundDock(input: {
             todo={null}
             restore={emptyRestore()}
             queue={emptyQueue()}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             backgroundItems={[
               {
                 taskId: "task-1",
@@ -246,12 +244,11 @@ function renderBackgroundDock(input: {
             editingQueueItemId={null}
             topSpacing={input.topSpacing}
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={vi.fn()}
             onQueueCancel={vi.fn()}
             onQueueAbortSteer={vi.fn()}
             onQueueReorder={vi.fn()}
+            onQueueLegacyResume={null}
             onQueueSteerNow={vi.fn()}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}
@@ -657,10 +654,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     editChangesWorkspace: false,
     editFoldersBlocked: false,
     value: { status: "idle", items: [] },
-    resumeRequested: false,
-    keepPausedRequested: false,
-    onPause: () => null,
-    onResume: () => null,
     onEdit: () => undefined,
     onCancel: () => undefined,
     onAbortSteer: () => undefined,
@@ -669,6 +662,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     onStopAllBackgroundItems: () => null,
     onStopBackgroundSession: () => null,
     onReorder: () => undefined,
+    onLegacyResume: null,
     onSteerNow: () => undefined,
   };
   const composer: ChatLowerComposerState = {

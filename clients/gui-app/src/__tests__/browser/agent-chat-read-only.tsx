@@ -218,10 +218,6 @@ function surfaceProps(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "running", items: [QUEUED_EARLIER] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: (item) => {
         cancelled.push(item.queueItemId);
@@ -232,6 +228,7 @@ function surfaceProps(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {

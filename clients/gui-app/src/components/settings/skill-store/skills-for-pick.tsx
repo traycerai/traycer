@@ -237,12 +237,31 @@ function usePageSelection(input: {
     input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
+  // A skill asked for by itself (a chat's skill card) opens as its row opens
+  // it: on Built-in, a built-in with nothing in use opens its newest waiting
+  // change as the Needs approval strip does (the catalog leaves out a removed
+  // one), or else as Traycer's.
+  const showSkill = (skill: ListedSkill): void => {
+    if (skill.builtIn !== null) setTab("built-in");
+    const waiting = skill.waiting.at(-1);
+    if (skill.builtIn === null || skill.inUse !== null)
+      setOpen({ kind: "skill", skillId: skill.skillId });
+    else if (waiting !== undefined)
+      setOpen({
+        kind: "built-in-waiting",
+        skillId: skill.skillId,
+        version: waiting.version,
+      });
+    else setOpen({ kind: "built-in", name: skill.builtIn.name });
+  };
   const { confirmed, clearReview } = useBellReview(
     environmentId,
     listState,
     () => setTab("skills"),
-    (skill, version) =>
-      setOpen({ kind: "review", skillId: skill.skillId, version }),
+    (skill, version) => {
+      if (version === null) showSkill(skill);
+      else setOpen({ kind: "review", skillId: skill.skillId, version });
+    },
   );
   const shown = shownWithConfirmed(
     open,
@@ -298,7 +317,7 @@ function useBellReview(
   environmentId: string,
   listState: SkillListState | undefined,
   selectSkills: () => void,
-  openReview: (skill: ListedSkill, version: string) => void,
+  openAsked: (skill: ListedSkill, version: string | null) => void,
 ): {
   readonly confirmed: ConfirmedReview | null;
   readonly clearReview: () => void;
@@ -319,12 +338,13 @@ function useBellReview(
     environmentId,
     list === null || list === undefined ? null : review,
     (skill, version) => {
-      setConfirmed({
-        skill,
-        over: list?.skills ?? [],
-        updateCount: listState?.dataUpdateCount ?? 0,
-      });
-      openReview(skill, version);
+      if (version !== null)
+        setConfirmed({
+          skill,
+          over: list?.skills ?? [],
+          updateCount: listState?.dataUpdateCount ?? 0,
+        });
+      openAsked(skill, version);
     },
     (answered) =>
       setReview((current) => (current?.id === answered ? null : current)),
@@ -335,7 +355,7 @@ function useBellReview(
 function useAskedReview(
   environmentId: string,
   review: SkillReviewIntent | null,
-  openReview: (skill: ListedSkill, version: string) => void,
+  openAsked: (skill: ListedSkill, version: string | null) => void,
   onAnswered: (reviewId: number) => void,
 ): void {
   const confirm = useConfirmedSkillList(environmentId);
@@ -352,11 +372,15 @@ function useAskedReview(
         return;
       const { skillId, version } = asked.review;
       const skill = list.skills.find((entry) => entry.skillId === skillId);
+      // A skill opens while the list holds it; a review, for a reviewer,
+      // while its change still waits.
       if (
-        skill?.reviewer === true &&
-        skill.waiting.some((change) => change.version === version)
+        skill !== undefined &&
+        (version === null ||
+          (skill.reviewer &&
+            skill.waiting.some((change) => change.version === version)))
       )
-        openReview(skill, version);
+        openAsked(skill, version);
       else sayChangedWhileLooking();
     },
   );
