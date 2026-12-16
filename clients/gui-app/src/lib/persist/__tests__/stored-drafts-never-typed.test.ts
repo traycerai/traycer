@@ -576,6 +576,7 @@ async function holdFirstRemap(
   content: JsonContent,
   loseReply: boolean,
   lease: boolean,
+  priorEdits: boolean,
 ) {
   const { main, ledger } = await launchOverSeededFile(
     {
@@ -593,6 +594,20 @@ async function holdFirstRemap(
   const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
   const editor = await harness.openRenderer(main, ledger, "w2");
   open.mockRestore();
+  let priorGeneration = 0;
+  if (priorEdits) {
+    for (const text of ["one", "two"]) {
+      editor.composer.setAuthoredComposerSnapshot(
+        address,
+        identity.hostId,
+        typedDocument(text),
+        { from: 1, to: 1 },
+      );
+      await main.flush();
+    }
+    priorGeneration =
+      editor.composer.readComposerDraftSnapshot(address).generation;
+  }
   bridge.holdReplies = true;
   const parked = bridge.replyParked();
   if (loseReply) ledger.loseNextReply("w2", "author-composer-draft");
@@ -608,6 +623,7 @@ async function holdFirstRemap(
     main,
     editor,
     ledger,
+    priorGeneration,
     release: async () => {
       bridge.holdReplies = false;
       bridge.releaseReplies();
@@ -623,6 +639,7 @@ it.each([true, false])(
       typedDocument("typed"),
       !lease,
       lease,
+      false,
     );
     const sibling = await harness.openRenderer(main, ledger, "w3");
     const original = sibling.composer.readComposerDraftSnapshot(address);
@@ -659,6 +676,7 @@ it.each([true, false])(
       typedDocument("typed"),
       false,
       true,
+      false,
     );
     const { composer } = await harness.openRenderer(main, ledger, "w3");
     const { payload } = createStubBrowserAnnotationPayloadFor({
@@ -738,6 +756,7 @@ it.each([
       content,
       lost,
       leased,
+      false,
     );
     const { resetEpoch, draftId } =
       editor.composer.readComposerDraftSnapshot(address);
@@ -770,6 +789,7 @@ it.each([false, true])(
       imageDocument({ b64content: "pending-image" }),
       lost,
       true,
+      false,
     );
     const content = imageDocument({ hash: "a".repeat(64) });
     editor.composer.useComposerDraftStore
@@ -805,6 +825,7 @@ it.each([false, true])(
       paste(0),
       lost,
       true,
+      false,
     );
     const sibling = await harness.openRenderer(main, ledger, "w4");
     sibling.composer.useComposerDraftStore
@@ -838,26 +859,7 @@ it.each([false, true])(
       });
     }
     expect(reopened.composer.composerDraftIsDirty("successor")).toBe(true);
-    // The image bytes have already reached the host. Exercise collection
-    // and the upsert itself with just blob transfer stubbed out.
-    const transport = await import("../../drafts/draft-blob-transport");
-    const upload = vi
-      .spyOn(transport, "putDraftBlobsForWrite")
-      .mockResolvedValue([]);
-    harness.cleanup.push(() => upload.mockRestore());
-    reopened.mirror.bindComposerDraftHost(address, identity.hostId);
-    harness.cleanup.push(() =>
-      reopened.mirror.unbindComposerDraftHost(address, identity.hostId),
-    );
-    const host = mountEchoHost(reopened, identity.hostId);
-    harness.cleanup.push(() =>
-      reopened.mirror.releaseDraftMirrorSession(identity.hostId),
-    );
-    await host.subscribed;
-    await act(() => host.session.flush(null));
-    expect(host.upserts).toMatchObject([
-      { draftId: "successor", portable: { content: paste(2) } },
-    ]);
+    await expectUpsert(reopened, "successor", paste(2));
   },
 );
 
@@ -945,3 +947,61 @@ it("keeps the live paste while a late preference open replays an unconfirmed inp
     hashed,
   );
 });
+
+async function expectUpsert(
+  renderer: Renderer,
+  draftId: string,
+  content: JsonContent,
+) {
+  // The image bytes have already reached the host. Exercise collection
+  // and the upsert itself with just blob transfer stubbed out.
+  const transport = await import("../../drafts/draft-blob-transport");
+  const upload = vi
+    .spyOn(transport, "putDraftBlobsForWrite")
+    .mockResolvedValue([]);
+  harness.cleanup.push(() => upload.mockRestore());
+  renderer.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+  const host = mountEchoHost(renderer, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  await act(() => host.session.flush(null));
+  expect(host.upserts).toMatchObject([{ draftId, portable: { content } }]);
+}
+
+it.each([false, true])(
+  "keeps a paste dirty when an older ACK arrives after sibling metadata (lost reply %s)",
+  async (lost) => {
+    const { main, editor, ledger, release, priorGeneration } =
+      await holdFirstRemap(
+        imageDocument({ b64content: "pending" }),
+        lost,
+        false,
+        true,
+      );
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .setComposerDraftTitles(address, "Chat", "Epic");
+    await main.flush();
+    await release();
+    const before = editor.composer.readComposerDraftSnapshot(address);
+    if (before.draftId === null) throw new Error("expected a live draft");
+    const hashed = imageDocument({ hash: "a".repeat(64) });
+    editor.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, hashed, { from: 2, to: 2 });
+    editor.composer.composerDraftRememberSynced(
+      before.draftId,
+      1,
+      priorGeneration,
+      identity.hostId,
+    );
+    expect(editor.composer.composerDraftIsDirty(before.draftId)).toBe(true);
+    await expectUpsert(editor, before.draftId, hashed);
+  },
+);

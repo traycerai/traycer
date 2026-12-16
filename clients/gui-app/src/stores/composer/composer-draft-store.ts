@@ -1039,6 +1039,10 @@ function rowsPreservedOverStaleOwnProjection(
           content: current.content,
           selection: current.selection,
           resetEpoch: current.resetEpoch,
+          // The editor and its in-flight upserts use the live generation.
+          // The decoded record starts counting from one on every read.
+          generation: retained.generation,
+          syncedGeneration: retained.syncedGeneration,
         };
       }
       readRows.set(key, { raw, draft: retained });

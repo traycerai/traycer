@@ -418,59 +418,66 @@ it("keeps the newer keystroke when main's publish of an earlier one arrives late
   expect(await savedComposerRecord(main)).toContain("abc");
 });
 
-it("keeps what was typed over an older saved record while main could not read it, once main reads it again", async () => {
-  const seeded = await openChatWithMainAuth(harness);
-  seeded.renderer.composer.useComposerDraftStore
-    .getState()
-    .setSnapshot(address, typed("older saved text"), { from: 17, to: 17 });
-  expect(await savedComposerRecord(seeded.main)).toContain("older saved text");
-  await seeded.ledger.close();
-  await seeded.main.quit();
+it.each([false, true])(
+  "keeps what was typed over an unreadable older record on recovery (lost reply %s)",
+  async (lost) => {
+    const seeded = await openChatWithMainAuth(harness);
+    seeded.renderer.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, typed("older saved text"), { from: 17, to: 17 });
+    expect(await savedComposerRecord(seeded.main)).toContain(
+      "older saved text",
+    );
+    await seeded.ledger.close();
+    await seeded.main.quit();
 
-  let unreadable = true;
-  const session = new DesktopStateTestAuthSession();
-  const main = await DesktopStateTestMain.createIn(
-    seeded.main.directory,
-    session,
-    {
-      ...nodeDesktopStateFs,
-      readFile: (path) =>
-        unreadable && path.includes("/composer-drafts-by-task.")
-          ? Promise.reject(
-              Object.assign(new Error("cannot read composer record"), {
-                code: "EACCES",
-              }),
-            )
-          : nodeDesktopStateFs.readFile(path),
-    },
-  );
-  harness.preferences = main;
-  const ledger = await LandingSendsTestMain.attachWithDraftAccount(
-    main.service,
-    main.directory,
-    new ManualSendsClock(),
-    session,
-  );
-  harness.retirements = ledger;
-  main.setSignedIn("account-a", "a@example.test");
-  const { renderer, authoredEdits } = await openTypingWindow(main, ledger);
-  const composer = await mountComposer(renderer);
+    let unreadable = true;
+    const session = new DesktopStateTestAuthSession();
+    const main = await DesktopStateTestMain.createIn(
+      seeded.main.directory,
+      session,
+      {
+        ...nodeDesktopStateFs,
+        readFile: (path) =>
+          unreadable && path.includes("/composer-drafts-by-task.")
+            ? Promise.reject(
+                Object.assign(new Error("cannot read composer record"), {
+                  code: "EACCES",
+                }),
+              )
+            : nodeDesktopStateFs.readFile(path),
+      },
+    );
+    harness.preferences = main;
+    const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+      session,
+    );
+    harness.retirements = ledger;
+    main.setSignedIn("account-a", "a@example.test");
+    const { renderer, authoredEdits } = await openTypingWindow(main, ledger);
+    const composer = await mountComposer(renderer);
 
-  composer.type("newer typed text");
-  expect(authoredEdits()).toBe(1);
-  expect(composer.row().draftEditId).toEqual(expect.any(String));
-  unreadable = false;
-  const saved = await savedComposerRecord(main);
+    if (lost) ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
+    composer.type("newer typed text");
+    expect(authoredEdits()).toBe(1);
+    if (!lost) expect(composer.row().draftEditId).toEqual(expect.any(String));
+    await main.flush();
+    unreadable = false;
+    const saved = await savedComposerRecord(main);
 
-  expect(saved).toContain("newer typed text");
-  expect(saved).not.toContain("older saved text");
-  const reopened = await openRenderer(main, ledger, "w3");
-  expect(
-    JSON.stringify(
-      reopened.composer.readComposerDraftSnapshot(address).content,
-    ),
-  ).toContain("newer typed text");
-});
+    expect(saved).toContain("newer typed text");
+    expect(saved).not.toContain("older saved text");
+    const reopened = await openRenderer(main, ledger, "w3");
+    expect(
+      JSON.stringify(
+        reopened.composer.readComposerDraftSnapshot(address).content,
+      ),
+    ).toContain("newer typed text");
+  },
+);
 
 it("takes the first edit on immediate Send even if its reply and projection are missing", async () => {
   const { main, ledger, renderer, publishes, authoredEdits } =

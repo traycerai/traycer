@@ -4614,6 +4614,15 @@ export class DesktopStateService {
           ...(slot.leased ? { draftSlotsByAddress: leases } : {}),
         },
       });
+      if (
+        unit.rereadOwed &&
+        slot.inputId !== undefined &&
+        address.kind === "chat-composer"
+      )
+        this.draftTakeSlots.set(slotKey, {
+          ...slot,
+          installedOverUnreadableRecord: true,
+        });
       this.pendingDraftSlots.delete(slotKey);
       this.publishRecord(null, unit, null, true);
       return Promise.resolve();
@@ -5119,6 +5128,7 @@ function mirroredComposerChatId(
 }
 
 interface AdmittedSlot extends DraftTakeSlot {
+  readonly installedOverUnreadableRecord?: boolean;
   readonly lastPendingRow?: Readonly<Record<string, unknown>>;
 }
 
@@ -5166,7 +5176,7 @@ function pendingAnnotations(
 // ID replace an edit or quote that arrived in the meantime.
 function resolvePendingComposerWrite(
   written: Record<string, unknown>,
-  current: SerializedMirroredDraftRow | null,
+  stored: SerializedMirroredDraftRow | null,
   slot: AdmittedSlot | undefined,
 ): Record<string, unknown> | null {
   const { pendingComposerEditId, ...row } = written;
@@ -5182,6 +5192,15 @@ function resolvePendingComposerWrite(
       ? row
       : null;
   const original = slot.lastPendingRow ?? parseMirroredDraftRow(slot.row);
+  // Rereading the file restores the older disk row before held writes
+  // run. Only the still-admitted edit can stand in for that first read.
+  const current: SerializedMirroredDraftRow | null =
+    slot.installedOverUnreadableRecord === true &&
+    slot.lastPendingRow === undefined &&
+    original !== null &&
+    stored?.draftEditId !== slot.editId
+      ? { ...original, draftId: slot.draftId, draftEditId: slot.editId }
+      : stored;
   if (
     original === null ||
     current === null ||
