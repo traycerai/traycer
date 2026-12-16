@@ -3,7 +3,13 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useEffect,
+  Profiler,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host";
@@ -32,6 +38,7 @@ import {
   cleanup,
   fireEvent,
   render as renderBare,
+  renderHook,
   type RenderResult,
   screen,
   within,
@@ -54,6 +61,7 @@ import {
   type SandboxStagingTask,
   type SandboxStaging,
 } from "@/components/composer/use-sandbox-staging";
+import { useSampledNow } from "@/lib/relative-time";
 import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import {
   SandboxSetupLine,
@@ -2651,5 +2659,54 @@ describe("useSandboxStaging surfaces", () => {
       kind: "team",
       teamId: staged.teamId,
     });
+  });
+});
+
+describe("useSandboxStaging minute-clock reads", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it("does not re-render computer-only rows when a sibling advances the clock", () => {
+    vi.useFakeTimers();
+    const clock = renderHook(useSampledNow);
+    const renders = vi.fn();
+    render(
+      <Profiler id="staging" onRender={renders}>
+        <Harness surfaceKey={SURFACE} hosts={[LAPTOP]} />
+      </Profiler>,
+    );
+    const before = clock.result.current;
+    renders.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(clock.result.current).not.toBe(before);
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("refreshes an awake sandbox's today estimate on the shared minute clock", () => {
+    vi.useFakeTimers({ now: new Date("2020-01-02T12:00:00Z") });
+    const startedAt = Date.now();
+    const awake = sandboxHost(
+      "clock-awake",
+      {
+        state: "awake",
+        ownerKind: "user",
+        summary: sandboxSummaryFixture({
+          id: "sbx-clock-awake",
+          hostId: "clock-awake",
+          state: "awake",
+          lastTransitionAt: startedAt,
+          priceMcPerHour: { awakeMc: 6_000, suspendedMc: 4, stoppedMc: 2 },
+        }),
+      },
+      null,
+    );
+    mount([LAPTOP, awake]);
+    const before = staging().composer.subLinesFor(awake.hostId);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(staging().composer.subLinesFor(awake.hostId)).not.toEqual(before);
   });
 });

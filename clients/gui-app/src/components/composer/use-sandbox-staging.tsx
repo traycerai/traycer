@@ -70,7 +70,7 @@ import {
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowForDisplay } from "@/lib/relative-time";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
@@ -537,7 +537,10 @@ export function useSandboxStaging(input: {
     "",
   );
   const costs = useSandboxCosts().data ?? null;
-  const now = useSampledNow();
+  // Only a non-burst sandbox shows today's usage in sandboxRowLines.
+  const now = useSampledNowForDisplay(
+    input.hosts.some((host) => host.sandbox?.summary?.burst === false),
+  );
 
   const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {

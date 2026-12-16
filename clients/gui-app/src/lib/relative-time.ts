@@ -305,7 +305,19 @@ export function useRelativeTimestamp(createdAt: number): string {
 }
 
 export function useSampledNow(): number {
-  return useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
+  return useSampledNowForDisplay(true);
+}
+
+const noDisplayedTime = (): number => 0;
+
+/**
+ * Return the current minute sample when the view has a time to display,
+ * otherwise a stable zero. Keep the subscription in both states so mounting
+ * still refreshes sibling labels, and showing a time reads their same sample.
+ */
+export function useSampledNowForDisplay(displaysTime: boolean): number {
+  const snapshot = displaysTime ? sampledNowOf : noDisplayedTime;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 const noClockSubscription = (): (() => void) => () => {};

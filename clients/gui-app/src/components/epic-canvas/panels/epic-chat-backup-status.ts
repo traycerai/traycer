@@ -12,7 +12,10 @@ import {
   useRegisteredEpicActiveAgentIds,
 } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
+import {
+  formatRelativeTimestamp,
+  useSampledNowForDisplay,
+} from "@/lib/relative-time";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 export interface EpicChatBackupStatus {
@@ -95,14 +98,16 @@ export function useEpicChatBackupStatus(
   });
   const workingChatIds = useRegisteredEpicActiveAgentIds(epicId);
   const chatsById = useEpicChatProjections(epicId);
+  const chats =
+    noCloudTask || !readiness.isReady ? undefined : query.data?.chats;
+  const behind = chats?.filter((chat) => chat.status === "behind") ?? [];
   // The shared 60s clock, so a chat that crosses the idle threshold while the
   // Task is open starts alarming on the next tick rather than waiting for
   // whatever re-renders this component next.
-  const now = useSampledNow();
+  const now = useSampledNowForDisplay(behind.length > 0);
 
-  if (noCloudTask) return null;
-  if (!readiness.isReady || query.data === undefined) return null;
-  const view = backupStatusView(query.data.chats, {
+  if (chats === undefined) return null;
+  const view = backupStatusView(chats, behind, {
     workingChatIds,
     chatsById,
     now,
@@ -191,10 +196,10 @@ function isSettling(
 
 function backupStatusView(
   chats: readonly ChatBackupStatusRow[],
+  behind: readonly ChatBackupStatusRow[],
   evidence: BackupActivityEvidence,
 ): BackupStatusView | null {
   const halted = chats.filter((chat) => chat.halted !== null);
-  const behind = chats.filter((chat) => chat.status === "behind");
   if (halted.length === 0 && behind.length === 0) return null;
 
   // A halted chat is never settling, however recently it was written: the
