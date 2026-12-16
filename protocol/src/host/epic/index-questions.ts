@@ -16,10 +16,11 @@
  * The serving computer answers from the index it holds in memory, never from
  * the disk mirror, so the questions work for every role and from Traycer
  * cloud. Every response is a union with `unavailable`: the serving computer
- * does not hold the task's whole index as confirmed yet (a first load, a
- * reload, a source it is waiting on). Absence in a partial index proves
- * nothing, so it answers nothing rather than a partial answer, and the app
- * asks again later.
+ * cannot answer from the task's whole index held as confirmed (it holds no
+ * open lane for the caller, or the index is in a first load, a reload, or
+ * waiting on a source). Absence in a partial index proves nothing, so it
+ * answers nothing rather than a partial answer, and says which of two cases
+ * it is ({@link epicIndexUnavailableReasonSchema}).
  *
  * None of these answers depends on read state.
  *
@@ -58,8 +59,29 @@ const epicArtifactKindSchema = getRecordSchema(
   "latest",
 );
 
+/**
+ * Why a question has no answer now:
+ *
+ * - `notOpen` - this serving computer holds no open `epic.index.subscribe`
+ *   for this caller on the task. The app opens the index lane, then asks
+ *   again.
+ * - `loading` - the caller's lane is open, and the serving computer does not
+ *   hold the task's whole index as confirmed yet. The app asks again once the
+ *   latest `standing` on its lane says the index is confirmed, which may
+ *   already be so when this answer arrives.
+ */
+export const epicIndexUnavailableReasonSchema = lazySchema(() =>
+  z.enum(["notOpen", "loading"]),
+);
+export type EpicIndexUnavailableReason = z.infer<
+  typeof epicIndexUnavailableReasonSchema
+>;
+
 const unavailableSchema = lazySchema(() =>
-  z.object({ kind: z.literal("unavailable") }),
+  z.object({
+    kind: z.literal("unavailable"),
+    reason: epicIndexUnavailableReasonSchema,
+  }),
 );
 
 /** A set of artifact kinds, strictly ascending so one set has one spelling. */

@@ -583,9 +583,31 @@ describe("epic.index.subscribe@1.0 read marks on the wire", () => {
     ).toBe(false);
   });
 
+  it("states whether the index is held as confirmed on every standing", () => {
+    const readMarks = { state: "applied", history: "h" } as const;
+    for (const indexConfirmed of [true, false]) {
+      expect(
+        serverFrame.safeParse({
+          kind: "standing",
+          ...text,
+          readMarks,
+          indexConfirmed,
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      serverFrame.safeParse({ kind: "standing", ...text, readMarks }).success,
+    ).toBe(false);
+  });
+
   it("states the standing as applied, issued with a watermark, or withheld with a reason", () => {
     const standing = (readMarks: object) =>
-      serverFrame.safeParse({ kind: "standing", ...text, readMarks }).success;
+      serverFrame.safeParse({
+        kind: "standing",
+        ...text,
+        readMarks,
+        indexConfirmed: true,
+      }).success;
     expect(standing({ state: "applied", history: "h" })).toBe(true);
     expect(standing({ state: "issued", history: "h", watermark: "40" })).toBe(
       true,
