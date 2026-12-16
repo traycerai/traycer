@@ -341,14 +341,12 @@ describe("<ChatForkDialog /> names the chat it forks", () => {
     coolAllEpics();
   });
 
-  // An untitled source is the case where its kind names the title field's
-  // placeholder as well as the dialog.
-  function forkUntitledInTask(sourceChatId: string): void {
+  function forkInTask(sourceChatId: string, sourceChatTitle: string): void {
     render(
       <MarkTask handle={warmMarkTask("epic-test", MARK_HOST_ID)}>
         <ChatForkDialog
           open
-          target={{ ...forkTarget(), sourceChatId, sourceChatTitle: "" }}
+          target={{ ...forkTarget(), sourceChatId, sourceChatTitle }}
           epicId="epic-test"
           tabId="tab-test"
           onOpenChange={() => undefined}
@@ -359,23 +357,28 @@ describe("<ChatForkDialog /> names the chat it forks", () => {
   }
 
   it.each([
-    [BOT_ID, "bot", "New bot"],
-    [THREAD_ID, "thread", "New thread"],
-    [WORKER_ID, "worker", "Untitled worker"],
-    ["chat-the-task-does-not-hold", "agent", "Untitled agent"],
-  ])(
-    "by its kind for %s: a %s, whose untitled name is %s",
-    (sourceChatId, noun, untitledName) => {
-      forkUntitledInTask(sourceChatId);
+    [BOT_ID, "bot"],
+    [THREAD_ID, "thread"],
+    [WORKER_ID, "worker"],
+    ["chat-the-task-does-not-hold", "agent"],
+  ])("by its kind for %s: a %s", (sourceChatId, noun) => {
+    forkInTask(sourceChatId, "Source chat");
 
-      expect(
-        screen.getByRole("dialog", { name: `Fork ${noun}` }),
-      ).toBeDefined();
-      expect(
-        screen
-          .getByRole("textbox", { name: `Fork ${noun} title` })
-          .getAttribute("placeholder"),
-      ).toBe(untitledName);
-    },
-  );
+    expect(screen.getByRole("dialog", { name: `Fork ${noun}` })).toBeDefined();
+    expect(
+      screen.getByRole("textbox", { name: `Fork ${noun} title` }),
+    ).toBeDefined();
+  });
+
+  // The fork is a bot whatever it forks, so an untitled source's title field
+  // promises a new bot, not the source's own untitled name.
+  it("promises a new bot in the title field of an untitled worker's fork", () => {
+    forkInTask(WORKER_ID, "");
+
+    expect(
+      screen
+        .getByRole("textbox", { name: "Fork worker title" })
+        .getAttribute("placeholder"),
+    ).toBe("New bot");
+  });
 });

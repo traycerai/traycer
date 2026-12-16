@@ -1405,9 +1405,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
               aria-label={`Fork ${chatNoun(sourceChatKind)} title`}
-              placeholder={
-                sourceUntitled ? displayTitle("", sourceChatKind) : ""
-              }
+              placeholder={sourceUntitled ? displayTitle("", "bot") : ""}
             />
           </label>
           <section className="flex min-w-0 flex-col gap-2">

@@ -2431,16 +2431,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     teamName: "Acme",
     environmentId: "env-acme",
   };
-  // The line names what the request creates: a chat is a new bot, a fork is
-  // its source's kind, which the line does not know.
-  const CREATING_LINE: Readonly<Record<Kind, string>> = {
-    chat: "Creating bot…",
-    fork: "Creating agent…",
-  };
-  const UNCERTAIN_LINE: Readonly<Record<Kind, string>> = {
-    chat: "Couldn't confirm the bot was created.",
-    fork: "Couldn't confirm the agent was created.",
-  };
+  // The host makes every chat it creates here a bot, a fork included.
+  const CREATING_LINE = "Creating bot…";
+  const UNCERTAIN_LINE = "Couldn't confirm the bot was created.";
   const RESTING = ["suspended", "stopped"] as const;
   const GONE = ["failed", "destroying", "destroyed", "gone"] as const;
   const byKind = <T,>(values: ReadonlyArray<T>) =>
@@ -2753,7 +2746,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   /** The claim ends: a chat's message waits in a closed Draft, a fork just ends. */
   function expectClaimReleased(kind: Kind): void {
-    expect(screen.queryByText(CREATING_LINE[kind])).toBeNull();
+    expect(screen.queryByText(CREATING_LINE)).toBeNull();
     expect(mocks.wake).not.toHaveBeenCalled();
     expectSendRecovered(kind);
   }
@@ -2826,7 +2819,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain(UNCERTAIN_LINE[kind]);
+      ).toContain(UNCERTAIN_LINE);
       await waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -3849,7 +3842,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         mount();
 
         const line = await screen.findByTestId("pending-sandbox-dispatch");
-        expect(line.textContent).toContain(UNCERTAIN_LINE[kind]);
+        expect(line.textContent).toContain(UNCERTAIN_LINE);
         answerSandboxRows([rowIn("awake")], FRESH + 1);
         expect(createChatCalls()).toEqual([]);
         expect(mocks.wake).not.toHaveBeenCalled();

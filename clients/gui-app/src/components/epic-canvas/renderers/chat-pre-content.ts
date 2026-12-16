@@ -716,7 +716,7 @@ function hostGoneDetail(
   // reads offline whether the machine is off or only unreachable from here.
   const openThere = `Open Traycer on ${host}`;
   return axes.strip === "offline"
-    ? `${openThere}, or continue here as a new ${chatNoun(input.chatKind)}.`
+    ? `${openThere}, or continue here as a new bot.`
     : `${openThere}.`;
 }
 

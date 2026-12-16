@@ -4792,7 +4792,7 @@ describe("a fork waiting on its sandbox", () => {
 
       const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
       expect(dispatch.textContent).toContain(
-        "Couldn't confirm the agent was created.",
+        "Couldn't confirm the bot was created.",
       );
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
@@ -4809,7 +4809,7 @@ describe("a fork waiting on its sandbox", () => {
         "pending-sandbox-dispatch",
       );
       expect(reloadedDispatch.textContent).toContain(
-        "Couldn't confirm the agent was created.",
+        "Couldn't confirm the bot was created.",
       );
       expect(createChatCalls()).toHaveLength(1);
 
@@ -4837,35 +4837,28 @@ describe("a fork waiting on its sandbox", () => {
     }
   });
 
-  // A new chat has no parent, so it is a bot; a fork is its source's kind,
-  // which the line does not know.
-  it.each([
-    ["chat", SEND_BY_KIND.chat, "Creating bot…"],
-    ["fork", SEND_BY_KIND.fork, "Creating agent…"],
-  ] as const)(
-    "names what a %s send is creating while its create is in flight",
-    async (_kind, send, line) => {
-      seed({ ...SEEDED, send });
-      const create = Promise.withResolvers<CreateChatResponseV12>();
-      mocks.createChatDeferred = create.promise;
-      answerHost(SANDBOX_HOST, CODEX_READY);
-      mount();
-      try {
-        await waitForCreateChats(1);
-        useStagedSandboxStore.getState().clear(SURFACE);
+  // The host makes a fork a bot, as it does a new chat.
+  it("names a fork's create a bot while it is in flight", async () => {
+    seed({ ...SEEDED, send: SEND_BY_KIND.fork });
+    const create = Promise.withResolvers<CreateChatResponseV12>();
+    mocks.createChatDeferred = create.promise;
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    try {
+      await waitForCreateChats(1);
+      useStagedSandboxStore.getState().clear(SURFACE);
 
-        const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
-        expect(dispatch.textContent).toContain(line);
-      } finally {
-        await act(async () => {
-          create.resolve({
-            chatId: createChatCalls()[0]?.input.chatId ?? "cleanup-chat",
-          });
-          await create.promise.catch(() => undefined);
+      const dispatch = await screen.findByTestId("pending-sandbox-dispatch");
+      expect(dispatch.textContent).toContain("Creating bot…");
+    } finally {
+      await act(async () => {
+        create.resolve({
+          chatId: createChatCalls()[0]?.input.chatId ?? "cleanup-chat",
         });
-      }
-    },
-  );
+        await create.promise.catch(() => undefined);
+      });
+    }
+  });
 });
 
 describe("a terminal request handed to a staged sandbox", () => {
