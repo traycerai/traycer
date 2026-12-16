@@ -247,6 +247,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   catalogMocks.reset();
   searchMock.reset();
 });

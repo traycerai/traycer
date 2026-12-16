@@ -5,6 +5,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import { DEFAULT_PULL_REQUEST_MENTION_FILTER } from "@/lib/composer/mentions/github-mention-rows";
+import { ROOT_MENTION_STEP } from "@/lib/composer/mentions/providers";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 
 /**
@@ -88,13 +89,13 @@ const SELECTED_REPO = {
   repo: "traycer",
 } as const;
 
-function renderSections(initiallyActive: boolean) {
+function renderSections(step: MentionFlowStep, initiallyActive: boolean) {
   return renderHook(
     (active: boolean) =>
       useGithubMentionSections({
         client: {} as HostClient<HostRpcRegistry>,
         active,
-        step: PR_STEP,
+        step,
         currentEpicId: "epic-1",
         mentionRoots: ["/repo"],
         query: "",
@@ -126,9 +127,9 @@ afterEach(() => {
 it("keeps closed pickers idle while an open picker tracks the shared clock", () => {
   vi.useFakeTimers();
   try {
-    const closed = renderSections(false);
+    const closed = renderSections(ROOT_MENTION_STEP, false);
     const before = closed.result.current;
-    const open = renderSections(true);
+    const open = renderSections(ROOT_MENTION_STEP, true);
     const start = open.result.current.context.now;
 
     act(() => {
@@ -151,13 +152,13 @@ it("keeps closed pickers idle while an open picker tracks the shared clock", () 
 it("refreshes sibling ages on composer mount only, even if the picker opens later", async () => {
   vi.useFakeTimers();
   try {
-    const sibling = renderSections(true);
+    const sibling = renderSections(ROOT_MENTION_STEP, true);
     const start = sibling.result.current.context.now;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
 
-    const picker = renderSections(false);
+    const picker = renderSections(ROOT_MENTION_STEP, false);
     expect(sibling.result.current.context.now).toBe(start + 1_000);
 
     act(() => {
@@ -183,7 +184,7 @@ describe("useGithubMentionSections search gate", () => {
       },
     });
 
-    renderSections(true);
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(false);
   });
@@ -201,7 +202,7 @@ describe("useGithubMentionSections search gate", () => {
     });
     catalog.scopeResolved = true;
 
-    renderSections(true);
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(true);
   });
@@ -210,7 +211,7 @@ describe("useGithubMentionSections search gate", () => {
     // The other control, and the reason the gate is not simply `scopeResolved`:
     // with nothing selected there is no unvalidated qualifier to leak, so the
     // common cold open must still search the moment the user types.
-    renderSections(true);
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(true);
   });
