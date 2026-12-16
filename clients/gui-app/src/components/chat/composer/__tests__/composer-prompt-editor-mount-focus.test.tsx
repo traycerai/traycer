@@ -113,8 +113,8 @@ describe("a composer that mounts active in a focused surface", () => {
     const activatePartner = vi.fn();
     const tree = (withNew: boolean, disabled: boolean) => (
       <PrimaryFocusCoordinatorProvider>
-        <Surface focused={false} activate={activatePartner}>
-          <Editor label="partner" isActive={false} />
+        <Surface focused={!withNew} activate={activatePartner}>
+          <Editor label="partner" isActive={!withNew} />
         </Surface>
         {withNew ? (
           <Surface focused activate={() => undefined}>
@@ -129,6 +129,7 @@ describe("a composer that mounts active in a focused surface", () => {
       </PrimaryFocusCoordinatorProvider>
     );
     const view = render(tree(false, false));
+    expect(focusedEditorLabel()).toBe("partner");
     setEditable.mockClear();
 
     view.rerender(tree(true, false));
