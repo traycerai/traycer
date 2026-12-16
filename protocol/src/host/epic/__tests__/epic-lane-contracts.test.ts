@@ -30,7 +30,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_CHAT_MIGRATION_MINOR,
+  EPIC_STATUS_ARTIFACT_PAIR_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -87,14 +87,14 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
     // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
     // status),
-    // `epic.status.subscribe` grew `@1.1` to `@1.3` after `@1.0` shipped, and
+    // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
     // `@1.5` for the optional chain position, `@1.6` for a client position request
     // and `@1.7` for the export identity guard.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
-      ["epic.status.subscribe", 3],
+      ["epic.status.subscribe", 4],
       ["artifact.subscribe", 7],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
@@ -107,12 +107,12 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.0` staying INSTALLED is the durable half of what the split promised;
     // the top of each line is not. cli-v1.3.0 shipped all three at `@1.0`;
     // `epic.status.subscribe` has since grown `@1.1` for the durability legs
-    // `@1.2` for `artifactSync` and `@1.3` for the chat migration, and
+    // `@1.2` for `artifactSync`, `@1.3` for the chat migration and `@1.4` for the artifact pair, and
     // `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
     // correct way for a shipped lane to grow, so the table above pins each
     // line's top rather than a flat `latestMinor: 0`.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      EPIC_STATUS_ARTIFACT_PAIR_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,

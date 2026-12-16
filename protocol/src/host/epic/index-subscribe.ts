@@ -16,10 +16,15 @@
  *
  * A client negotiates `epic.state.subscribe@2` only with a peer that also
  * serves this lane, the four `epic.index.*` questions, the checked delete
- * (`epic.index.deleteSubtree`) and the export plan
- * (`epic.index.exportSelection`); with any other peer it stays on
- * `epic.state.subscribe@1`, which still carries the whole index. There is no
- * mixed mode.
+ * (`epic.index.deleteSubtree`), the export plan
+ * (`epic.index.exportSelection`) and `epic.status.subscribe@1.4`; with any
+ * other peer it stays on `epic.state.subscribe@1`, which still carries the
+ * whole index. That manifest is only the upper bound: this lane serves a task
+ * only when the status lane's answer for the task selects `state2Index1`
+ * (`artifact-pair.ts`). An open that arrives before the selection is decided
+ * waits for it, and an authorized open for a task whose selection names the
+ * other pair ends with `PAIR_NOT_SELECTED`. There is no mixed mode within a
+ * task.
  *
  * ## Levels
  *
