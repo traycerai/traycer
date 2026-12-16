@@ -215,6 +215,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/minimap/minimap-list-card.tsx": 2,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
+  // A task menu's Labels panel walks itself: Up and Down through its rows,
+  // Tab kept inside it, Left and Right through the colours, Enter, Escape
+  // one level back, and a character typed on a row sent to its search
+  // field. Named keys and typed text, not registered chords.
+  "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   "gui-app/src/components/providers/profile-dropdown.tsx": 4,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,

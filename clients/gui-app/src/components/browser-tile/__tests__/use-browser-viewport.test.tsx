@@ -8,15 +8,37 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useLayoutEffect, useRef, type ReactElement } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { readVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
-import { BrowserViewportFrame } from "../browser-viewport-frame";
+import {
+  BrowserReleaseButton,
+  BrowserViewportFrame,
+} from "../browser-viewport-frame";
+import {
+  BrowserTileToolbar,
+  BrowserTileToolbarCompact,
+} from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import type {
+  TileChromeCapabilities,
+  TileController,
+} from "@/components/epic-canvas/renderers/tile-controller";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { useTileFindStore } from "@/stores/tile-find";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -25,7 +47,10 @@ import {
   PaneSurfaceActivityContext,
   type PaneSurfaceActivity,
 } from "@/components/epic-tabs/pane-visibility-context";
-import { useBrowserViewport } from "../use-browser-viewport";
+import {
+  useBrowserViewport,
+  type BrowserViewportController,
+} from "../use-browser-viewport";
 import {
   sessionInfo,
   tabInfo,
@@ -221,23 +246,6 @@ function ViewportProbe(): ReactElement {
   }
   return (
     <>
-      <button type="button" onClick={controller.open}>
-        Open viewport
-      </button>
-      <button
-        type="button"
-        onClick={() => void controller.reset().catch(() => undefined)}
-      >
-        Reset viewport
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          void controller.resize(1, 1, null).catch(() => undefined)
-        }
-      >
-        Invalid viewport
-      </button>
       <button
         type="button"
         onClick={() =>
@@ -262,9 +270,6 @@ function ViewportProbe(): ReactElement {
       >
         Resize B
       </button>
-      <output data-testid="expanded">
-        {controller.expanded ? "expanded" : "collapsed"}
-      </output>
       <output data-testid="error">{controller.error ?? ""}</output>
     </>
   );
@@ -599,6 +604,7 @@ function NativeFrameProbe(input: {
   return (
     <div data-testid="native-frame-root">
       <BrowserViewportFrame
+        controlsDisabled={false}
         viewport={viewport}
         surfaceRef={null}
         focusRect={input.focusRect}
@@ -1912,68 +1918,6 @@ describe("useBrowserViewport", () => {
     expect(screen.getByTestId("toolbar-size").textContent).toBe("412x915");
   });
 
-  it("waits for the viewport mutation acknowledgement before expanding", async () => {
-    const acknowledgement = Promise.withResolvers<void>();
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(
-      () => acknowledgement.promise,
-    );
-
-    renderProbe(setViewport);
-    fireEvent.click(screen.getByRole("button", { name: "Open viewport" }));
-
-    await waitFor(() => {
-      expect(setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
-        mode: "fit",
-      });
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-
-    await act(async () => {
-      acknowledgement.resolve();
-      await acknowledgement.promise;
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("expanded").textContent).toBe("expanded");
-    });
-  });
-
-  it("does not apply a stale open after reset and exposes validation errors", async () => {
-    const openAcknowledgement = Promise.withResolvers<void>();
-    const resetAcknowledgement = Promise.withResolvers<void>();
-    let callCount = 0;
-    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() => {
-      callCount += 1;
-      return (callCount === 1 ? openAcknowledgement : resetAcknowledgement)
-        .promise;
-    });
-
-    renderProbe(setViewport);
-    fireEvent.click(screen.getByRole("button", { name: "Open viewport" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reset viewport" }));
-    await waitFor(() => {
-      expect(setViewport).toHaveBeenCalledTimes(2);
-    });
-
-    await act(async () => {
-      openAcknowledgement.resolve();
-      await openAcknowledgement.promise;
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-
-    await act(async () => {
-      resetAcknowledgement.resolve();
-      await resetAcknowledgement.promise;
-    });
-    expect(screen.getByTestId("expanded").textContent).toBe("collapsed");
-    expect(setViewport).toHaveBeenCalledTimes(2);
-
-    fireEvent.click(screen.getByRole("button", { name: "Invalid viewport" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("error").textContent).not.toBe("");
-    });
-    expect(setViewport).toHaveBeenCalledTimes(2);
-  });
-
   it("shows a host failure at its rollback revision and hides it after a later update", async () => {
     const rejection = Promise.withResolvers<void>();
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(
@@ -2969,5 +2913,873 @@ describe("useBrowserViewport opening a tab on a device", () => {
     expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
       { claim: false, geometry: FIT },
     ]);
+  });
+});
+
+describe("useBrowserViewport tile chrome never resizes the page", () => {
+  const FULL = { width: 373, height: 632 };
+  const ROW = 38;
+  const ALERT = 20;
+  const NOTICE = 23;
+  const PADDING = 48;
+  const FIND_NODE = {
+    instanceId: "find-tile",
+    id: "tab-1",
+    type: "browser-session",
+  } as const;
+  const VIEWER = JSON.stringify(["window-a", "chrome-tile"]);
+  const LOCAL = {
+    agentDriven: false,
+    agentOpened: false,
+    notice: false,
+    native: true,
+    focused: true,
+  };
+  const NO_CAPABILITIES: TileChromeCapabilities = {
+    navigate: false,
+    back: false,
+    forward: false,
+    reload: false,
+    stop: false,
+    zoom: false,
+    devtools: false,
+    find: false,
+    siteInfo: false,
+    annotate: false,
+  };
+  // jsdom has no layout: the pane keeps its full size and the scroller loses
+  // whatever chrome is mounted above it.
+  const layout: {
+    width: number;
+    height: number;
+    scroll: HTMLElement | null;
+    surface: HTMLElement | null;
+    // Track every guest layout, including intermediate commits between reports.
+    log: Array<
+      | "claim"
+      | {
+          guest: number | null;
+          guestHeight: number | null;
+          painted: number | null;
+          frame: number;
+        }
+    >;
+  } = { ...FULL, scroll: null, surface: null, log: [] };
+
+  function chromeHeight(): number {
+    const has = (selector: string): boolean =>
+      document.querySelector(selector) !== null;
+    return (
+      (has("fieldset > [data-viewport-controls]") ? ROW : 0) +
+      (has('[role="alert"]') ? ALERT : 0) +
+      (has('[data-testid="notice"]') ? NOTICE : 0)
+    );
+  }
+
+  function tileController(
+    viewport: BrowserViewportController | null,
+  ): TileController {
+    return {
+      viewport,
+      capabilities: NO_CAPABILITIES,
+      profile: "primary",
+      computerName: null,
+      url: "https://example.com",
+      addressValue: "https://example.com",
+      selectAddressOnFocus: false,
+      setAddressInput: () => undefined,
+      focusAddress: () => undefined,
+      canGoBack: false,
+      canGoForward: false,
+      zoomPercent: 100,
+      disabled: false,
+      zoomLocked: false,
+      annotation: null,
+      onNavigate: () => undefined,
+      onAddressChange: () => undefined,
+      onAddressFocusChange: () => undefined,
+      onAddressRevert: null,
+      onBack: () => undefined,
+      onForward: () => undefined,
+      onReload: () => undefined,
+      onStop: () => undefined,
+      onZoomOut: () => undefined,
+      onZoomIn: () => undefined,
+      onResetZoom: () => undefined,
+      onOpenDevTools: () => undefined,
+      onClearSite: () => undefined,
+    };
+  }
+
+  function ChromeTile(props: {
+    readonly native: boolean;
+    readonly notice: boolean;
+  }): ReactElement {
+    const viewport = useBrowserViewport({
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      instanceId: "chrome-tile",
+      registrationId: null,
+      visible: true,
+      disabled: false,
+      pageZoom: 1,
+      native: props.native,
+    });
+    const { controller, scrollRef } = viewport;
+    const surface = useRef<HTMLDivElement | null>(null);
+    useLayoutEffect(() => {
+      layout.scroll = scrollRef.current;
+      layout.surface = surface.current;
+    }, [scrollRef]);
+    const guest = viewport.guestViewport?.width ?? null;
+    const guestHeight = viewport.guestViewport?.height ?? null;
+    const painted = viewport.paintedSize?.width ?? null;
+    useLayoutEffect(() => {
+      const frame = parseFloat(surface.current?.style.width ?? "");
+      layout.log.push({ guest, guestHeight, painted, frame });
+    });
+    return (
+      <TooltipProvider>
+        <div
+          onFocusCapture={viewport.onInteraction}
+          onPointerDownCapture={viewport.onInteraction}
+        >
+          <div className="flex">
+            {props.native ? (
+              <BrowserTileToolbar
+                controller={tileController(controller)}
+                loading={false}
+                pictureInPicture={null}
+              />
+            ) : (
+              <BrowserTileToolbarCompact
+                controller={tileController(controller)}
+                loading={false}
+                openOnPhone={null}
+              />
+            )}
+            <BrowserReleaseButton
+              shown={viewport.canRelease}
+              onRelease={viewport.release}
+            />
+          </div>
+          <BrowserViewportFrame
+            controlsDisabled={!props.native && viewport.inputDisabled}
+            viewport={viewport}
+            surfaceRef={surface}
+            notice={
+              props.notice ? (
+                <div data-testid="notice">Continuing streamed</div>
+              ) : null
+            }
+          >
+            <div data-testid="page" />
+          </BrowserViewportFrame>
+          <output data-testid="scale">
+            {controller?.previewScale ?? "none"}
+          </output>
+          <output data-testid="guest">
+            {viewport.guestViewport === null
+              ? "none"
+              : `${viewport.guestViewport.width}x${viewport.guestViewport.height}`}
+          </output>
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  interface Calls {
+    readonly setViewport: Mock<BrowserSessionsState["setViewport"]>;
+    readonly reportViewport: Mock<BrowserSessionsState["reportViewport"]>;
+    readonly takeOverTab: Mock<
+      NonNullable<BrowserSessionsState["takeOverTab"]>
+    >;
+    readonly releaseTab: Mock<NonNullable<BrowserSessionsState["releaseTab"]>>;
+  }
+  type Report = Parameters<BrowserSessionsState["reportViewport"]>[0];
+  type Setup = typeof LOCAL;
+
+  function fitState(holder: boolean, revision: number): BrowserViewportState {
+    return {
+      ...viewportState(),
+      applied: { ...FULL, dpr: 1 },
+      fitOwnerId: holder ? VIEWER : "another-viewer",
+      revision,
+    };
+  }
+
+  function fixedState(
+    holder: boolean,
+    revision: number,
+    size: { width: number; height: number },
+  ): BrowserViewportState {
+    return {
+      ...viewportState(),
+      intent: { mode: "fixed", ...size },
+      applied: { ...size, dpr: 1 },
+      fitOwnerId: holder ? VIEWER : "another-viewer",
+      revision,
+    };
+  }
+
+  function tree(
+    queryClient: QueryClient,
+    calls: Calls,
+    next: {
+      readonly viewport: BrowserViewportState | null;
+      readonly generation: number;
+      readonly setup: Setup;
+    },
+  ): ReactElement {
+    const { viewport, generation, setup } = next;
+    const sessions: BrowserSessionsState = {
+      ...sessionsState(
+        calls.setViewport,
+        viewport ?? viewportState(),
+        calls.reportViewport,
+        true,
+      ),
+      viewports: viewport === null ? {} : { "tab-1": viewport },
+      connectionGeneration: generation,
+      takeOverTab: calls.takeOverTab,
+      releaseTab: calls.releaseTab,
+      items: [
+        sessionInfo({
+          sessionId: "session-1",
+          hostId: "host-1",
+          openedBy: setup.agentOpened ? "agent" : "user",
+          tabs: [tabInfo({ tabId: "tab-1", agentDriven: setup.agentDriven })],
+        }),
+      ],
+    };
+    coordinatorSnapshot.value = sessions;
+    return (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider value={sessions}>
+          <PaneSurfaceActivityContext.Provider
+            value={{ visible: true, focused: setup.focused }}
+          >
+            <TileFindScope
+              node={FIND_NODE}
+              viewTabId="view-tab"
+              tileId="tile-1"
+              epicId="epic-1"
+              isActive
+            >
+              <ChromeTile native={setup.native} notice={setup.notice} />
+            </TileFindScope>
+          </PaneSurfaceActivityContext.Provider>
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      for (const observer of [...viewportResizeObservers]) observer.trigger();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+  }
+
+  async function mount(
+    viewport: BrowserViewportState | null,
+    setup: Setup,
+  ): Promise<{
+    readonly calls: Calls;
+    readonly reports: () => Report[];
+    readonly rerender: (
+      next: BrowserViewportState | null,
+      generation: number,
+      setup: Setup,
+    ) => Promise<void>;
+  }> {
+    const calls: Calls = {
+      setViewport: vi.fn<BrowserSessionsState["setViewport"]>(() =>
+        Promise.resolve(),
+      ),
+      reportViewport: vi.fn<BrowserSessionsState["reportViewport"]>(
+        (report) => {
+          if (report.claim) layout.log.push("claim");
+        },
+      ),
+      takeOverTab: vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>(),
+      releaseTab: vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>(),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const view = render(
+      tree(queryClient, calls, { viewport, generation: 1, setup }),
+    );
+    await settle();
+    return {
+      calls,
+      reports: () => calls.reportViewport.mock.calls.map(([report]) => report),
+      rerender: (next, generation, nextSetup) => {
+        view.rerender(
+          tree(queryClient, calls, {
+            viewport: next,
+            generation,
+            setup: nextSetup,
+          }),
+        );
+        return settle();
+      },
+    };
+  }
+
+  const scale = (): number => Number(screen.getByTestId("scale").textContent);
+
+  /** Presses the real trigger the way a person does, then lets layout settle. */
+  async function openRow(): Promise<void> {
+    const trigger = screen.getByRole("button", { name: "Responsive viewport" });
+    fireEvent.focus(trigger);
+    fireEvent.pointerDown(trigger, { button: 0 });
+    fireEvent.click(trigger);
+    await settle();
+  }
+
+  /** Chooses an entry of the real dimensions menu. */
+  function pickFromMenu(item: RegExp | string): void {
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Viewport dimensions" }),
+        { button: 0 },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    layout.width = FULL.width;
+    layout.height = FULL.height;
+    layout.scroll = null;
+    layout.surface = null;
+    layout.log = [];
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => layout.width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement): number {
+        return this === layout.scroll
+          ? layout.height - chromeHeight()
+          : layout.height;
+      },
+    );
+  });
+
+  it.each([
+    { holder: true, native: true },
+    { holder: false, native: true },
+    { holder: true, native: false },
+  ])(
+    "opens the row in Fit with nothing sent and fits the same page in the smaller box ($holder holder, native $native)",
+    async ({ holder, native }) => {
+      const { calls, reports } = await mount(fitState(holder, 1), {
+        ...LOCAL,
+        native,
+      });
+      calls.reportViewport.mockClear();
+
+      await openRow();
+
+      expect(
+        screen.getByRole("button", { name: "Close size controls" }),
+      ).toBeTruthy();
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toEqual([]);
+      // The box left by the row and padding; the scaled page fits inside it.
+      const box = {
+        width: FULL.width - PADDING,
+        height: FULL.height - ROW - PADDING,
+      };
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+      const painted = layout.surface;
+      expect(painted).not.toBeNull();
+      const width = parseFloat(painted?.style.width ?? "");
+      const height = parseFloat(painted?.style.height ?? "");
+      expect(width).toBeLessThanOrEqual(box.width + 1);
+      expect(height).toBeLessThanOrEqual(box.height + 1);
+      expect(width / height).toBeCloseTo(FULL.width / FULL.height, 1);
+      expect(scale()).toBeCloseTo(height / FULL.height, 2);
+    },
+  );
+
+  it.each([true, false])(
+    "dismisses a settled Fit row locally with Close size controls at 373x632 (holder %s)",
+    async (holder) => {
+      const { calls, reports } = await mount(fitState(holder, 1), LOCAL);
+      calls.reportViewport.mockClear();
+      await openRow();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close size controls" }),
+      );
+      await settle();
+
+      expect(
+        screen.queryByRole("button", { name: "Close size controls" }),
+      ).toBeNull();
+      expect(scale()).toBe(1);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "sends one Fit from a fixed size with the full closed-area geometry (holder %s)",
+    async (holder) => {
+      const { calls, reports, rerender } = await mount(
+        fixedState(holder, 1, { width: 390, height: 844 }),
+        LOCAL,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Reset to Fit" }));
+      await settle();
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(calls.setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
+        mode: "fit",
+      });
+      expect(reports().filter((report) => report.claim)).toHaveLength(
+        holder ? 0 : 1,
+      );
+      if (!holder)
+        expect(
+          Math.max(...calls.reportViewport.mock.invocationCallOrder),
+        ).toBeLessThan(calls.setViewport.mock.invocationCallOrder[0]);
+
+      await rerender(fitState(true, 2), 1, LOCAL);
+
+      expect(screen.queryByRole("button", { name: "Reset to Fit" })).toBeNull();
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      for (const report of reports())
+        expect(report.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(holder ? 1 : 2);
+    },
+  );
+
+  it.each([true, false])(
+    "emits one fixed intent for a preset and no report from the row (holder %s)",
+    async (holder) => {
+      const { calls, reports, rerender } = await mount(
+        fitState(holder, 1),
+        LOCAL,
+      );
+      calls.reportViewport.mockClear();
+      await openRow();
+
+      pickFromMenu(/iPhone SE/);
+      await settle();
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      expect(calls.setViewport).toHaveBeenCalledWith("session-1", "tab-1", {
+        mode: "fixed",
+        width: 375,
+        height: 667,
+      });
+      expect(reports().filter((report) => report.claim)).toHaveLength(
+        holder ? 0 : 1,
+      );
+
+      await rerender(
+        fixedState(true, 2, { width: 375, height: 667 }),
+        1,
+        LOCAL,
+      );
+
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+      for (const report of reports())
+        expect(report.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(holder ? 0 : 1);
+    },
+  );
+
+  it.each([true, false])(
+    "reports a finished desktop resize once while the row is open (holder %s)",
+    async (holder) => {
+      const { calls, reports } = await mount(fitState(holder, 1), LOCAL);
+      await openRow();
+      calls.reportViewport.mockClear();
+
+      layout.width = 300;
+      await settle();
+
+      expect(reports()).toMatchObject([
+        { claim: false, geometry: { width: 300, height: FULL.height } },
+      ]);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the page size while row error text appears, changes and clears", async () => {
+    const { calls, reports } = await mount(fitState(true, 1), LOCAL);
+    calls.reportViewport.mockClear();
+    await openRow();
+
+    const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+    fireEvent.focus(width);
+    for (const invalid of ["1", "2"]) {
+      fireEvent.change(width, { target: { value: invalid } });
+      act(() => {
+        fireEvent.keyDown(width, { key: "Enter" });
+      });
+      await settle();
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    fireEvent.change(width, { target: { value: "500" } });
+    await settle();
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
+  });
+
+  it("claims the full closed-area geometry on Take over from a fixed agent tab", async () => {
+    const setup = { ...LOCAL, agentDriven: true };
+    const { calls, reports, rerender } = await mount(
+      fixedState(false, 1, { width: 390, height: 844 }),
+      setup,
+    );
+    calls.reportViewport.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    await settle();
+
+    expect(calls.takeOverTab).toHaveBeenCalledWith(
+      "session-1",
+      "tab-1",
+      VIEWER,
+    );
+    expect(reports()).toMatchObject([{ claim: true, geometry: FULL }]);
+
+    await rerender(fixedState(true, 2, { width: 390, height: 844 }), 1, setup);
+
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    expect(reports()).toHaveLength(1);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+  });
+
+  it("advertises the unchanged geometry once on reconnect with the row open", async () => {
+    const { calls, reports, rerender } = await mount(fitState(true, 1), LOCAL);
+    await openRow();
+    calls.reportViewport.mockClear();
+
+    await rerender(fitState(true, 1), 2, LOCAL);
+
+    expect(reports()).toMatchObject([{ claim: false, geometry: FULL }]);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+  });
+
+  it("releases an agent's tab without changing the open preview scale", async () => {
+    const agent = { ...LOCAL, agentOpened: true };
+    const { calls, reports, rerender } = await mount(fitState(true, 1), agent);
+    calls.reportViewport.mockClear();
+    await openRow();
+    const withRelease = scale();
+
+    fireEvent.click(screen.getByRole("button", { name: "Release" }));
+    expect(calls.releaseTab).toHaveBeenCalledWith("session-1", "tab-1", VIEWER);
+    await rerender({ ...fitState(false, 2), fitOwnerId: null }, 1, agent);
+
+    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+    expect(scale()).toBe(withRelease);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "a fixed tab",
+      state: fixedState(true, 1, { width: 390, height: 844 }),
+      row: false,
+    },
+    { name: "an open responsive row", state: fitState(true, 1), row: true },
+  ])(
+    "leaves the page alone while Find appears and disappears over $name",
+    async ({ state, row }) => {
+      useTileFindStore.getState().resetForTests();
+      const { calls, reports } = await mount(state, LOCAL);
+      if (row) await openRow();
+      const before = reports().length;
+
+      act(() => {
+        useTileFindStore.getState().openForTile(FIND_NODE.instanceId);
+      });
+      await settle();
+      expect(screen.getByRole("button", { name: "Close find" })).toBeTruthy();
+      act(() => {
+        useTileFindStore.getState().close(FIND_NODE.instanceId);
+      });
+      await settle();
+
+      expect(screen.queryByRole("button", { name: "Close find" })).toBeNull();
+      expect(reports()[0]?.geometry).toMatchObject(FULL);
+      expect(reports()).toHaveLength(before);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "a dismissed row in Fit", state: fitState(true, 1) },
+    {
+      name: "a fixed size",
+      state: fixedState(true, 1, { width: 390, height: 844 }),
+    },
+  ])(
+    "changes only the preview when a notice comes and goes over $name",
+    async ({ state }) => {
+      const stream = { ...LOCAL, native: false };
+      const { calls, reports, rerender } = await mount(state, stream);
+      const without = scale();
+
+      await rerender(state, 1, { ...stream, notice: true });
+      expect(screen.getByTestId("notice")).toBeTruthy();
+      expect(scale()).toBeLessThan(without);
+
+      await rerender(state, 1, stream);
+      expect(scale()).toBe(without);
+      expect(calls.setViewport).not.toHaveBeenCalled();
+      expect(reports()).toHaveLength(1);
+      expect(reports()[0]?.geometry).toMatchObject(FULL);
+    },
+  );
+
+  /** Widths this tile painted or asked its guest for in every commit after its first claim. */
+  function widthsAfterClaim(): number[] {
+    const claimed = layout.log.indexOf("claim");
+    expect(claimed).toBeGreaterThanOrEqual(0);
+    const commits = layout.log
+      .slice(claimed + 1)
+      .flatMap((entry) => (entry === "claim" ? [] : [entry]));
+    expect(commits.length).toBeGreaterThan(0);
+    return commits
+      .flatMap((entry) => [entry.guest, entry.painted, entry.frame])
+      .filter(
+        (width): width is number => width !== null && !Number.isNaN(width),
+      );
+  }
+
+  const MINE = { width: 301, height: FULL.height };
+  const staleOther = (revision: number): BrowserViewportState =>
+    fitState(false, revision);
+
+  it.each([
+    { name: "stale at mount", first: staleOther(1), then: null },
+    {
+      name: "stale after no owner",
+      first: { ...fitState(true, 1), fitOwnerId: null, applied: null },
+      then: staleOther(2),
+    },
+    { name: "stale after no state", first: null, then: staleOther(2) },
+  ])(
+    "shows only this viewer's Fit from its opening claim until confirmed, never another holder's size ($name)",
+    async ({ first, then }) => {
+      layout.width = MINE.width;
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { reports, rerender } = await mount(first, LOCAL);
+      if (then !== null) await rerender(then, 1, LOCAL);
+      expect(layout.log).not.toContainEqual(
+        expect.objectContaining({ guest: FULL.width }),
+      );
+
+      expect(reports().filter((report) => report.claim)).toMatchObject([
+        { geometry: MINE },
+      ]);
+      expect(screen.getByTestId("guest").textContent).toBe("none");
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+
+      await rerender(
+        { ...fitState(true, 3), applied: { ...MINE, dpr: 1 } },
+        1,
+        LOCAL,
+      );
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+
+      // Another viewer taking the tab afterwards is genuine and still wins.
+      await rerender(staleOther(4), 1, LOCAL);
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+    },
+  );
+
+  it.each([
+    { name: "a background mount", setup: { ...LOCAL, focused: false } },
+    { name: "a watch-only view", setup: { ...LOCAL, agentDriven: true } },
+  ])(
+    "follows a real other holder in $name until this viewer claims",
+    async ({ setup }) => {
+      layout.width = MINE.width;
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { reports } = await mount(staleOther(1), setup);
+
+      expect(reports().filter((report) => report.claim)).toEqual([]);
+      expect(screen.getByTestId("guest").textContent).toBe("373x632");
+
+      if (setup.agentDriven)
+        fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+      else fireEvent.pointerDown(screen.getByTestId("page"));
+      await settle();
+
+      expect(reports().filter((report) => report.claim)).toMatchObject([
+        { geometry: MINE },
+      ]);
+      expect(screen.getByTestId("guest").textContent).toBe("none");
+      expect(widthsAfterClaim()).not.toContain(FULL.width);
+    },
+  );
+
+  it("keeps the guest at the full pane while Release appears after an opening claim", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const agent = { ...LOCAL, agentOpened: true };
+    const pane = { width: 317, height: 666 };
+    layout.width = pane.width;
+    layout.height = pane.height;
+    const unowned: BrowserViewportState = {
+      ...viewportState(),
+      applied: { width: 1280, height: 720, dpr: 1 },
+    };
+    const { calls, reports, rerender } = await mount(unowned, agent);
+
+    expect(reports()).toMatchObject([{ claim: true, geometry: pane }]);
+    expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+
+    await rerender(
+      {
+        ...unowned,
+        applied: { ...pane, dpr: 1 },
+        fitOwnerId: VIEWER,
+        revision: 2,
+      },
+      1,
+      agent,
+    );
+
+    expect(screen.getByRole("button", { name: "Release" })).toBeTruthy();
+    expect(reports()).toHaveLength(1);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    for (const entry of layout.log) {
+      if (entry !== "claim" && entry.guest !== null)
+        expect(entry).toMatchObject({
+          guest: pane.width,
+          guestHeight: pane.height,
+        });
+    }
+    expect(scale()).toBe(1);
+    expect(screen.getByTestId("guest").textContent).toBe("none");
+  });
+
+  const IPHONE_SE = { mode: "fixed", width: 375, height: 667 };
+
+  it("keeps the renderer on the previous Fit through a preset claim and holder echo before any native apply", async () => {
+    layout.width = 301;
+    const previous = fitState(false, 1);
+    const { calls, reports, rerender } = await mount(previous, LOCAL);
+    const held = Promise.withResolvers<void>();
+    calls.setViewport.mockImplementation(() => held.promise);
+    await openRow();
+
+    pickFromMenu(/iPhone SE/);
+    await settle();
+    // The host publishes the holder before it applies the fixed size.
+    await rerender({ ...previous, fitOwnerId: VIEWER, revision: 2 }, 1, LOCAL);
+
+    expect(reports().filter((report) => report.claim)).toMatchObject([
+      { geometry: { width: 301 } },
+    ]);
+    expect(calls.setViewport).toHaveBeenCalledWith(
+      "session-1",
+      "tab-1",
+      IPHONE_SE,
+    );
+    const guests = layout.log
+      .slice(layout.log.indexOf("claim") + 1)
+      .flatMap((entry) => (entry === "claim" ? [] : [entry.guest]));
+    expect(guests.length).toBeGreaterThan(0);
+    for (const guest of guests) expect(guest).toBe(FULL.width);
+
+    held.resolve();
+    await rerender(fixedState(true, 3, { width: 375, height: 667 }), 1, LOCAL);
+    expect(screen.getByTestId("guest").textContent).toBe("375x667");
+  });
+
+  it.each(["Fit to pane", "Reset to Fit"])(
+    "sends %s after an earlier preset whose reply is still pending",
+    async (choice) => {
+      const setup = { ...LOCAL, native: false };
+      const { calls, rerender } = await mount(fitState(true, 1), setup);
+      const preset = Promise.withResolvers<void>();
+      const fit = Promise.withResolvers<void>();
+      calls.setViewport
+        .mockReturnValueOnce(preset.promise)
+        .mockReturnValueOnce(fit.promise);
+      await openRow();
+      pickFromMenu(/iPhone SE/);
+      await settle();
+
+      if (choice === "Fit to pane") pickFromMenu(choice);
+      else fireEvent.click(screen.getByRole("button", { name: choice }));
+      await settle();
+      expect(
+        calls.setViewport.mock.calls.map(([, , intent]) => intent),
+      ).toEqual([IPHONE_SE, { mode: "fit" }]);
+
+      preset.resolve();
+      await rerender(
+        fixedState(true, 2, { width: 375, height: 667 }),
+        1,
+        setup,
+      );
+      fit.resolve();
+      await rerender(fitState(true, 3), 1, setup);
+      expect(
+        screen.queryByRole("button", { name: "Viewport dimensions" }),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps preview controls usable on a watch-only fixed tab and scales locally", async () => {
+    const { calls, reports } = await mount(
+      fixedState(false, 1, { width: 390, height: 844 }),
+      { ...LOCAL, agentDriven: true },
+    );
+    calls.reportViewport.mockClear();
+
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    for (const name of [
+      "Preview scale",
+      "Viewport dimensions",
+      "Lock aspect ratio",
+    ])
+      expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(
+        false,
+      );
+    expect(
+      screen
+        .getByRole("spinbutton", { name: "Viewport width" })
+        .matches(":disabled"),
+    ).toBe(true);
+
+    act(() => {
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Preview scale" }),
+        {
+          button: 0,
+        },
+      );
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "50%" }));
+    });
+    await settle();
+
+    expect(scale()).toBe(0.5);
+    expect(calls.setViewport).not.toHaveBeenCalled();
+    expect(reports()).toEqual([]);
   });
 });

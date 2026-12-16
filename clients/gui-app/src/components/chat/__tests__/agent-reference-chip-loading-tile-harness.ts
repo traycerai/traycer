@@ -600,6 +600,7 @@ export async function mountHiddenTile(input: {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange() {},
       requestResnapshot() {},
+      heldRecordsLine: () => null,
       close() {},
     };
   });

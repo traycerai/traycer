@@ -8,6 +8,7 @@ export {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./chat-subscribe-connector-minors";
+import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -2329,6 +2330,26 @@ function projectQueuedWorktreeIntentFrame(
 }
 
 /**
+ * Below `1.60` a range answer carries no record tags. It never leaves a record
+ * out there either, since only a `1.60` request can declare one; dropping the
+ * key keeps an older line's frame exactly its own.
+ */
+function projectHeldRecordsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    chatSubscribeSupportsHeldRecords(negotiated) ||
+    frame.kind !== "range" ||
+    !isRecord(frame.range) ||
+    !("recordTags" in frame.range || "omitted" in frame.range)
+  )
+    return frame;
+  const { recordTags: _recordTags, omitted: _omitted, ...range } = frame.range;
+  return { ...frame, range };
+}
+
+/**
  * Tool call stamps and the first minor that carries each. A peer below it
  * receives rows and `tool_call.completed` events without the stamp.
  */
@@ -2389,7 +2410,10 @@ export function projectChatServerFrameForVersion(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
-                  projectToolCallStampsFrame(frame, negotiated),
+                  projectToolCallStampsFrame(
+                    projectHeldRecordsFrame(frame, negotiated),
+                    negotiated,
+                  ),
                   negotiated,
                 ),
                 negotiated,

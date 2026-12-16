@@ -28,6 +28,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { clearChatForkWorkspacesForEpic } from "@/lib/worktree/chat-fork-workspace-staging";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
+import { crossQuestionInThread } from "@/lib/chats/cross-question-thread";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatSessionState,
@@ -536,6 +537,12 @@ export function useChatMessageActions(
   } = input;
   // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
   const chatId = node.id;
+  // The transcript as a click reads it, so the fork callbacks keep their
+  // identity while a turn streams.
+  const storedMessagesRef = useRef(storedMessages);
+  useLayoutEffect(() => {
+    storedMessagesRef.current = storedMessages;
+  }, [storedMessages]);
 
   /**
    * What a revert from the message being edited would touch.
@@ -1159,6 +1166,9 @@ export function useChatMessageActions(
   // worktree-bound folder's base becomes the origin worktree path) and
   // pre-selects a new worktree off that base's working tree; unanswered
   // carried questions re-open as answerable.
+  //
+  // In a bot's or a thread's chat, Cross Question asks in a thread of the bot
+  // instead (`crossQuestionInThread`), routed as `/side` is.
   const forkAtAssistantMessage = useCallback(
     (
       assistantMessageId: string | null,
@@ -1166,6 +1176,19 @@ export function useChatMessageActions(
       interviewBlockId: string | null,
       hosts: ForkDialogOpening,
     ) => {
+      if (
+        mode === "cross-question" &&
+        interviewBlockId !== null &&
+        crossQuestionInThread({
+          taskId: currentEpicId,
+          chatId: node.id,
+          hostId: tabHostId,
+          messages: storedMessagesRef.current,
+          interviewBlockId,
+        })
+      ) {
+        return;
+      }
       const sourceStagingKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: tabHostId,

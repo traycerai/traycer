@@ -1,7 +1,14 @@
 import { use, useCallback, useMemo, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
+import { weakMapMemoize } from "reselect";
+import { useShallow } from "zustand/react/shallow";
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
+import {
+  subscribeNotificationPlanes,
+  type CloudCopyRows,
+  type NotificationHostPlane,
+} from "@/stores/notifications/host-copy-delta";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import {
@@ -27,7 +34,10 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import {
+  useHostNotificationsStore,
+  type HostOriginSlice,
+} from "@/stores/notifications/host-notifications-store";
 
 type BarSessionSlice = Pick<
   ChatSessionState,
@@ -175,6 +185,40 @@ function pendingRequestsReader(
   };
 }
 
+const NO_REQUEST_CHATS: ReadonlySet<string> = new Set();
+
+// A child's live session settles its request. Keep checking every raw origin
+// here, even when the center temporarily hides a copy behind a delta.
+const permissionRequests = weakMapMemoize(
+  (
+    byId: NotificationHostPlane["hostById"],
+    otherOrigins: Readonly<Record<string, HostOriginSlice>>,
+    cloudRows: CloudCopyRows,
+  ) => {
+    const byTask = new Map<string, Set<string>>();
+    const entries = [
+      ...Object.values(byId),
+      ...Object.values(otherOrigins).flatMap((origin) =>
+        Object.values(origin.byId),
+      ),
+      ...Object.values(cloudRows).flatMap((row) =>
+        row === undefined ? [] : [row.entry],
+      ),
+    ];
+    for (const entry of entries) {
+      if (entry.kind !== "request.opened" || entry.resolvedAt !== null)
+        continue;
+      const known = knownFeedPayload(entry);
+      if (known?.kind !== "agent_request" || known.requestKind !== "permission")
+        continue;
+      const requests = byTask.get(known.epicId) ?? new Set<string>();
+      requests.add(known.chatId);
+      byTask.set(known.epicId, requests);
+    }
+    return byTask;
+  },
+);
+
 /**
  * The open permission requests of the agents under this tile's chat, which
  * the person answers from here. A child's questions go to its parent agent, so
@@ -196,42 +240,25 @@ export function useChildChatRequests(): {
     useMaybeOpenEpicHandle()?.store ?? noEpicSlice,
     (state) => state.chats,
   );
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
+  const select = useShallow(
+    () =>
+      permissionRequests(
+        useHostNotificationsStore.getState().byId,
+        useHostNotificationsStore.getState().otherOrigins,
+        useCloudNotificationsStore.getState().rows,
+      ).get(epicId) ?? NO_REQUEST_CHATS,
+  );
+  const named = useSyncExternalStore(
+    subscribeNotificationPlanes,
+    () => select(undefined),
+    () => NO_REQUEST_CHATS,
+  );
   const asking = useMemo(() => {
-    if (chatId === null) return NO_CHATS;
-    const named = new Set<string>();
-    const entries = [
-      ...Object.values(hostById),
-      ...Object.values(otherOrigins).flatMap((origin) =>
-        Object.values(origin.byId),
-      ),
-      ...Object.values(cloudRows).flatMap((row) =>
-        row === undefined ? [] : [row.entry],
-      ),
-    ];
-    for (const entry of entries) {
-      if (entry.kind !== "request.opened" || entry.resolvedAt !== null) {
-        continue;
-      }
-      const known = parseKnownHostNotificationPayloadForKind(
-        entry.kind,
-        entry.payload,
-      );
-      if (
-        known?.kind === "agent_request" &&
-        known.epicId === epicId &&
-        known.requestKind === "permission"
-      ) {
-        named.add(known.chatId);
-      }
-    }
-    if (named.size === 0) return NO_CHATS;
+    if (chatId === null || named.size === 0) return NO_CHATS;
     return descendantAgentChats(chats, chatId).filter((chat) =>
       named.has(chat.id),
     );
-  }, [chatId, chats, cloudRows, epicId, hostById, otherOrigins]);
+  }, [chatId, chats, named]);
   const subscribe = useCallback(
     (onChange: () => void) => {
       const registry = getChatSessionRegistry();

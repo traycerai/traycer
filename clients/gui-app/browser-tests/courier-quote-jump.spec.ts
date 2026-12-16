@@ -1217,15 +1217,23 @@ for (const layout of LAYOUTS) {
       test("a laid-out on-screen message starts gliding without an instant step", async ({
         page,
       }, testInfo) => {
+        await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
         await openGlideFixture(page, "");
         const targets = await prepareVisibleGlideTargets(page);
         const targetRow = rowOf(page, targets.secondMessageId);
+        const pauseAt = await page.evaluate(() => Date.now() + 10_000);
+        await page.clock.pauseAt(new Date(pauseAt));
         await startScrollSampler(page, {
           targetSelector: `${SCROLLER} [data-message-id="${targets.secondMessageId}"]`,
           requestMessageId: targets.secondMessageId,
           midGlideMode: "none",
           retargetMessageId: null,
         });
+        // Advance requestAnimationFrame at the browser clock's fixed cadence,
+        // with wall-clock synchronization paused before the request, so runner
+        // load cannot turn a normal first frame into a late sample.
+        await page.clock.runFor(1_000);
+        await page.clock.resume();
         const result = await finishScrollSampler(
           page,
           testInfo,

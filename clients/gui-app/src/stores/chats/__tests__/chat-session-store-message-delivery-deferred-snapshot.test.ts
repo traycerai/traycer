@@ -104,6 +104,7 @@ function createWindowedHarness(): WindowedHarness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

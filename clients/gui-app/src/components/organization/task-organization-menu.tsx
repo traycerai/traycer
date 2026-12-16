@@ -112,10 +112,10 @@ export function TaskOrganizationMenu(props: {
       <TaskLabelsSubmenu
         taskId={props.taskId}
         canEdit={props.canEdit}
+        title={props.title}
         dropdown={props.dropdown === true}
         poolLabelFallback={props.poolLabelFallback === true}
         rightsUnknown={props.rightsUnknown}
-        canEditOrganization={canEditOrganization}
       />
       <MenuSub>
         <MenuSubTrigger

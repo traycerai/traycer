@@ -7,10 +7,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { MousePointerBan } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
+import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
 import { Badge } from "@/components/ui/badge";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
 import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
@@ -40,6 +43,8 @@ interface Span {
 export function BrowserViewportFrame({
   viewport,
   surfaceRef,
+  controlsDisabled,
+  notice,
   children,
   focusRect,
   caretRect,
@@ -49,6 +54,8 @@ export function BrowserViewportFrame({
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
+  readonly controlsDisabled: boolean;
+  readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
   readonly onPinchStart?: (pointerId: number) => boolean;
@@ -93,9 +100,8 @@ export function BrowserViewportFrame({
     width,
     height,
   });
-  return (
+  const picture = (
     <div
-      ref={areaRef}
       onFocus={(event) => {
         // The keyboard can already be visible when the host confirms the tap.
         if (event.target === keyboardInputRef?.current) panToInput();
@@ -234,6 +240,19 @@ export function BrowserViewportFrame({
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
       </div>
+    </div>
+  );
+  return (
+    <div
+      ref={areaRef}
+      data-browser-viewport-area
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <fieldset className="min-w-0 shrink-0" disabled={controlsDisabled}>
+        <BrowserViewportToolbar controller={controller} />
+      </fieldset>
+      {notice}
+      {picture}
     </div>
   );
 }
@@ -471,18 +490,31 @@ export function BrowserReleaseButton(props: {
 }): ReactNode {
   if (!props.shown) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <Badge variant="outline">Controlling</Badge>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-label={props.label}
-        disabled={props.disabled}
-        onClick={props.onRelease}
+    <div className="flex shrink-0 items-center gap-1 @min-[0px]/native-browser:pr-2">
+      <Badge variant="outline" className="@max-[36rem]/native-browser:hidden">
+        Controlling
+      </Badge>
+      <TooltipWrapper
+        label={props.label ?? "Release"}
+        side="bottom"
+        sideOffset={undefined}
+        align="end"
       >
-        Release
-      </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-label={props.label}
+          disabled={props.disabled}
+          onClick={props.onRelease}
+        >
+          <MousePointerBan
+            aria-hidden
+            className="hidden @max-[12rem]/native-browser:block"
+          />
+          <span className="@max-[12rem]/native-browser:sr-only">Release</span>
+        </Button>
+      </TooltipWrapper>
     </div>
   );
 }

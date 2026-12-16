@@ -30,8 +30,11 @@ export class StubStreamWebSocket implements StreamWebSocketLike {
   onclose: ((event: WebSocketCloseEvent) => void) | null = null;
 
   readonly textSent: string[] = [];
+  /** Every frame in send order: a text envelope, then its binary payload. */
+  readonly wire: Array<string | Uint8Array> = [];
 
   send(data: string | Uint8Array): void {
+    this.wire.push(data);
     if (typeof data === "string") {
       this.textSent.push(data);
     }
@@ -45,6 +48,10 @@ export class StubStreamWebSocket implements StreamWebSocketLike {
 
   fireText(data: unknown): void {
     this.onmessage?.({ type: "text", data: JSON.stringify(data) });
+  }
+
+  fireBinary(data: Uint8Array): void {
+    this.onmessage?.({ type: "binary", data });
   }
 
   fireClose(code: number, reason: string): void {
@@ -111,6 +118,26 @@ export function completeHandshake(socket: StubStreamWebSocket): void {
     readonly manifest: Record<string, { major: number; minor: number }>;
   };
   socket.fireText({ kind: "openAck", manifest: open.manifest });
+}
+
+/**
+ * {@link completeHandshake} for a host that serves `method` at exactly
+ * `served`, whatever the client's own latest is: the client declares the lower
+ * minor of the two, so this is how a test opens a stream at an older line.
+ */
+export function completeHandshakeServing(
+  socket: StubStreamWebSocket,
+  method: string,
+  served: { readonly major: number; readonly minor: number },
+): void {
+  socket.fireOpen();
+  const open = JSON.parse(socket.textSent[0]) as {
+    readonly manifest: Record<string, { major: number; minor: number }>;
+  };
+  socket.fireText({
+    kind: "openAck",
+    manifest: { ...open.manifest, [method]: served },
+  });
 }
 
 export function subscribeFrame(

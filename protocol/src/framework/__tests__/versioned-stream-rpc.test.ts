@@ -150,8 +150,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
     // @1.56 the host half of reactions, with no schema of its own; @1.57
     // external messages and replies; @1.58 connector proposals; @1.59 a send's
-    // next steps.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(59);
+    // next steps; @1.60 held records.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(60);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -172,7 +172,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     );
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
-    ).toBe(1);
+    ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
     // and @1.11 `request.opened`; cloudFeed @1.10 adds `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7

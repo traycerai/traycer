@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -73,6 +74,7 @@ export interface BrowserViewportController {
   readonly setRatio: (ratio: number) => void;
   readonly fitOwnedHere: boolean;
   readonly open: () => void;
+  readonly resetsToFit: boolean;
   readonly reset: () => Promise<void>;
   readonly resize: (
     width: number,
@@ -86,6 +88,7 @@ export interface BrowserViewportController {
 
 export interface BrowserViewportPresentation {
   readonly controller: BrowserViewportController | null;
+  readonly captureArea: BrowserViewportGeometry | null;
   readonly areaRef: RefObject<HTMLDivElement | null>;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly guestViewport: {
@@ -118,8 +121,7 @@ interface ViewportFailure {
 
 type ViewportShape = BrowserViewportGeometry & { readonly touch: boolean };
 
-/** The host owns layout; this hook owns only this surface's presentation. */
-export function useBrowserViewport(input: {
+interface BrowserViewportInput {
   readonly hostId: string;
   readonly sessionId: string;
   readonly tabId: string;
@@ -129,7 +131,12 @@ export function useBrowserViewport(input: {
   readonly pageZoom: number;
   readonly native: boolean;
   readonly registrationId: string | null;
-}): BrowserViewportPresentation {
+}
+
+/** The host owns layout. This hook owns only this surface's presentation. */
+export function useBrowserViewport(
+  input: BrowserViewportInput,
+): BrowserViewportPresentation {
   const sessions = useMaybeBrowserSessionsContext();
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
   const viewerId = useBrowserViewerId(input.instanceId);
@@ -144,6 +151,8 @@ export function useBrowserViewport(input: {
   const [opened, setOpened] = useState(false);
   const [ratio, setRatio] = useState<number | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
+  const [captureArea, setCaptureArea] = useState<ViewportShape | null>(null);
+  const [chromeHeight, setChromeHeight] = useState(0);
   const [failure, setFailure] = useState<ViewportFailure | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -161,8 +170,22 @@ export function useBrowserViewport(input: {
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
+  const { takingFit, noteReport } = useNativeFitClaim({
+    paneFocused,
+    input,
+    nativeShape,
+    canChange,
+    viewerId,
+    connectionGeneration,
+    state,
+    watchOnly,
+  });
   const {
     expanded,
+    resetsToFit,
+    keepPeerFit,
+    startChoice,
+    finishChoice,
     nativePending,
     clearAgentOrigin,
     previewOrigin,
@@ -170,6 +193,13 @@ export function useBrowserViewport(input: {
     previewScaleSetting,
     setPreviewScale,
   } = useViewportPreview(state, nativeViewport, {
+    target: JSON.stringify([
+      input.hostId,
+      input.sessionId,
+      input.tabId,
+      viewerId,
+      connectionGeneration,
+    ]),
     opened,
     takeoverRequired: watchOnly,
     area,
@@ -206,40 +236,63 @@ export function useBrowserViewport(input: {
   ]);
 
   const sendGeometry = useCallback(
-    (geometry: ViewportShape, claim: boolean) => {
-      if (!supported || !canChange || !input.visible) return;
+    (geometry: ViewportShape, claim: false | BrowserViewportIntent["mode"]) => {
+      if (!input.visible) return;
+      // Capture changes can retire an active input route. Publish only the
+      // same settled measurement as the page, never an intermediate preview.
+      if (!input.native) setCaptureArea(geometry);
+      if (!supported || !canChange || !report) return;
+      noteReport(claim === "fit");
       if (nativeShape)
         lastShapeReportRef.current = {
           generation: connectionGeneration,
           geometry,
         };
       const { width, height, dpr } = geometry;
-      report?.({
+      report({
         sessionId: input.sessionId,
         tabId: input.tabId,
         viewerId,
         geometry: nativeShape ? geometry : { width, height, dpr },
-        claim,
+        claim: claim !== false,
       });
     },
     [
       supported,
       canChange,
       input.visible,
+      input.native,
       input.sessionId,
       input.tabId,
       nativeShape,
       connectionGeneration,
+      noteReport,
       report,
       viewerId,
     ],
   );
 
+  // Only the whole pane can report geometry. Rows inside it change the
+  // preview, even while a splitter drag has suspended host measurements.
+  useLayoutEffect(() => {
+    const pane = areaRef.current;
+    const scroll = scrollRef.current;
+    if (pane === null || scroll === null || !input.visible) return;
+    const measureChrome = (): void => {
+      setChromeHeight(Math.max(0, pane.clientHeight - scroll.clientHeight));
+    };
+    const observer = new ResizeObserver(measureChrome);
+    observer.observe(scroll);
+    measureChrome();
+    return () => observer.disconnect();
+  }, [input.visible]);
+
   useEffect(() => {
     const element = areaRef.current;
     if (element === null || !input.visible) return;
     const phone = nativeShape && coarsePointer;
-    const inset = expanded ? 48 : 0;
+    const reporting = supported && canChange;
+    const reportingShape = nativeShape && reporting;
     let timer: number | null = null;
     type MeasureReason = "layout" | "rotation" | "release";
     let lastReported = lastShapeReportRef.current?.geometry;
@@ -268,15 +321,14 @@ export function useBrowserViewport(input: {
       settling: boolean,
     ): void => {
       const previous = lastShapeReportRef.current;
-      if (!supported || !canChange) return;
-      activationPending.current = false;
+      if (reporting) activationPending.current = false;
       cancelMeasurement();
-      if (opening) {
+      if (reporting && opening) {
         lastReported = geometry;
-        sendGeometry(geometry, true);
+        sendGeometry(geometry, "fit");
         return;
       }
-      if (!nativeShape || reason === "release") {
+      if ((!nativeShape && reporting) || reason === "release") {
         reportChange(geometry);
         return;
       }
@@ -287,11 +339,12 @@ export function useBrowserViewport(input: {
         return;
       }
       if (phone && !settling) return;
-      if (!phone && previous === null) {
+      // A stream without a sessions inventory still needs capture bounds.
+      if (!phone && lastReported === undefined) {
         reportChange(geometry);
         return;
       }
-      lastReported = previous?.geometry;
+      if (reportingShape) lastReported = previous?.geometry;
       timer = window.setTimeout(
         () => {
           timer = null;
@@ -302,8 +355,8 @@ export function useBrowserViewport(input: {
       );
     };
     const measure = (reason: MeasureReason): void => {
-      const width = element.clientWidth - inset;
-      const height = element.clientHeight - inset;
+      const width = element.clientWidth;
+      const height = element.clientHeight;
       if (width <= 0 || height <= 0) return;
       const previous = lastShapeReportRef.current?.geometry;
       const opening =
@@ -319,12 +372,15 @@ export function useBrowserViewport(input: {
           (timer !== null && previous === lastReported) ||
           !previous?.touch);
       const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
+      // Capture can start before the host advertises shape support. Even
+      // then, reuse this pane's keyboard-free measurement at the same width.
+      const priorShape = nativeShape ? previous : geometryRef.current;
       const fullHeight = measuredViewportHeight({
-        previous: settling || opening ? undefined : previous,
+        previous: settling || opening ? undefined : (priorShape ?? undefined),
         measuredWidth,
         height,
         pageZoom: input.pageZoom,
-        coarsePointer: phone,
+        coarsePointer,
       });
       setArea((current) =>
         current.width === width && current.height === fullHeight
@@ -335,7 +391,7 @@ export function useBrowserViewport(input: {
         width: measuredWidth,
         height: Math.max(1, Math.round(fullHeight / input.pageZoom)),
         dpr: Math.min(8, window.devicePixelRatio),
-        touch: phone,
+        touch: coarsePointer,
       };
       geometryRef.current = geometry;
       publish(geometry, reason, opening, settling);
@@ -397,7 +453,6 @@ export function useBrowserViewport(input: {
     input.visible,
     input.pageZoom,
     input.hostId,
-    expanded,
     coarsePointer,
     supported,
     canChange,
@@ -407,11 +462,15 @@ export function useBrowserViewport(input: {
     watchOnly,
   ]);
 
-  const claim = useCallback(() => {
-    const geometry = geometryRef.current;
-    if (geometry === null || watchOnly || (nativeShape && ownedHere)) return;
-    sendGeometry(geometry, true);
-  }, [watchOnly, nativeShape, ownedHere, sendGeometry]);
+  const claimFor = useCallback(
+    (mode: BrowserViewportIntent["mode"]) => {
+      const geometry = geometryRef.current;
+      if (geometry === null || watchOnly || (nativeShape && ownedHere)) return;
+      sendGeometry(geometry, mode);
+    },
+    [watchOnly, nativeShape, ownedHere, sendGeometry],
+  );
+  const claim = useCallback(() => claimFor("fit"), [claimFor]);
 
   const mutation = useMutation({
     mutationKey: browserMutationKeys.setViewport(
@@ -453,9 +512,11 @@ export function useBrowserViewport(input: {
       }
       // Invalid drafts must never take Fit ownership or reflow the page.
       setPreviewOrigin(action.origin);
-      claim();
+      startChoice(intent, nativeShape && !ownedHere && !takingFit);
+      claimFor(intent.mode);
       await sessions.setViewport(input.sessionId, input.tabId, intent);
     },
+    onSettled: (_result, _error, action) => finishChoice(action.intent),
     onError: (error, action) => {
       // Rollback can publish before the RPC rejects. Anchor the failure to
       // that confirmed state, rather than hiding it against its own rollback.
@@ -497,24 +558,21 @@ export function useBrowserViewport(input: {
     await apply({ mode: "fixed", width, height }, origin);
   };
   const reset = async (): Promise<void> => {
-    const applied = apply({ mode: "fit" }, null);
-    const revision = actionRevision.current;
-    await applied;
-    if (actionRevision.current !== revision) return;
+    if (resetsToFit) {
+      const applied = apply({ mode: "fit" }, null);
+      const revision = actionRevision.current;
+      await applied;
+      if (actionRevision.current !== revision) return;
+    }
     setPreviewScale(null);
     setOpened(false);
     triggerRef.current?.focus();
   };
   const open = (): void => {
     if (state === null || expanded || !canChange || watchOnly) return;
-    const applied = apply(state.intent, previewOrigin);
-    const revision = actionRevision.current;
-    // The native apply path preserves annotations before the row can reflow Fit.
-    void applied
-      .then(() => {
-        if (actionRevision.current === revision) setOpened(true);
-      })
-      .catch(() => undefined);
+    // Opening changes only the preview. Actual size changes still go
+    // through the native apply path that preserves annotations first.
+    setOpened(true);
   };
   const onInteraction = (event: SyntheticEvent): void => {
     if (nativeShape && event.type === "focus") return;
@@ -533,7 +591,7 @@ export function useBrowserViewport(input: {
   const takeOver = (): void => {
     if (!watchOnly || !input.visible || !canChange || !takeOverTab) return;
     takeOverTab(input.sessionId, input.tabId, viewerId);
-    if (geometryRef.current !== null) sendGeometry(geometryRef.current, true);
+    if (geometryRef.current !== null) sendGeometry(geometryRef.current, "fit");
   };
   const release = (): void => {
     if (canRelease)
@@ -541,6 +599,7 @@ export function useBrowserViewport(input: {
   };
   if (state === null)
     return {
+      captureArea,
       areaRef,
       scrollRef,
       claim,
@@ -560,15 +619,18 @@ export function useBrowserViewport(input: {
     viewportLayout({
       state,
       area,
+      chromeHeight,
       pageZoom: input.pageZoom,
       native: input.native,
       viewerId,
       expanded,
       previewScaleSetting,
       nativeViewport,
-      forceFit: nativeShape && !ownedHere,
+      followPeerFit: (nativeShape && !ownedHere) || keepPeerFit,
+      takingFit,
     });
   return {
+    captureArea,
     areaRef,
     scrollRef,
     claim,
@@ -610,6 +672,7 @@ export function useBrowserViewport(input: {
       },
       fitOwnedHere,
       open,
+      resetsToFit,
       reset,
       resize,
       setRatioLocked: (locked) =>
@@ -619,6 +682,97 @@ export function useBrowserViewport(input: {
         triggerRef.current = element;
       },
     },
+  };
+}
+
+interface NativeFitClaim {
+  readonly target: string;
+  readonly previous: string | null;
+  readonly takeover: boolean;
+}
+
+function openingNativeFit(
+  target: string | null,
+  focused: boolean,
+  watchOnly: boolean,
+): boolean {
+  return (
+    target !== null &&
+    focused &&
+    !watchOnly &&
+    document.hasFocus() &&
+    !isWindowBackWithoutInput()
+  );
+}
+
+/**
+ * A new guest can already fill this pane while the inventory still describes
+ * the old window. Keep its Fit local from the claim through the holder echo.
+ * This affects presentation only. Access and Release follow the host.
+ */
+function useNativeFitClaim({
+  paneFocused,
+  input,
+  nativeShape,
+  canChange,
+  viewerId,
+  connectionGeneration,
+  state,
+  watchOnly,
+}: {
+  readonly paneFocused: boolean;
+  readonly input: BrowserViewportInput;
+  readonly nativeShape: boolean;
+  readonly canChange: boolean;
+  readonly viewerId: string;
+  readonly connectionGeneration: number | undefined;
+  readonly state: BrowserViewportState | null;
+  readonly watchOnly: boolean;
+}) {
+  const target =
+    input.native && nativeShape && input.visible && canChange
+      ? JSON.stringify([
+          input.hostId,
+          input.sessionId,
+          input.tabId,
+          input.registrationId,
+          viewerId,
+          connectionGeneration,
+        ])
+      : null;
+  const owner = state?.fitOwnerId ?? null;
+  const ownedHere = owner === viewerId;
+  // Before the first report, the initial inventory can land in a layout
+  // effect before the opening measurement runs. Don't pin it for that frame.
+  const [claim, setClaim] = useState<NativeFitClaim | null>();
+  if (claim) {
+    if (
+      claim.target !== target ||
+      ownedHere ||
+      (watchOnly && !claim.takeover) ||
+      (claim.previous !== null && owner !== claim.previous)
+    ) {
+      setClaim(null);
+    } else if (owner !== claim.previous) {
+      // The old holder's first snapshot can arrive after the claim.
+      setClaim({ ...claim, previous: owner });
+    }
+  }
+  const noteReport = useCallback(
+    (taking: boolean) => {
+      if (target === null) return;
+      if (taking && !ownedHere)
+        setClaim({ target, previous: owner, takeover: watchOnly });
+      else setClaim((current) => current ?? null);
+    },
+    [target, ownedHere, owner, watchOnly],
+  );
+  return {
+    takingFit:
+      claim === undefined
+        ? openingNativeFit(target, paneFocused, watchOnly)
+        : claim !== null,
+    noteReport,
   };
 }
 
@@ -732,14 +886,48 @@ function previewLayout(
     : null;
 }
 
+function useViewportChoice(target: string, fixed: boolean) {
+  const [requested, setRequested] = useState<{
+    readonly target: string;
+    readonly intent: BrowserViewportIntent;
+    readonly keepPeerFit: boolean;
+  } | null>(null);
+  const pending = requested?.target === target ? requested : null;
+  // The next choice supersedes the last one sent, even while the inventory
+  // still describes the previous size.
+  const resetsToFit =
+    pending !== null ? pending.intent.mode === "fixed" : fixed;
+  return {
+    resetsToFit,
+    keepPeerFit: pending?.keepPeerFit === true,
+    startChoice: (intent: BrowserViewportIntent, followingPeer: boolean) => {
+      // The holder echo precedes the fixed apply. Keep the guest at its
+      // existing intrinsic size until native preservation and layout run.
+      setRequested({
+        target,
+        intent,
+        keepPeerFit:
+          intent.mode === "fixed" &&
+          (followingPeer || pending?.keepPeerFit === true),
+      });
+    },
+    finishChoice: (intent: BrowserViewportIntent) => {
+      // An older acknowledgement must not retire a later choice.
+      setRequested((current) => (current?.intent === intent ? null : current));
+    },
+  };
+}
+
 function useViewportPreview(
   state: BrowserViewportState | null,
   nativeViewport: BrowserGuestViewportPresentation | null,
   {
+    target,
     opened,
     takeoverRequired,
     area,
   }: {
+    readonly target: string;
     readonly opened: boolean;
     readonly takeoverRequired: boolean;
     readonly area: { readonly width: number; readonly height: number };
@@ -751,10 +939,10 @@ function useViewportPreview(
   } | null>(null);
   const [previewOrigin, setPreviewOrigin] =
     useState<BrowserViewportOrigin | null>(null);
-  const expanded =
-    opened ||
-    state?.intent.mode === "fixed" ||
-    nativeViewport?.intent.mode === "fixed";
+  const fixed =
+    state?.intent.mode === "fixed" || nativeViewport?.intent.mode === "fixed";
+  const choice = useViewportChoice(target, fixed);
+  const expanded = opened || fixed;
   const layout = previewLayout(takeoverRequired, state, area);
   if (
     preview !== null &&
@@ -765,6 +953,7 @@ function useViewportPreview(
   if (!expanded && previewOrigin !== null) setPreviewOrigin(null);
   return {
     expanded,
+    ...choice,
     nativePending: nativeViewport?.confirmed === false,
     clearAgentOrigin: state?.source === "agent" && previewOrigin !== null,
     previewOrigin,
@@ -791,7 +980,24 @@ function viewportFailureMessage(
     : null;
 }
 
+function autoPreviewScale(
+  intrinsic: BrowserViewportPresentation["paintedSize"],
+  area: { readonly width: number; readonly height: number },
+  chromeHeight: number,
+  expanded: boolean,
+): number {
+  if (intrinsic === null || area.width === 0 || area.height === 0) return 1;
+  // The 24px handles on either edge live outside the page.
+  const inset = expanded ? 48 : 0;
+  return Math.min(
+    1,
+    Math.max(1, area.width - inset) / intrinsic.width,
+    Math.max(1, area.height - chromeHeight - inset) / intrinsic.height,
+  );
+}
+
 function viewportLayout(input: {
+  readonly chromeHeight: number;
   readonly state: BrowserViewportState;
   readonly area: { readonly width: number; readonly height: number };
   readonly pageZoom: number;
@@ -800,7 +1006,8 @@ function viewportLayout(input: {
   readonly expanded: boolean;
   readonly previewScaleSetting: number | null;
   readonly nativeViewport: BrowserViewGuestViewportRequested | null;
-  readonly forceFit: boolean;
+  readonly followPeerFit: boolean;
+  readonly takingFit: boolean;
 }): {
   readonly size: BrowserViewportController["size"];
   readonly scale: number;
@@ -811,22 +1018,21 @@ function viewportLayout(input: {
 } {
   const { state, area } = input;
   const request = input.nativeViewport;
-  const { size, intrinsic, zoom } = viewportDimensions(
-    state,
-    input.pageZoom,
-    request,
-  );
-  const scale =
-    input.previewScaleSetting ??
-    (intrinsic === null || area.width === 0 || area.height === 0
-      ? 1
-      : Math.min(
-          1,
-          area.width / intrinsic.width,
-          area.height / intrinsic.height,
-        ));
+  const dimensions = viewportDimensions(state, input.pageZoom, request);
+  const { size, zoom } = dimensions;
   const fitOwnedHere =
     state.fitOwnerId === null || state.fitOwnerId === input.viewerId;
+  const localFit =
+    input.native &&
+    request === null &&
+    state.intent.mode === "fit" &&
+    (input.takingFit || (fitOwnedHere && !input.followPeerFit));
+  // A local Fit normally follows its CSS anchor. While controls are visible,
+  // pin the webview to the full pane and transform only its presentation.
+  const intrinsic = localFit && area.width > 0 ? area : dimensions.intrinsic;
+  const scale =
+    input.previewScaleSetting ??
+    autoPreviewScale(intrinsic, area, input.chromeHeight, input.expanded);
   const layout = {
     size,
     scale,
@@ -835,16 +1041,8 @@ function viewportLayout(input: {
     guestViewport: null,
     paintedSize: null,
   };
-  if (
-    input.native &&
-    request === null &&
-    state.intent.mode === "fit" &&
-    fitOwnedHere &&
-    !input.forceFit &&
-    input.previewScaleSetting === null
-  ) {
-    return { ...layout, paintedSize: input.expanded ? area : null };
-  }
+  if (localFit && !input.expanded && input.previewScaleSetting === null)
+    return layout;
   if (intrinsic === null) return layout;
   return {
     ...layout,
