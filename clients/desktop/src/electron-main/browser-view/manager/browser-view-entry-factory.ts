@@ -183,6 +183,8 @@ export class BrowserViewEntryFactory {
     // Electron identifies mouse releases by button, but reports touch
     // events without a contact ID. Pair only within the same input source.
     type Press = MouseInputEvent["button"] | "touch";
+    // A key or wheel during a press still reaches the guest. Only the
+    // matching release can resize the page under the pointer.
     let pressed: Press;
     const cancelPress = (): void => {
       if (pressed === undefined) return;
@@ -209,7 +211,12 @@ export class BrowserViewEntryFactory {
       webContents,
       listeners: {
         "before-input-event": (event: Event, input: Input): void => {
-          this.handleBeforeInputEvent(entry, event, input);
+          this.handleBeforeInputEvent(
+            entry,
+            event,
+            input,
+            pressed !== undefined,
+          );
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
           if (mouse.type === "mouseDown") cancelPress();
@@ -241,7 +248,7 @@ export class BrowserViewEntryFactory {
               if (pressed === "touch") cancelPress();
               break;
             case "mouseWheel":
-              if (!isFromDebugger(input))
+              if (pressed === undefined && !isFromDebugger(input))
                 this.observeUnmarkedInput(entry, "wheel");
               break;
           }
@@ -567,6 +574,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     event: Event,
     input: Input,
+    pressHeld: boolean,
   ): void {
     // Ahead of the chords: a stray key is the person's, typed for the owner.
     if (this.agentFocus.redirectStrayKey(entry, input)) {
@@ -575,7 +583,8 @@ export class BrowserViewEntryFactory {
     }
     if (input.type !== "keyDown") return;
     if (!isFromDebugger(input)) {
-      if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+      if (!pressHeld && !input.isAutoRepeat)
+        this.observeDesktopInput(entry, "keyboard");
       if (isActivationKey(input)) this.userActivation.activated(entry);
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the

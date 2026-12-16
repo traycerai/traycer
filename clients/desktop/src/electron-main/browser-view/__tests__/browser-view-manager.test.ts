@@ -1874,6 +1874,117 @@ describe("BrowserViewManager native tab lifecycle", () => {
       source.stop();
     });
 
+    /** The person's other input to the guest: a key, or a wheel with no DevTools mark. */
+    const OTHER_INPUT = {
+      key: {
+        trigger: "keyboard",
+        emit: (view: FakeWebContents): void => {
+          view.emit(
+            "before-input-event",
+            { preventDefault: () => undefined },
+            { type: "keyDown", key: "a" },
+          );
+        },
+      },
+      wheel: {
+        trigger: "wheel",
+        emit: (view: FakeWebContents): void => {
+          view.emit("input-event", {}, { type: "mouseWheel", modifiers: [] });
+        },
+      },
+    } as const;
+
+    describe("while the press is still down", () => {
+      // The takeover pacing reads Date.now, which the manager holds from its
+      // construction: the fake clock is installed before the harness.
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it.each(["key", "wheel"] as const)(
+        "reports one interaction, at the release, for a %s during a held mouse press",
+        async (kind) => {
+          const { harness, capability, view, takeovers, source } =
+            await nativeTabWithTakeovers();
+
+          emitMouse(view, "mouseDown", "left");
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+          OTHER_INPUT[kind].emit(view);
+
+          expect(harness.interactedTiles).toEqual([]);
+          expect(harness.interactionWindowIds).toEqual([]);
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+
+          emitMouse(view, "mouseUp", "left");
+
+          expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+          expect(harness.interactionWindowIds).toEqual(["window-1"]);
+          expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+          source.stop();
+        },
+      );
+
+      it("reports one interaction, at the touchEnd, for a key during a held touch", async () => {
+        const { harness, capability, view, takeovers, source } =
+          await nativeTabWithTakeovers();
+
+        emitTouch(view, "touchStart", false);
+        OTHER_INPUT.key.emit(view);
+
+        expect(harness.interactedTiles).toEqual([]);
+        expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+
+        emitTouch(view, "touchEnd", false);
+
+        expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+        expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+        source.stop();
+      });
+
+      it.each([
+        {
+          cause: "the window loses focus",
+          input: "key",
+          cancel: (_view: FakeWebContents, window: FakeWindow) =>
+            window.emit("blur"),
+        },
+        {
+          cause: "the guest loses focus",
+          input: "wheel",
+          cancel: (view: FakeWebContents) => view.emit("blur"),
+        },
+      ] as const)(
+        "does not hold back the next $input after a press cancelled because $cause",
+        async ({ input, cancel }) => {
+          const { harness, capability, view, takeovers, source, window } =
+            await nativeTabWithTakeovers();
+          const listenersBefore = window.listenerCount("blur");
+
+          emitMouse(view, "mouseDown", "left");
+          OTHER_INPUT[input].emit(view);
+          expect(harness.interactedTiles).toEqual([]);
+          cancel(view, window);
+          expect(window.listenerCount("blur")).toBe(listenersBefore);
+          emitMouse(view, "mouseUp", "left");
+          expect(harness.interactedTiles).toEqual([]);
+
+          // Past the pacing window of the press's own takeover.
+          vi.advanceTimersByTime(1_000);
+          OTHER_INPUT[input].emit(view);
+
+          expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+          expect(takeovers).toEqual([
+            { key: capability, trigger: "pointer" },
+            { key: capability, trigger: OTHER_INPUT[input].trigger },
+          ]);
+          source.stop();
+        },
+      );
+    });
+
     it.each([
       {
         cancel: "the window loses focus",
