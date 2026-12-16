@@ -435,8 +435,7 @@ export function useSandboxStaging(input: {
     [surfaceKey],
   );
 
-  const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
-  const created = listedCreatedSandbox(stage, input.hosts, composerViewerId);
+  const created = listedCreatedSandbox(stage, input.hosts);
 
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
@@ -503,7 +502,7 @@ export function useSandboxStaging(input: {
           summary.createdByAgentId !== null;
         return (
           (order.has(host.hostId) || createdHere) &&
-          hostOptionPickerGroup(host, true, null) !== "hidden" &&
+          hostOptionPickerGroup(host, true) !== "hidden" &&
           summary !== null
         );
       })
@@ -546,7 +545,6 @@ export function useSandboxStaging(input: {
       return title.length === 0 ? null : title;
     };
     return {
-      viewerUserId: composerViewerId,
       showConnectComputer:
         poolUnavailable &&
         surface !== null &&
@@ -664,7 +662,6 @@ export function useSandboxStaging(input: {
     costs,
     creatorIds,
     creatorTitles,
-    composerViewerId,
     created,
     epicId,
     transfer,
@@ -812,7 +809,6 @@ function stagedNewFacts(
 export function listedCreatedSandbox(
   stage: StagedSandbox | null,
   hosts: readonly HostScopeOption[],
-  userId: string | null,
 ): HostScopeOption | null {
   if (
     stage?.target.kind !== "new" ||
@@ -825,7 +821,7 @@ export function listedCreatedSandbox(
       (host) =>
         host.hostId === stage.createdHostId &&
         host.sandbox?.summary?.id === stage.createdSandboxId &&
-        hostOptionPickerGroup(host, false, { userId }) === "sandbox",
+        hostOptionPickerGroup(host, false) === "sandbox",
     ) ?? null
   );
 }
