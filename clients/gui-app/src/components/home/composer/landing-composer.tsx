@@ -1,5 +1,4 @@
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
@@ -239,6 +238,7 @@ import {
   type ComposerHostNoticeState,
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
+import { usePendingTaskFailure } from "@/stores/home/pending-task";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -271,6 +271,55 @@ interface LandingComposerProps {
 }
 
 type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
+
+/** What a Send made now would run with. */
+function liveSubmitToolbar(store: ComposerToolbarStore): LandingSubmitToolbar {
+  const toolbar = store.getState();
+  return {
+    selection: toolbar.selection,
+    reasoning: toolbar.reasoning,
+    serviceTier: toolbar.serviceTier,
+    permission: toolbar.permission,
+    ultracode: toolbar.ultracode,
+    accountChosen: toolbar.accountChosen,
+    historyOverride: runHistoryOverride(toolbar),
+  };
+}
+
+/**
+ * The notice under the box: why the draft's last Send ended unsent, with
+ * Retry, ahead of the host's own notice.
+ */
+function useSendFailureNotice(
+  runtime: DraftRuntime | null,
+  hostNotice: ComposerHostNoticeState | null,
+  dismissHostNotice: () => void,
+): {
+  readonly shown: ComposerHostNoticeState | null;
+  readonly dismiss: () => void;
+} {
+  const failure = usePendingTaskFailure(runtime?.pendingTask ?? null);
+  return useMemo(() => {
+    if (failure === null || runtime === null)
+      return { shown: hostNotice, dismiss: dismissHostNotice };
+    const task = runtime.pendingTask;
+    return {
+      shown: {
+        kind: "refused",
+        message: failure.message,
+        action: {
+          label: failure.retryLabel,
+          onAction: () => {
+            task.retry();
+          },
+        },
+      },
+      dismiss: () => {
+        task.dismiss();
+      },
+    };
+  }, [dismissHostNotice, failure, hostNotice, runtime]);
+}
 
 /** Both preparation and the create itself hold this window's Send. */
 function landingSubmissionInFlight(
@@ -1531,6 +1580,7 @@ function ComputerLandingComposer(
     raiseSendRefusal,
     dismiss: dismissHostNotice,
   } = useComposerHostNotice(resolvedHostId, sendRefusal);
+  const notice = useSendFailureNotice(runtime, hostNotice, dismissHostNotice);
   // G4: this composer FOLLOWS the effective host only when nothing else
   // answered its placement - no override, no pin IN FORCE - and only then
   // does a derivation move re-point it and its host-dependent state must not
@@ -2089,16 +2139,7 @@ function ComputerLandingComposer(
         return false;
       }
       const submitOnHost = (handoffStage: StagedSandbox | null): boolean => {
-        const liveToolbar = toolbarStore.getState();
-        const toolbar = capturedToolbar ?? {
-          selection: liveToolbar.selection,
-          reasoning: liveToolbar.reasoning,
-          serviceTier: liveToolbar.serviceTier,
-          permission: liveToolbar.permission,
-          ultracode: liveToolbar.ultracode,
-          accountChosen: liveToolbar.accountChosen,
-          historyOverride: runHistoryOverride(liveToolbar),
-        };
+        const toolbar = capturedToolbar ?? liveSubmitToolbar(toolbarStore);
         if (toolbar.selection.modelSlug.length === 0) return false;
         // Submit is "delete the draft here, create the chat". A draft this host
         // does not own is sent as it is: its retirement receipt keeps the row
@@ -2555,12 +2596,17 @@ function ComputerLandingComposer(
       if (source !== null && editorRef.current !== null) {
         const task = source.pendingTask;
         if (task.view.getState()?.failed === false) return false;
+        if (
+          !actions.beginTask({
+            runtime: source,
+            content: editorRef.current.getJSON(),
+            hostId: resolvedHostId,
+            toolbar: liveSubmitToolbar(toolbarStore),
+            slashCatalog: pickerStore.getState().knownSlashCommands,
+          })
+        )
+          return false;
         const release = source.beginWork();
-        task.begin(
-          editorRef.current.getJSON(),
-          resolvedHostId,
-          useAccountContextStore.getState().accountContext,
-        );
         return sendWithDeadline(null, true, authority).finally(() => {
           task.cancelAdmission();
           release();
@@ -2585,14 +2631,17 @@ function ComputerLandingComposer(
         )
       : sendWithDeadline(null, true, authority);
   }, [
+    actions,
     admitThenSend,
     canSubmit,
     captureManualAuthority,
     composerSurfaceKey,
+    pickerStore,
     sendWithDeadline,
     submitDraft,
     resolvedHostId,
     runtime,
+    toolbarStore,
   ]);
 
   useLayoutEffect(() => {
@@ -2709,9 +2758,9 @@ function ComputerLandingComposer(
           <>
             {stagedSend.line}
             <ComposerHostNotice
-              notice={hostNotice}
+              notice={notice.shown}
               pendingNotice={stagedCatalogueNotice}
-              onDismiss={dismissHostNotice}
+              onDismiss={notice.dismiss}
             />
             <LandingTeamChatLine owner={owner} />
 

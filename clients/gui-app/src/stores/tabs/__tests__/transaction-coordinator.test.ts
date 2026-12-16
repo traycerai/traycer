@@ -22,7 +22,10 @@ import {
 import { setMobileApp } from "@/lib/mobile-app";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  prepareGuardedEpicTab,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   emptyLandingDraftWorkspaceSnapshot,
@@ -56,6 +59,7 @@ import {
   type TabCommandCoordinatorDiagnostics,
 } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   landingDraftIsRetired,
@@ -482,6 +486,79 @@ describe("tab command coordinator transactions", () => {
       tabRefKey(ref),
     ]);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  describe("replaceDraftWithEpicGuarded with the draft's reserved tab", () => {
+    function replaceGuarded(draftId: string, reservedTab: EpicViewTab) {
+      let state: "pre" | "consumed" = "pre";
+      return tabCommandCoordinator.replaceDraftWithEpicGuarded({
+        command: {
+          draftId,
+          epicId: reservedTab.epicId,
+          epicTabId: reservedTab.tabId,
+          epicName: undefined,
+        },
+        reservedTab,
+        current: () => state === "pre",
+        postConsumeCurrent: () => state === "consumed",
+        consume: () => {
+          useLandingDraftStore.getState().deleteDraft(draftId);
+          state = "consumed";
+          return "consumed";
+        },
+        consumptionState: () => state,
+        publishTaskMetadata: () => undefined,
+      });
+    }
+
+    it("opens the exact reserved record and canvas in the draft's slot", () => {
+      const draftRef = openDraftSource();
+      const claim = prepareGuardedEpicTab(
+        "reserved-tab",
+        "epic-sent",
+        undefined,
+      );
+      useEpicCanvasStore.getState().reserveEpicTab(claim);
+
+      const result = replaceGuarded(draftRef.id, claim.tab);
+
+      expect(result.kind).toBe("replaced");
+      const canvas = useEpicCanvasStore.getState();
+      expect(canvas.tabsById["reserved-tab"]).toBe(claim.tab);
+      expect(canvas.canvasByTabId["reserved-tab"]).toBe(claim.canvas);
+      expect(canvas.openTabOrder).toContain("reserved-tab");
+      expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toEqual([
+        "epic:reserved-tab",
+      ]);
+    });
+
+    it("vetoes when another record took the tab id", () => {
+      const draftRef = openDraftSource();
+      const claim = prepareGuardedEpicTab(
+        "reserved-tab",
+        "epic-sent",
+        undefined,
+      );
+      useEpicCanvasStore.getState().reserveEpicTab(claim);
+      const other = prepareGuardedEpicTab(
+        "reserved-tab",
+        "epic-sent",
+        undefined,
+      );
+      useEpicCanvasStore.setState((state) => ({
+        tabsById: { ...state.tabsById, "reserved-tab": other.tab },
+      }));
+
+      const result = replaceGuarded(draftRef.id, claim.tab);
+
+      expect(result.kind).toBe("veto");
+      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+        "reserved-tab",
+      );
+      expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toEqual([
+        tabRefKey(draftRef),
+      ]);
+    });
   });
 
   it("replaceDraftWithDraft re-keys the strip item onto a fresh copy, keeping position and retiring the previous draft", () => {

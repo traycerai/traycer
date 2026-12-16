@@ -52,6 +52,7 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "@/lib/utils";
+import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -295,6 +296,10 @@ function sameTileSurfaceRect(
   );
 }
 
+function viewTabIdOf(environment: TileSurfaceEnvironment): string | null {
+  return environment?.placement.viewTabId ?? null;
+}
+
 const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
@@ -413,6 +418,8 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     }
   }, [visible]);
 
+  const messageBoxOnly = useMessageBoxOnlyGuard(viewTabIdOf(environment));
+
   return (
     <div
       ref={elementRef}
@@ -425,6 +432,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           composing,
         )
       }
+      onFocusCapture={messageBoxOnly.onFocusCapture}
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
         // The anchor gives the pane's border box. Match its Courier toggle
@@ -445,6 +453,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         // every element of the transcript each time the hold is taken and
         // released.
         "data-[paint-held]:opacity-0",
+        messageBoxOnly.className,
       )}
       data-testid={`stable-tile-surface-record-${instanceId}`}
       {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: instanceId }}

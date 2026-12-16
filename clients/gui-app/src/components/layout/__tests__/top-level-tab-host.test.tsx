@@ -1,4 +1,11 @@
-import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -116,6 +123,15 @@ import {
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import {
+  PendingTask,
+  clearTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
+import {
+  sendingBeginInput,
+  textDocument,
+} from "@/stores/home/__tests__/sending-draft-fixture";
 
 const stableTileSurfaceHostTestState = vi.hoisted(() => ({ enabled: false }));
 
@@ -195,6 +211,31 @@ vi.mock(
       ),
   }),
 );
+
+// Whether the epic surface's code counts as loaded, steered by the suite that
+// holds a sending draft's slot on the draft until it is (`null`: the real one).
+const epicSurfaceLoadedTestState = vi.hoisted(() => ({
+  override: null as boolean | null,
+  listeners: new Set<() => void>(),
+}));
+vi.mock("@/stores/tabs/kinds/epic", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/tabs/kinds/epic")>();
+  return {
+    ...actual,
+    useEpicSurfaceLoaded: (): boolean => {
+      const real = actual.useEpicSurfaceLoaded();
+      const override = useSyncExternalStore(
+        (listener) => {
+          epicSurfaceLoadedTestState.listeners.add(listener);
+          return () => epicSurfaceLoadedTestState.listeners.delete(listener);
+        },
+        () => epicSurfaceLoadedTestState.override,
+      );
+      return override ?? real;
+    },
+  };
+});
 
 vi.mock("@/components/epic-tabs/epic-surface", async () => {
   const React = await import("react");
@@ -1347,7 +1388,7 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
     });
 
     expect(activate).toHaveBeenCalledTimes(1);
-    expect(activate).toHaveBeenCalledWith(tabB);
+    expect(activate).toHaveBeenCalledWith(tabB, tabRefKey(tabB));
     record.remove();
   });
 
@@ -1712,6 +1753,101 @@ describe("TopLevelTabHost hosted claims activate the draft side of a split", () 
       }
     },
   );
+});
+
+/**
+ * From its Send until its create is answered, a draft's slot shows the task it
+ * opens: the reserved record's own surface, keyed by the tab the draft becomes.
+ */
+describe("TopLevelTabHost: a draft whose Send is pending", () => {
+  const SENDING: TabRef = { kind: "draft", id: "draft-a" };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    useLandingPanelStore.getState().resetForTests();
+    stableTileSurfaceHostTestState.enabled = true;
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPaneActivationFocusIntentsForTests();
+    epicSurfaceLoadedTestState.override = null;
+    clearTaskReservations();
+    stableTileSurfaceHostTestState.enabled = false;
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    useLandingPanelStore.getState().resetForTests();
+  });
+
+  /** Sends the draft: its task's tab is reserved, and returns that tab's ref. */
+  function sendDraft(): TabRef {
+    const pending = new PendingTask(SENDING.id, () => undefined);
+    expect(pending.begin(sendingBeginInput(textDocument("hello")))).toBe(true);
+    const reservation = taskReservationsSnapshot().get(SENDING.id);
+    if (reservation === undefined) throw new Error("expected a reservation");
+    return { kind: "epic", id: reservation.tabId };
+  }
+
+  it("keeps the draft in its slot, the task mounted hidden, until the task surface's code is here, then swaps them with no remount", async () => {
+    epicSurfaceLoadedTestState.override = false;
+    seedSources([SENDING]);
+    setSingle(SENDING, [SENDING]);
+    const task = sendDraft();
+    render(<TopLevelTabHost />);
+
+    expect(surfaceRef(SENDING).dataset.visible).toBe("true");
+    expect(surfaceRef(task).dataset.visible).toBe("false");
+    const mounted = surfaceRef(task);
+    const content = await screen.findByTestId(
+      `epic-surface-content-${task.id}`,
+    );
+
+    act(() => {
+      epicSurfaceLoadedTestState.override = true;
+      for (const listener of epicSurfaceLoadedTestState.listeners) listener();
+    });
+
+    expect(surfaceRef(task).dataset.visible).toBe("true");
+    expect(surfaceRef(SENDING).dataset.visible).toBe("false");
+    expect(surfaceRef(task)).toBe(mounted);
+    expect(screen.getByTestId(`epic-surface-content-${task.id}`)).toBe(content);
+  });
+
+  it("activates the draft's side of a split, and marks the task surface's focus intent, when a press lands in the task's hosted message box", async () => {
+    seedSources([SENDING, EPIC_B]);
+    setSplit(SENDING, EPIC_B, "right");
+    const task = sendDraft();
+    render(
+      <PrimaryFocusCoordinatorProvider>
+        {activatingHost(SENDING, EPIC_B)}
+      </PrimaryFocusCoordinatorProvider>,
+    );
+    await screen.findByTestId(`epic-surface-content-${task.id}`);
+    expect(surfaceRef(EPIC_B).dataset.focused).toBe("true");
+    const owner = buildHostedRecord("pending-chat", "p1", {
+      kind: "epic",
+      id: task.id,
+    });
+    const box = document.createElement("input");
+    owner.append(box);
+    document.body.append(owner);
+    try {
+      act(() => {
+        box.focus();
+        claimHostedTopLevelActivationPointerDown(owner, box, false);
+      });
+
+      expect(surfaceRef(task).dataset.focused).toBe("true");
+      expect(surfaceRef(EPIC_B).dataset.focused).toBe("false");
+      expect(document.activeElement).toBe(box);
+    } finally {
+      owner.remove();
+    }
+  });
 });
 
 /**

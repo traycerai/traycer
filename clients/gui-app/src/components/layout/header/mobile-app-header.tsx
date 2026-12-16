@@ -22,6 +22,8 @@ import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useFocusedDraftTask } from "@/stores/tabs/use-focused-draft-task";
+import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
@@ -56,6 +58,9 @@ export function MobileAppHeader(): ReactNode {
   const surface = useMobileHeaderSurface();
   const epicTabId = surface.kind === "epic" ? surface.tabId : null;
   const epicId = useMobileHeaderEpicId(epicTabId);
+  // Until the presented task's create is answered, its own controls here take
+  // no input, as on its surface; the app's controls stay live.
+  const taskInert = useTaskCreatePending(epicId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
   // An epic tab whose one-tile view names its front tab here: the view draws
   // that name, and the panel button after the bell, into the two slots.
@@ -112,6 +117,7 @@ export function MobileAppHeader(): ReactNode {
         settingsSection={settingsSection}
         epicId={epicId}
         frontTab={frontTab}
+        inert={taskInert}
       />
       {/* Right cluster: global status controls sit parallel to the hamburger,
           mirroring the desktop header's rate-limit + resource-monitor gating
@@ -133,14 +139,16 @@ export function MobileAppHeader(): ReactNode {
         {/* Last of the global controls, matching the desktop header's order
             (rate limit -> resource monitor -> bell). */}
         {stripMounted ? null : <MobileNotificationsButton />}
-        {epicId === null ? null : (
-          <MobileArtifactSyncControl key={epicId} epicId={epicId} />
-        )}
-        {frontTab ? (
-          <span ref={setTaskActionsSlot} className="contents" />
-        ) : (
-          rightActions
-        )}
+        <span className="contents" inert={taskInert}>
+          {epicId === null ? null : (
+            <MobileArtifactSyncControl key={epicId} epicId={epicId} />
+          )}
+          {frontTab ? (
+            <span ref={setTaskActionsSlot} className="contents" />
+          ) : (
+            rightActions
+          )}
+        </span>
       </div>
     </header>
   );
@@ -153,6 +161,8 @@ interface MobileHeaderTitleSlotProps {
   readonly epicId: string | null;
   /** Whether the presented epic tab's view names its front tab here. */
   readonly frontTab: boolean;
+  /** The presented task takes no input yet. */
+  readonly inert: boolean;
 }
 
 /**
@@ -201,6 +211,7 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
         ref={setFrontTabSlot}
         className="flex h-full min-w-0 flex-1 items-center"
         data-testid="mobile-header-title"
+        inert={props.inert}
       />
     );
   }
@@ -214,6 +225,7 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
       <span
         className="flex h-full min-w-0 flex-1 items-center"
         data-testid="mobile-header-title"
+        inert={props.inert}
       >
         <MobileEpicHeaderTitle
           // Per task: a draft must never commit to the task presented next.
@@ -267,6 +279,8 @@ const HOME_SURFACE: MobileHeaderSurface = { kind: "home" };
  */
 function useMobileHeaderSurface(): MobileHeaderSurface {
   const homeTabEnabled = useRegionShown("homeTab");
+  // A draft whose Send is pending presents the task it opens.
+  const sendingTabId = useFocusedDraftTask()?.tabId ?? null;
   return useTabsStore(
     useShallow((state): MobileHeaderSurface => {
       const focused = selectHostFocusedRef(state);
@@ -292,8 +306,11 @@ function useMobileHeaderSurface(): MobileHeaderSurface {
             kind: "settings",
             path: state.systemTabs.settings?.lastPath ?? null,
           };
-        case "sample-workspace":
         case "draft":
+          return sendingTabId === null
+            ? COMPOSER_SURFACE
+            : { kind: "epic", tabId: sendingTabId };
+        case "sample-workspace":
           return COMPOSER_SURFACE;
       }
     }),

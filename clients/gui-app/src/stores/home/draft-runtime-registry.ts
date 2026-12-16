@@ -1,4 +1,8 @@
-import { PendingTask, pendingTasks } from "./pending-task";
+import {
+  clearTaskReservations,
+  PendingTask,
+  pendingTasks,
+} from "./pending-task";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
@@ -689,6 +693,9 @@ export class DraftRuntime {
     if (attempt !== null) {
       attempt.abortController.abort();
       if (!attempt.createStarted) this.finishSubmission(attempt);
+      // The create is out: its answer still lands, but the closed tab no
+      // longer shows the task, and reopening it shows the draft.
+      else this.pendingTask.detach();
     }
   }
 
@@ -1169,6 +1176,7 @@ export class DraftRuntimeRegistry {
    */
   clearAll(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1183,6 +1191,7 @@ export class DraftRuntimeRegistry {
 
   teardown(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1220,6 +1229,7 @@ export class DraftRuntimeRegistry {
 
   resetForTesting(): void {
     pendingTasks.setState(new Map(), true);
+    clearTaskReservations();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousRetired = [...this.retiredRuntimes];
     const previousLeaseController = this.displacedLeaseController;

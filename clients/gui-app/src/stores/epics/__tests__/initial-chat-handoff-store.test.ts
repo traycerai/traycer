@@ -11,6 +11,7 @@ import {
   selectInitialChatHandoff,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
+  withdrawInitialChatHandoff,
   type InitialChatHandoffScope,
   type RegisterInitialChatHandoffInput,
 } from "../initial-chat-handoff-store";
@@ -475,5 +476,140 @@ describe("selectOpeningHandoff", () => {
     registerInitialChatHandoff(registration({ opensNewTask: true }));
 
     expect(openingOf(CHAT)?.messageId).toBe("msg-1");
+  });
+});
+
+describe("a new task's first message registered at its press and again at its create", () => {
+  beforeEach(() => {
+    resetUndeliveredSendsForTests();
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  function handoff() {
+    return selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      SCOPE,
+    );
+  }
+
+  it("keeps the follow-ups queued meanwhile and the first date when the same message is registered again", () => {
+    useInitialChatHandoffStore.getState().register(registration({}));
+    const queued = [
+      { text: "queued", messageId: "follow-1", clientActionId: "follow-cai-1" },
+    ];
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", queued);
+
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ createdAt: 99 }));
+
+    expect(handoff()?.followUps).toEqual(queued);
+    expect(handoff()?.createdAt).toBe(1);
+  });
+
+  it("starts clean when the registration is another message", () => {
+    useInitialChatHandoffStore.getState().register(registration({}));
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        { text: "queued", messageId: "f", clientActionId: "fc" },
+      ]);
+
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ messageId: "msg-2", createdAt: 99 }));
+
+    expect(handoff()?.followUps).toBeUndefined();
+    expect(handoff()?.createdAt).toBe(99);
+  });
+
+  it("withdraws only the exact pending record of the host", () => {
+    useInitialChatHandoffStore.getState().register(registration({}));
+
+    withdrawInitialChatHandoff(SCOPE, CHAT_ID, "other-action");
+    withdrawInitialChatHandoff(SCOPE, "other-chat", "cai-1");
+    withdrawInitialChatHandoff(
+      { ...SCOPE, hostId: "host-2" },
+      CHAT_ID,
+      "cai-1",
+    );
+    expect(handoff()).not.toBeNull();
+
+    useInitialChatHandoffStore
+      .getState()
+      .markInitialTurnStarted(SCOPE, CHAT_ID);
+    withdrawInitialChatHandoff(SCOPE, CHAT_ID, "cai-1");
+    expect(handoff()?.status).toBe("sending");
+
+    useInitialChatHandoffStore.getState().resetForTests();
+    useInitialChatHandoffStore.getState().register(registration({}));
+    withdrawInitialChatHandoff(SCOPE, CHAT_ID, "cai-1");
+    expect(handoff()).toBeNull();
+  });
+
+  it("withdraws the record of a create the host refused, once it is marked failed", () => {
+    useInitialChatHandoffStore.getState().register(registration({}));
+    useInitialChatHandoffStore.getState().markFailed(SCOPE, "refused");
+    expect(handoff()?.status).toBe("failed");
+
+    withdrawInitialChatHandoff(SCOPE, CHAT_ID, "cai-1");
+
+    expect(handoff()).toBeNull();
+  });
+});
+
+describe("the record a Send saves at its press, before its create goes out", () => {
+  beforeEach(() => {
+    resetUndeliveredSendsForTests();
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  function persistedHandoffs(): Readonly<Record<string, unknown>> {
+    const { partialize } = useInitialChatHandoffStore.persist.getOptions();
+    const persisted = partialize?.(useInitialChatHandoffStore.getState());
+    return persisted?.handoffs ?? {};
+  }
+
+  const KEY = initialChatHandoffKey(SCOPE);
+
+  it("is in the store but left out of what is persisted, until the dispatch registers the same message with its follow-ups", () => {
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ unsent: true }));
+    const queued = [
+      { text: "queued", messageId: "follow-1", clientActionId: "follow-cai-1" },
+    ];
+    expect(
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(SCOPE, CHAT_ID, "msg-1", queued),
+    ).toBe(true);
+
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.followUps,
+    ).toEqual(queued);
+    expect(persistedHandoffs()).not.toHaveProperty(KEY);
+
+    useInitialChatHandoffStore.getState().register(registration({}));
+
+    expect(persistedHandoffs()).toHaveProperty(KEY);
+    expect(persistedHandoffs()[KEY]).toMatchObject({ followUps: queued });
+  });
+
+  it("is never marked unsent when the key already has a stored record", () => {
+    useInitialChatHandoffStore.getState().register(registration({}));
+
+    useInitialChatHandoffStore
+      .getState()
+      .register(registration({ unsent: true }));
+
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.unsent,
+    ).toBeUndefined();
+    expect(persistedHandoffs()).toHaveProperty(KEY);
   });
 });

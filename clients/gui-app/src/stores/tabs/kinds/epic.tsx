@@ -1,4 +1,5 @@
-import { createElement, lazy } from "react";
+import { createElement } from "react";
+import { deferredComponent } from "@/lib/deferred-component";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { epicHasUnsyncedEdits } from "@/lib/registries/epic-session-registry";
@@ -14,11 +15,17 @@ import {
 } from "@/stores/tabs/tab-structural-lock";
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
 
-const epicSurface = lazy(() =>
-  import("@/components/epic-tabs/epic-surface").then((module) => ({
-    default: module.EpicSurface,
-  })),
+// Deferred rather than `lazy`: a Send shows its task in the frame after the
+// press, which a Suspense fallback would hold back. Once loaded (the idle
+// warm-up, or a Start Page's composer) it renders in the commit that mounts it.
+const epicSurface = deferredComponent(() =>
+  import("@/components/epic-tabs/epic-surface").then(
+    (module) => module.EpicSurface,
+  ),
 );
+
+export const preloadEpicSurface = epicSurface.preload;
+export const useEpicSurfaceLoaded = epicSurface.useLoaded;
 
 /**
  * `build()`'s input: the epic-canvas source record plus the `hostId` the
@@ -71,7 +78,10 @@ export const epicTabModule: TabKindModule<"epic", EpicTabBuildSource> = {
     kind: "epic",
     surface: {
       render: (tab) =>
-        createElement(epicSurface, { epicId: tab.epicId, tabId: tab.id }),
+        createElement(epicSurface.Component, {
+          epicId: tab.epicId,
+          tabId: tab.id,
+        }),
       canonicalRoute: (tab) => tab.route,
       splitEligibility: TAB_KIND_SPLIT_ELIGIBILITY.epic,
       duplication: "allowed",
