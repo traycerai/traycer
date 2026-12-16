@@ -25,14 +25,8 @@ import { cn } from "@/lib/utils";
 import {
   ArtifactCardHeaderRow,
   ArtifactOperationBadge,
+  SKILL_CARD_TONE,
 } from "./artifact-card-segment";
-
-const SKILL_CARD_CLASSES =
-  "border-teal-400/45 border-l-2 shadow-sm shadow-teal-950/5 dark:border-teal-300/45";
-const SKILL_SURFACE_CLASSES = "bg-teal-400/[0.07] dark:bg-teal-300/[0.08]";
-const SKILL_ICON_CLASSES =
-  "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300";
-const SKILL_HOVER_CLASSES = "group-hover/artifact-card:bg-teal-400/[0.11]";
 
 const SKILL_KIND = "Skill";
 
@@ -76,15 +70,15 @@ export function SkillChangeCard(props: {
       data-chat-find-unit={props.findUnitId ?? undefined}
       className={cn(
         "group/artifact-card rounded-md border text-ui-sm transition-colors",
-        SKILL_CARD_CLASSES,
-        SKILL_SURFACE_CLASSES,
+        SKILL_CARD_TONE.card,
+        SKILL_CARD_TONE.surface,
       )}
     >
       <ArtifactCardHeaderRow
         sticky={false}
-        surfaceClassName={SKILL_SURFACE_CLASSES}
-        stickySurfaceClassName={SKILL_SURFACE_CLASSES}
-        hoverClassName={open === null ? null : SKILL_HOVER_CLASSES}
+        surfaceClassName={SKILL_CARD_TONE.surface}
+        stickySurfaceClassName={SKILL_CARD_TONE.surface}
+        hoverClassName={open === null ? null : SKILL_CARD_TONE.hover}
         dragRef={() => undefined}
         dragListeners={undefined}
         draggable={false}
@@ -181,7 +175,7 @@ function SkillCardSummary(props: {
       <span
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-md border",
-          SKILL_ICON_CLASSES,
+          SKILL_CARD_TONE.icon,
         )}
         aria-hidden
       >

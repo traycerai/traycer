@@ -595,6 +595,19 @@ const OBJECT_KIND_HOVER_CLASSES: Readonly<Record<ObjectCardKind, string>> = {
   canvas: "group-hover/artifact-card:bg-violet-400/[0.11]",
 };
 
+/** A changed skill's card (`SkillChangeCard`): the same card language, in teal. */
+export const SKILL_CARD_TONE: Readonly<{
+  card: string;
+  surface: string;
+  icon: string;
+  hover: string;
+}> = {
+  card: "border-teal-400/45 border-l-2 shadow-sm shadow-teal-950/5 dark:border-teal-300/45",
+  surface: "bg-teal-400/[0.07] dark:bg-teal-300/[0.08]",
+  icon: "border-teal-400/25 bg-teal-400/10 text-teal-700 dark:border-teal-300/25 dark:bg-teal-300/10 dark:text-teal-300",
+  hover: "group-hover/artifact-card:bg-teal-400/[0.11]",
+};
+
 // A file artifact keeps the simpler visual treatment, but opening it from
 // the transcript card and dragging it to the canvas work the same as for
 // the object kinds.
