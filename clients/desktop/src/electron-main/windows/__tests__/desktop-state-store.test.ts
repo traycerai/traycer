@@ -538,6 +538,57 @@ describe("a window's projection through main to disk", () => {
     expect(timers).toBe(1);
   });
 
+  it("cannot finish Send on two failed writes and a third pending edit", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("window-a", patch),
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    faults.tempOpenFailures = 10;
+    const first = projection.update({ landingDrafts: [draft("a")] });
+    const sent = projection.flushForSend?.() ?? projection.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const settled = Promise.allSettled([sent]);
+    const second = projection.update({ landingDrafts: [draft("b")] });
+    await expect(first).rejects.toThrow("injected write failure");
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const third = projection.update({ landingDrafts: [draft("c")] });
+    await expect(second).rejects.toThrow("injected write failure");
+    await expect(afterBatch(third)).rejects.toThrow("injected write failure");
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    expect((await settled)[0]?.status).toBe("rejected");
+    projection.dispose();
+  });
+
+  it("does not replay an edit made while an ordinary flush waits for a shared file", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const windows = new PerWindowState(store);
+    const update = vi.fn((patch: PerWindowStatePatch) =>
+      windows.update("window-a", patch),
+    );
+    const projection = createDesktopPerWindowProjectionBridge({
+      update,
+      requestWrite: () => windows.requestWrite("window-a"),
+    });
+    const first = projection.update({ landingDrafts: [draft("a")] });
+    const sent = projection.flushForSend?.() ?? projection.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const drain = projection.flush();
+    const other = windows.update("window-b", { activeRoute: "/settings" });
+    await Promise.all([first, sent]);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(WRITE_BATCH_MS);
+    const later = projection.update({ landingDrafts: [draft("b")] });
+    await other;
+    await afterBatch(Promise.all([drain, later]));
+    projection.dispose();
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the batch timer if a second window joins while the writer is busy", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

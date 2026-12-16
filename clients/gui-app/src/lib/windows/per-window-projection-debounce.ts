@@ -55,6 +55,7 @@ export function createDesktopPerWindowProjectionBridge(
   let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
   let sendCount = 0;
+  let lastSaved = 0;
   let ordinaryDrains = 0;
   const settling = new Set<Promise<void>>();
   let landingAdmission: number | null = null;
@@ -140,6 +141,7 @@ export function createDesktopPerWindowProjectionBridge(
         }
         throw new Error("main refused the landing projection");
       }
+      lastSaved = Math.max(lastSaved, sent);
       settle();
       if (
         (patch.landingAdmissionId ?? null) === landingAdmission &&
@@ -173,9 +175,36 @@ export function createDesktopPerWindowProjectionBridge(
     pendingPatch === null;
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
-  type Drain = "send" | "batch" | "join";
+  type Drain = "send" | "batch";
   const receipts = (reason: Drain) =>
     reason === "batch" ? [...inFlight, ...settling] : inFlight;
+
+  const retryOwed = (
+    through: number,
+    admission: number | null,
+    requestWrite: () => void,
+  ): Promise<void> | null => {
+    if (owed.size === 0 && unwrittenSend === null) return null;
+    const entries = [...owed.entries()].filter(
+      ([, entry]) =>
+        entry.send <= through &&
+        (!entry.landing || entry.admission === admission),
+    );
+    // Newer in-flight edits must neither be replayed nor hide a failed save.
+    if (entries.length === 0 && unwrittenSend === null) return null;
+    for (const [key] of entries) owed.delete(key);
+    const canExpedite = through === sendCount;
+    const saved = send(
+      entries.length === 0
+        ? {}
+        : {
+            ...patchOf(entries.map(([, entry]) => entry.value)),
+            ...(admission === null ? {} : { landingAdmissionId: admission }),
+          },
+    );
+    if (canExpedite) requestWrite();
+    return saved;
+  };
 
   const flush = async (reason: Drain): Promise<void> => {
     // Moves and staged removals need a settled file across windows. Only a
@@ -190,18 +219,20 @@ export function createDesktopPerWindowProjectionBridge(
       settling.add(ready);
       void ready.then(() => settling.delete(ready));
     };
-    const resend = (patch: DesktopPerWindowStatePatch): Promise<void> => {
-      const saved = send(patch);
-      requestPendingWrite();
-      return saved;
-    };
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
     const refusedBeforeFlush = refusalWithoutNewPatch();
     sendPending();
-    const through = sendCount;
+    const required = inFlight.size > 0 ? sendCount : 0;
+    let through = sendCount;
     requestPendingWrite();
     await Promise.all(receipts(reason));
+    // An edit queued during the save or settlement is awaiting a receipt,
+    // not a retry. Join once without chasing an unbounded stream of typing.
+    if (sendCount !== through) {
+      through = sendCount;
+      await Promise.all(inFlight);
+    }
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||
@@ -209,25 +240,10 @@ export function createDesktopPerWindowProjectionBridge(
       unresolvedRefusal !== null
     )
       throw new Error("landing projection admission changed or was refused");
-    // A later edit can already be in main, still awaiting its receipt.
-    // Join the ordinary batch instead of replaying that edit as a Send retry.
-    if (reason === "send" && sendCount !== through) {
-      await flush("join");
-    } else if (owed.size > 0) {
-      const entries = [...owed.entries()].filter(
-        ([, entry]) =>
-          (reason !== "join" || entry.send <= through) &&
-          (!entry.landing || entry.admission === admission),
-      );
-      for (const [key] of entries) owed.delete(key);
-      if (entries.length > 0)
-        await resend({
-          ...patchOf(entries.map(([, entry]) => entry.value)),
-          ...(admission === null ? {} : { landingAdmissionId: admission }),
-        });
-    } else if (unwrittenSend !== null) {
-      await resend({});
-    }
+    const retry = retryOwed(through, admission, requestPendingWrite);
+    if (retry !== null) await retry;
+    if (lastSaved < required)
+      throw new Error("main did not save the projection");
     if (
       admission !== landingAdmission ||
       observedRefusal !== refusalVersion ||
