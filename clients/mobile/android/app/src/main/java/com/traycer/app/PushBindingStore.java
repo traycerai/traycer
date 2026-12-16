@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.json.JSONArray;
@@ -1061,8 +1062,8 @@ final class PushBindingStore {
 
     /**
      * Sends what job `jobId` covers now, one request at a time, and settles
-     * each answer, until none is left or `run` is stopped. True when the OS
-     * should run this same job again after its own backoff: something this
+     * each answer, until none is left or `run` is stopped. The completion
+     * callback tells the OS to rerun this job after its backoff if something this
      * run did not settle is due and has sends left (including a remove
      * journaled during this run), or the state could not be read. An item
      * past its read limit cannot by itself request another run.
@@ -1070,9 +1071,9 @@ final class PushBindingStore {
      * death, and ignores it from a run it stopped or replaced, so a run
      * stopped by mistake is simply run again.
      */
-    boolean runJob(int jobId, Snapshot snapshot, Run run) {
+    void runJob(int jobId, Snapshot snapshot, Run run, Consumer<Boolean> finish) {
         List<String> settled = new ArrayList<>();
-        boolean retry;
+        boolean retry = true;
         try {
             for (String key : dueKeys(jobId, snapshot, run).keys) {
                 if (sendOne(key, snapshot, run)) settled.add(key);
@@ -1083,15 +1084,18 @@ final class PushBindingStore {
         } catch (BindingException error) {
             // Unreadable now says nothing of what is left to send.
             LOG.log(Level.WARNING, "push binding job could not read its state", error);
-            retry = true;
         } finally {
-            // Retire under the same lock as recheckBlockedRuns. A recovery
-            // after the last scan can still have marked this run.
+            // Recovery either marks this run before we hand its decision to
+            // JobScheduler, or schedules work after the handoff. Keep the
+            // network outside this lock.
             synchronized (this) {
-                runs.remove(run.id, run);
+                try {
+                    finish.accept(retry || run.recheckItem);
+                } finally {
+                    runs.remove(run.id, run);
+                }
             }
         }
-        return retry || run.recheckItem;
     }
 
     /** The requests job `jobId` covers that still have sends left. */

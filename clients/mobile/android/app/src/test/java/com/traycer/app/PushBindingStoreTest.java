@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -432,6 +433,14 @@ public class PushBindingStoreTest {
         );
     }
 
+    /** One whole run: the store's completion callback must fire exactly once, and it carries the retry flag. */
+    private static boolean finishedRun(PushBindingStore on, int jobId, PushBindingStore.Snapshot snapshot, PushBindingStore.Run run) {
+        List<Boolean> finished = new ArrayList<>();
+        on.runJob(jobId, snapshot, run, finished::add);
+        assertEquals(1, finished.size());
+        return finished.get(0);
+    }
+
     /** One whole run of a job that the OS does not stop. */
     private boolean runJob(PushBindingStore on, int jobId, PushBindingStore.Snapshot snapshot) {
         if (jobId == PushBindingStore.PREFS_JOB_ID) {
@@ -449,7 +458,7 @@ public class PushBindingStoreTest {
                 throw new IllegalStateException("test setup could not confirm the preference secret", error);
             }
         }
-        return on.runJob(jobId, snapshot, on.startRun("a run"));
+        return finishedRun(on, jobId, snapshot, on.startRun("a run"));
     }
 
     private static JSONObject answer(String outcome) throws JSONException {
@@ -1974,11 +1983,11 @@ public class PushBindingStoreTest {
         disk.duringNextWrite = () -> store.stopRun("schedule-x");
         PushBindingStore.Run stopped = store.startRun("schedule-x");
 
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, stopped));
+        assertFalse(finishedRun(store, PushBindingStore.REMOVE_JOB_ID, null, stopped));
         assertEquals(8, transport.sent.size());
         assertEquals(8, removeAttempts(0));
         assertEquals(1, disk.json().getJSONArray("removes").length());
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, store.startRun("schedule-x")));
+        assertFalse(finishedRun(store, PushBindingStore.REMOVE_JOB_ID, null, store.startRun("schedule-x")));
         assertEquals(8, transport.sent.size());
 
         store.appResumed();
@@ -2309,7 +2318,7 @@ public class PushBindingStoreTest {
     }
 
     private boolean runRemoves(PushBindingStore.Run run) {
-        return store.runJob(PushBindingStore.REMOVE_JOB_ID, null, run);
+        return finishedRun(store, PushBindingStore.REMOVE_JOB_ID, null, run);
     }
 
     @Test
@@ -2370,7 +2379,7 @@ public class PushBindingStoreTest {
         PushBindingStore.Run run = store.startRun("schedule-1");
         store.stopRun("schedule-1");
 
-        assertTrue(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, run));
+        assertTrue(finishedRun(store, PushBindingStore.PREFS_JOB_ID, job.snapshot, run));
 
         assertFalse(signed[0]);
         assertEquals(0, transport.sent.size());
@@ -2390,7 +2399,7 @@ public class PushBindingStoreTest {
             store.stopRun("schedule-1");
         };
 
-        assertTrue(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("schedule-1")));
+        assertTrue(finishedRun(store, PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("schedule-1")));
 
         assertTrue(preparationReachedSign[0]);
         assertEquals(0, transport.sent.size());
@@ -4373,7 +4382,7 @@ public class PushBindingStoreTest {
         transport.status = 200;
         transport.answer = answer("applied");
 
-        assertFalse(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("prefs run")));
+        assertFalse(finishedRun(store, PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("prefs run")));
 
         assertTrue(transport.sent.isEmpty());
         JSONObject state = disk.json();
@@ -5339,12 +5348,12 @@ public class PushBindingStoreTest {
         for (int i = 0; i < READ_BUDGET; i++) {
             keys.installationOpenFailure = ordinary();
             assertEquals(i < READ_BUDGET - 1,
-                store.runJob(PushBindingStore.PREFS_JOB_ID, snapshot, store.startRun("a run")));
+                finishedRun(store, PushBindingStore.PREFS_JOB_ID, snapshot, store.startRun("a run")));
         }
         keys.installationOpenFailure = null;
         jobs.scheduled.clear();
 
-        assertFalse(store.runJob(PushBindingStore.PREFS_JOB_ID, snapshot, store.startRun("a run")));
+        assertFalse(finishedRun(store, PushBindingStore.PREFS_JOB_ID, snapshot, store.startRun("a run")));
         store.edit(1, "user-a", set("info"));
 
         assertTrue(transport.sent.isEmpty());
@@ -6033,9 +6042,34 @@ public class PushBindingStoreTest {
         PushBindingStore.Run run = store.startRun("a stopped run");
         store.stopRun("a stopped run");
 
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, null, run));
+        assertTrue(finishedRun(store, PushBindingStore.REMOVE_JOB_ID, null, run));
 
         assertEquals(opens, keys.installationOpens);
         assertFalse(new PushInstallationSecret(secretDisks, keys).paused(ORIGIN, installationId()));
+    }
+
+    @Test
+    public void aRecoveryAckRacingTheFinalHandoffSchedulesAfterCompletionAndDrains() throws Exception {
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        jobs.scheduled.clear();
+        // The scheduler turns down a replacement until the run's completion has been delivered.
+        jobs.refuse = true;
+        List<Boolean> completions = new ArrayList<>();
+        PushBindingStore.Answer echo = PushBindingStore.Answer.of(appliedWithEcho(staged.incarnation, staged.candidateHash));
+        FutureTask<Boolean> ack = new FutureTask<>(() -> (Boolean) store.ack(staged.requestId, 200, echo)[2]);
+
+        store.runJob(PushBindingStore.REMOVE_JOB_ID, null, store.startRun("a run"), result -> {
+            assertTrue(Thread.holdsLock(store));
+            new Thread(ack).start();
+            completions.add(result);
+            jobs.refuse = false;
+        });
+
+        assertTrue(ack.get(5, TimeUnit.SECONDS));
+        assertEquals(Arrays.asList(false), completions);
+        assertNotNull(jobs.last(PushBindingStore.REMOVE_JOB_ID));
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, rowCount());
     }
 }
