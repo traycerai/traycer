@@ -238,3 +238,31 @@ for (const dir of ["ltr", "rtl"] as const) {
     expect(gap).toBeGreaterThanOrEqual(3);
   });
 }
+
+test("switching views keeps the resting eye box fixed in narrow and roomy slots", async ({
+  page,
+}) => {
+  for (const width of [320, null] as const) {
+    await openRow(page, { theme: "light", width });
+    const eye = page.locator(EYE);
+    await page.mouse.move(2, 2);
+    await eye.evaluate((element) => element.blur());
+    await expect(eye).toHaveAttribute("aria-pressed", "false");
+    const focused = await box(eye);
+
+    await eye.click();
+    await expect(eye).toHaveAttribute("aria-pressed", "true");
+    await page.mouse.move(2, 2);
+    await eye.evaluate((element) => element.blur());
+    await nextFrames(page, 6);
+    const detailed = await box(eye);
+
+    expect(detailed.width).toBeCloseTo(focused.width, 0);
+    expect(detailed.height).toBeCloseTo(focused.height, 0);
+    expect(detailed.x).toBeCloseTo(focused.x, 0);
+    expect(detailed.x + detailed.width).toBeCloseTo(
+      focused.x + focused.width,
+      0,
+    );
+  }
+});
