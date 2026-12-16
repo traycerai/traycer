@@ -759,8 +759,7 @@ export class ChatStreamClient {
    * only the `snapshot` differs in shape between the lines.
    */
   private handleWindowedFrame(envelope: StreamFrameEnvelope): void {
-    const parsed =
-      openChatSubscribeWindowedServerFrameSchema.safeParse(envelope);
+    const parsed = windowedFrameSchema(envelope.kind).safeParse(envelope);
     if (!parsed.success) {
       // Every other parse failure in this file is announced, and this one is
       // the least self-evident of them: a dropped `snapshot` or `skeletonChunk`
@@ -1184,6 +1183,30 @@ export class ChatStreamClient {
       }
     }
   }
+}
+
+type WindowedFrameSchema =
+  (typeof openChatSubscribeWindowedServerFrameSchema.options)[number];
+
+let windowedFramesByKind: ReadonlyMap<string, WindowedFrameSchema> | undefined;
+
+// Parsing the union makes Zod visit nested schemas for unrelated frame kinds
+// on the first restored chat. Dispatch on the same literals, then validate the
+// whole envelope with the union's own member. Unknown kinds still go through
+// the union for its normal diagnostic.
+function windowedFrameSchema(kind: string) {
+  if (windowedFramesByKind === undefined) {
+    const byKind = new Map<string, WindowedFrameSchema>();
+    for (const option of openChatSubscribeWindowedServerFrameSchema.options) {
+      for (const value of option.shape.kind.values) {
+        byKind.set(value, option);
+      }
+    }
+    windowedFramesByKind = byKind;
+  }
+  return (
+    windowedFramesByKind.get(kind) ?? openChatSubscribeWindowedServerFrameSchema
+  );
 }
 
 /**
