@@ -17,7 +17,6 @@ import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   stampOf,
