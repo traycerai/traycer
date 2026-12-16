@@ -50,7 +50,7 @@ import {
 const DESKTOP_STATE_VERSION = 2;
 /** A failed write is tried again after these delays; the last one repeats. */
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
-/** Changes within one batch share one write: at most ten writes a second. */
+/** Changes share one write unless a drain needs the batch sooner. */
 const WRITE_BATCH_MS = 100;
 
 /**
@@ -1144,7 +1144,7 @@ export class DesktopStateStore {
     }
   }
 
-  private async settleLandingWrite(): Promise<void> {
+  async settleLandingWrite(): Promise<void> {
     // Receipts resolve before the write clears inFlight.
     await this.inFlight;
 
@@ -1806,6 +1806,23 @@ export class DesktopStateStore {
     this.queued.push(waiter);
     this.startBatch();
     return waiter.promise;
+  }
+
+  /** Bring forward only the queued batch. Its original receipts answer the drain. */
+  requestWrite(stillWaiting: () => boolean): void {
+    const batch = this.queued[0];
+    if (batch === undefined || !stillWaiting()) return;
+    if (this.inFlight === null) {
+      this.startWrite();
+      return;
+    }
+    // Let the active write's receipts reach their IPC handlers first. If that
+    // answered this window, leave the next window's edits on their timer.
+    void this.inFlight.then(() => {
+      setImmediate(() => {
+        if (this.queued[0] === batch && stillWaiting()) this.startWrite();
+      });
+    });
   }
 
   private startBatch(): void {

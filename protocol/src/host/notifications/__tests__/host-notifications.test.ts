@@ -7,7 +7,6 @@ import {
   HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
   hostNotificationsClearAll,
   hostNotificationEntrySchema,
-  hostNotificationsGetConfig,
   hostNotificationsIndicatorState,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateV10,
@@ -23,7 +22,6 @@ import {
   hostNotificationsListDowngradeV27ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkRead,
-  hostNotificationsSetConfig,
   hostNotificationsSubscribeV10,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV10,
@@ -1199,12 +1197,6 @@ describe("host.notifications registry membership", () => {
   });
 
   it("registers one flat unary contract per non-list method", () => {
-    expect(
-      hostRpcRegistry["host.notifications.getConfig"][1].versions[0].contract,
-    ).toBe(hostNotificationsGetConfig);
-    expect(
-      hostRpcRegistry["host.notifications.setConfig"][1].versions[0].contract,
-    ).toBe(hostNotificationsSetConfig);
     expect(
       hostRpcRegistry["host.notifications.markRead"][1].versions[0].contract,
     ).toBe(hostNotificationsMarkRead);

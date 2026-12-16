@@ -15,6 +15,10 @@ declare global {
     __appColumnTopErrors?: string[];
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly openTabsAcrossSections: (
+        count: number,
+        teamTaskCount: number,
+      ) => void;
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
       readonly openNewTaskDraft: () => void;

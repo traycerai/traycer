@@ -45,6 +45,7 @@ import type {
   LandingComposerSubmitArgs,
   LandingPlacementRefusal,
   LandingStagedSandboxTaskArgs,
+  LandingTaskBeginArgs,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import {
   createAccountHost,
@@ -94,6 +95,7 @@ const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
+  authored: (() => undefined) as () => void,
   editorJSON: null as JsonContent | null,
   installEditorDuringRender: false,
   installEditor: null as (() => void) | null,
@@ -118,6 +120,8 @@ const host = vi.hoisted(() => ({
   realSubmit: null as
     | ((args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null)
     | null,
+  /** The real press's reservation, beside `realSubmit`. */
+  realBeginTask: null as ((args: LandingTaskBeginArgs) => boolean) | null,
   clearEditor: vi.fn(),
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providersStatus: "success" as "pending" | "error" | "success",
@@ -291,6 +295,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
       host.editContent = props.onDocumentChange;
+      host.authored = props.onAuthoredDocumentChange ?? (() => undefined);
       if (host.installEditorDuringRender && props.editorRef.current === null)
         props.editorRef.current = editorHandle();
       host.installEditor = () => {
@@ -382,6 +387,8 @@ vi.mock(
       }) => ({
         resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
         admitIntroDraft: () => null,
+        beginTask: (args: LandingTaskBeginArgs) =>
+          host.realBeginTask === null ? true : host.realBeginTask(args),
         submit: (args: LandingComposerSubmitArgs) => {
           host.submittedHost(target.resolvedHostId);
           return host.realSubmit === null
@@ -811,6 +818,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -843,6 +851,7 @@ beforeEach(() => {
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
+  host.authored = () => undefined;
   host.editorJSON = null;
   host.installEditorDuringRender = false;
   host.claudeModelsLoaded = true;
@@ -860,6 +869,7 @@ beforeEach(() => {
   host.providersFetchStatus = "idle";
   host.writePressBinding = null;
   host.realSubmit = null;
+  host.realBeginTask = null;
   host.placementHostId = null;
   host.placementClient = null;
   host.placementAdmits = true;
@@ -1525,6 +1535,38 @@ describe("a landing composer with a sandbox staged", () => {
       );
     },
   );
+
+  it("offers Start once and Always start at the first authored edit, once the stage has moved to the draft", async () => {
+    const { authority } = await prepareCloudLanding();
+    authority.publishRegistry([]);
+    const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+    mount(id, TRAYCER_PICK);
+    await waitFor(() =>
+      expect(readStagedSandbox(SURFACE)?.target.kind).toBe("new"),
+    );
+    // Mounting and focus launch nothing and offer nothing.
+    expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+
+    act(() => {
+      host.installEditor?.();
+      host.editContent?.(TYPED, { from: 1, to: 1 });
+      host.authored();
+    });
+
+    const own = landingDraftOwnSurfaceKey(id);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(readStagedSandbox(own)).toMatchObject({
+      clientRequestId: null,
+      sendTaken: false,
+      openTerminal: false,
+    });
+    expect(screen.getByRole("button", { name: "Start once" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Always start when I type" }),
+    ).toBeTruthy();
+    expect(host.submit).not.toHaveBeenCalled();
+    expect(host.startTask).not.toHaveBeenCalled();
+  });
 
   it("suggests no sandbox while a returning personal computer holds a ready lease under damping", async () => {
     const { authority } = await prepareCloudLanding();
@@ -2712,6 +2754,7 @@ describe("a staged Send Again uses the press deadline", () => {
     host.realSubmit = (args) => {
       return actions.current.submit(args);
     };
+    host.realBeginTask = (args) => actions.current.beginTask(args);
 
     useStagedSandboxStore.getState().stage(SURFACE, {
       kind: "existing",
@@ -2996,6 +3039,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       },
     );
     host.realSubmit = (args) => actions.current.submit(args);
+    host.realBeginTask = (args) => actions.current.beginTask(args);
     host.editorJSON = imageContent;
     const view = mount(draftId, draftSettings(draftId));
     act(() => {

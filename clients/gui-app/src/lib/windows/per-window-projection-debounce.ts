@@ -11,6 +11,9 @@ export interface DesktopPerWindowProjectionBridge {
 interface DesktopPerWindowProjectionTarget {
   /** Main's acknowledgement; anything falsy means main applied nothing. */
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
+  /** Newer shells distinguish projection receipts from independent layout saves. */
+  project?(patch: DesktopPerWindowStatePatch): Promise<unknown>;
+  requestWrite?(): Promise<void>;
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
@@ -119,7 +122,11 @@ export function createDesktopPerWindowProjectionBridge(
     const confirmations = patch.landingDraftEdits?.filter(
       ({ kind }) => kind === "confirm-recovery",
     );
-    const attempt = target.update(patch).then((acknowledgement) => {
+    const update =
+      target.project === undefined
+        ? target.update(patch)
+        : target.project(patch);
+    const attempt = update.then((acknowledgement) => {
       if (!acknowledgement)
         throw new Error("main did not apply the projection");
       if (
@@ -163,6 +170,11 @@ export function createDesktopPerWindowProjectionBridge(
   // A send settled during the flush's awaits can record a refusal.
   const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
 
+  // A hint can be lost or unsupported. Only the update itself can attest the save.
+  const requestWrite = (): void => {
+    void target.requestWrite?.().catch(() => undefined);
+  };
+
   const flush = async (): Promise<void> => {
     const admission = landingAdmission;
     const observedRefusal = refusalVersion;
@@ -171,6 +183,7 @@ export function createDesktopPerWindowProjectionBridge(
       sendCount <= unresolvedRefusal &&
       pendingPatch === null;
     sendPending();
+    if (inFlight.size > 0) requestWrite();
     await Promise.all(inFlight);
     if (
       admission !== landingAdmission ||
@@ -184,13 +197,18 @@ export function createDesktopPerWindowProjectionBridge(
         ([, entry]) => !entry.landing || entry.admission === admission,
       );
       for (const [key] of entries) owed.delete(key);
-      if (entries.length > 0)
-        await send({
+      if (entries.length > 0) {
+        const retry = send({
           ...patchOf(entries.map(([, entry]) => entry.value)),
           ...(admission === null ? {} : { landingAdmissionId: admission }),
         });
+        requestWrite();
+        await retry;
+      }
     } else if (unwrittenSend !== null) {
-      await send({});
+      const retry = send({});
+      requestWrite();
+      await retry;
     }
     if (
       admission !== landingAdmission ||

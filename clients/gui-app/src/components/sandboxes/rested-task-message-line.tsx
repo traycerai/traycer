@@ -42,7 +42,7 @@ export function RestedTaskMessageLine(props: {
             });
           }}
         >
-          Add agent
+          Add bot
         </Button>
       </div>
     </div>

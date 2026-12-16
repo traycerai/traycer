@@ -2,7 +2,14 @@ import {
   readFocusedHostNotificationPresence,
   subscribeHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
-import { use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -27,6 +34,23 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
 /**
+ * A new task's first chat drawn before its task opens, from the message Send
+ * saved: the chat, and the host it was sent to.
+ */
+export interface OpeningBot {
+  /** Only images in this window's own first message may reuse their paste previews. */
+  readonly previews?: {
+    readonly messageId: string;
+    readonly urls: ReadonlyMap<string, string>;
+  } | null;
+  readonly chatId: string;
+  readonly hostId: string;
+}
+
+/** The new task's first chat drawn here before its task opens, or `null`. */
+export const OpeningBotContext = createContext<OpeningBot | null>(null);
+
+/**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
  * thread of one. A child agent's chat keeps the full transcript, and so does
  * any chat drawn with no task open, and a chat with no stated kind, which
@@ -35,9 +59,10 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
  * A new task's first chat, made by this window on this host in this task
  * (`new-task-bot.ts`), is its bot before its record arrives: its host makes
  * it the task's bot, so its first paint is already the conversation. The
- * chat's host is the tile's, or with no tile the task's. A host on an older
- * Traycer labels no chat, so there it waits for the record like any other.
- * Once the record is here it decides.
+ * chat's host is the tile's, or with no tile the task's. Before its task
+ * opens, it is drawn from its first message (`OpeningBotContext`), from the
+ * press. A host on an older Traycer labels no chat, so there it waits for
+ * the record like any other. Once the record is here it decides.
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
@@ -45,6 +70,11 @@ export function useIsCourierChat(chatId: string): boolean {
   const tabHostId = use(TabHostContext);
   const laneHostId = useEpicSessionHostId();
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
+  const openingBot = use(OpeningBotContext);
+  const openingHostRunsOlder = useHostRunsOlderTraycer(
+    openingBot?.hostId ?? "",
+  );
+  const opening = openingBot?.chatId === chatId && !openingHostRunsOlder;
   return useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, chatId)) {
       return (
@@ -68,7 +98,7 @@ export function useIsCourierChat(chatId: string): boolean {
         result: s.chatMigration.result,
       },
     );
-  }, false);
+  }, opening);
 }
 
 /**
@@ -138,6 +168,27 @@ export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   return courierChat && !detailed;
+}
+
+/**
+ * A live transcript can beat the task's first record list. Until the row
+ * arrives, mounting the classic list would show a bot's full transcript
+ * and then replace it. A new task already knows its first bot, even when
+ * the person started it in Detailed view.
+ */
+export function useChatViewPending(
+  chatId: string,
+  courierChat: boolean,
+): boolean {
+  return useMaybeEpicStore(
+    (s) =>
+      !courierChat &&
+      s.chatRecordListReaders > 0 &&
+      !Object.hasOwn(s.chats.byId, chatId) &&
+      !s.chatRecordListAuthoritative &&
+      !s.chatRecordListFailed,
+    false,
+  );
 }
 
 /**

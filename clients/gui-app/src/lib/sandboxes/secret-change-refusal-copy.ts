@@ -8,6 +8,9 @@ import type { SECRET_UNDO_REFUSAL_CODES } from "@traycer/protocol/host/environme
  */
 export type SecretChangeOperation = "create" | "undo" | "destroy";
 
+/** A Replace or a limits save refused `secret_not_found`: the key was removed meanwhile. */
+export const SECRET_KEY_REMOVED_LINE = "This key was removed.";
+
 type UndoRefusalCode = (typeof SECRET_UNDO_REFUSAL_CODES)[number];
 
 const UNDO_REFUSAL_LINES: Readonly<Record<UndoRefusalCode, string>> = {

@@ -13,7 +13,8 @@ import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
-  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import {
   ChatDockLineSegment,
@@ -21,7 +22,6 @@ import {
   ChatDockPhoneRowLine,
   ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
-import { useOutsidePressCloses } from "@/components/chat/chat-dock-outside-press";
 import {
   ChatDockPhoneLineContext,
   chatDockPillClass,
@@ -82,8 +82,11 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
-  /** That chat's own agent, which the working list's Stop all stops. */
-  readonly self: AgentRow;
+  /**
+   * That chat's own agent, which the working list's Stop all stops; `null`
+   * before it is known, when nothing is listed.
+   */
+  readonly self: AgentRow | null;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
@@ -98,6 +101,7 @@ export function CourierWorkingLine(props: {
   const [card, setCard] = useState<HTMLDivElement | null>(null);
   useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
+  const { self } = props;
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   const sections = courierWorkerSections({
@@ -107,20 +111,11 @@ export function CourierWorkingLine(props: {
     shownList,
     listId,
   });
-  // On a desktop, a press outside the row closes its open list, as it does
-  // the dock's; the phone's row, drawn while typing, keeps it open.
-  const [rowElement, setRowElement] = useState<HTMLDivElement | null>(null);
-  useOutsidePressCloses(
-    phone ? null : rowElement,
-    sections.find((section) => section.open) ?? null,
-    false,
-  );
   const row = (
     // `contents`, so the line, the pill and the list lay out in the row that
     // holds them: the line takes the slack on the left, the pill stands at
     // the right end, and the list takes a line of its own under them.
     <div
-      ref={setRowElement}
       className="contents"
       data-testid="courier-working-line"
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
@@ -151,29 +146,23 @@ export function CourierWorkingLine(props: {
           )}
         </span>
       )}
-      {shownList === null ? null : (
+      {shownList === null || self === null ? null : (
         // A card of its own, with the phone's switcher over the two lists at
-        // its top, no taller than the room its pane has left. It lies over
-        // the conversation, the gap above it included.
+        // its top, no taller than the room its pane has left.
         <div
-          {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
-          className="order-last basis-full pt-2"
+          ref={setCard}
+          className="order-last flex max-h-(--row-card-room) basis-full flex-col overflow-hidden rounded-2xl border border-input bg-card"
         >
-          <div
-            ref={setCard}
-            className="flex max-h-(--row-card-room) flex-col overflow-hidden rounded-2xl border border-input bg-card"
-          >
-            <ChatDockPhoneSwitcher />
-            <CourierWorkerList
-              epicId={epicId}
-              chatId={chatId}
-              list={shownList}
-              listId={listId}
-              workers={workers[shownList]}
-              stopTargets={props.stopTargets}
-              self={props.self}
-            />
-          </div>
+          <ChatDockPhoneSwitcher />
+          <CourierWorkerList
+            epicId={epicId}
+            chatId={chatId}
+            list={shownList}
+            listId={listId}
+            workers={workers[shownList]}
+            stopTargets={props.stopTargets}
+            self={self}
+          />
         </div>
       )}
     </div>
@@ -312,6 +301,7 @@ export function CourierWorkerList(props: {
   const tab = phoneLine === null ? null : phoneLine.tab;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -354,11 +344,11 @@ export function CourierWorkerList(props: {
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own: never taller than half the pane, nor
-      // than the room the dock has left above the message box.
-      // One grid whose columns every row shares (each row is a subgrid of
-      // it): the harness icon; the title, taking what is left; the state, as wide as the widest state up to
+      // Capped, and in the dock fitted to the room the pane has left, so a
+      // long list leaves the conversation, its chip and the message box in
+      // view and scrolls on its own. One grid whose columns every row
+      // shares (each row is a subgrid of it): the harness icon; the title,
+      // taking what is left; the state, as wide as the widest state up to
       // 40% of the row, so every state starts at one x; and, in the working
       // list, Stop, whose column is there on every row so the states do not
       // move when it shows. The outer columns are sized by their content:

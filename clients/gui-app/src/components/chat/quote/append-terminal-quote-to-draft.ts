@@ -7,12 +7,11 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import {
-  createEmptyNewConversationContent,
-  useNewConversationModalStore,
-} from "@/stores/epics/new-conversation-modal-store";
 
-import { appendBlocks } from "./append-quote-to-draft";
+import {
+  appendBlocks,
+  appendBlocksToNewConversationDraft,
+} from "./append-quote-to-draft";
 
 const LINE_BREAK_REGEX = /\r\n?|\n/;
 
@@ -94,27 +93,16 @@ export function appendTerminalQuoteToDraft(
 /**
  * The same two blocks, appended to the new-conversation modal's per-epic draft
  * instead of an existing chat's - the quote path for a chat that does not exist
- * yet. The modal seeds its composer from this store when its body mounts, so
- * this must be written BEFORE the open request or the composer opens empty.
- *
- * The caret is dropped rather than moved: the blocks land at the end of the
- * draft, and the composer's `autofocus: "end"` then puts the user straight
- * after the chip's trailing space - the same place the chat-draft path leaves
- * them. Keeping a remembered caret would drop them back wherever they last
- * were in an older draft, above the quote they just took.
+ * yet. The caret lands after the chip's trailing space, the same place the
+ * chat-draft path leaves it.
  */
 export function appendTerminalQuoteToNewConversationDraft(
   quote: TerminalQuote,
 ): void {
-  const store = useNewConversationModalStore.getState();
-  const current =
-    store.draftPatchesByEpicId[quote.epicId]?.content ??
-    createEmptyNewConversationContent();
-  store.setContent(
+  appendBlocksToNewConversationDraft(
     quote.epicId,
-    appendBlocks(current, buildTerminalQuoteBlocks(quote)),
+    buildTerminalQuoteBlocks(quote),
   );
-  store.clearSelection(quote.epicId);
 }
 
 /**

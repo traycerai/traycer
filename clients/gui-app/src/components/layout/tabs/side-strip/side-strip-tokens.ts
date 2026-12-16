@@ -48,12 +48,18 @@ export const SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX =
  * the waiting pulse's 8px ring. Expanded rows sit 2px apart; the rail's tiles
  * 8px apart, the rhythm of the rail below its divider (Home, then the tiles,
  * each 8px on from the last).
+ *
+ * `relative`: the list is the containing block of what its rows position
+ * absolutely, such as a section heading's hidden spoken label, so they scroll
+ * and clip with it. Placed against the strip instead, a label far down a long
+ * list sits below the window and gives the page a scroll range that moves the
+ * whole app.
  */
 export const SIDE_STRIP_LIST_CLASS: Readonly<
   Record<SideTabRowVariant, string>
 > = {
-  expanded: "flex flex-col gap-0.5 p-2",
-  collapsed: "flex flex-col gap-2 p-2",
+  expanded: "relative flex flex-col gap-0.5 p-2",
+  collapsed: "relative flex flex-col gap-2 p-2",
 };
 /** One expanded row: 32px tall, 8px radius, 8px padding and gap. */
 export const SIDE_TAB_ROW_CLASS = "h-8 rounded-lg px-2 gap-2";

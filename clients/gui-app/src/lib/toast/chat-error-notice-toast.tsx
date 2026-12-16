@@ -5,7 +5,8 @@ import {
   OTHER_PERSON_IN_CUT_CODE,
   type ChatErrorNotice,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { UNCHECKED_REPORT_CONTEXT } from "@/lib/bots-in-tasks/chat-powers";
+import { uncheckedReportContext } from "@/lib/bots-in-tasks/chat-powers";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   createReportIssueContext,
   type ReportIssueContext,
@@ -29,10 +30,14 @@ export const CHAT_ACTION_REPORT_CONTEXT = createReportIssueContext({
   source: "Agent",
 });
 
-/** `keepsLineBreaks`: built from the removed-account code, whose app words follow "Was removed" on the next line. */
+/**
+ * `keepsLineBreaks`: built from the removed-account code, whose app words follow "Was removed" on the next line.
+ * `chatKind`: the kind of the chat the notice is about, which its report names it by.
+ */
 export function showErrorNoticeToast(
   notice: ChatErrorNotice,
   keepsLineBreaks: boolean,
+  chatKind: ChatTitleKind,
 ): void {
   const text = notice.message.length > 0 ? notice.message : "Action failed.";
   // A send or a queued message over the per-message file cap. The person's
@@ -92,7 +97,7 @@ export function showErrorNoticeToast(
   // as that chat, as its tile's notice reports it.
   const report =
     notice.code === CHAT_NOT_CHECKED_CODE
-      ? UNCHECKED_REPORT_CONTEXT
+      ? uncheckedReportContext(chatKind)
       : CHAT_ACTION_REPORT_CONTEXT;
   const shownId = showToastForSeverity(notice.severity, message, {
     options,

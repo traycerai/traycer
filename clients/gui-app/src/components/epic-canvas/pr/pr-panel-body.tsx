@@ -1,3 +1,4 @@
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   useCallback,
@@ -63,6 +64,10 @@ import {
   usePrPanelStore,
   type PrStateFilter,
 } from "@/stores/epics/pr-panel-store";
+import {
+  useNewTaskHandoff,
+  useTaskInventoryLoading,
+} from "@/stores/epics/use-new-task-handoff";
 import { PrSearchTermsContext } from "@/components/epic-canvas/pr/pr-search-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -70,6 +75,18 @@ import {
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+
+function EmptyTaskPullRequests() {
+  return (
+    <SidebarPanelEmptyState
+      icon={GitPullRequest}
+      title="No pull requests found for this task yet"
+      description="PRs are discovered from the branches agents worked on."
+      action={null}
+      testId="pr-panel-empty"
+    />
+  );
+}
 
 /**
  * The panel follows the canvas host: every host serves the same cloud-backed
@@ -81,9 +98,12 @@ import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar
 export function PrPanelBody(props: LeftPanelSlotProps): ReactNode {
   const canvasHostId = useCanvasHostId();
   const streamBinding = useSurfaceHostStreamBinding(canvasHostId);
+  const opening = useNewTaskHandoff(props.epicId) !== null;
+  const handle = useMaybeOpenEpicHandle();
+  if (opening && handle === null) return <EmptyTaskPullRequests />;
   return (
     <StreamRuntimeContext.Provider value={streamBinding}>
-      <PrPanelBodyLive {...props} hostId={canvasHostId} />
+      <PrPanelBodyLive {...props} hostId={canvasHostId} opening={opening} />
     </StreamRuntimeContext.Provider>
   );
 }
@@ -91,6 +111,7 @@ export function PrPanelBody(props: LeftPanelSlotProps): ReactNode {
 function PrPanelBodyLive(
   props: LeftPanelSlotProps & {
     readonly hostId: string | null;
+    readonly opening: boolean;
   },
 ): ReactNode {
   const hostId = props.hostId;
@@ -110,6 +131,12 @@ function PrPanelBodyLive(
     mode: "foreground",
     enabled,
   });
+
+  const loading = useTaskInventoryLoading(
+    props.epicId,
+    props.opening,
+    subscription.isPending,
+  );
 
   // Presence is recorded under the host that served these rows, which is the
   // key the rail reads it back under.
@@ -142,7 +169,7 @@ function PrPanelBodyLive(
             items={subscription.data?.items ?? []}
             sourceStatus={subscription.data?.sourceStatus ?? null}
             error={subscription.error}
-            isPending={subscription.isPending}
+            isPending={loading}
             hasCachedData={subscription.data !== null}
           />
         ) : null}
@@ -295,17 +322,7 @@ export function PrPanelBodyContent(props: {
     props.error,
   );
 
-  if (bannerState.showEmpty) {
-    return (
-      <SidebarPanelEmptyState
-        icon={GitPullRequest}
-        title="No pull requests found for this task's agents yet"
-        description="PRs are discovered from the branches agents worked on."
-        action={null}
-        testId="pr-panel-empty"
-      />
-    );
-  }
+  if (bannerState.showEmpty) return <EmptyTaskPullRequests />;
 
   return (
     <div

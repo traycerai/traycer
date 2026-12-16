@@ -60,6 +60,7 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
 import {
+  preparingDraft,
   stagedSandboxProvedGone,
   stagedSandboxRested,
   type StagedSandbox,
@@ -507,7 +508,7 @@ function SandboxFailureExitActions(props: {
         onClick={actions.onChooseAnotherHost}
       />
       <LineButton
-        label={CANCEL_THE_MESSAGE}
+        label={preparingDraft(props.stage) ? "Cancel" : CANCEL_THE_MESSAGE}
         testId={`${props.prefix}-cancel`}
         onClick={actions.onCancel}
       />

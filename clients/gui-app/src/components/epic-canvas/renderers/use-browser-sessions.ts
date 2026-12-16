@@ -42,6 +42,7 @@ import {
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
+import { useTaskCreatePending } from "@/stores/home/pending-task";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 /**
@@ -119,12 +120,17 @@ export function useBrowserSessions(
   const transportReady = hostStreamTransportKeyFor(hostEntry, userId) !== null;
   const ownerIdentityKey = remoteAwareOwnerIdentityKey(hostEntry, userId);
   const openTransport = useDurableStreamTransportFactory();
+  // A task whose create the host has not answered does not exist there yet:
+  // its inventory is not asked for until it does.
+  const createPending = useTaskCreatePending(
+    scope.kind === "epic" ? scope.epicId : null,
+  );
   const owner = useMemo<BrowserSessionsOwner | null>(
     () =>
-      hostId === null || ownerIdentityKey === null
+      hostId === null || ownerIdentityKey === null || createPending
         ? null
         : { hostId, identityKey: ownerIdentityKey },
-    [hostId, ownerIdentityKey],
+    [createPending, hostId, ownerIdentityKey],
   );
   const ownerCoordinatorKey =
     owner === null ? null : browserSessionsCoordinatorKey(scope, owner);

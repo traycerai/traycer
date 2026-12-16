@@ -63,6 +63,7 @@ function owner(
     refused: false,
     dock: null,
     dockRows: null,
+    lowerRowsDrawn: () => undefined,
     update: () => undefined,
     clear: () => undefined,
     settle: () => undefined,

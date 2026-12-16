@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Eye } from "lucide-react";
+import { Eye, EyeClosed } from "lucide-react";
 import { CourierViewEyeScopeContext } from "@/components/courier/courier-view-eye-scope";
 import { ViewEyeRoomContext } from "@/components/courier/view-eye-room";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -314,13 +314,13 @@ export function NewBotsDetailedViewToggle(): ReactNode {
 
 /**
  * The switch between a chat's conversation (the focused view) and Detailed
- * view. At rest an eye only: plain in the focused view, pressed in Detailed
- * view. Where it has room (outside a `ViewEyeSlot`, or in one wide enough) it
- * opens to the left to the words naming the view the person is in while the
- * pointer is over it or it has keyboard focus, and for two seconds after a
- * tap on a touch screen, which has neither; where it has not, the same words
- * are its tooltip. Its name says what a press does. It is one button in both
- * views, so the focus stays on it across a switch.
+ * view. At rest an eye only: shut and plain in the focused view, open and
+ * pressed in Detailed view. Where it has room (outside a `ViewEyeSlot`, or in
+ * one wide enough) it opens to the left to the words naming the view the
+ * person is in while the pointer is over it or it has keyboard focus, and for
+ * two seconds after a tap on a touch screen, which has neither; where it has
+ * not, the same words are its tooltip. Its name says what a press does. It is
+ * one button in both views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
   readonly detailed: boolean;
@@ -400,7 +400,11 @@ function ViewEye(props: {
             onSwitch(!detailed);
           }}
         >
-          <Eye className="size-3.5" aria-hidden />
+          {detailed ? (
+            <Eye className="size-3.5" aria-hidden />
+          ) : (
+            <EyeClosed className="size-3.5" aria-hidden />
+          )}
           {roomy ? (
             <span
               aria-hidden

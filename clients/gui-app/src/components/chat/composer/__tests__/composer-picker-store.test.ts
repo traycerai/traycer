@@ -612,6 +612,21 @@ describe("composer picker store", () => {
     expect(store.getState().knownSlashCommands).toBe(commands);
   });
 
+  it("keeps the text-only flag through close and reset", () => {
+    const store = createComposerPickerStore();
+    expect(store.getState().textOnly).toBe(false);
+    store.getState().setTextOnly(true);
+    open(store, "src", NOOP_COMMIT);
+
+    store.getState().close();
+    expect(store.getState().textOnly).toBe(true);
+    store.getState().reset();
+    expect(store.getState().textOnly).toBe(true);
+
+    store.getState().setTextOnly(false);
+    expect(store.getState().textOnly).toBe(false);
+  });
+
   it("updateRange ignores no-op updates", () => {
     const store = createComposerPickerStore();
     open(store, "src", NOOP_COMMIT);

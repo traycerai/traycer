@@ -543,9 +543,9 @@ describe("toastFromHostError", () => {
     toastFromHostError(
       new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
-        message: "host.notifications.resolve is not supported",
-        requestId: "req-unsupported-resolve",
-        method: "host.notifications.resolve",
+        message: "host.notifications.markRead is not supported",
+        requestId: "req-unsupported-mark-read",
+        method: "host.notifications.markRead",
         fatalDetails: {
           code: "E_HOST_UNSUPPORTED",
           reason: "Method not advertised by this host",
@@ -717,7 +717,7 @@ describe("toastFromHostError", () => {
       code: "E_HOST_UNSUPPORTED",
       message: "host claimed by another account",
       requestId: "req-claimed-unsupported",
-      method: "host.notifications.resolve",
+      method: "host.notifications.markRead",
       fatalDetails: {
         code: "E_HOST_UNSUPPORTED",
         reason: "host claimed by another account",

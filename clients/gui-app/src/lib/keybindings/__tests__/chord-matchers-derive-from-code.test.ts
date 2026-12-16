@@ -102,6 +102,9 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
  */
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
+  // Tab, arrows, Home, End and plain Enter walk and pick rows in the open
+  // target list; named navigation and activation keys, not registered chords.
+  "desktop/src/electron-main/browser-view/annotation/browser-annotation-target-picker.ts": 8,
   // A key the debugger delivers is the person's own when it matches one the
   // tab is sending on their behalf: both `key`s are compared with the rest of
   // the chord. An identity check between two events, not a registered chord.
@@ -233,6 +236,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
+  // Enter repeats are ignored in the open form and Escape dismisses it;
+  // both are named non-printable keys, not registered shortcut identity.
+  "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

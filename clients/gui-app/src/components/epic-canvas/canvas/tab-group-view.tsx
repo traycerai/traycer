@@ -712,13 +712,8 @@ export interface ActiveTabBodyProps {
 // already refuses to distinguish them.
 const CHAT_SESSION_NOT_VISIBLE_CODE = "CHAT_NOT_VISIBLE";
 
-/**
- * The revoked banner's clone handler. Module-level so it is reference-stable,
- * and a no-op because that banner declares `offersClone: false` and therefore
- * never renders a control that could call it - the prop exists only because
- * `ChatDeadTileBanner` is shared with the three reasons that DO offer it.
- */
-const noopClone = (): void => undefined;
+// A revoked chat has no recovery action.
+const noopBannerAction = (): void => undefined;
 
 /**
  * CONSISTENCY over ref provenance (user ruling, 2026-08-09): a live chat tab
@@ -2640,7 +2635,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // premise is that there is a readable copy to show under the banner, and a
   // revocation is precisely the loss of permission to read one. Rendering the
   // banner ALONE is the honest end state - no transcript, and (per
-  // `offersClone`) no clone offer that would fail on the first read.
+  // `offersAction`) no clone offer that would fail on the first read.
   if (isRetractedAsRevoked) {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -2649,8 +2644,8 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           hostLabel={ownerHostLabel}
           reason="chat-no-longer-shared"
           // All moot for this reason: the revoked copy never varies by owner
-          // and declares `offersClone: false`, so no owner flag can render
-          // anything. Passed as the do-nothing values, like `noopClone`.
+          // and declares `offersAction: false`, so no owner flag can render
+          // anything. Passed as the do-nothing values, like `noopBannerAction`.
           ownedByViewer
           ownerName={null}
           cloneTargetLabel={null}
@@ -2658,8 +2653,8 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           showsPublishedCopy={false}
           continueTargetLabel={null}
           chatKind={revokedChatKind}
-          onClone={noopClone}
-          cloning={false}
+          onAction={noopBannerAction}
+          actionPending={false}
           className={undefined}
           testId={`chat-dead-tile-${activeTab.id}`}
         />

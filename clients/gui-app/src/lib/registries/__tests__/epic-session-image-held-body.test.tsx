@@ -109,27 +109,6 @@ vi.mock(
 vi.mock("@/components/epic-canvas/renderers/use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
-vi.mock(
-  "@/components/epic-canvas/renderers/artifact-quote/artifact-quote-popover",
-  () => ({
-    ArtifactQuotePopover: () => null,
-  }),
-);
-vi.mock(
-  "@/components/epic-canvas/renderers/artifact-quote/use-artifact-quote-surface",
-  () => ({
-    useArtifactQuoteSurface: () => ({
-      isOpen: false,
-      snapshot: null,
-      action: null,
-      actions: {
-        quoteToChat: () => undefined,
-        quoteToNewChat: () => undefined,
-      },
-      dismiss: () => undefined,
-    }),
-  }),
-);
 
 const CURRENT_MINORS = { pool: 5, computer: 5 };
 const BASE = "published words";

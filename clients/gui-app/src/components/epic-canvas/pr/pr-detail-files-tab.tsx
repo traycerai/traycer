@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
+import type { PrQuoteTo } from "@/lib/pr/pr-quote";
 import { PrDetailFilesChanged } from "@/components/epic-canvas/pr/pr-detail-sections";
 import { PrExternalGitHubLink } from "@/components/epic-canvas/pr/pr-external-github-link";
 
@@ -33,8 +34,7 @@ export function PrDetailFilesTab(props: {
   readonly files: PrFilesSection;
   readonly viewTabId: string;
   readonly hostId: string;
-  /** `null` when no chat is selected to send to, which disables the row action. */
-  readonly onQuoteFile: ((file: PrChangedFile) => void) | null;
+  readonly quoteFile: PrQuoteTo<PrChangedFile> | null;
 }): ReactNode {
   return (
     <PrDetailFilesChanged
@@ -42,7 +42,7 @@ export function PrDetailFilesTab(props: {
       prUrl={props.core.prUrl}
       additions={props.core.additions}
       deletions={props.core.deletions}
-      onQuoteFile={props.onQuoteFile}
+      quoteFile={props.quoteFile}
       headerAction={
         <PrOpenDiffButton
           core={props.core}

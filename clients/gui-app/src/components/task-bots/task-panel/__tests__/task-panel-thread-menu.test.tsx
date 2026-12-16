@@ -1094,6 +1094,23 @@ describe("a thread row with no menu", () => {
     fireEvent.contextMenu(row);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
+
+  it("reports a set-aside thread as a thread", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderTab("bots", false);
+    setAside([LIVE]);
+
+    fireEvent.click(
+      within(screen.getAllByTestId("task-panel-thread-row")[0]).getByRole(
+        "button",
+        { name: "Report issue" },
+      ),
+    );
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "This thread couldn't be updated",
+    );
+  });
 });
 
 describe("an archived set-aside thread", () => {
@@ -1124,6 +1141,23 @@ describe("an archived set-aside thread", () => {
       ).not.toBeNull();
     },
   );
+
+  it("reports itself as a thread", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    showArchived(true);
+    renderTab("bots", false);
+    setAside(["t-old"]);
+
+    const row = screen
+      .getAllByTestId("task-panel-archived-thread-row")
+      .find((candidate) => candidate.dataset.chatId === "t-old");
+    if (row === undefined) throw new Error("no archived thread row");
+    fireEvent.click(within(row).getByRole("button", { name: "Report issue" }));
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "This thread couldn't be updated",
+    );
+  });
 });
 
 describe("a live thread that turns set-aside while its menu is open", () => {

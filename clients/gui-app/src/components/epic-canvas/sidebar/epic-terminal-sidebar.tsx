@@ -50,6 +50,7 @@ import {
 } from "@/components/ui/sidebar";
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { NewTerminalPicker } from "@/components/epic-canvas/sidebar/new-terminal-picker";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TerminalsPanelSkeleton } from "@/components/epic-canvas/skeletons/terminals-panel-skeleton";
 import {
@@ -109,20 +110,70 @@ const TERMINALS_TEST_ID_PREFIX = "epic-terminal-sidebar";
 export function TerminalsPanelBody(props: LeftPanelSlotProps) {
   // Live body is split out so `useTerminalList` (a host RPC) is only
   // mounted post-snapshot, not while the epic store is still hydrating.
+  const opening = useNewTaskHandoff(props.epicId);
+  // The snapshot starts the terminal query. Keep the visible empty list until
+  // that separate inventory answers, even if the bot arrived in the snapshot.
+  const [emptyUntilListed, setEmptyUntilListed] = useState(
+    opening?.epicId ?? null,
+  );
+  const listed = useCallback(() => setEmptyUntilListed(null), []);
   return (
-    <SnapshotGate skeleton={TERMINALS_PANEL_SKELETON}>
-      <TerminalsPanelBodyLive epicId={props.epicId} tabId={props.tabId} />
+    <SnapshotGate
+      skeleton={
+        opening === null ? TERMINALS_PANEL_SKELETON : <EmptyTaskTerminals />
+      }
+    >
+      <TerminalsPanelBodyLive
+        epicId={props.epicId}
+        tabId={props.tabId}
+        onFirstList={emptyUntilListed === props.epicId ? listed : null}
+      />
     </SnapshotGate>
   );
 }
 
+function EmptyTaskTerminals() {
+  return (
+    <TerminalPanelFrame>
+      <TerminalsEmptyState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
+    </TerminalPanelFrame>
+  );
+}
+
+function TerminalPanelFrame({
+  children,
+}: {
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <SidebarContent className="min-h-0">
+      <SidebarGroup className="min-h-0 flex-1">
+        <SidebarGroupContent className="flex min-h-0 flex-1 flex-col">
+          {children}
+        </SidebarGroupContent>
+      </SidebarGroup>
+    </SidebarContent>
+  );
+}
+
 function TerminalsPanelBodyLive(props: {
+  readonly onFirstList: (() => void) | null;
   readonly epicId: string;
   readonly tabId: string;
 }) {
   const { epicId, tabId } = props;
   const panel = useEpicTerminalsPanel({ epicId });
   const { openTile } = useEpicTileNavigation();
+
+  const { onFirstList } = props;
+  const firstListPending =
+    panel.isLoading &&
+    !panel.isError &&
+    panel.rows.length === 0 &&
+    panel.failedCreates.length === 0;
+  useEffect(() => {
+    if (!firstListPending) onFirstList?.();
+  }, [firstListPending, onFirstList]);
 
   const prepareOpenRow = panel.prepareOpenRow;
   const openExisting = useCallback(
@@ -149,18 +200,15 @@ function TerminalsPanelBodyLive(props: {
   );
 
   return (
-    <SidebarContent className="min-h-0">
-      <SidebarGroup className="min-h-0 flex-1">
-        <SidebarGroupContent className="flex min-h-0 flex-1 flex-col">
-          <TerminalSidebarBody
-            panel={panel}
-            epicId={epicId}
-            tabId={tabId}
-            onOpen={openExisting}
-          />
-        </SidebarGroupContent>
-      </SidebarGroup>
-    </SidebarContent>
+    <TerminalPanelFrame>
+      <TerminalSidebarBody
+        panel={panel}
+        showLoading={onFirstList === null && panel.isLoading}
+        epicId={epicId}
+        tabId={tabId}
+        onOpen={openExisting}
+      />
+    </TerminalPanelFrame>
   );
 }
 
@@ -181,6 +229,7 @@ export function TerminalsPanelActions(props: LeftPanelSlotProps) {
 }
 
 interface TerminalSidebarBodyProps {
+  readonly showLoading: boolean;
   readonly panel: EpicTerminalsPanel;
   readonly epicId: string;
   readonly tabId: string;
@@ -215,7 +264,7 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
       />
     );
   }
-  if (panel.isLoading) {
+  if (props.showLoading) {
     return <TerminalsLoadingState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />;
   }
   if (panel.isError) {
