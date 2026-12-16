@@ -93,6 +93,7 @@ import {
   EmptyArtifacts,
   ArtifactTreePanelBody,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import { artifactFolderKeysIn } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
 import {
   useNewTaskHandoff,
@@ -2126,9 +2127,19 @@ function useCollapseAllPanelAction(
     ancestorIdsOfActive,
   );
   const collapseAll = useEpicSidebarExpansionStore((s) => s.collapseAll);
+  const epicHandle = useOpenEpicHandle();
   return useCallback(() => {
-    collapseAll(tabId, panelId, expandedIds);
-  }, [collapseAll, expandedIds, panelId, tabId]);
+    if (panelId !== "artifacts") {
+      collapseAll(tabId, panelId, expandedIds);
+      return;
+    }
+    // Every folder closes, as every root does, including one the active
+    // artifact, a reveal or a filter holds open.
+    const folderKeys = artifactFolderKeysIn(
+      epicHandle.store.getState().artifacts,
+    );
+    collapseAll(tabId, panelId, new Set([...expandedIds, ...folderKeys]));
+  }, [collapseAll, epicHandle, expandedIds, panelId, tabId]);
 }
 
 export function TreePanelActions(props: TreePanelActionsProps) {
@@ -2324,6 +2335,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       disabledTypes={undefined}
       disabled={artifactsAddDisabled}
       disabledTooltip={artifactsDisabledTooltip}
+      onCloseAutoFocus={undefined}
     >
       <Button
         type="button"

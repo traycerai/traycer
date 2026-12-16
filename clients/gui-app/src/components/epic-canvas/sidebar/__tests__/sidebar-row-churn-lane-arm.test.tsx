@@ -43,6 +43,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
@@ -54,26 +55,31 @@ import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-
 
 const rowRenders = vi.hoisted(() => new Map<string, number>());
 
-vi.mock(
-  "@/components/epic-canvas/sidebar/epic-sidebar-filter",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/epic-canvas/sidebar/epic-sidebar-filter")
-      >();
-    return {
-      ...actual,
-      // Counts, then delegates - every `ArtifactNode` calls this once per render.
-      useFilteredPanelChildIds: (
-        parentId: string,
-        treeFilter: (type: string | null | undefined) => boolean,
-      ): readonly string[] => {
-        rowRenders.set(parentId, (rowRenders.get(parentId) ?? 0) + 1);
-        return actual.useFilteredPanelChildIds(parentId, treeFilter);
-      },
-    };
-  },
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
 );
+
+vi.mock("@/stores/epics/canvas/canvas-selectors", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/stores/epics/canvas/canvas-selectors")
+    >();
+  return {
+    ...actual,
+    // Counts, then delegates. Every `ArtifactNode` calls this once per
+    // render, unconditionally, with its own id, so the tally is that row's
+    // render count.
+    useIsActiveEpicArtifact: (
+      tabId: string | undefined,
+      nodeId: string,
+    ): boolean => {
+      rowRenders.set(nodeId, (rowRenders.get(nodeId) ?? 0) + 1);
+      return actual.useIsActiveEpicArtifact(tabId, nodeId);
+    },
+  };
+});
 
 const EPIC_ID = "epic-lane-arm-row-churn";
 const TAB_ID = "tab-lane-arm";
@@ -83,7 +89,7 @@ const ROW_IDS: readonly string[] = Array.from(
   { length: 40 },
   (_unused, index) => `art-${index + 1}`,
 );
-const BUMPED_IDS: readonly string[] = ROW_IDS.slice(0, 12);
+const BUMPED_COUNT = 12;
 
 function statusSnapshot(): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
@@ -220,59 +226,79 @@ describe("the sidebar rows, on the lane arm", () => {
   const opened: OpenedStoreForTest[] = [];
 
   afterEach(() => {
+    useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
     for (const handle of opened.splice(0)) handle.dispose();
     cleanup();
     rowRenders.clear();
   });
 
-  it("holds every row still when twelve records are stamped", () => {
-    const rig = createLaneRig();
-    opened.push(rig.handle);
-    rig.open();
-    rig.publish(new Map(), 1);
+  it.each([
+    ["no filter is on", false],
+    ["a kind filter is on", true],
+  ] as const)(
+    "holds every row still when twelve records are stamped and %s",
+    (_label, filtered) => {
+      if (filtered) {
+        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
+      }
+      const rig = createLaneRig();
+      opened.push(rig.handle);
+      rig.open();
+      rig.publish(new Map(), 1);
 
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <EpicSessionContext.Provider value={rig.handle}>
-          <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
-    // Every row mounted, so a later "unchanged" reading is a row that held
-    // still rather than one that was never there.
-    expect(
-      ROW_IDS.filter((id) => (rowRenders.get(id) ?? 0) > 0).length,
-    ).toEqual(ROW_IDS.length);
-    const before = new Map(rowRenders);
-    const titlesBefore = ROW_IDS.map(
-      (id) => rig.handle.store.getState().tree.nodeById[id].title,
-    );
-
-    act(() => {
-      rig.publish(
-        new Map(BUMPED_IDS.map((id, index) => [id, 500 + index] as const)),
-        2,
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext.Provider value={rig.handle}>
+            <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
       );
-    });
+      // Every row mounted, so a later "unchanged" reading is a row that held
+      // still rather than one that was never there.
+      expect(
+        ROW_IDS.filter((id) => (rowRenders.get(id) ?? 0) > 0).length,
+      ).toEqual(ROW_IDS.length);
+      const before = new Map(rowRenders);
+      // The twelve at the head of the recency order, stamped so that they keep
+      // it: a row's place is part of what it draws, so a stamp that reordered
+      // the list would re-render the rows that moved, which is not this claim.
+      const rootsBefore = rig.handle.store.getState().tree.rootIds;
+      const bumpedIds = rootsBefore.slice(0, BUMPED_COUNT);
+      const titlesBefore = ROW_IDS.map(
+        (id) => rig.handle.store.getState().tree.nodeById[id].title,
+      );
 
-    // Non-vacuity, and it is the whole point of paying for this arm: the stamps
-    // reached the TREE with no structural key having moved - which is the thing
-    // the doc arm's incremental path would NOT have done - and left the titles
-    // alone.
-    const nodesAfter = rig.handle.store.getState().tree.nodeById;
-    expect(ROW_IDS.map((id) => nodesAfter[id].title)).toEqual(titlesBefore);
-    expect(BUMPED_IDS.map((id) => nodesAfter[id].updatedAt)).toEqual(
-      BUMPED_IDS.map((_unused, index) => 500 + index),
-    );
+      act(() => {
+        rig.publish(
+          new Map(
+            bumpedIds.map(
+              (id, index) => [id, 500 + BUMPED_COUNT - index] as const,
+            ),
+          ),
+          2,
+        );
+      });
 
-    // THE PIN. An artifact row displays no timestamp, so a flat zero is the
-    // honest assertion here - not the 28 bystanders, and not the 12 whose own
-    // records moved.
-    const rerendered = ROW_IDS.filter(
-      (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
-    );
-    expect({ rowsThatRerendered: rerendered.length }).toEqual({
-      rowsThatRerendered: 0,
-    });
-  });
+      // Non-vacuity, and it is the whole point of paying for this arm: the stamps
+      // reached the TREE with no structural key having moved - which is the thing
+      // the doc arm's incremental path would NOT have done - and left the titles
+      // alone.
+      const nodesAfter = rig.handle.store.getState().tree.nodeById;
+      expect(ROW_IDS.map((id) => nodesAfter[id].title)).toEqual(titlesBefore);
+      expect(bumpedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(
+        bumpedIds.map((_unused, index) => 500 + BUMPED_COUNT - index),
+      );
+      expect(rig.handle.store.getState().tree.rootIds).toEqual(rootsBefore);
+
+      // THE PIN. An artifact row displays no timestamp, so a flat zero is the
+      // honest assertion here - not the 28 bystanders, and not the 12 whose own
+      // records moved.
+      const rerendered = ROW_IDS.filter(
+        (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
+      );
+      expect({ rowsThatRerendered: rerendered.length }).toEqual({
+        rowsThatRerendered: 0,
+      });
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { createContext, use, useEffect } from "react";
+import { createContext, use, useCallback, useEffect, useState } from "react";
 
 /**
  * Keeps an open overlay's anchor in the page.
@@ -47,4 +47,44 @@ export function useOverlayAnchorHold(open: boolean): void {
     if (hold === null || !open) return;
     return hold();
   }, [hold, open]);
+}
+
+/**
+ * A menu whose close never hands focus back (its content never mounted) is
+ * released after this long.
+ */
+const MENU_CLOSE_HOLD_LIMIT_MS = 1_000;
+
+/**
+ * Holds the surrounding anchor while a menu is open, and after it closes until
+ * it has given focus back to its trigger. Radix returns that focus only when
+ * the menu's content unmounts, after its closing animation; released at the
+ * close, the anchor could leave first and take the trigger with it, dropping
+ * focus to the page. Pass the returned handler as the content's
+ * `onCloseAutoFocus`: the trigger is focused right after it runs, and a
+ * windowed list keeps its focused row from then on.
+ */
+export function useMenuAnchorHold(open: boolean): (event: Event) => void {
+  const [closing, setClosing] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    setClosing(!open);
+  }
+  useOverlayAnchorHold(open || closing);
+  useEffect(() => {
+    if (!closing) return;
+    const limit = window.setTimeout(() => {
+      setClosing(false);
+    }, MENU_CLOSE_HOLD_LIMIT_MS);
+    return () => {
+      window.clearTimeout(limit);
+    };
+  }, [closing]);
+  return useCallback(() => {
+    // After the trigger has taken focus, which follows this handler.
+    queueMicrotask(() => {
+      setClosing(false);
+    });
+  }, []);
 }
