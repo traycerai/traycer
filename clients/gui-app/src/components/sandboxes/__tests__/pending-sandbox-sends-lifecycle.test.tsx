@@ -51,6 +51,11 @@ import {
   openTask,
 } from "./pending-sandbox-send-fixture";
 
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -86,6 +91,10 @@ import type {
 
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   MESSAGE_CONTENT,
@@ -154,6 +163,10 @@ import {
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+
+afterEach(() => {
+  act(() => useSetupAfter.setState(new Map(), true));
+});
 
 describe("a pending chat create", () => {
   it("keeps the send and its stage until the sandbox accepts the create", async () => {
@@ -3400,6 +3413,54 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   const storedClaim = () =>
     usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch;
+
+  it("withholds stale setup remedies until a new matching read, then replays the same claim once settings are ready", async () => {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    const client = new QueryClient();
+    const answer = async (row: SandboxSummary, time: number) => {
+      const response = { sandboxes: [row] };
+      await client.fetchQuery(
+        sandboxListQueryOptions(
+          {
+            listSandboxes: () =>
+              Promise.resolve({ kind: "ok" as const, response }),
+          },
+          "u-viewer",
+          true,
+        ),
+      );
+      mocks.setupAnswer = response;
+      answerSandboxRows(response.sandboxes, time);
+      await settleAsyncWork();
+    };
+    observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    await answer({ ...rowIn("awake"), guestConfigured: false }, FRESH);
+    mount();
+    const line = await screen.findByTestId("pending-sandbox-dispatch");
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({ input });
+    expect(line.textContent).toContain("Waiting for the sandbox");
+    expect(screen.queryByTestId("pending-sandbox-dispatch-retry")).toBeNull();
+    await answer(rowIn("awake"), FRESH + 1);
+    act(() =>
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set()),
+    );
+    await settleAsyncWork();
+    expect(line.textContent).toContain("Waiting for the sandbox");
+    await answer(rowOn("awake"), FRESH + 2);
+    expect(createChatCalls()).toEqual([]);
+    expect(storedClaim()).toMatchObject({ input });
+    mocks.settingsStatus = { principal: { kind: "personal" }, items: [] };
+    await answer(rowIn("awake"), FRESH + 3);
+    expect(createChatCalls()).toEqual([]);
+    mocks.settingsStatus = undefined;
+    await answer(rowIn("awake"), FRESH + 4);
+    await waitForCreateChats(1);
+    await answer(rowIn("awake"), FRESH + 5);
+    expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
 
   it("records the wake's failure code with the wake blocker, and a later failure without one removes it", async () => {
     await failClaimedWake(

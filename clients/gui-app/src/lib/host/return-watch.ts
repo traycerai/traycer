@@ -1,3 +1,7 @@
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -119,6 +123,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     const authEpoch = authEpochFor(context.credentials);
     const wanted = new Map<string, WantedWatch>();
     const snapshot = options.kernel.snapshot();
+    const offline = new Set<string>();
     const watched = new Set(snapshot.returnWatchHostIds ?? []);
     // A computer whose lease is dead `offline` while its row still reads
     // reachable reads unreachable to every surface bound to it
@@ -127,11 +132,13 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     // computer that comes back would stay unreachable until a reload.
     for (const lease of snapshot.leases) {
       if (lease.status !== "dead" || lease.dead.reason !== "offline") continue;
+      offline.add(lease.hostId);
       const row = options.directory.findById(lease.hostId);
       if (row !== null && hostUnavailability(row) !== "offline") {
         watched.add(lease.hostId);
       }
     }
+    observeSandboxSetup(options.directory.snapshot(), offline);
     for (const hostId of watched) {
       const row = options.directory.findById(hostId);
       if (
@@ -151,8 +158,13 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     return wanted;
   };
 
+  let owner: string | undefined;
   const reconcile = (retryFatal: boolean): void => {
     const context = disposed ? null : options.requestContextProvider.current();
+    if (owner !== context?.identity.userId) {
+      owner = context?.identity.userId;
+      useSetupAfter.setState(new Map(), true);
+    }
     const wanted =
       context === null
         ? new Map<string, WantedWatch>()

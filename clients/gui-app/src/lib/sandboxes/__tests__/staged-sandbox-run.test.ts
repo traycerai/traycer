@@ -111,6 +111,14 @@ import {
   type Script,
   WINDOW_SURFACE_KEY,
 } from "./staged-sandbox-run-harness";
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "./sandbox-host-directory-fixture";
 
 const TEAM_NEW: StagedSandboxTarget = {
   kind: "new",
@@ -195,6 +203,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useSetupAfter.setState(new Map(), true);
   while (directories.length > 0) directories.pop()?.dispose();
 });
 
@@ -1609,6 +1618,77 @@ describe("runStagedSandbox settling", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       NEW_HOST_ID,
     );
+  });
+
+  const offline = offlineSandboxHost(NEW_HOST_ID);
+
+  it.each([true, false])(
+    "uses the guest answer from after reconnect (configured: %s)",
+    async (guestConfigured) => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { auth, deps } = harness(
+        {
+          lists: [
+            listOf(row({ state: "awake", guestConfigured: false })),
+            listOf(row({ state: "awake", guestConfigured })),
+          ],
+          entries: [DIALABLE],
+        },
+        true,
+      );
+
+      observeSandboxSetup([offline], new Set());
+      await run(false, {
+        ...deps,
+        sleep: async (ms) => {
+          expect(stageOf().failure).toBeNull();
+          observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
+          await deps.sleep(ms);
+        },
+      });
+      expect(auth.listReads).toBeGreaterThan(1);
+      if (guestConfigured) expect(stageOf().phase).toBe("handoff");
+      else expect(stageOf().failure?.kind).toBe("settings");
+    },
+  );
+
+  it("does not accept a replacement host's guest answer", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { deps } = harness(
+      {
+        lists: [
+          listOf(
+            row({
+              state: "awake",
+              hostId: "another-host",
+              guestConfigured: true,
+            }),
+          ),
+        ],
+      },
+      true,
+    );
+    await run(false, {
+      ...deps,
+      sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
+    });
+    expect(stageOf().failure?.kind).toBe("timed-out");
+  });
+
+  it("holds a settings receipt when the host goes offline during its read", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { deps } = harness({}, true);
+    const readSettings = vi.fn(() => {
+      observeSandboxSetup([offline], new Set());
+      return Promise.resolve("unsupported" as const);
+    });
+    await run(false, {
+      ...deps,
+      readSettings,
+      sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
+    });
+    expect(readSettings).toHaveBeenCalledTimes(1);
+    expect(stageOf().failure?.kind).toBe("timed-out");
   });
 
   it("keeps polling until the host is dialable, then hands off", async () => {
@@ -3741,10 +3821,12 @@ describe("a setup draft's own stage once its draft is gone", () => {
     const unmount = openSetupDraft(RESTING);
     const { auth, wake, deps } = harness(
       {
+        entries: [{ ...DIALABLE, hostId: RESTING.hostId }],
         lists: [
           listOf(
             row({
               id: RESTING.sandboxId,
+              hostId: RESTING.hostId,
               state: "awake",
               guestConfigured: false,
             }),

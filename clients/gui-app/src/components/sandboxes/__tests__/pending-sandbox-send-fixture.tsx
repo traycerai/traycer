@@ -368,6 +368,7 @@ const mocks = vi.hoisted(() => ({
   hostAnswers: new Map<string, unknown>(),
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
+  setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
@@ -1023,7 +1024,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
       data:
         sandboxListState.pending || sandboxListState.failed
           ? undefined
-          : { sandboxes: mocks.sandboxes },
+          : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes }),
       dataUpdatedAt: mocks.listReadAt,
       refetch: mocks.refetchSandboxes,
       isError: sandboxListState.failed,
@@ -1678,6 +1679,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   mocks.useRuntimeBinding = false;
+  mocks.setupAnswer = null;
   // Every team has answered, so a row no team holds is the person's own; `null`
   // means the teams are unknown.
   mocks.authUser = createAuthenticatedUserFixture(undefined);

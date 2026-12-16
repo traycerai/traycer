@@ -56,6 +56,15 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -83,6 +92,7 @@ import {
 } from "@/components/composer/use-staged-sandbox-send";
 import {
   ownerGoneOnUnmount,
+  preparingDraft,
   readStagedSandbox,
   stagedSandboxLineage,
   useStagedSandboxStore,
@@ -149,6 +159,7 @@ const mocks = vi.hoisted(() => ({
   /** The control plane's sandbox list, read while a create settles. */
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
   /** The sandbox list rows the setup line prices a resting sandbox from. */
+  setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   sandboxes: null as SandboxSummary[] | null,
   /** When the listed rows answered; `0` is an answer older than any verb. */
   sandboxesAt: 0,
@@ -267,7 +278,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       mocks.sandboxes === null
         ? actual.useSandboxList(...args)
         : {
-            data: { sandboxes: mocks.sandboxes },
+            data: mocks.setupAnswer ?? { sandboxes: mocks.sandboxes },
             dataUpdatedAt: mocks.sandboxesAt,
           },
   };
@@ -434,6 +445,7 @@ function unsupportedEnvironmentStatus(): HostRpcError {
 }
 
 beforeEach(() => {
+  useSetupAfter.setState(new Map(), true);
   mocks.runVerb.mockReset();
   mocks.runVerb.mockResolvedValue({ kind: "settled", state: "stopped" });
   // The host named by the run answers environment.status as an older build does.
@@ -447,6 +459,7 @@ beforeEach(() => {
   });
   mocks.user = null;
   mocks.catalogue = null;
+  mocks.setupAnswer = null;
   mocks.sandboxes = null;
   mocks.sandboxesAt = 0;
   localStorage.clear();
@@ -621,6 +634,17 @@ describe("useStagedSandboxSend's setup line", () => {
       expect(mocks.legacyMutate).toHaveBeenCalledTimes(1);
       expect(mocks.repairMutate).not.toHaveBeenCalled();
       expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
+    });
+
+    it("hides stale guest repair while offline and preserves Stop", () => {
+      observeSandboxSetup([offlineSandboxHost(NEW_HOST)], new Set());
+      mountLegacy(false);
+      expect(
+        screen.getByTestId("sandbox-setup-line").textContent,
+      ).not.toContain("didn't apply");
+      expect(screen.queryByTestId("sandbox-setup-repair-setup")).toBeNull();
+      expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+      expect(screen.getByTestId("sandbox-setup-stop")).toBeTruthy();
     });
 
     it.each([
@@ -2214,6 +2238,7 @@ describe("openLandingStagedTerminal", () => {
 function TabComposer(props: {
   readonly tabId: string;
   readonly submit: () => boolean;
+  readonly prepare?: (hostId: string) => void;
 }) {
   const send = useStagedSandboxSend({
     surfaceKey: SURFACE,
@@ -2228,12 +2253,114 @@ function TabComposer(props: {
     resolvedHostId: NEW_HOST,
     canSubmit: true,
     submit: props.submit,
-    prepareHandoff: noPrepare,
+    prepareHandoff: props.prepare ?? noPrepare,
     ownerId: props.tabId,
     watchOwner: ownerGoneOnUnmount,
   });
   return <>{send.line}</>;
 }
+
+async function recoverSavedSetup(intent: "draft" | "send" | "terminal") {
+  const actual = await vi.importActual<
+    typeof import("@/lib/sandboxes/staged-sandbox-run")
+  >("@/lib/sandboxes/staged-sandbox-run");
+  mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+  stageCreated("applying", { kind: "settings", code: "SBX-0520" });
+  useStagedSandboxStore.getState().report(SURFACE, {
+    ownerId: "tab-a",
+    draftStart: true,
+    sendTaken: intent === "send",
+    openTerminal: intent === "terminal",
+  });
+  const original = readStagedSandbox(SURFACE);
+  if (!original) throw new Error("Expected a saved stage");
+  expect(preparingDraft(original)).toBe(intent === "draft");
+  const submit = vi.fn(() => true);
+  const prepare = vi.fn(() => {
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      ownerId: original.ownerId,
+      clientRequestId: original.clientRequestId,
+      createdSandboxId: original.createdSandboxId,
+      createdHostId: original.createdHostId,
+      failure: null,
+    });
+  });
+  const client = new QueryClient();
+  const row = sandboxSummaryFixture({
+    id: "sbx-1",
+    hostId: NEW_HOST,
+    guestConfigured: true,
+  });
+  const online = sandboxHostEntry(NEW_HOST, null);
+  mocks.sandboxes = [{ ...row, guestConfigured: false }];
+  mocks.findById.mockReturnValue({ ...online, version: null });
+  mocks.listSandboxes.mockImplementation(() =>
+    Promise.resolve({
+      kind: "ok" as const,
+      response: { sandboxes: [row] },
+    }),
+  );
+  observeSandboxSetup([offlineSandboxHost(NEW_HOST)], new Set());
+  const page = () => (
+    <QueryClientProvider client={client}>
+      <TabComposer tabId="tab-b" submit={submit} />
+      <TabComposer tabId="tab-a" submit={submit} prepare={prepare} />
+    </QueryClientProvider>
+  );
+  const view = render(page());
+  act(() => observeSandboxSetup([online], new Set()));
+  expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("sandbox-setup-retry")).toBeNull();
+  const response = { sandboxes: [row] };
+  await client.fetchQuery(
+    sandboxListQueryOptions(
+      {
+        listSandboxes: () => Promise.resolve({ kind: "ok" as const, response }),
+      },
+      "viewer",
+      true,
+    ),
+  );
+  mocks.setupAnswer = response;
+  view.rerender(page());
+  await afterCommit();
+  return { prepare, submit, original };
+}
+
+it("resumes only draft preparation once on the same owner and sandbox without submitting", async () => {
+  const { prepare, submit } = await recoverSavedSetup("draft");
+  await waitFor(() =>
+    expect(
+      prepare,
+      "draft stuck after matching setup success",
+    ).toHaveBeenCalledTimes(1),
+  );
+  expect(prepare).toHaveBeenCalledWith(NEW_HOST);
+  expect(submit).not.toHaveBeenCalled();
+  expect(mocks.runStagedSandbox).toHaveBeenCalledTimes(1);
+  expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
+    SURFACE,
+    false,
+    { taskId: null, resume: true },
+    expect.any(Object),
+  );
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(mocks.startSandboxWake).not.toHaveBeenCalled();
+  expect(readStagedSandbox(SURFACE)).toBeNull();
+});
+
+it.each(["send", "terminal"] as const)(
+  "leaves the recovered %s for explicit Retry",
+  async (intent) => {
+    const { prepare, submit, original } = await recoverSavedSetup(intent);
+    expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(readStagedSandbox(SURFACE)).toBe(original);
+    expect(screen.getAllByTestId("sandbox-setup-retry")).toHaveLength(2);
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  },
+);
 
 describe("useStagedSandboxSend after the sending tab is gone", () => {
   it("hands off another tab's Retry once the tab whose send failed closed", async () => {

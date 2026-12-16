@@ -355,7 +355,8 @@ export async function readyTaskSandbox(
       : (rows.find((row) => row.hostId === hostId) ?? null);
   };
   const initial = accepted ?? (await read(null));
-  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (initial === null || initial === undefined || initial.hostId !== hostId)
+    throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, selection);
   }
@@ -478,13 +479,24 @@ export async function readyTaskSandbox(
     }
   }
   switch (answer.kind) {
-    case "awake":
-      if (last.guestConfigured === false) {
+    case "awake": {
+      const host = await waitForTaskHost(cloud, hostId);
+      if (last.guestConfigured !== false) return host;
+      const current = await read(null);
+      if (
+        current?.id !== initial.id ||
+        current.lastTransitionAt < last.lastTransitionAt ||
+        current.state !== "awake" ||
+        current.frozen
+      )
+        throw unreachableTaskHost();
+      if (current.guestConfigured === false) {
         throw sandboxError(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return waitForTaskHost(cloud, hostId);
+      return host;
+    }
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
         throw sandboxError("the wait for sandbox capacity was cancelled.");

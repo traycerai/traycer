@@ -1234,6 +1234,75 @@ describe("readyTaskSandbox", () => {
     });
   });
 
+  describe("guest setup evidence after reconnect", () => {
+    const failedGuest = summary({
+      state: "awake",
+      hostId: "host-sbx-1",
+      guestConfigured: false,
+    });
+
+    function answerGuestRead(row: SandboxSummary): void {
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row] },
+      });
+    }
+
+    it("waits for the same sandbox pair to report a fresh configured row before returning the host", async () => {
+      answerGuestRead({ ...failedGuest, guestConfigured: true });
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          failedGuest,
+          null,
+        ),
+      ).resolves.toEqual(CONNECTABLE);
+
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(waitMock).toHaveBeenCalledTimes(1);
+      expect(waitMock.mock.calls[0][1]).toBe("host-sbx-1");
+      expect(waitMock).toHaveBeenCalledBefore(listMock);
+    });
+
+    it("keeps the setup error when the fresh row still reports guest failure", async () => {
+      answerGuestRead(failedGuest);
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          failedGuest,
+          null,
+        ),
+      ).rejects.toThrow("sandbox setup didn't finish");
+
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(waitMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses to use a replacement sandbox as fresh evidence", async () => {
+      answerGuestRead({
+        ...failedGuest,
+        id: "sbx-replacement",
+        guestConfigured: true,
+      });
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          failedGuest,
+          null,
+        ),
+      ).rejects.toThrow("couldn't reach the requested computer");
+
+      expect(listMock).toHaveBeenCalledTimes(1);
+      expect(waitMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
     expect(

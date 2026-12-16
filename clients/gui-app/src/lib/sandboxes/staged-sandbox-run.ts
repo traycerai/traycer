@@ -1,4 +1,9 @@
 import {
+  useSetupAfter,
+  setupReadHeld,
+  needsSetup,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
@@ -1179,15 +1184,23 @@ async function settleSettings(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
+  const after = useSetupAfter.getState().get(started.hostId);
+  if (after?.sequence === Infinity) return "waiting";
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
-  if (settings === null) return "waiting";
+  if (
+    settings === null ||
+    useSetupAfter.getState().get(started.hostId) !== after
+  )
+    return "waiting";
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
-    fail(surfaceKey, {
+    const failure: StagedSandboxFailure = {
       kind: "settings",
       code: "SBX-0520",
       steps: sandboxSettingsSteps(settings.items),
-    });
+    };
+    after?.confirmed.add(failure);
+    fail(surfaceKey, failure);
     return "finished";
   }
   if (
@@ -1219,9 +1232,9 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
-  if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  if (!listIsCurrent(response, started, row)) return undefined;
   const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
@@ -1254,12 +1267,17 @@ async function readRow(
 function listIsCurrent(
   response: SandboxListResponse,
   started: StartedSandbox,
+  row: SandboxSummary | null,
 ): boolean {
-  if (started.missingRowAfter === null) return true;
-  const sequence = sandboxListReadSequence(response);
+  const sequence = sandboxListReadSequence(response) ?? 0;
+  if (row === null)
+    return (
+      started.missingRowAfter === null || sequence > started.missingRowAfter
+    );
+  if (row.hostId !== started.hostId) return false;
   return (
-    (sequence !== null && sequence > started.missingRowAfter) ||
-    response.sandboxes.some((item) => item.id === started.sandboxId)
+    !needsSetup(row) ||
+    !setupReadHeld(useSetupAfter.getState().get(row.hostId), response, row)
   );
 }
 

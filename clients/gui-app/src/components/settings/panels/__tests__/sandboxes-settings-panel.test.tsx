@@ -1,3 +1,7 @@
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
@@ -50,7 +54,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
@@ -615,6 +622,7 @@ function names(): string[] {
 
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
+    useSetupAfter.setState(new Map(), true);
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1225,6 +1233,49 @@ describe("<SandboxesSettingsPanel />", () => {
       failed.getAllByText("Compute is charged while it is awake."),
     ).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
+  });
+
+  it("hides stale settings repair while setup evidence is held and keeps Stop and withdrawal", async () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const sandbox = row("setup-held", {
+      state: "awake",
+      guestConfigured: false,
+      withdrawalEndsAt: Date.now() + 60_000,
+    });
+    mocks.entry = offlineSandboxHost(sandbox.hostId);
+    observeSandboxSetup([mocks.entry], new Set());
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [sandbox] },
+    });
+    const confirmation = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValue(confirmation.promise);
+
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    renderUi(<SandboxesSettingsPanel />);
+    await waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
+    );
+    const clock = () =>
+      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent;
+    expect(clock()).not.toContain("can't connect");
+    await act(async () => {
+      confirmation.resolve({ kind: "ok", response: { sandboxes: [sandbox] } });
+      await confirmation.promise;
+    });
+    await waitFor(() => expect(clock()).toContain("can't connect"));
+    const held = within(rowOf(sandbox.id));
+    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
+    expect(held.queryByText(/settings didn't apply/)).toBeNull();
+    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
+    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
   });
 
   it.each([

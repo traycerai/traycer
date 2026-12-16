@@ -1,3 +1,7 @@
+import {
+  needsSetup,
+  useSandboxSetupHeld,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   claimMarkedPendingDispatch,
@@ -1541,8 +1545,10 @@ function usePendingSandboxRowFacts(
         mountedAt,
       });
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
+  const held = useSandboxSetupHeld(row, sandboxList, null);
+  const known = identityMatches && !(held && needsSetup(row));
   return {
-    ...pendingSandboxRowProjection(send, row, observation, identityMatches),
+    ...pendingSandboxRowProjection(send, row, observation, known),
     refetch,
   };
 }
@@ -3542,6 +3548,8 @@ function pendingDispatchView(
     sandboxObservation(dispatch.blocker ?? "none", environment),
     facts,
   );
+  if (view.line === "settings" && !row.known)
+    return { line: "waiting", retryable: false, capacityWaitSummary: null };
   // The view can run ahead of the stored record, which is what a Retry asks.
   const retryable =
     view.canRetry &&

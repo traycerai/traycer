@@ -1,3 +1,8 @@
+import {
+  observeSandboxSetup,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   act,
@@ -104,6 +109,7 @@ afterEach(() => {
   cleanup();
   list.data = undefined;
   list.operation = null;
+  useSetupAfter.setState(new Map(), true);
   costs.current = null;
   mocks.getSandboxCost.mockReset();
   useAuthStore.setState({ status: "signed-out" });
@@ -541,6 +547,29 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(within(kept).queryByText("Planner")).toBeNull();
     expect(within(kept).queryByText("For task")).toBeNull();
     expect(within(kept).queryByText("Created by")).toBeNull();
+  });
+
+  it("hides stale setup diagnostics while connectivity is held and keeps lifecycle details", () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-offline-details",
+      displayName: "Offline setup fixture",
+      state: "awake",
+      guestConfigured: false,
+    });
+    observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    list.data = { sandboxes: [summary] };
+    render(<SandboxDetailsDrawerHost />);
+    act(() => openSandboxDetails(summary.id));
+
+    expect(
+      screen.queryByRole("region", { name: "Settings delivery" }),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-details-status").textContent).toContain(
+      "Awake",
+    );
+    expect(screen.getByTestId("sandbox-details-history").textContent).toContain(
+      "Created",
+    );
   });
 
   it.each(SANDBOX_FIRST_BOOT_FAILURE_COPIES)(
