@@ -171,6 +171,25 @@ export function useCourierChatSkin(chatId: string): boolean {
 }
 
 /**
+ * A live transcript can beat the task's first record list. Until the row
+ * arrives, mounting the classic list would show a bot's full transcript
+ * and then replace it. A new task may already know its first bot.
+ */
+export function useChatViewPending(
+  chatId: string,
+  courierSkin: boolean,
+): boolean {
+  return useMaybeEpicStore(
+    (s) =>
+      !courierSkin &&
+      !Object.hasOwn(s.chats.byId, chatId) &&
+      !s.chatRecordListAuthoritative &&
+      !s.chatRecordListFailed,
+    false,
+  );
+}
+
+/**
  * Whether this bot's chat offers the switch between its conversation and
  * Detailed view. An old chat nothing has been sent in since the update does
  * not while it shows its conversation, which draws the same classic rows as

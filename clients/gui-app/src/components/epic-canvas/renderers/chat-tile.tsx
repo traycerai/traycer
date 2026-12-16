@@ -49,6 +49,7 @@ import {
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import { withHeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import {
+  useChatViewPending,
   useCourierChatSkin,
   useIsCourierChat,
   useDrawnOldHistory,
@@ -4242,6 +4243,7 @@ function useChatTileSessionViewModel(
   // The same message moves between the two as the view switches: both draw
   // it from its one queue item.
   const steerByDefault = useCourierChatSkin(node.id);
+  const viewPending = useChatViewPending(node.id, steerByDefault);
   const queueSplit = useMemo(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
@@ -6755,7 +6757,9 @@ function useChatTileSessionViewModel(
     linkResolutionRoots,
     currentEpicId,
     snapshotLoaded: state.snapshotLoaded,
-    transcriptLoaded: transcript.snapshotLoaded,
+    transcriptLoaded:
+      transcript.snapshotLoaded &&
+      (isCopy || chatHostId !== laneHostId || !viewPending),
     drawsOpening,
     /** Loaded, or drawn as loaded from a new task's first message. */
     drawnLoaded: state.snapshotLoaded || drawsOpening,
