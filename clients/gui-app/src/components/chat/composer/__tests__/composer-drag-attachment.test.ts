@@ -17,7 +17,6 @@ import type {
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
-import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
 import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import {
   EMPTY_GITHUB_SECTION_CONTEXT,
@@ -148,7 +147,7 @@ function holdTask(chats: ReadonlyArray<ChatProjection>): void {
 
 /**
  * The mention attachment the real @-menu provider registry offers for `chatId`
- * in a box of `currentChatId`, checking both root search and the Agents step.
+ * in a box of `currentChatId`, checking both root search and the Workers step.
  */
 function pickerMentionFor(
   chats: ReadonlyArray<ChatProjection>,
@@ -157,18 +156,12 @@ function pickerMentionFor(
 ): MentionAttachment | null {
   const state = taskState(chats, []);
   const epicTitle = taskMentionTitleFromRawTitle(state.epic.title);
-  const { bots, threads } = taskBotMentionEntries({
+  const { bots, threads, unlisted, workers } = taskBotMentionEntries({
     state,
     epicId: SCOPE.epicId,
     epicTitle,
     currentChatId,
   });
-  const agents = epicAgentMentionEntriesFromEpic(
-    state,
-    SCOPE.epicId,
-    state.epic.title,
-    currentChatId,
-  );
   const targetId = `chat:${SCOPE.epicId}:${chatId}`;
   const titleQuery = Object.hasOwn(state.chats.byId, chatId)
     ? state.chats.byId[chatId].title
@@ -180,9 +173,10 @@ function pickerMentionFor(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: SCOPE.epicId,
-    agentEntries: agents,
     botEntries: bots,
     threadEntries: threads,
+    unlistedChatEntries: unlisted,
+    workerEntries: workers,
     terminalEntries: [],
     browserTabEntries: [],
     epicAttachedRoots: new Set(),
@@ -198,7 +192,7 @@ function pickerMentionFor(
   const fromRoot = mentionProviderRegistry
     .rootEntries(baseContext)
     .entries.find((entry) => entry.id === targetId);
-  const fromAgents = mentionProviderRegistry
+  const fromWorkers = mentionProviderRegistry
     .entries(
       {
         kind: "provider",
@@ -209,7 +203,7 @@ function pickerMentionFor(
       { ...baseContext, query: "" },
     )
     .find((entry) => entry.id === targetId);
-  const matched = fromRoot ?? fromAgents;
+  const matched = fromRoot ?? fromWorkers;
   if (matched === undefined || matched.action.kind !== "complete") return null;
   return matched.action.mention;
 }
@@ -826,22 +820,12 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
 
   function menuEntries() {
     const state = taskState(ALL, []);
-    const { bots, threads } = taskBotMentionEntries({
+    return taskBotMentionEntries({
       state,
       epicId: "epic-1",
       epicTitle: EPIC_TITLE,
       currentChatId: null,
     });
-    return {
-      bots,
-      threads,
-      agents: epicAgentMentionEntriesFromEpic(
-        state,
-        "epic-1",
-        "Drag attachments",
-        null,
-      ),
-    };
   }
 
   it("names a bot row as the Bots category does", () => {
@@ -872,9 +856,11 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     });
   });
 
-  it("names a worker dragged from the Agents panel as the Agents category does", () => {
+  it("names a dragged worker as the Workers category does", () => {
     holdTask(ALL);
-    const entry = menuEntries().agents.find((row) => row.chatId === "worker-1");
+    const entry = menuEntries().workers.find(
+      (row) => row.chatId === "worker-1",
+    );
     expect(entry).toBeDefined();
     expect(
       mentionAttachmentFromDragSource(

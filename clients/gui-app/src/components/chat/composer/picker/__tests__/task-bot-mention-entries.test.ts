@@ -3,7 +3,6 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { epicAgentMentionEntriesFromEpic } from "../use-mention-items";
 import {
   chatMentionableInBox,
   chatMentionEntry,
@@ -59,6 +58,20 @@ function threadIds(
   currentChatId: string | null,
 ): string[] {
   return entriesFor(chats, currentChatId).threads.map((entry) => entry.chatId);
+}
+
+function unlistedIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).unlisted.map((entry) => entry.chatId);
+}
+
+function workerIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).workers.map((entry) => entry.chatId);
 }
 
 const ALPHA = chat("bot-a", "Alpha", {
@@ -306,8 +319,72 @@ describe("taskBotMentionEntries threads", () => {
   });
 });
 
+describe("taskBotMentionEntries unlisted chats and workers", () => {
+  it("names each unlisted chat by the kind the task panel reads for it", () => {
+    const unwritten = chat("thread-u", "", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+    });
+    const archivedUntitledBot = chat("bot-y", "", {
+      chatKind: "bot",
+      archivedAt: 5,
+    });
+    const untitledWorker = chat("agent-u", "", { parentId: "bot-a" });
+    const { unlisted } = entriesFor(
+      [ALPHA, unwritten, archivedUntitledBot, untitledWorker],
+      null,
+    );
+    expect(unlisted.map((entry) => entry.label)).toEqual([
+      "New thread",
+      "New bot",
+      "Untitled worker",
+    ]);
+  });
+
+  it("describes an unlisted chat with the task title, not its bot", () => {
+    const { unlisted } = entriesFor([ALPHA, AGENT_OF_ALPHA], null);
+    expect(unlisted.map((entry) => entry.description)).toEqual([EPIC_TITLE]);
+  });
+
+  it("splits what no list shows into workers and the bots and threads left out", () => {
+    const archivedThread = chat("thread-x", "Old", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      archivedAt: 100,
+    });
+    const chats = [ALPHA, ARCHIVED_BOT, AGENT_OF_ALPHA, archivedThread];
+    expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-a", "thread-x"]);
+    expect(workerIds(chats, null)).toEqual(["agent-a"]);
+  });
+
+  it("leaves the box's own chat and its own archived bot out of both", () => {
+    const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
+    const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
+    expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
+    expect(unlistedIds(chats, "agent-z")).toEqual(["agent-a"]);
+    expect(workerIds(chats, "agent-z")).toEqual(["agent-a"]);
+  });
+
+  it("skips a chat id the task holds no row for", () => {
+    const state = stateOf([ALPHA, AGENT_OF_ALPHA]);
+    const { unlisted } = taskBotMentionEntries({
+      state: {
+        ...state,
+        chats: {
+          ...state.chats,
+          allIds: ["missing", ...state.chats.allIds],
+        },
+      },
+      epicId: EPIC_ID,
+      epicTitle: EPIC_TITLE,
+      currentChatId: null,
+    });
+    expect(unlisted.map((entry) => entry.chatId)).toEqual(["agent-a"]);
+  });
+});
+
 describe("taskBotMentionEntries entry shape", () => {
-  it("builds the same chat mention an Agents row builds", () => {
+  it("builds the same chat mention a Workers row builds", () => {
     const thread = chat("thread-a", "Alpha thread", {
       chatKind: "thread",
       threadOf: "bot-a",
@@ -369,7 +446,12 @@ describe("taskBotMentionEntries entry shape", () => {
 
   it("returns the shared empty result for a task with no chats", () => {
     expect(entriesFor([], null)).toBe(NO_TASK_BOT_MENTION_ENTRIES);
-    expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({ bots: [], threads: [] });
+    expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({
+      bots: [],
+      threads: [],
+      unlisted: [],
+      workers: [],
+    });
   });
 });
 
@@ -400,13 +482,10 @@ describe("taskChatMentionEntry", () => {
     expect(entryFor("thread-b", null)).toEqual(row);
   });
 
-  it("names a worker as the Agents category does", () => {
-    const row = epicAgentMentionEntriesFromEpic(
-      stateOf(ALL),
-      EPIC_ID,
-      EPIC_TITLE,
-      null,
-    ).find((entry) => entry.chatId === "agent-a");
+  it("names a worker as the Workers category does", () => {
+    const row = entriesFor(ALL, null).workers.find(
+      (entry) => entry.chatId === "agent-a",
+    );
     expect(row).toBeDefined();
     expect(entryFor("agent-a", null)).toEqual(row);
   });
