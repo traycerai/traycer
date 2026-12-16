@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -555,26 +561,29 @@ function BrowserMoreMenu(props: {
   const clearSite = props.clearSite;
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const canOpenExternally = useCanOpenExternally(controller.url);
-  // The menu portal is outside the tile's container queries. Read which
-  // groups the row actually hid when opening it, without another resize observer.
+  // The menu portal is outside the tile's container queries. A navigation
+  // can mount the external action while the menu is already open.
   const [folded, setFolded] = useState({
     navigation: false,
     external: false,
     responsive: false,
     tools: false,
   });
+  const { navigation, external, responsive, tools } = props;
+  const measureGroups = useCallback(
+    (menu: HTMLDivElement | null) => {
+      if (menu === null) return;
+      setFolded({
+        navigation: isFolded(navigation.current),
+        external: canOpenExternally && isFolded(external.current),
+        responsive: isFolded(responsive.current),
+        tools: isFolded(tools.current),
+      });
+    },
+    [canOpenExternally, navigation, external, responsive, tools],
+  );
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (!open) return;
-        setFolded({
-          navigation: isFolded(props.navigation.current),
-          external: isFolded(props.external.current),
-          responsive: isFolded(props.responsive.current),
-          tools: isFolded(props.tools.current),
-        });
-      }}
-    >
+    <DropdownMenu>
       <TooltipWrapper
         label="More browser controls"
         side="top"
@@ -596,6 +605,7 @@ function BrowserMoreMenu(props: {
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
+        ref={measureGroups}
         align="end"
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto"
       >

@@ -225,13 +225,14 @@ describe("<BrowserTileToolbar /> capability gating", () => {
     ).toBeNull();
   });
 
-  it("removes the folded external link if navigation leaves the web while More is open", () => {
+  it("updates the folded external action as the page enters and leaves a web URL with More open", () => {
     const controller = makeController(
       PRIMARY_TILE_CHROME_CAPABILITIES,
       ANNOTATION,
     );
     const toolbar = (url: string) => (
       <TooltipProvider>
+        <style>{'[data-slot="input-group-addon"] { display: none; }'}</style>
         <BrowserTileToolbar
           controller={{ ...controller, url }}
           pictureInPicture={null}
@@ -239,15 +240,12 @@ describe("<BrowserTileToolbar /> capability gating", () => {
         />
       </TooltipProvider>
     );
-    const { rerender } = render(toolbar(controller.url));
-    const external = screen.getByRole("button", {
-      name: "Open in default browser",
-    });
-    if (!external.parentElement)
-      throw new Error("Missing address action group");
-    external.parentElement.style.display = "none";
+    const { rerender } = render(toolbar("about:blank"));
     openMoreMenu();
     const item = { name: "Open in default browser" };
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", item)).toBeNull();
+    rerender(toolbar(controller.url));
     expect(screen.getByRole("menuitem", item)).toBeTruthy();
     rerender(toolbar("about:blank"));
     expect(screen.getByRole("menu")).toBeTruthy();
