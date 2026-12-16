@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode, type SubmitEvent } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
 import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
@@ -19,7 +19,7 @@ export function SecretRowReplaceForm(props: {
   readonly secretName: string;
   /** The version Replace compares against; null while it is not known. */
   readonly expectedVersionId: string | null;
-  /** That version is the one a stale answer named, chosen only by Save. */
+  /** Only activating Replace anyway can confirm a stale answer's target. */
   readonly anyway: boolean;
   readonly isPending: boolean;
   /** Locked through every write on the row, this one included. */
@@ -40,8 +40,7 @@ export function SecretRowReplaceForm(props: {
   const { expectedVersionId } = props;
   const canSave =
     !props.locked && draft.value.length > 0 && expectedVersionId !== null;
-  const submit = (event: SubmitEvent<HTMLFormElement>): void => {
-    event.preventDefault();
+  const save = (): void => {
     if (canSave) props.onReplace(draft.value, expectedVersionId);
   };
 
@@ -51,7 +50,10 @@ export function SecretRowReplaceForm(props: {
       autoComplete="off"
       noValidate
       aria-label={`Replace value of ${props.secretName}`}
-      onSubmit={submit}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!props.anyway) save();
+      }}
       className="flex flex-wrap items-end justify-between gap-3 pt-0.5 outline-none"
       {...pendingFocusProps(props.isPending)}
       data-testid="secret-row-replace-form"
@@ -83,11 +85,11 @@ export function SecretRowReplaceForm(props: {
           Cancel
         </Button>
         <SecretsFormSubmit
-          type="submit"
+          type={props.anyway ? "button" : "submit"}
           variant="default"
           pending={props.isPending}
           ready={canSave}
-          onClick={undefined}
+          onClick={props.anyway ? save : undefined}
           onKeyDown={undefined}
           testId="secret-editor-submit"
         >

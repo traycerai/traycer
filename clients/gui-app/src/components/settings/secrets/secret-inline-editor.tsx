@@ -6,7 +6,6 @@ import {
   type ClipboardEvent,
   type ReactNode,
   type RefObject,
-  type SyntheticEvent,
 } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
 import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
@@ -40,7 +39,7 @@ export type SecretInlineEditorMode =
       readonly secretId: string;
       readonly secretName: string;
       readonly expectedVersionId: string;
-      /** The target is the value a stale answer named, chosen only by Save. */
+      /** Only activating Replace anyway can confirm a stale answer's target. */
       readonly anyway: boolean;
     };
 
@@ -227,6 +226,7 @@ function submitLabel(replacing: boolean, anyway: boolean): string {
 function EditorButtons(props: {
   readonly replacing: boolean;
   readonly anyway: boolean;
+  readonly onSave: () => void;
   readonly emptyPageClear: boolean;
   readonly isPending: boolean;
   readonly canSubmit: boolean;
@@ -248,11 +248,11 @@ function EditorButtons(props: {
         </Button>
       )}
       <SecretsFormSubmit
-        type="submit"
+        type={props.anyway ? "button" : "submit"}
         variant="default"
         pending={props.isPending}
         ready={props.canSubmit}
-        onClick={undefined}
+        onClick={props.anyway ? props.onSave : undefined}
         onKeyDown={undefined}
         testId="secret-editor-submit"
       >
@@ -332,6 +332,7 @@ function isUntouchedEditor(
 export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const { mode, isPending } = props;
   const replacing = mode.kind === "replace";
+  const anyway = replacing && mode.anyway;
   const baseId = useId();
   const patterns = useDomainPatternRows([]);
   const modeName = mode.kind === "replace" ? mode.secretName : "";
@@ -424,10 +425,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     valueRef.current?.focus({ preventScroll: true });
   };
 
-  const submit = (
-    event: SyntheticEvent<HTMLFormElement, SubmitEvent>,
-  ): void => {
-    event.preventDefault();
+  const save = (): void => {
     if (isPending) return;
     if (mode.kind === "replace") {
       const problem = replaceProblem(value);
@@ -470,7 +468,10 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       aria-label="Secret editor"
       noValidate
       ref={formRef}
-      onSubmit={submit}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!anyway) save();
+      }}
       className="col-span-full flex flex-col gap-3 py-4 pr-2 outline-none"
       {...pendingFocusProps(isPending)}
       data-testid="secret-inline-editor"
@@ -521,7 +522,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
         buttons={
           <EditorButtons
             replacing={replacing}
-            anyway={mode.kind === "replace" && mode.anyway}
+            anyway={anyway}
+            onSave={save}
             emptyPageClear={emptyPageClear}
             isPending={isPending}
             canSubmit={canSubmitEditor(trimmedName, value, isPending)}

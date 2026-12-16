@@ -51,7 +51,7 @@ export function SecretInlineDeletePanel(
         <p className="text-foreground" data-testid="secret-remove-impact">
           {props.impactLine}
         </p>
-        {props.usedBy === null ? null : (
+        {props.finished || props.usedBy === null ? null : (
           <p
             className="text-ui-xs text-muted-foreground"
             data-testid="secret-remove-used-by"

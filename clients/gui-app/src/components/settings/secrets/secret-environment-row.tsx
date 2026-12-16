@@ -569,12 +569,15 @@ function KeyRow(props: {
     secret,
     actions.versions.data,
   );
+  const replaceVersion = actions.versions.data?.versions.find(
+    (version) => version.versionId === replaceVersionId,
+  );
   const model = secretKeyRowModel({
     secret: { ...secret, currentVersionId: replaceVersionId },
     access,
     configurationName: row.configurationName,
     servers,
-    currentValueSavedAt: actions.currentVersion?.createdAt ?? null,
+    currentValueSavedAt: replaceVersion?.createdAt ?? null,
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
   const writable = !row.readOnly;

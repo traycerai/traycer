@@ -1533,37 +1533,58 @@ describe("Secrets page where the environment takes keys by name", () => {
     it.each([
       {
         where: "Save",
+        valueFieldMustUseButton: false,
         focus: (editor: HTMLElement) =>
           within(editor).getByTestId("secret-editor-submit"),
       },
       {
         where: "the Value field",
+        valueFieldMustUseButton: true,
         focus: (editor: HTMLElement) =>
           within(editor).getByTestId("secret-editor-value"),
       },
     ])(
-      "sends one Replace from Add when Enter is held on $where over a stale answer, and a fresh Enter then sends the newer version",
-      async ({ focus }) => {
+      "sends one Replace from Add when Enter is held on $where over a stale answer and requires activation of Replace anyway for the newer version",
+      async ({ focus, valueFieldMustUseButton }) => {
         const { user, state, editor } = await openAddReplaceAnsweredBy(
           "stale",
           async (typist, form) => {
             act(() => {
               focus(form).focus();
             });
-            await typist.keyboard("{Enter>5/}");
+            await typist.keyboard("{Enter>}");
           },
         );
 
-        expect(state.replaceBodies).toHaveLength(1);
-        expect(
-          within(editor).getByTestId("secret-editor-submit").textContent,
-        ).toBe(SECRET_REPLACE_ANYWAY_LABEL);
-
-        act(() => {
-          focus(editor).focus();
+        const submit = await waitFor(() => {
+          const button = within(editor).getByRole("button", {
+            name: SECRET_REPLACE_ANYWAY_LABEL,
+          });
+          expect(button).toHaveProperty("disabled", false);
+          return button;
         });
+        const target = focus(editor);
+        act(() => {
+          target.focus();
+        });
+        expect(
+          fireEvent.keyDown(target, {
+            key: "Enter",
+            code: "Enter",
+            repeat: true,
+          }),
+        ).toBe(false);
+        await user.keyboard("{/Enter}");
+        expect(state.replaceBodies).toHaveLength(1);
+        if (valueFieldMustUseButton) {
+          await user.keyboard("{Enter}");
+          expect(submit).toHaveProperty("disabled", false);
+          expect(state.replaceBodies).toHaveLength(1);
+          act(() => {
+            submit.focus();
+          });
+        }
         await user.keyboard("{Enter}");
-
         await waitFor(() => {
           expect(state.replaceBodies).toHaveLength(2);
         });
@@ -2933,12 +2954,12 @@ describe("Secrets page where the environment takes keys by name", () => {
         renderMode: "page",
       });
 
-      expect(await screen.findByRole("list", { name: "Secrets" })).toBeTruthy();
       await waitFor(() => {
         expect(capabilityReads(harness)).toBe(1);
       });
       await settled(harness);
       await drawn();
+      expect(screen.getByRole("list", { name: "Secrets" })).toBeTruthy();
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-list")).toBeNull();
       expect(screen.queryByTestId("secrets-read-only")).toBeNull();
@@ -4767,12 +4788,12 @@ describe("Secrets page where the environment takes keys by name", () => {
         renderMode: "page",
       });
 
-      expect(await screen.findByRole("list", { name: "Secrets" })).toBeTruthy();
       await waitFor(() => {
         expect(capabilityReads(harness)).toBe(1);
       });
       await settled(harness);
       await drawn();
+      expect(screen.getByRole("list", { name: "Secrets" })).toBeTruthy();
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-list")).toBeNull();
       expect(screen.queryByTestId("secrets-read-only")).toBeNull();

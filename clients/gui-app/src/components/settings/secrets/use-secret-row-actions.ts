@@ -76,7 +76,6 @@ export function useSecretVersions(props: SecretRowTarget) {
     environmentId,
     resolved,
     versions,
-    currentVersion,
     currentVersionId,
   };
 }

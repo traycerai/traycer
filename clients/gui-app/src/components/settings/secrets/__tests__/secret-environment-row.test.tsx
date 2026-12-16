@@ -79,7 +79,9 @@ import {
   SECRET_REPLACE_UNCONFIRMED,
   SECRET_REPLACED_LABEL,
   formatSecretUpdatedDate,
+  secretRemoveConnectorsLine,
   secretRemoveImpactLine,
+  type SecretUsedByLine,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -196,6 +198,7 @@ const FIXED_ACCESS: SecretAccessFields = {
 };
 const TYPED_VALUE = "sk_live_REPLACEMENT_VALUE_4d1e8b";
 const CURRENT_VALUE_SAVED_AT = Date.UTC(2026, 10, 3, 9, 30);
+const PENDING_VALUE_SAVED_AT = Date.UTC(2026, 10, 4, 9, 30);
 
 function fixedView(overrides: Partial<RowView>): RowView {
   return environmentView({
@@ -1694,17 +1697,19 @@ describe("SecretEnvironmentRow for a fixed key", () => {
   it.each([
     {
       where: "Save",
+      valueFieldMustUseButton: false,
       focus: (form: HTMLElement) =>
         within(form).getByTestId("secret-editor-submit"),
     },
     {
       where: "the Value field",
+      valueFieldMustUseButton: true,
       focus: (form: HTMLElement) =>
         within(form).getByTestId("secret-editor-value"),
     },
   ])(
-    "sends one Replace when Enter is held on $where over a stale answer, and a fresh Enter then sends the newer version",
-    async ({ focus }) => {
+    "sends one Replace when Enter is held on $where over a stale answer and requires activation of Replace anyway for the newer version",
+    async ({ focus, valueFieldMustUseButton }) => {
       const user = userEvent.setup();
       const mounted = mountSeededRow(fixedView({}), (state) => {
         state.replaceAnswers = [
@@ -1728,20 +1733,35 @@ describe("SecretEnvironmentRow for a fixed key", () => {
         focus(form).focus();
       });
 
-      await user.keyboard("{Enter>5/}");
-      await within(form).findByTestId("secret-editor-problem");
-      await waitFor(() => {
-        expect(mounted.harness.queryClient.isMutating()).toBe(0);
+      await user.keyboard("{Enter>}");
+      const submit = await waitFor(() => {
+        const button = within(form).getByRole("button", {
+          name: SECRET_REPLACE_ANYWAY_LABEL,
+        });
+        expect(button).toHaveProperty("disabled", false);
+        return button;
       });
-
-      expect(mounted.state.replaceRequests).toHaveLength(1);
-      expect(within(form).getByTestId("secret-editor-submit").textContent).toBe(
-        SECRET_REPLACE_ANYWAY_LABEL,
-      );
-
+      const target = focus(form);
       act(() => {
-        focus(form).focus();
+        target.focus();
       });
+      expect(
+        fireEvent.keyDown(target, {
+          key: "Enter",
+          code: "Enter",
+          repeat: true,
+        }),
+      ).toBe(false);
+      await user.keyboard("{/Enter}");
+      expect(mounted.state.replaceRequests).toHaveLength(1);
+      if (valueFieldMustUseButton) {
+        await user.keyboard("{Enter}");
+        expect(submit).toHaveProperty("disabled", false);
+        expect(mounted.state.replaceRequests).toHaveLength(1);
+        act(() => {
+          submit.focus();
+        });
+      }
       await user.keyboard("{Enter}");
       await waitFor(() => {
         expect(mounted.state.replaceRequests).toHaveLength(2);
@@ -1802,9 +1822,21 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     it("opens on the list's v2 when the cached read still has v1 current and v2 only pending, neither superseded nor destroyed", async () => {
       const user = userEvent.setup();
       const mounted = await mountAnswered(fixedView({}), [
-        version(VERSION_1_ID, 1, true),
-        { ...version(VERSION_2_ID, 2, false), supersededAt: null },
+        {
+          ...version(VERSION_1_ID, 1, true),
+          createdAt: CURRENT_VALUE_SAVED_AT,
+        },
+        {
+          ...version(VERSION_2_ID, 2, false),
+          createdAt: PENDING_VALUE_SAVED_AT,
+          supersededAt: null,
+        },
       ]);
+      await waitFor(() => {
+        expect(theRow().textContent).toContain(
+          formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
+        );
+      });
       mounted.rendered.rerender(
         mounted.view(
           fixedView({
@@ -1819,6 +1851,12 @@ describe("SecretEnvironmentRow for a fixed key", () => {
         ),
       );
 
+      expect(theRow().textContent).toContain(
+        formatSecretUpdatedDate(PENDING_VALUE_SAVED_AT),
+      );
+      expect(theRow().textContent).not.toContain(
+        formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
+      );
       expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
     });
 
@@ -1834,8 +1872,16 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     it("opens on the list's v2 when a cached versions read lists only v1 as current", async () => {
       const user = userEvent.setup();
       const mounted = await mountAnswered(fixedView({}), [
-        version(VERSION_1_ID, 1, true),
+        {
+          ...version(VERSION_1_ID, 1, true),
+          createdAt: CURRENT_VALUE_SAVED_AT,
+        },
       ]);
+      await waitFor(() => {
+        expect(theRow().textContent).toContain(
+          formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
+        );
+      });
       mounted.rendered.rerender(
         mounted.view(
           fixedView({
@@ -1850,6 +1896,10 @@ describe("SecretEnvironmentRow for a fixed key", () => {
         ),
       );
 
+      expect(theRow().textContent).toContain(formatSecretUpdatedDate(ADDED_AT));
+      expect(theRow().textContent).not.toContain(
+        formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
+      );
       expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
     });
 
@@ -1905,13 +1955,14 @@ describe("SecretInlineDeletePanel", () => {
       finished: boolean;
       errorText: string | null;
       blockedReason: string | null;
+      usedBy: SecretUsedByLine | null;
       onCancel: () => void;
     }>,
   ): ReactElement => (
     <SecretInlineDeletePanel
       secretName="STRIPE_KEY"
       impactLine={secretRemoveImpactLine(ENV_LABEL, "environment")}
-      usedBy={null}
+      usedBy={overrides.usedBy ?? null}
       onOpenConnectors={() => undefined}
       blockedReason={overrides.blockedReason ?? null}
       errorText={overrides.errorText ?? null}
@@ -1940,6 +1991,7 @@ describe("SecretInlineDeletePanel", () => {
         finished: true,
         errorText: "Only an older value was deleted.",
         blockedReason: "Checking the current version.",
+        usedBy: secretRemoveConnectorsLine(["Linear"]),
       }),
     );
 
@@ -1947,6 +1999,8 @@ describe("SecretInlineDeletePanel", () => {
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.queryByText("Checking the current version.")).toBeNull();
+    expect(screen.queryByTestId("secret-remove-used-by")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
     expect(screen.getByRole("alert").textContent).toBe(
       "Only an older value was deleted.",
     );
