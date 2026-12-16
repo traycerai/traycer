@@ -192,7 +192,7 @@ export function listRows(
       places: nonEmpty(skill.builtIn.places) ?? WHOLE_ENVIRONMENT,
       frozen: skill.frozen,
       waiting: skill.waiting,
-      notInUse: notInUse(skill, skills),
+      notInUse: followingNotInUse(skill, skill.builtIn, skills),
       opens: followingOpens(skill, name),
     });
   }
@@ -204,6 +204,29 @@ export function listRows(
         notInUse: shippedNotInUse(app.name, skills),
       });
   return rows;
+}
+
+/**
+ * An owner's copy that follows the app and applies only to whole
+ * environments is given as the app's own folder, so the service names no
+ * winner over it (`followsAsShipped`): it loses its name as the shipped row
+ * does. One narrowed to tasks or bots keeps the service's answer.
+ */
+function followingNotInUse(
+  skill: ListedSkill,
+  builtIn: { readonly name: string; readonly places: readonly SkillPlace[] },
+  skills: readonly ListedSkill[],
+): ListRow["notInUse"] {
+  const fromService = notInUse(skill, skills);
+  const { places } = builtIn;
+  const asShipped =
+    places.length > 0 &&
+    places.every(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    );
+  if (fromService !== null || !asShipped) return fromService;
+  return shippedNotInUse(builtIn.name, skills);
 }
 
 /**
