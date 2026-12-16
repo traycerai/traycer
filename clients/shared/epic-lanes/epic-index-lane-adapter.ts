@@ -51,6 +51,7 @@ import {
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
   type EpicIndexLocatedAnswer,
+  type EpicIndexMarkAllOutcome,
   type EpicIndexPinAnswer,
   type EpicIndexPinGrade,
   type EpicIndexReadMarks,
@@ -202,9 +203,15 @@ export type EpicIndexLaneEvent =
     }
   | {
       readonly kind: "mark-refused";
-      /** The artifact of a refused `markRead`; `null` for `markAllRead`. */
-      readonly artifactId: string | null;
+      /** The artifact of the refused `markRead`. */
+      readonly artifactId: string;
       readonly reason: EpicIndexRefusalReason;
+    }
+  /** The answer to the `markAllRead` sent with `requestId`. */
+  | {
+      readonly kind: "mark-all-answered";
+      readonly requestId: string;
+      readonly outcome: EpicIndexMarkAllOutcome;
     };
 
 export interface EpicIndexLaneHost {
@@ -263,7 +270,8 @@ export interface EpicIndexLaneAdapter {
     artifactId: string,
     activity: EpicIndexActivity,
   ): EpicIndexMarkOutcome;
-  markAllRead(): EpicIndexMarkOutcome;
+  /** Everything read, asked as `requestId`; see the `mark-all-answered` event. */
+  markAllRead(requestId: string): EpicIndexMarkOutcome;
   /**
    * Replace the subscription with a fresh one, which opens with the device's
    * marks as they are now. Coverage is declared again on its first `standing`.
@@ -368,6 +376,12 @@ export function createEpicIndexLaneAdapter(
    */
   let standingThisCycle = false;
   let declared = false;
+  /**
+   * Bumped each time a subscription ends. A transport reconnect keeps the
+   * attachment, so this is what tells an ended subscription's callback from
+   * the next one's.
+   */
+  let cycle = 0;
   /** A held stream queues sends; a stream reconnecting otherwise drops them. */
   let connection: StreamConnectionStatus = "connecting";
   let held = false;
@@ -408,15 +422,25 @@ export function createEpicIndexLaneAdapter(
     return declared && sendable();
   }
 
+  /** Whether the subscription counted as `ownCycle` is still the live one. */
+  function stillCurrent(ownCycle: number): boolean {
+    return live() && cycle === ownCycle;
+  }
+
   function maybeDeclare(): void {
     if (declared || !standingThisCycle || !sendable()) return;
+    const ownCycle = cycle;
     declared = true;
-    redeclare();
+    // A consumer may end this subscription from a callback part way, and the
+    // next one begin: that one is declared on its own first `standing`, so
+    // nothing more goes out, or is said, for this one.
+    if (!redeclare(ownCycle)) return;
     emit({ kind: "declared" });
   }
 
   /** The subscription is gone, or replaced; the next one starts with nothing. */
   function endCycle(): void {
+    cycle += 1;
     const hadStanding = standingThisCycle;
     standingThisCycle = false;
     declared = false;
@@ -539,13 +563,18 @@ export function createEpicIndexLaneAdapter(
       if (level === undefined) continue;
       (isReadFiltered(level.key) ? readFiltered : plain).push(levelId);
     }
-    if (fitsAfter(before, plain, previous)) {
-      sendWatch(plain);
-      sendWatch(readFiltered);
-    } else {
-      sendWatch(readFiltered);
-      sendWatch(plain);
-    }
+    const [first, second] = fitsAfter(before, plain, previous)
+      ? [plain, readFiltered]
+      : [readFiltered, plain];
+    // The subscription this split began on, whatever callback is running: a
+    // watch made after a replacement belongs to the replacement.
+    const ownAttachment = attachment;
+    const ownCycle = cycle;
+    sendWatch(first);
+    // Ended meanwhile: the levels stay held, and the next subscription
+    // declares them afresh.
+    if (attachment !== ownAttachment || cycle !== ownCycle) return;
+    sendWatch(second);
     pruneSentCoverage();
   }
 
@@ -569,7 +598,7 @@ export function createEpicIndexLaneAdapter(
    * Uncover read-filtered levels while read state is withheld: the server
    * would refuse them, and saying so here keeps the rest of the coverage.
    */
-  function dropReadFilteredLevels(): void {
+  function dropReadFilteredLevels(ownCycle: number): boolean {
     for (const [levelId, level] of [...levels]) {
       if (!isReadFiltered(level.key)) continue;
       levels.delete(levelId);
@@ -579,15 +608,27 @@ export function createEpicIndexLaneAdapter(
         key: level.key,
         reason: { reason: "readStateUnavailable" },
       });
+      if (!stillCurrent(ownCycle)) return false;
     }
+    return true;
   }
 
-  function redeclare(): void {
+  /**
+   * Send all the coverage held to the subscription counted as `ownCycle`;
+   * `false` once it ended part way, from a consumer's callback.
+   */
+  function redeclare(ownCycle: number): boolean {
     sentCoverage.clear();
-    if (readStateWithheld()) dropReadFilteredLevels();
+    if (readStateWithheld() && !dropReadFilteredLevels(ownCycle)) return false;
     sendWatchSplit([...levels.keys()], NO_COVERAGE, new Map());
+    if (!stillCurrent(ownCycle)) return false;
     sendPin([...pins.keys()]);
-    for (const request of pendingLocates.values()) sendLocate(request);
+    if (!stillCurrent(ownCycle)) return false;
+    for (const request of pendingLocates.values()) {
+      sendLocate(request);
+      if (!stillCurrent(ownCycle)) return false;
+    }
+    return true;
   }
 
   function sendLocate(request: EpicIndexLocateRequest): void {
@@ -617,6 +658,7 @@ export function createEpicIndexLaneAdapter(
   function handleStanding(
     frame: Extract<EpicIndexServerFrame, { kind: "standing" }>,
   ): void {
+    const ownCycle = cycle;
     standing = frame.readMarks;
     authorityEpoch = frame.authorityEpoch;
     emit({
@@ -625,7 +667,10 @@ export function createEpicIndexLaneAdapter(
       readMarks: frame.readMarks,
       indexConfirmed: frame.indexConfirmed,
     });
-    if (!live()) return;
+    // The consumer may have ended this subscription from inside the event,
+    // and the next one begun: that one is declared on its own first
+    // `standing`, never on this one's.
+    if (!live() || ownCycle !== cycle) return;
     // A `standing` re-sent within this subscription changes no coverage: the
     // server still holds what was declared, so nothing is declared again.
     standingThisCycle = true;
@@ -688,9 +733,6 @@ export function createEpicIndexLaneAdapter(
         return;
       case "markRead":
         emit({ kind: "mark-refused", artifactId: refusal.artifactId, reason });
-        return;
-      case "markAllRead":
-        emit({ kind: "mark-refused", artifactId: null, reason });
         return;
     }
   }
@@ -774,6 +816,13 @@ export function createEpicIndexLaneAdapter(
           kind: "located",
           requestId: frame.requestId,
           answer: frame.answer,
+        });
+        return;
+      case "markAllAnswered":
+        emit({
+          kind: "mark-all-answered",
+          requestId: frame.requestId,
+          outcome: frame.outcome,
         });
         return;
       case "refused":
@@ -995,12 +1044,16 @@ export function createEpicIndexLaneAdapter(
       return "sent";
     },
 
-    markAllRead() {
+    markAllRead(requestId) {
       if (standing === null || standing.state === "withheld") {
         return standing === null ? "deferred" : "withheld";
       }
       if (!canSend() || client === null) return "deferred";
-      client.send({ kind: "markAllRead", history: standing.history });
+      client.send({
+        kind: "markAllRead",
+        requestId,
+        history: standing.history,
+      });
       return "sent";
     },
 

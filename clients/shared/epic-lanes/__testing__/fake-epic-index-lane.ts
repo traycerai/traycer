@@ -8,9 +8,10 @@
  * and serves it by the contract's rules: levels by range under the fixed
  * order, folder rows from `relativePath`, filters with the ancestors that
  * reach a match, `childCount` and `unread` per row, pins at two grades with
- * their ancestor chains, `locate`, budgets and their refusals, generations,
- * read marks per connection with the shared eviction rule, `withheld`, and a
- * new authority epoch.
+ * their ancestor chains and content coverage (`local` only while it plays a
+ * computer serving the task), `locate`, budgets and their refusals,
+ * generations, read marks per connection with the shared eviction rule, a
+ * mark-all answered once by its id, `withheld`, and a new authority epoch.
  *
  * Revisions are a hash of what a level would serve to that connection (its
  * rows, total, the epoch and the read-mark history), so two equal revisions
@@ -44,12 +45,15 @@ import {
   type EpicIndexAncestor,
   type EpicIndexArtifact,
   type EpicIndexBudget,
+  type EpicIndexContent,
   type EpicIndexContentRefs,
   type EpicIndexDeletedArtifact,
   type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
+  type EpicIndexLocalContentRefs,
   type EpicIndexLocatedAnswer,
+  type EpicIndexMarkAllOutcome,
   type EpicIndexPinAnswer,
   type EpicIndexPinGrade,
   type EpicIndexPosition,
@@ -339,6 +343,19 @@ class IndexView {
   }
 }
 
+interface HeldMarkAll {
+  readonly requestId: string;
+  readonly history: string;
+}
+
+/** A server frame and the subscription it was sent on. */
+interface OutboundFrame {
+  readonly frame: ServerFrame;
+  readonly connection: ServedConnection;
+  /** Recorded in `deliveredFrames` already: buffered in a held outage. */
+  readonly recorded: boolean;
+}
+
 /** One subscription, as the serving side holds it. */
 class ServedConnection {
   marks: EpicIndexDeviceReadMarks | null = null;
@@ -358,8 +375,8 @@ class ServedConnection {
   standing: EpicIndexReadStanding;
   /** Read state is withheld until a publishable cut lets the lane issue one. */
   owesWatermark = false;
-  /** A `markAllRead` whose answer waits for a publishable cut. */
-  markAllHeld = false;
+  /** `markAllRead`s whose answers wait for a publishable cut. */
+  readonly markAllHeld: HeldMarkAll[] = [];
   latestGeneration = 0;
   deletionsSent: number | null = null;
   readonly levels = new Map<string, ServedLevel>();
@@ -413,7 +430,14 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   /** Client frames waiting for the server: `"queued"` mode, or a held outage. */
   readonly queued: ClientFrame[] = [];
   /** Server frames produced during a held outage, delivered on resume. */
-  private readonly outbound: ServerFrame[] = [];
+  private readonly outbound: OutboundFrame[] = [];
+  /**
+   * Server frames waiting for the client, in the order the server sent them.
+   * One drain hands them over; a frame sent while the client handles one
+   * waits behind every frame already sent.
+   */
+  private readonly inbox: OutboundFrame[] = [];
+  private draining = false;
 
   constructor(
     private readonly lane: FakeEpicIndexLane,
@@ -533,10 +557,10 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     if (this.closed) return;
     this.status = "open";
     this.held = false;
+    // Ahead of anything the resume itself provokes.
+    this.inbox.push(...this.outbound.splice(0));
     this.statusHandler?.("open", null, null, "continued");
-    for (const frame of this.outbound.splice(0)) {
-      this.serverHandler?.({ ...frame }, null);
-    }
+    this.drain();
     if (this.lane.mode === "sync") this.lane.flushSession(this);
   }
 
@@ -545,16 +569,57 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   }
 
   deliver(frame: ServerFrame): void {
-    if (this.closed || this.connection === null) return;
-    // Parsed as the wire would: a frame the contract refuses is a fake defect.
-    const parsed = epicIndexSubscribeServerFrameSchemaV10.parse(frame);
-    this.deliveredFrames.push(parsed);
+    this.deliverAll([frame]);
+  }
+
+  /**
+   * Deliver `frames` as one server operation, in order: nothing the client's
+   * handling of them provokes on this lane goes between them. Sent from
+   * outside the client's handling of a frame, they arrive before this
+   * returns.
+   */
+  deliverAll(frames: readonly ServerFrame[]): void {
+    const connection = this.connection;
+    if (this.closed || connection === null) return;
+    for (const frame of frames) {
+      this.inbox.push({
+        // Parsed as the wire would: a frame the contract refuses is a fake
+        // defect.
+        frame: epicIndexSubscribeServerFrameSchemaV10.parse(frame),
+        connection,
+        recorded: false,
+      });
+    }
+    this.drain();
+  }
+
+  private drain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      for (
+        let next = this.inbox.shift();
+        next !== undefined;
+        next = this.inbox.shift()
+      ) {
+        this.handOver(next);
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private handOver(next: OutboundFrame): void {
+    // A subscription replaced from a callback of an earlier frame hears
+    // nothing more of the old one.
+    if (this.closed || this.connection !== next.connection) return;
+    if (!next.recorded) this.deliveredFrames.push(next.frame);
     if (this.held) {
-      this.outbound.push(parsed);
+      this.outbound.push({ ...next, recorded: true });
       return;
     }
     if (this.status !== "open") return;
-    this.serverHandler?.({ ...parsed }, null);
+    this.serverHandler?.({ ...next.frame }, null);
   }
 
   /**
@@ -626,10 +691,17 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   readonly autoConnect: boolean;
   mode: "sync" | "queued";
   authorityEpoch = "epoch-1";
-  history = "history-1";
+  private currentHistory = "history-1";
   private withheld: Withheld | null = null;
   /** Whether the index is held as confirmed, as every `standing` says. */
   private indexConfirmed = true;
+  /**
+   * Whom the fake plays: a computer serving the task, which answers `local`
+   * content from its own view, or Traycer cloud, which never does.
+   */
+  private playing: "host" | "cloud" = "host";
+  /** Content held in the serving computer's own view only, by artifact id. */
+  private readonly localContent = new Map<string, EpicIndexLocalContentRefs>();
   private readonly entries = new Map<string, FakeIndexEntry>();
   private readonly deleted = new Map<string, EpicIndexDeletedArtifact>();
   private deletionsRevision = 1;
@@ -647,6 +719,33 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   constructor(options: FakeEpicIndexLaneOptions) {
     this.autoConnect = options.autoConnect;
     this.mode = options.mode;
+  }
+
+  /** The read-mark history in force on the serving computer. */
+  get history(): string {
+    return this.currentHistory;
+  }
+
+  /**
+   * Move to another read-mark history. A `markAllRead` held for a cut under
+   * the old one can no longer be issued, so it is answered `historyMismatch`
+   * now.
+   */
+  set history(next: string) {
+    this.currentHistory = next;
+    for (const session of this.sessions) {
+      const connection = session.connection;
+      if (connection === null) continue;
+      const held = connection.markAllHeld.splice(0);
+      for (const request of held) {
+        const refused = this.markAllRefused(connection, request.history);
+        if (refused === null) {
+          connection.markAllHeld.push(request);
+        } else {
+          this.answerMarkAll(session, connection, request.requestId, refused);
+        }
+      }
+    }
   }
 
   // ─── IStreamClient ──────────────────────────────────────────────────────
@@ -698,10 +797,38 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   remove(markers: readonly EpicIndexDeletedArtifact[]): void {
     for (const marker of markers) {
       this.entries.delete(marker.id);
+      this.localContent.delete(marker.id);
       this.deleted.set(marker.id, marker);
     }
     this.deletionsRevision += 1;
     this.indexVersion += 1;
+    this.publish(false);
+  }
+
+  /**
+   * Play a computer serving the task or Traycer cloud; every pin whose answer
+   * changes is answered again.
+   */
+  playAs(role: "host" | "cloud"): void {
+    this.playing = role;
+    this.publish(false);
+  }
+
+  /**
+   * Hold `refs` as the content of `artifactId` in the serving computer's own
+   * view, or `null` for none. While the fake plays a host it answers them
+   * `local` over any confirmed content, as for a write not yet acknowledged;
+   * every pin whose answer changes is answered again.
+   */
+  setLocalContent(
+    artifactId: string,
+    refs: EpicIndexLocalContentRefs | null,
+  ): void {
+    if (refs === null) {
+      this.localContent.delete(artifactId);
+    } else {
+      this.localContent.set(artifactId, refs);
+    }
     this.publish(false);
   }
 
@@ -724,9 +851,11 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       if (reason !== null) {
         connection.setMarks(null);
         connection.owesWatermark = false;
-        connection.markAllHeld = false;
         connection.standing = { state: "withheld", reason };
         this.sendStanding(session, connection);
+        for (const held of connection.markAllHeld.splice(0)) {
+          this.answerMarkAll(session, connection, held.requestId, "withheld");
+        }
         for (const [levelId, level] of [...connection.levels]) {
           if (level.key.filter.read === "all") continue;
           connection.levels.delete(levelId);
@@ -764,9 +893,15 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         connection.owesWatermark = false;
         this.issue(session, connection, watermark);
         this.publishTo(session, connection, true);
-      } else if (connection.markAllHeld) {
-        connection.markAllHeld = false;
-        this.issue(session, connection, watermark);
+      } else if (connection.markAllHeld.length > 0) {
+        for (const held of connection.markAllHeld.splice(0)) {
+          const refused = this.markAllRefused(connection, held.history);
+          if (refused === null) {
+            this.issueMarkAll(session, connection, held.requestId, watermark);
+          } else {
+            this.answerMarkAll(session, connection, held.requestId, refused);
+          }
+        }
         this.publishTo(session, connection, false);
       }
     }
@@ -878,11 +1013,19 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     watermark: EpicIndexActivity,
   ): void {
+    this.holdIssued(connection, watermark);
+    this.sendStanding(session, connection);
+  }
+
+  /** Hold `watermark` as issued on `connection`, for the lane's history. */
+  private holdIssued(
+    connection: ServedConnection,
+    watermark: EpicIndexActivity,
+  ): void {
     connection.setMarks(
       issueEpicIndexWatermark(connection.marks, this.history, watermark),
     );
     connection.standing = { state: "issued", history: this.history, watermark };
-    this.sendStanding(session, connection);
   }
 
   /** Issue a watermark now, or withhold read state until a cut allows one. */
@@ -953,8 +1096,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         this.answerLocate(session, connection, frame);
         return;
       case "markRead":
-      case "markAllRead":
         this.answerMark(session, connection, frame);
+        return;
+      case "markAllRead":
+        this.answerMarkAllRead(session, connection, frame);
         return;
       case "ping":
         return;
@@ -1137,13 +1282,20 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     session: FakeEpicIndexLaneSession,
     connection: ServedConnection,
   ): void {
-    session.deliver({
+    // A subscription replaced meanwhile, from a callback of an earlier frame,
+    // hears nothing of the old one.
+    if (session.connection !== connection) return;
+    session.deliver(this.standingFrame(connection));
+  }
+
+  private standingFrame(connection: ServedConnection): ServerFrame {
+    return {
       kind: "standing",
       hasBinaryPayload: false,
       authorityEpoch: this.authorityEpoch,
       readMarks: connection.standing,
       indexConfirmed: this.indexConfirmed,
-    });
+    };
   }
 
   private answerPins(
@@ -1222,14 +1374,17 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       ancestors: view.ancestors(entry),
     };
     if (grade === "row") return { state: "live", row };
-    return {
-      state: "live",
-      row,
-      content:
-        entry.content === null
-          ? { coverage: "unavailable" }
-          : { coverage: "confirmed", refs: entry.content },
-    };
+    return { state: "live", row, content: this.contentOf(entry) };
+  }
+
+  private contentOf(entry: FakeIndexEntry): EpicIndexContent {
+    const local =
+      this.playing === "host"
+        ? this.localContent.get(entry.artifact.id)
+        : undefined;
+    if (local !== undefined) return { coverage: "local", refs: local };
+    if (entry.content === null) return { coverage: "unavailable" };
+    return { coverage: "confirmed", refs: entry.content };
   }
 
   private answerLocate(
@@ -1337,12 +1492,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private answerMark(
     session: FakeEpicIndexLaneSession,
     connection: ServedConnection,
-    frame: Extract<ClientFrame, { readonly kind: "markRead" | "markAllRead" }>,
+    frame: Extract<ClientFrame, { readonly kind: "markRead" }>,
   ): void {
-    const target: RefusalTarget =
-      frame.kind === "markRead"
-        ? { target: "markRead", artifactId: frame.artifactId }
-        : { target: "markAllRead" };
+    const target: RefusalTarget = {
+      target: "markRead",
+      artifactId: frame.artifactId,
+    };
     const marks = connection.marks;
     if (marks === null) {
       this.refuse(session, target, { reason: "readStateUnavailable" });
@@ -1352,25 +1507,106 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       this.refuse(session, target, { reason: "historyMismatch" });
       return;
     }
-    if (frame.kind === "markRead") {
-      const next = recordEpicIndexReadMark(
-        marks,
-        frame.history,
-        frame.artifactId,
-        frame.activity,
-      );
-      if (next !== null) connection.setMarks(next);
-    } else {
-      // The answer waits for a published cut rather than issue an
-      // unconfirmed one.
-      const watermark = this.cut(connection);
-      if (watermark === null) {
-        connection.markAllHeld = true;
-        return;
-      }
-      this.issue(session, connection, watermark);
-    }
+    const next = recordEpicIndexReadMark(
+      marks,
+      frame.history,
+      frame.artifactId,
+      frame.activity,
+    );
+    if (next !== null) connection.setMarks(next);
     this.publishTo(session, connection, false);
+  }
+
+  /** Every `markAllRead` is answered once, by its `requestId`. */
+  private answerMarkAllRead(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    frame: Extract<ClientFrame, { readonly kind: "markAllRead" }>,
+  ): void {
+    const refused = this.markAllRefused(connection, frame.history);
+    if (refused !== null) {
+      this.answerMarkAll(session, connection, frame.requestId, refused);
+      return;
+    }
+    // The answer waits for a published cut rather than issue an unconfirmed
+    // one.
+    const watermark = this.cut(connection);
+    if (watermark === null) {
+      connection.markAllHeld.push({
+        requestId: frame.requestId,
+        history: frame.history,
+      });
+      return;
+    }
+    this.issueMarkAll(session, connection, frame.requestId, watermark);
+    this.publishTo(session, connection, false);
+  }
+
+  /**
+   * Why a `markAllRead` under `history` marks nothing now: no marks in force,
+   * or marks of another history than the request's and the lane's; `null`
+   * when it may be issued.
+   */
+  private markAllRefused(
+    connection: ServedConnection,
+    history: string,
+  ): "withheld" | "historyMismatch" | null {
+    if (connection.marks === null) return "withheld";
+    if (history !== connection.marks.history || history !== this.history) {
+      return "historyMismatch";
+    }
+    return null;
+  }
+
+  /**
+   * Issue `watermark` for a `markAllRead`: the `standing` stating it first,
+   * when it moves what the `standing` states, then the answer.
+   */
+  private issueMarkAll(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    requestId: string,
+    watermark: EpicIndexActivity,
+  ): void {
+    if (session.connection !== connection) return;
+    const standing = connection.standing;
+    const frames: ServerFrame[] = [];
+    if (
+      standing.state !== "issued" ||
+      standing.history !== this.history ||
+      standing.watermark !== watermark
+    ) {
+      this.holdIssued(connection, watermark);
+      frames.push(this.standingFrame(connection));
+    }
+    frames.push(this.markAllAnsweredFrame(requestId, "issued"));
+    // One operation: nothing the client's handling of the `standing` provokes
+    // goes between it and the answer.
+    session.deliverAll(frames);
+  }
+
+  /** Answered only on the subscription that asked. */
+  private answerMarkAll(
+    session: FakeEpicIndexLaneSession,
+    connection: ServedConnection,
+    requestId: string,
+    outcome: EpicIndexMarkAllOutcome,
+  ): void {
+    if (session.connection !== connection) return;
+    session.deliver(this.markAllAnsweredFrame(requestId, outcome));
+  }
+
+  private markAllAnsweredFrame(
+    requestId: string,
+    outcome: EpicIndexMarkAllOutcome,
+  ): ServerFrame {
+    return {
+      kind: "markAllAnswered",
+      hasBinaryPayload: false,
+      authorityEpoch: this.authorityEpoch,
+      requestId,
+      outcome,
+    };
   }
 
   private refuse(
@@ -1478,6 +1714,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     forcePins: boolean,
   ): void {
+    if (session.connection !== connection) return;
     const changed: { levelId: string; revision: string; total: number }[] = [];
     for (const [levelId, level] of connection.levels) {
       const computed = this.computeLevel(connection, level.key);

@@ -39,6 +39,7 @@ import {
   type ArtifactReadToken,
 } from "../artifact-index-store";
 import { artifactPinView } from "../use-artifact-pin";
+import type { EpicIndexLocalContentRefs } from "@traycer/protocol/host/epic/index-subscribe";
 
 const EPIC_ID = "epic-1";
 
@@ -134,6 +135,21 @@ function deliverStanding(r: Rig, readMarks: EpicIndexReadStanding): void {
     authorityEpoch: r.lane.authorityEpoch,
     readMarks,
     indexConfirmed: true,
+  });
+}
+
+/** The lane's answer to the mark-all sent as `requestId`, as it would send it. */
+function deliverMarkAllAnswer(
+  r: Rig,
+  requestId: string,
+  outcome: "issued" | "withheld" | "historyMismatch",
+): void {
+  r.lane.session.deliver({
+    kind: "markAllAnswered",
+    hasBinaryPayload: false,
+    authorityEpoch: r.lane.authorityEpoch,
+    requestId,
+    outcome,
   });
 }
 
@@ -386,6 +402,7 @@ describe("artifact index session: levels", () => {
       expect(artifactPinView(pin, "row")).toEqual({
         state: "pending",
         previous: null,
+        retained: null,
       });
     });
 
@@ -897,27 +914,52 @@ describe("artifact index session: read marks", () => {
     expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
   });
 
-  it("resolves a mark-all the lane refused as refused with its reason, and does not send it again", async () => {
+  it("resolves a mark-all the lane answers historyMismatch as refused, and does not send it again", async () => {
     const r = openRig([entryOf("m1", { activity: "5" })]);
     r.lane.mode = "queued";
     const outcome = r.session.markAllRead();
-    r.lane.session.deliver({
-      kind: "refused",
-      hasBinaryPayload: false,
-      authorityEpoch: r.lane.authorityEpoch,
-      refusal: { target: "markAllRead" },
-      reason: { reason: "historyMismatch" },
-    });
+    const [frame] = r.lane.session.sentOfKind("markAllRead");
+
+    deliverMarkAllAnswer(r, frame.requestId, "historyMismatch");
 
     await expect(outcome).resolves.toEqual({
       kind: "refused",
-      reason: { reason: "historyMismatch" },
+      reason: "historyMismatch",
     });
     r.lane.mode = "sync";
     r.lane.session.drop();
     r.lane.session.connect();
 
     expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
+  });
+
+  it("resolves a mark-all the lane answers withheld as withheld, whatever the standing says", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.mode = "queued";
+    const outcome = r.session.markAllRead();
+    const [frame] = r.lane.session.sentOfKind("markAllRead");
+
+    deliverMarkAllAnswer(r, frame.requestId, "withheld");
+
+    await expect(outcome).resolves.toEqual({ kind: "withheld" });
+  });
+
+  it("ignores an answer carrying another request's id", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.mode = "queued";
+    let settled = false;
+    const outcome = r.session.markAllRead().then((result) => {
+      settled = true;
+      return result;
+    });
+    const [frame] = r.lane.session.sentOfKind("markAllRead");
+
+    deliverMarkAllAnswer(r, "mark-all-999", "issued");
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    deliverMarkAllAnswer(r, frame.requestId, "issued");
+
+    await expect(outcome).resolves.toEqual({ kind: "issued" });
   });
 
   it("reports a mark-all whose reply was lost as unconfirmed, and never sends it again, so later edits stay unread", async () => {
@@ -1211,7 +1253,11 @@ describe("artifact index session: coverage", () => {
 
       expect(
         artifactPinView(indexPinOf(r.session.store.getState(), "nope"), "row"),
-      ).toEqual({ state: "pending", previous: { state: "unknownId" } });
+      ).toEqual({
+        state: "pending",
+        previous: { state: "unknownId" },
+        retained: null,
+      });
       const level = levelOfKey(r, ROOT_LEVEL);
       expect(level === null ? null : indexLevelRowAt(level, 0)?.current).toBe(
         false,
@@ -1513,27 +1559,28 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     return r;
   }
 
-  it("settles a held mark-all unconfirmed when the index stops being confirmed, keeps the device cut, and sends the next one on a replacement subscription", async () => {
+  it("keeps a held mark-all pending when the index stops being confirmed, infers nothing from the standing, and answers it once a cut covers it", async () => {
     const r = openWithServedRowAboveCut();
-    const first = r.session.markAllRead();
+    let settled = false;
+    const outcome = r.session.markAllRead().then((result) => {
+      settled = true;
+      return result;
+    });
     expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
 
     r.lane.setIndexConfirmed(false);
+    await Promise.resolve();
 
-    await expect(first).resolves.toEqual({ kind: "unconfirmed" });
+    expect(settled).toBe(false);
     expect(marksOf().watermark).toBe("5");
-    const second = r.session.markAllRead();
-    expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
     expect(r.lane.sessions).toHaveLength(1);
-    r.settle();
-    expect(r.lane.sessions).toHaveLength(2);
-    r.lane.setIndexConfirmed(true);
     r.lane.publishCut("9");
-    expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
-    await expect(second).resolves.toEqual({ kind: "issued" });
+
+    await expect(outcome).resolves.toEqual({ kind: "issued" });
+    expect(marksOf().watermark).toBe("9");
   });
 
-  it("settles a mark-all issued when the lane answers with the identical standing", async () => {
+  it("settles a mark-all issued by its answer when the watermark does not move", async () => {
     const r = openRig([entryOf("m1", { activity: "5" })]);
     r.lane.publishCut("5");
 
@@ -1543,64 +1590,144 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     expect(r.lane.sessions).toHaveLength(1);
   });
 
-  describe("a mark-all queued under one history when another is issued", () => {
-    function queuedUnderH1(): { r: Rig; a: Promise<unknown> } {
+  it("settles a mark-all issued when the consumer withholds read state from the callback for the advancing standing", async () => {
+    const r = openRig([entryOf("m1", { activity: "5" })]);
+    r.lane.upsert([entryOf("m2", { activity: "9" })]);
+    let withheld = false;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        withheld ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      withheld = true;
+      r.lane.setWithheld("historyNotEstablished");
+    });
+
+    const outcome = await r.session.markAllRead();
+    stop();
+
+    expect(withheld).toBe(true);
+    expect(outcome).toEqual({ kind: "issued" });
+  });
+
+  it("settles a held mark-all issued on the live subscription when an epoch change is provoked from the callback for its advancing standing as a held outage resumes", async () => {
+    const r = openWithServedRowAboveCut();
+    const outcome = r.session.markAllRead();
+    r.lane.session.hold();
+    r.lane.publishCut("9");
+    let changed = false;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        changed ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      changed = true;
+      r.lane.changeAuthorityEpoch("epoch-2");
+    });
+
+    r.lane.session.resume();
+    stop();
+
+    expect(changed).toBe(true);
+    await expect(outcome).resolves.toEqual({ kind: "issued" });
+    expect(r.lane.sessions).toHaveLength(1);
+  });
+
+  it("cancels a mark-all asked for in the gap of a subscription the consumer ended from a buffered standing's callback, and sends nothing under the old history", async () => {
+    const r = openWithServedRowAboveCut();
+    void r.session.markAllRead();
+    r.lane.session.hold();
+    r.lane.publishCut("9");
+    let second: Promise<unknown> | null = null;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        second !== null ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      r.lane.session.drop();
+      second = r.session.markAllRead();
+      r.lane.history = "history-2";
+      r.lane.publishCut("9");
+      r.lane.session.connect();
+    });
+
+    r.lane.session.resume();
+    stop();
+
+    expect(second).not.toBeNull();
+    await expect(second).resolves.toEqual({ kind: "cancelled" });
+    expect(
+      r.lane.session.sentOfKind("markAllRead").map((frame) => frame.history),
+    ).toEqual(["history-1"]);
+  });
+
+  describe("a mark-all and a newer history", () => {
+    it("settles a sent mark-all unconfirmed when a mark-all under a newer history is asked, sends the second at once with a new id, and ignores the first's late answer", async () => {
       const r = openRig([entryOf("m1", { activity: "5" })]);
       r.lane.mode = "queued";
-      const a = r.session.markAllRead();
+      const first = r.session.markAllRead();
       r.lane.history = "history-2";
       deliverStanding(r, {
         state: "issued",
         history: "history-2",
         watermark: "3",
       });
-      return { r, a };
-    }
 
-    it("cancels the first, and sends the second on the same subscription once the first's refusal arrives", async () => {
-      const { r, a } = queuedUnderH1();
-      await expect(a).resolves.toEqual({ kind: "cancelled" });
+      const second = r.session.markAllRead();
 
-      const b = r.session.markAllRead();
-      expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
-      // The refusal of the first arrives before the scheduler drains.
-      r.lane.session.deliver({
-        kind: "refused",
-        hasBinaryPayload: false,
-        authorityEpoch: r.lane.authorityEpoch,
-        refusal: { target: "markAllRead" },
-        reason: { reason: "historyMismatch" },
+      await expect(first).resolves.toEqual({ kind: "unconfirmed" });
+      const sent = r.lane.session.sentOfKind("markAllRead");
+      expect(sent.map((frame) => frame.history)).toEqual([
+        "history-1",
+        "history-2",
+      ]);
+      expect(new Set(sent.map((frame) => frame.requestId)).size).toBe(2);
+      let settled = false;
+      void second.then(() => {
+        settled = true;
       });
-      r.settle();
-
+      deliverMarkAllAnswer(r, sent[0].requestId, "issued");
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      deliverMarkAllAnswer(r, sent[1].requestId, "issued");
+      await expect(second).resolves.toEqual({ kind: "issued" });
       expect(r.lane.sessions).toHaveLength(1);
-      expect(
-        r.lane.session.sentOfKind("markAllRead").map((frame) => frame.history),
-      ).toEqual(["history-1", "history-2"]);
-      const [, second] = r.lane.session.queued.splice(0);
-      r.lane.session.connection?.setMarks({
-        history: "history-2",
-        watermark: "3",
-        marks: {},
-      });
-      r.lane.answer(r.lane.session, second);
-      await expect(b).resolves.toEqual({ kind: "issued" });
     });
 
-    it("sends the second on a replacement subscription when the scheduler drains first", async () => {
-      const { r, a } = queuedUnderH1();
-      await expect(a).resolves.toEqual({ kind: "cancelled" });
+    it("cancels a mark-all not yet sent when the next subscription leads with another history", async () => {
+      const r = openRig([entryOf("m1", { activity: "5" })]);
+      r.lane.session.drop();
+      const pending = r.session.markAllRead();
+      r.lane.history = "history-2";
 
-      const b = r.session.markAllRead();
-      r.settle();
+      r.lane.session.connect();
 
-      expect(r.lane.sessions).toHaveLength(2);
-      r.lane.mode = "sync";
-      r.lane.flush();
-      expect(
-        r.lane.session.sentOfKind("markAllRead").map((frame) => frame.history),
-      ).toEqual(["history-2"]);
-      await expect(b).resolves.toEqual({ kind: "issued" });
+      await expect(pending).resolves.toEqual({ kind: "cancelled" });
+      expect(r.lane.session.sentOfKind("markAllRead")).toEqual([]);
+    });
+
+    it("settles a mark-all not yet sent withheld when the next subscription leads withheld", async () => {
+      const r = openRig([entryOf("m1", { activity: "5" })]);
+      r.lane.session.drop();
+      const pending = r.session.markAllRead();
+      r.lane.setWithheld("historyNotEstablished");
+
+      r.lane.session.connect();
+
+      await expect(pending).resolves.toEqual({ kind: "withheld" });
+      expect(r.lane.session.sentOfKind("markAllRead")).toEqual([]);
     });
   });
 
@@ -1754,5 +1881,300 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
           .state,
       ).toBe("unknownId");
     });
+  });
+});
+
+describe("artifact index session: local content", () => {
+  const SHA = "c".repeat(64);
+  /** A file's object as a computer holds it before Traycer cloud accepted it. */
+  const localObject: EpicIndexLocalContentRefs = {
+    refs: "object",
+    object: {
+      sha256: SHA,
+      byteLength: 4,
+      mediaType: "text/plain",
+      status: "unknown",
+    },
+  };
+  /** An HTML head with no capture time, as for references not yet accepted. */
+  const localHead: EpicIndexLocalContentRefs = {
+    refs: "head",
+    head: {
+      files: {
+        "index.html": {
+          sha256: SHA,
+          byteLength: 4,
+          mediaType: "text/html",
+          status: "unknown",
+        },
+      },
+      capturedAt: null,
+    },
+  };
+
+  const otherHead: EpicIndexLocalContentRefs = {
+    refs: "head",
+    head: {
+      files: {
+        "index.html": {
+          sha256: "d".repeat(64),
+          byteLength: 9,
+          mediaType: "text/html",
+          status: "unknown",
+        },
+      },
+      capturedAt: null,
+    },
+  };
+
+  function contentOf(r: Rig, artifactId: string) {
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), artifactId),
+      "content",
+    );
+    return view.state === "live" ? view.content : null;
+  }
+
+  /** What a content holder draws in place of the answer's content. */
+  function retainedOf(r: Rig, artifactId: string) {
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), artifactId),
+      "content",
+    );
+    return view.state === "live" || view.state === "pending"
+      ? view.retained
+      : null;
+  }
+
+  function pendingContentOf(r: Rig, artifactId: string) {
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), artifactId),
+      "content",
+    );
+    if (view.state !== "pending") return null;
+    return view.previous?.state === "live" ? view.previous.content : null;
+  }
+
+  function pinnedPage(): Rig {
+    // An HTML artifact with no confirmed content: its content pin answers
+    // `unavailable` unless the computer holds some of its own.
+    const r = openRig([
+      entryOf("page", { kind: "html" }),
+      entryOf("data", { kind: "file" }),
+    ]);
+    r.session.acquirePin("page", "content");
+    r.session.acquirePin("data", "content");
+    r.settle();
+    return r;
+  }
+
+  it("shows a file's content as confirmed, then local, then confirmed again, an unknown object status included", () => {
+    const r = pinnedPage();
+    expect(contentOf(r, "data")?.coverage).toBe("confirmed");
+
+    r.lane.setLocalContent("data", localObject);
+    expect(contentOf(r, "data")).toEqual({
+      coverage: "local",
+      refs: localObject,
+    });
+    r.lane.setLocalContent("data", null);
+
+    expect(contentOf(r, "data")?.coverage).toBe("confirmed");
+  });
+
+  it("states an unavailable answer as unavailable, offers the last content with references as retained, and replaces it with the next", () => {
+    const r = pinnedPage();
+    r.lane.setLocalContent("page", localHead);
+    expect(contentOf(r, "page")).toEqual({
+      coverage: "local",
+      refs: localHead,
+    });
+    expect(retainedOf(r, "page")).toBeNull();
+
+    r.lane.setLocalContent("page", null);
+    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")?.content).toEqual({
+      coverage: "local",
+      refs: localHead,
+    });
+    r.lane.setLocalContent("page", otherHead);
+
+    expect(contentOf(r, "page")).toEqual({
+      coverage: "local",
+      refs: otherHead,
+    });
+    expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("marks a retained content read at the activity of the answer that carried it, not the later one's", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.publishCut("5");
+    const r = rig(lane, [entryOf("data", { kind: "file", activity: "7" })]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    lane.upsert([
+      { ...entryOf("data", { kind: "file", activity: "8" }), content: null },
+    ]);
+    r.settle();
+
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    if (view.state !== "live") throw new Error("expected a live answer");
+    expect(view.content).toEqual({ coverage: "unavailable" });
+    expect(view.readToken).toEqual({ history: "history-1", activity: "8" });
+    expect(view.retained?.content.coverage).toBe("confirmed");
+    expect(view.retained?.readToken).toEqual({
+      history: "history-1",
+      activity: "7",
+    });
+    const retainedToken = view.retained?.readToken ?? null;
+    if (retainedToken === null) throw new Error("expected a token");
+
+    r.session.markRead("data", retainedToken);
+
+    expect(lane.session.sentOfKind("markRead")).toEqual([
+      expect.objectContaining({ artifactId: "data", activity: "7" }),
+    ]);
+  });
+
+  it("shows unavailable content as unavailable when nothing with references was held", () => {
+    const r = pinnedPage();
+
+    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+  });
+
+  it("clears the retained content on a new authority epoch, so a later unavailable answer offers none", () => {
+    const r = pinnedPage();
+    r.lane.setLocalContent("page", localHead);
+    r.lane.setLocalContent("page", null);
+    expect(retainedOf(r, "page")?.content.coverage).toBe("local");
+
+    r.lane.changeAuthorityEpoch("epoch-2");
+
+    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("answers a deleted artifact deleted, then an artifact of the same id with no content unavailable, with no retained content", () => {
+    const r = pinnedPage();
+    r.lane.setLocalContent("page", localHead);
+    expect(contentOf(r, "page")?.coverage).toBe("local");
+
+    r.lane.remove([markerOf("page")]);
+    expect(
+      artifactPinView(indexPinOf(r.session.store.getState(), "page"), "content")
+        .state,
+    ).toBe("deleted");
+    r.lane.upsert([entryOf("page", { kind: "html" })]);
+
+    expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
+    expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("clears the retained content when the pin drops to the row grade, and offers none to a content holder re-acquired during the gap", () => {
+    const r = openRig([entryOf("page", { kind: "html" })]);
+    r.session.acquirePin("page", "row");
+    const releaseContent = r.session.acquirePin("page", "content");
+    r.settle();
+    r.lane.setLocalContent("page", localHead);
+    expect(contentOf(r, "page")?.coverage).toBe("local");
+
+    r.lane.session.drop();
+    releaseContent();
+    r.settle();
+    const rowView = artifactPinView(
+      indexPinOf(r.session.store.getState(), "page"),
+      "row",
+    );
+    expect(rowView).toMatchObject({ state: "pending", retained: null });
+    expect(
+      rowView.state === "pending" && rowView.previous?.state === "live"
+        ? rowView.previous.content
+        : "no previous",
+    ).toBeNull();
+    r.session.acquirePin("page", "content");
+
+    expect(retainedOf(r, "page")).toBeNull();
+    expect(pendingContentOf(r, "page")).toBeNull();
+  });
+
+  it("offers a row holder no content from the answers recently cached for an id every holder released", () => {
+    const r = openRig([entryOf("data", { kind: "file" })]);
+    const releaseContent = r.session.acquirePin("data", "content");
+    r.settle();
+    expect(contentOf(r, "data")?.coverage).toBe("confirmed");
+
+    releaseContent();
+    r.settle();
+    r.session.acquirePin("data", "row");
+
+    const view = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "row",
+    );
+    let drawn: unknown = "no answer";
+    if (view.state === "live") {
+      drawn = view.content;
+    } else if (view.state === "pending" && view.previous?.state === "live") {
+      drawn = view.previous.content;
+    }
+    expect(drawn).toBeNull();
+  });
+
+  it("offers a pending view's retained content no read token, whether the last answer had no content or carried it", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.publishCut("5");
+    const r = rig(lane, [entryOf("data", { kind: "file", activity: "7" })]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    lane.upsert([
+      { ...entryOf("data", { kind: "file", activity: "8" }), content: null },
+    ]);
+    r.settle();
+
+    lane.session.drop();
+    const afterUnavailable = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    expect(afterUnavailable.state).toBe("pending");
+    if (afterUnavailable.state !== "pending") return;
+    expect(afterUnavailable.retained?.content.coverage).toBe("confirmed");
+    expect(afterUnavailable.retained?.readToken).toBeNull();
+
+    lane.session.connect();
+    lane.upsert([entryOf("data", { kind: "file", activity: "9" })]);
+    r.settle();
+    lane.session.drop();
+    const afterContent = artifactPinView(
+      indexPinOf(r.session.store.getState(), "data"),
+      "content",
+    );
+    expect(afterContent.state).toBe("pending");
+    if (afterContent.state !== "pending") return;
+    expect(afterContent.retained?.readToken ?? null).toBeNull();
+  });
+
+  it("keeps the last answer's content over a subscription that ends, in the pending view's previous", () => {
+    const r = pinnedPage();
+    r.lane.setLocalContent("page", localHead);
+
+    r.lane.session.drop();
+
+    expect(pendingContentOf(r, "page")).toEqual({
+      coverage: "local",
+      refs: localHead,
+    });
+    expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("never shows local content from a lane playing Traycer cloud", () => {
+    const r = pinnedPage();
+    r.lane.playAs("cloud");
+    r.lane.setLocalContent("data", localObject);
+
+    expect(contentOf(r, "data")?.coverage).toBe("confirmed");
   });
 });

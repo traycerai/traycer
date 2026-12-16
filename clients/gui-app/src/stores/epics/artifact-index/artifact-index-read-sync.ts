@@ -18,21 +18,17 @@
  * A mark-all is a request with an outcome. Asked between subscriptions, it
  * goes out on the next one under the same history. Once sent it is never
  * sent again: the lane answers it with a cut of its own, and a second send
- * after a lost answer would mark read what changed in between. The answer is
- * a `standing` and names no request, so it is read off the `standing`s that
- * follow, and a request whose answer may still come is never followed by
- * another on the same subscription.
+ * after a lost answer would mark read what changed in between. It goes with
+ * an id of its own, and only the answer naming that id settles it.
  */
 import { compareEpicIndexActivity } from "@traycer/protocol/host/epic/index-order";
 import type {
   EpicIndexActivity,
+  EpicIndexMarkAllOutcome,
   EpicIndexReadMarks,
   EpicIndexReadStanding,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import type {
-  EpicIndexMarkOutcome,
-  EpicIndexRefusalReason,
-} from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
+import type { EpicIndexMarkOutcome } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   epicIndexDeviceReadMarksFromWire,
@@ -62,30 +58,23 @@ export interface ArtifactIndexReadMarksPort {
 }
 
 /**
- * - `issued` - the lane issued the watermark that answers it.
- * - `refused` - the lane refused it.
- * - `unconfirmed` - it was sent and no answer can be told apart: the
- *   subscription ended first, or a `standing` came that may or may not be
- *   it. It may or may not have been applied. Asking again marks read
+ * - `issued` - everything at or below the watermark now in force is read.
+ * - `refused` - it named a read-mark history the lane no longer holds, so
+ *   nothing is marked.
+ * - `unconfirmed` - it was sent and its answer is no longer awaited: the
+ *   subscription ended first, or a mark-all under a later history took its
+ *   place. It may or may not have been applied. Asking again marks read
  *   whatever changed since.
  * - `withheld` - no read state is in force, so nothing reads unread.
- * - `cancelled` - the read-mark history moved on before it was answered, so
- *   it marks nothing in the one in force; or the lane closed before it went,
- *   or the task closed.
+ * - `cancelled` - the read-mark history moved on before it went, or the
+ *   lane closed before it went, or the task closed.
  */
 export type MarkAllReadOutcome =
   | { readonly kind: "issued" }
-  | { readonly kind: "refused"; readonly reason: EpicIndexRefusalReason }
+  | { readonly kind: "refused"; readonly reason: "historyMismatch" }
   | { readonly kind: "unconfirmed" }
   | { readonly kind: "withheld" }
   | { readonly kind: "cancelled" };
-
-/** A `standing` as the lane states it. */
-export interface IndexLaneStanding {
-  readonly authorityEpoch: string;
-  readonly readMarks: EpicIndexReadStanding;
-  readonly indexConfirmed: boolean;
-}
 
 /** The parts of the lane adapter read marks travel on. */
 export interface IndexReadLane {
@@ -95,14 +84,14 @@ export interface IndexReadLane {
     artifactId: string,
     activity: EpicIndexActivity,
   ): EpicIndexMarkOutcome;
-  markAllRead(): EpicIndexMarkOutcome;
+  markAllRead(requestId: string): EpicIndexMarkOutcome;
   resubscribe(): void;
 }
 
 export interface IndexReadSync {
   /** The marks an open request carries now; the lane's params provider. */
   readonly openRequestMarks: () => EpicIndexReadMarks | null;
-  readonly onStanding: (standing: IndexLaneStanding) => void;
+  readonly onStanding: (standing: EpicIndexReadStanding) => void;
   readonly onDeclared: () => void;
   readonly onSubscriptionEnded: () => void;
   /**
@@ -111,36 +100,22 @@ export interface IndexReadSync {
    * subscription's declaration resumes.
    */
   readonly onStatus: (status: StreamConnectionStatus) => void;
-  readonly onMarkRefused: (
-    artifactId: string | null,
-    reason: EpicIndexRefusalReason,
+  /** The lane refused the `markRead` of `artifactId`. */
+  readonly onMarkRefused: (artifactId: string) => void;
+  /** The lane's answer to the mark-all sent as `requestId`. */
+  readonly onMarkAllAnswered: (
+    requestId: string,
+    outcome: EpicIndexMarkAllOutcome,
   ) => void;
   readonly markRead: (artifactId: string, token: ArtifactReadToken) => void;
   readonly markAllRead: () => Promise<MarkAllReadOutcome>;
   readonly dispose: () => void;
 }
 
-function sameReadStanding(
-  a: EpicIndexReadStanding,
-  b: EpicIndexReadStanding,
-): boolean {
-  switch (a.state) {
-    case "withheld":
-      return b.state === "withheld" && b.reason === a.reason;
-    case "applied":
-      return b.state === "applied" && b.history === a.history;
-    case "issued":
-      return (
-        b.state === "issued" &&
-        b.history === a.history &&
-        b.watermark === a.watermark
-      );
-  }
-}
-
 interface PendingMarkAll {
   readonly history: string;
-  sent: boolean;
+  /** The id it was sent with; `null` until it goes. */
+  requestId: string | null;
   readonly outcome: Promise<MarkAllReadOutcome>;
   readonly settle: (outcome: MarkAllReadOutcome) => void;
 }
@@ -170,14 +145,8 @@ export function createIndexReadSync(options: {
    * marks were in force, so this side cannot name any the lane kept.
    */
   let withheldSince = false;
-  /** This subscription's latest `standing`. */
-  let lastStanding: IndexLaneStanding | null = null;
-  /**
-   * A mark-all sent on this subscription was settled without its answer,
-   * which may still come and would be taken for another's.
-   */
-  let answerOwed = false;
   let pendingMarkAll: PendingMarkAll | null = null;
+  let nextRequestId = 0;
   let refusals = 0;
   let resubscribeScheduled = false;
   /** The lane's connection is `closed`, until it reports another status. */
@@ -190,47 +159,28 @@ export function createIndexReadSync(options: {
     pending?.settle(outcome);
   }
 
+  /** Whether a mark-all went on this subscription and waits for its answer. */
+  function markAllSent(): boolean {
+    return pendingMarkAll !== null && pendingMarkAll.requestId !== null;
+  }
+
   /**
-   * What `next` says of the pending mark-all. Its answer is a `standing`
-   * `issued` in its history, and a `standing` is also re-sent on any change
-   * of what it states, so a new watermark, or the same `standing` again with
-   * nothing else changed, answers it; the same watermark beside another
-   * change may or may not. `withheld` or another history ends it unanswered.
+   * A mark-all not yet sent cannot go under `withheld` or another history.
+   * One that went waits for its own answer, whatever `standing` says.
    */
-  function settleMarkAllOn(
-    previous: IndexLaneStanding | null,
-    next: IndexLaneStanding,
-  ): void {
+  function settleUnsentOn(standing: EpicIndexReadStanding): void {
     const pending = pendingMarkAll;
-    if (pending === null) return;
-    const marks = next.readMarks;
-    if (marks.state === "withheld" || marks.history !== pending.history) {
-      if (pending.sent) answerOwed = true;
-      settleMarkAll({
-        kind: marks.state === "withheld" ? "withheld" : "cancelled",
-      });
-      return;
+    if (pending === null || pending.requestId !== null) return;
+    if (standing.state === "withheld") {
+      settleMarkAll({ kind: "withheld" });
+    } else if (standing.history !== pending.history) {
+      settleMarkAll({ kind: "cancelled" });
     }
-    if (!pending.sent || marks.state !== "issued") return;
-    if (
-      previous === null ||
-      !sameReadStanding(previous.readMarks, marks) ||
-      (previous.authorityEpoch === next.authorityEpoch &&
-        previous.indexConfirmed === next.indexConfirmed)
-    ) {
-      settleMarkAll({ kind: "issued" });
-      return;
-    }
-    answerOwed = true;
-    settleMarkAll({ kind: "unconfirmed" });
   }
 
   /** What a `standing` says the lane holds for this subscription. */
-  function track(next: IndexLaneStanding): void {
-    const previous = lastStanding;
-    lastStanding = next;
-    settleMarkAllOn(previous, next);
-    const standing = next.readMarks;
+  function track(standing: EpicIndexReadStanding): void {
+    settleUnsentOn(standing);
     if (standing.state === "withheld") {
       laneMarks = null;
       withheldSince = true;
@@ -275,17 +225,14 @@ export function createIndexReadSync(options: {
 
   function sendOwedMarkAll(history: string): void {
     const owed = pendingMarkAll;
-    if (owed === null || owed.sent || owed.history !== history) return;
-    // An answer still owed on this subscription would be taken for this
-    // one's: it goes on the next.
-    if (answerOwed) {
-      scheduleResubscribe();
+    if (owed === null || owed.requestId !== null || owed.history !== history) {
       return;
     }
-    // Sent before it goes: the lane may answer before the send returns, and
-    // the answer must find it sent.
-    owed.sent = true;
-    if (lane().markAllRead() !== "sent") owed.sent = false;
+    // Named before it goes: the lane may answer before the send returns, and
+    // the answer must find its id.
+    nextRequestId += 1;
+    owed.requestId = `mark-all-${String(nextRequestId)}`;
+    if (lane().markAllRead(owed.requestId) !== "sent") owed.requestId = null;
   }
 
   /**
@@ -304,15 +251,6 @@ export function createIndexReadSync(options: {
       !openCutHeld ||
       openedWith?.history !== history ||
       compareEpicIndexActivity(device.watermark, openedWith.watermark) > 0
-    );
-  }
-
-  /** Whether only a new subscription can carry what the device holds. */
-  function needsReplacement(history: string): boolean {
-    const owed = pendingMarkAll;
-    return (
-      deviceCutAhead(history) ||
-      (answerOwed && owed !== null && !owed.sent && owed.history === history)
     );
   }
 
@@ -347,7 +285,7 @@ export function createIndexReadSync(options: {
     schedule(() => {
       resubscribeScheduled = false;
       const history = sendableHistory();
-      if (history !== null && needsReplacement(history)) lane().resubscribe();
+      if (history !== null && deviceCutAhead(history)) lane().resubscribe();
     });
   }
 
@@ -366,7 +304,7 @@ export function createIndexReadSync(options: {
     onStanding(standing) {
       refusals = 0;
       track(standing);
-      readMarks.applyStanding(standing.readMarks);
+      readMarks.applyStanding(standing);
       reconcile();
     },
 
@@ -375,10 +313,8 @@ export function createIndexReadSync(options: {
     onSubscriptionEnded() {
       laneMarks = null;
       withheldSince = false;
-      lastStanding = null;
       // Its answer, if any, went with the subscription.
-      answerOwed = false;
-      if (pendingMarkAll?.sent === true) settleMarkAll({ kind: "unconfirmed" });
+      if (markAllSent()) settleMarkAll({ kind: "unconfirmed" });
     },
 
     onStatus(status) {
@@ -386,25 +322,18 @@ export function createIndexReadSync(options: {
       if (!closed) return;
       // Nothing waits on a closed lane: a close that is recovered later
       // starts a new subscription, and the request is asked again there.
-      const pending = pendingMarkAll;
-      if (pending === null) return;
-      settleMarkAll({ kind: pending.sent ? "unconfirmed" : "cancelled" });
+      if (pendingMarkAll === null) return;
+      settleMarkAll({ kind: markAllSent() ? "unconfirmed" : "cancelled" });
     },
 
-    onMarkRefused(artifactId, reason) {
-      if (artifactId === null) {
-        if (pendingMarkAll?.sent === true) {
-          settleMarkAll({ kind: "refused", reason });
-          return;
-        }
-        // None is sent while an answer is owed, so this is that answer: one
-        // waiting may go on this subscription after all.
-        if (answerOwed) {
-          answerOwed = false;
-          schedule(reconcile);
-        }
-        return;
-      }
+    onMarkAllAnswered(requestId, outcome) {
+      // A request already settled, by its subscription ending or the task
+      // closing, is not waiting for this.
+      if (pendingMarkAll?.requestId !== requestId) return;
+      settleMarkAll(markAllReadOutcome(outcome));
+    },
+
+    onMarkRefused(artifactId) {
       if (laneMarks !== null && Object.hasOwn(laneMarks.marks, artifactId)) {
         laneMarks = {
           ...laneMarks,
@@ -439,14 +368,15 @@ export function createIndexReadSync(options: {
       if (pendingMarkAll?.history === standing.history) {
         return pendingMarkAll.outcome;
       }
-      settleMarkAll({ kind: "cancelled" });
+      // One under an earlier history gives way, answered or not.
+      settleMarkAll({ kind: markAllSent() ? "unconfirmed" : "cancelled" });
       let settle: (outcome: MarkAllReadOutcome) => void = () => undefined;
       const outcome = new Promise<MarkAllReadOutcome>((resolve) => {
         settle = resolve;
       });
       pendingMarkAll = {
         history: standing.history,
-        sent: false,
+        requestId: null,
         outcome,
         settle,
       };
@@ -461,4 +391,17 @@ export function createIndexReadSync(options: {
       settleMarkAll({ kind: "cancelled" });
     },
   };
+}
+
+function markAllReadOutcome(
+  answer: EpicIndexMarkAllOutcome,
+): MarkAllReadOutcome {
+  switch (answer) {
+    case "issued":
+      return { kind: "issued" };
+    case "withheld":
+      return { kind: "withheld" };
+    case "historyMismatch":
+      return { kind: "refused", reason: "historyMismatch" };
+  }
 }

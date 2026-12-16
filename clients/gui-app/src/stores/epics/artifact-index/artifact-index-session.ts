@@ -623,7 +623,7 @@ export function createArtifactIndexSession(
       standing: event.readMarks,
       indexConfirmed: event.indexConfirmed,
     }));
-    readSync.onStanding(event);
+    readSync.onStanding(event.readMarks);
     const withheld = event.readMarks.state === "withheld";
     if ((before.standing?.state === "withheld") !== withheld) {
       // Read-filtered levels are covered only while read state is in force.
@@ -782,6 +782,25 @@ export function createArtifactIndexSession(
         update((state) => clearIndexPinAnswer(state, event.artifactId));
         scheduleFlush();
         return;
+      default:
+        handleRequestAnswer(event);
+    }
+  }
+
+  /** The lane's answer to one request this session sent. */
+  function handleRequestAnswer(
+    event: Extract<
+      EpicIndexLaneEvent,
+      {
+        readonly kind:
+          | "located"
+          | "locate-refused"
+          | "mark-refused"
+          | "mark-all-answered";
+      }
+    >,
+  ): void {
+    switch (event.kind) {
       case "located":
         settleLocate(event.requestId, { kind: "answer", answer: event.answer });
         return;
@@ -792,7 +811,10 @@ export function createArtifactIndexSession(
         });
         return;
       case "mark-refused":
-        readSync.onMarkRefused(event.artifactId, event.reason);
+        readSync.onMarkRefused(event.artifactId);
+        return;
+      case "mark-all-answered":
+        readSync.onMarkAllAnswered(event.requestId, event.outcome);
         return;
     }
   }
