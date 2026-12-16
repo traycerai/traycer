@@ -2001,6 +2001,253 @@ describe("typing made before the field's first sample", () => {
   });
 });
 
+describe("a multiline field's Enter", () => {
+  const ENTER = ["key rawKeyDown Enter", "read", "key keyUp Enter"];
+  const KEY_T = [
+    "key rawKeyDown KeyT",
+    "key char KeyT",
+    "read",
+    "key keyUp KeyT",
+  ];
+
+  /** Enter as a hardware keyboard sends it: the field types its own line break. */
+  function lineBreak(
+    mounted: MountedController,
+    modifiers: { readonly shiftKey: boolean; readonly ctrlKey: boolean },
+  ): boolean {
+    const { imeInput, controller } = mounted;
+    const keyed = { key: "Enter", code: "Enter", ...modifiers };
+    const notPrevented = fireEvent.keyDown(imeInput, keyed);
+    if (notPrevented) {
+      const before = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertLineBreak",
+        data: null,
+      });
+      fireEvent(imeInput, before);
+      controller.handleBeforeInput(before);
+      imeInput.value = `${imeInput.value}\n`;
+      imeInput.setSelectionRange(imeInput.value.length, imeInput.value.length);
+      fireEvent(
+        imeInput,
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertLineBreak",
+          data: null,
+        }),
+      );
+    }
+    fireEvent.keyUp(imeInput, keyed);
+    return notPrevented;
+  }
+
+  const PLAIN = { shiftKey: false, ctrlKey: false } as const;
+
+  /** The page's sample, acknowledging every read sent so far. */
+  function sample(
+    mounted: MountedController,
+    text: string,
+    targetToken: string,
+    sampleSeq: number,
+  ): void {
+    const answered = mounted.sent.reduce(
+      (seq, frame) =>
+        frame.kind === "textRead" || frame.kind === "textEdit"
+          ? Math.max(seq, frame.editSeq)
+          : seq,
+      0,
+    );
+    mounted.controller.noteTextField(
+      field({
+        targetToken,
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+        sampleSeq,
+        appliedSeq: answered,
+      }),
+    );
+  }
+
+  it("sends Enter as a raw key with a read, lets the field type its own line break, and a word after the sample goes once", () => {
+    const mounted = mirroredPhone();
+    expect(lineBreak(mounted, PLAIN)).toBe(true);
+    expect(mounted.imeInput.value).toBe("a\n");
+    expect(mounted.imeInput.selectionStart).toBe(2);
+    expect(typingFrames(mounted.sent)).toEqual(ENTER);
+
+    sample(mounted, "a\n", "field-1", 2);
+    physical(mounted, { key: "t", code: "KeyT", value: "a\nt", caret: 3 });
+
+    expect(typingFrames(mounted.sent)).toEqual([...ENTER, ...KEY_T]);
+    expect(mounted.imeInput.value).toBe("a\nt");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("takes the line break back, with no notice, when the page cancels Enter", () => {
+    const mounted = mirroredPhone();
+    lineBreak(mounted, PLAIN);
+
+    sample(mounted, "a", "field-1", 2);
+
+    expect(mounted.imeInput.value).toBe("a");
+    expect(mounted.imeInput.selectionStart).toBe(1);
+    expect(typingFrames(mounted.sent)).toEqual(ENTER);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends a letter typed before the sample when the page cancels Enter, with no notice", () => {
+    const mounted = mirroredPhone();
+    lineBreak(mounted, PLAIN);
+    physical(mounted, { key: "t", code: "KeyT", value: "a\nt", caret: 3 });
+
+    sample(mounted, "a", "field-1", 2);
+
+    expect(typingFrames(mounted.sent)).toEqual([...ENTER, ...KEY_T]);
+    expect(mounted.imeInput.value).toBe("at");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends a letter typed before the sample when the page's Enter submits and clears the same field", () => {
+    const mounted = mirroredPhone();
+    lineBreak(mounted, PLAIN);
+    physical(mounted, { key: "t", code: "KeyT", value: "a\nt", caret: 3 });
+
+    sample(mounted, "", "field-1", 2);
+
+    expect(typingFrames(mounted.sent)).toEqual([...ENTER, ...KEY_T]);
+    expect(mounted.imeInput.value).toBe("t");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("drops a letter typed before the sample and tells once when the page's Enter moves focus to another field", () => {
+    const mounted = mirroredPhone();
+    lineBreak(mounted, PLAIN);
+    physical(mounted, { key: "t", code: "KeyT", value: "a\nt", caret: 3 });
+
+    sample(mounted, "", "field-2", 2);
+
+    expect(typingFrames(mounted.sent)).toEqual(ENTER);
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
+  });
+
+  const KEY_X = [
+    "key rawKeyDown KeyX",
+    "key char KeyX",
+    "read",
+    "key keyUp KeyX",
+  ];
+
+  it("sends an Enter held behind a letter's read as a draft edit with no notice when access narrows and returns", () => {
+    const mounted = mirroredPhone();
+    physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+    lineBreak(mounted, PLAIN);
+    mounted.controller.setInputAccess("navigation");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    expect(mounted.imeInput.value).toBe("ax\n");
+
+    sample(mounted, "ax", "field-1", 2);
+    mounted.controller.setInputAccess("all");
+
+    expect(typingFrames(mounted.sent)).toEqual([...KEY_X, "edit \n"]);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("carries an Enter held behind a letter's read when the page answers with other text", () => {
+    const mounted = mirroredPhone();
+    physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+    lineBreak(mounted, PLAIN);
+
+    sample(mounted, "zax", "field-1", 2);
+
+    expect(typingFrames(mounted.sent)).toEqual([...KEY_X, ...ENTER]);
+    expect(mounted.imeInput.value).toBe("zax\n");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("carries a second Enter when the sample shows the page cancelled the first", () => {
+    const mounted = mirroredPhone();
+    lineBreak(mounted, PLAIN);
+    lineBreak(mounted, PLAIN);
+    expect(mounted.imeInput.value).toBe("a\n\n");
+
+    sample(mounted, "a", "field-1", 2);
+
+    expect(typingFrames(mounted.sent)).toEqual([...ENTER, ...ENTER]);
+    expect(mounted.imeInput.value).toBe("a\n");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends an Enter's release when its press waited for the grant behind a queued tap", () => {
+    const mounted = mirroredPhone();
+    physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+    physical(mounted, { key: "y", code: "KeyY", value: "axy", caret: 3 });
+    fireTap(mounted.overlay, { clientX: 200, clientY: 300 });
+    fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+    fireEvent.keyUp(mounted.imeInput, { key: "Enter", code: "Enter" });
+
+    sample(mounted, "ax", "field-1", 2);
+    sample(mounted, "axy", "field-1", 3);
+
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "keyboard" && frame.code === "Enter" ? [frame.type] : [],
+      ),
+    ).toEqual(["rawKeyDown", "keyUp"]);
+  });
+
+  it("sends Shift+Enter the same way, with the Shift modifier and no char", () => {
+    const mounted = mirroredPhone();
+    expect(lineBreak(mounted, { shiftKey: true, ctrlKey: false })).toBe(true);
+
+    expect(mounted.imeInput.value).toBe("a\n");
+    expect(typingFrames(mounted.sent)).toEqual(ENTER);
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "keyboard" ? [frame.modifiers] : [],
+      ),
+    ).toEqual([8, 8]);
+  });
+
+  it("still cancels Ctrl+Enter, leaves the proxy alone and sends the key with no read", () => {
+    const mounted = mirroredPhone();
+    expect(lineBreak(mounted, { shiftKey: false, ctrlKey: true })).toBe(false);
+
+    expect(mounted.imeInput.value).toBe("a");
+    expect(typingFrames(mounted.sent)).toEqual([
+      "key rawKeyDown Enter",
+      "key keyUp Enter",
+    ]);
+  });
+
+  it("still cancels Enter in a single-line field, and sends the key with no read", () => {
+    const mounted = singleLinePhone();
+    expect(lineBreak(mounted, PLAIN)).toBe(false);
+
+    expect(mounted.imeInput.value).toBe("a");
+    expect(typingFrames(mounted.sent)).toEqual([
+      "key rawKeyDown Enter",
+      "key keyUp Enter",
+    ]);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends Enter typed after a page press and before the sample with no read, and leaves the proxy alone", () => {
+    const mounted = mirroredPhone();
+    fireTap(mounted.overlay, { clientX: 200, clientY: 300 });
+    const afterTap = typingFrames(mounted.sent).length;
+
+    lineBreak(mounted, PLAIN);
+
+    expect(mounted.imeInput.value).toBe("a");
+    expect(typingFrames(mounted.sent).slice(afterTap)).toEqual([
+      "key rawKeyDown Enter",
+      "key keyUp Enter",
+    ]);
+  });
+});
+
 describe("the keyboard closing, the text-focus handoff and a key at a non-edge", () => {
   const BACKSPACE_FRAMES = ["key rawKeyDown Backspace", "key keyUp Backspace"];
 
