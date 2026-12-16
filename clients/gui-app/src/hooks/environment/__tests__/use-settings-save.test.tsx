@@ -29,7 +29,6 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { EXPECTED_HOST_ID_HEADER } from "@traycer-clients/shared/environment/expected-host";
-import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
@@ -311,7 +310,6 @@ interface MutableAuthnState {
   failSave: boolean;
   localHostId: string | null;
   readonly shellConfig: ConfigShellGetResponseV11;
-  proposals: EnvironmentProposalsResponse;
   itemReadGates: ConsumedGate<EnvironmentTransportAnswer>[];
   originSignInChecks: number;
   itemReadResponsesReturned: number;
@@ -457,7 +455,6 @@ function makeSaveHarness(overrides: {
   readonly ownSettings?: boolean;
   readonly rowsByKind?: Readonly<Record<string, readonly AuthnItemRow[]>>;
   readonly localHostId?: string | null;
-  readonly proposals?: EnvironmentProposalsResponse;
   readonly shellConfig?: ConfigShellGetResponseV11;
   /** Who owns the host's environment: the person (Personal) or a team. */
   readonly ownerKind?: "user" | "organization";
@@ -480,7 +477,6 @@ function makeSaveHarness(overrides: {
       synthesised: false,
       entries: [{ path: "/bin/bash", args: ["-x"] }],
     },
-    proposals: overrides.proposals ?? { proposals: [] },
     itemReadGates: [],
     originSignInChecks: 0,
     itemReadResponsesReturned: 0,
@@ -630,11 +626,6 @@ function makeSaveHarness(overrides: {
         }
         return answer;
       },
-      "environment.proposals": () => {
-        hostRequests.push("environment.proposals");
-        hostEvents.push("read:environment.proposals");
-        return state.proposals;
-      },
       "providers.setEnvOverride": (request) => {
         captureSave("providers.setEnvOverride", request);
         if (state.failSave) throw new Error("Test host write failed");
@@ -710,7 +701,6 @@ function makeSaveHarness(overrides: {
     "providers.list": { major: 10, minor: 15 },
     "providers.setEnvOverride": { major: 2, minor: 2 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
-    "environment.proposals": { major: 1, minor: 0 },
     "config.shell.get": { major: 1, minor: 1 },
     "config.shell.listDetected": { major: 1, minor: 0 },
     "config.env.list": { major: 1, minor: 0 },

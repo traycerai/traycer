@@ -24,8 +24,7 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
  * projections pass through as it is carries and the frozen line it is passed
  * to has no key for. Each projection's rebuilt arms are left out, and each
  * line is checked against the line above it, which is what its projection
- * receives. The `@1` line has its own guard beside its projection
- * (`PASSED_THROUGH_CLIENT_FRAMES_MATCH_THE_FROZEN_LINE`).
+ * receives.
  */
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<

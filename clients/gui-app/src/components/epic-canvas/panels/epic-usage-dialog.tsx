@@ -328,10 +328,13 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
   });
   const summary =
     query.isError || query.isFetching ? null : (query.data ?? null);
+  const allowEmptyList =
+    query.isEnabled && !query.isPending && !query.isFetching;
   return (
     <EpicUsageContentBody
       {...props}
       taskData={null}
+      allowEmptyList={allowEmptyList}
       summary={summary}
       reportLoading={query.isEnabled ? query.isFetching : false}
       timezone={query.timezone}
@@ -364,6 +367,7 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     <EpicUsageContentBody
       {...props}
       taskData={taskData}
+      allowEmptyList={taskData.listResolved}
       summary={summary}
       reportLoading={
         (hosts.kind === "none" && hosts.pending === true) ||
@@ -377,6 +381,7 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
 function EpicUsageContentBody(
   props: EpicUsageContentProps & {
     readonly taskData: TaskSandboxRows | null;
+    readonly allowEmptyList: boolean;
     readonly summary: HostSandboxUsageSummaryResponse | null;
     readonly reportLoading: boolean;
     readonly timezone: string;
@@ -388,6 +393,7 @@ function EpicUsageContentBody(
       epicId={props.epicId}
       summary={props.summary}
       loading={props.reportLoading}
+      allowEmptyList={props.allowEmptyList}
       model={props.query.isError ? null : (props.query.data ?? null)}
       canSelect={props.onOverview !== null}
       {...taskSandboxOverviewRows(props.taskData)}
@@ -530,6 +536,7 @@ function SandboxUsageOverview(props: {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly canSelect: boolean;
+  readonly allowEmptyList: boolean;
   readonly loading: boolean;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskSandboxRows["hosts"];
@@ -537,6 +544,8 @@ function SandboxUsageOverview(props: {
 }): ReactNode {
   return (
     <SandboxUsageSummary
+      scope="task"
+      allowEmptyList={props.allowEmptyList}
       summary={props.summary}
       loading={props.loading}
       model={props.model}

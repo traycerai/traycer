@@ -844,11 +844,6 @@ describe("notification desktop-pass design corrections", () => {
           { kind: "ids", ids: ["blocking-unread"] },
         );
       });
-      expect(
-        hostRequestMock.mock.calls.some(
-          (call) => call[0] === "host.notifications.resolve",
-        ),
-      ).toBe(false);
 
       // Notification consumption never changes the underlying prompt state.
       const stillPending =

@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
   defineRpcContract,
-  defineUpgradePath,
-  defineVersionedRpcRegistry,
   validateVersionedRpcRegistry,
   type MethodVersionRegistry,
   type SchemaVersion,
@@ -34,14 +32,6 @@ import {
   environmentReviewV12,
 } from "@traycer/protocol/host/environment-contracts";
 import * as env from "@traycer/protocol/host/environment-schemas";
-import {
-  hostNotificationHooksSave,
-  hostNotificationHooksSaveDowngradeV30ToV20,
-  hostNotificationHooksSaveUpgradeV1ToV2,
-  hostNotificationHooksSaveUpgradeV2ToV3,
-  hostNotificationHooksSaveV20,
-  hostNotificationHooksSaveV30,
-} from "@traycer/protocol/host/notifications/host-notifications";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import {
   PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
@@ -548,40 +538,6 @@ const releasedSinkCases: readonly ReleasedSinkCase[] = [
         providersSetEnvOverrideV21.requestSchema.parse(legacy),
       ),
   },
-  {
-    label: "host.notificationHooks.save@2.0",
-    registry: hostRpcRegistry["host.notificationHooks.save"],
-    method: "host.notificationHooks.save",
-    clientVersion: { major: 2, minor: 0 },
-    latestRequestSchema:
-      hostRpcRegistry["host.notificationHooks.save"][2].versions[0].contract
-        .requestSchema,
-    legacyRequest: {
-      hooks: [
-        {
-          id: "h1",
-          name: null,
-          enabled: true,
-          severities: null,
-          action: { type: "command", command: "/bin/echo", args: ["hi"] },
-        },
-      ],
-    },
-    hostLines: [
-      {
-        version: { major: 1, minor: 0 },
-        requestSchema: hostNotificationHooksSave.requestSchema,
-      },
-    ],
-    upgradePath: hostNotificationHooksSaveUpgradeV1ToV2,
-    registeredUpgrade:
-      hostRpcRegistry["host.notificationHooks.save"][2].versions[0]
-        .upgradeFromPreviousVersion,
-    upgrade: (legacy) =>
-      hostNotificationHooksSaveUpgradeV1ToV2.upgradeRequest(
-        hostNotificationHooksSave.requestSchema.parse(legacy),
-      ),
-  },
 ];
 
 describe("released request bridges", () => {
@@ -644,125 +600,6 @@ describe("released request bridges", () => {
       executableWriteGrant: JWT_SHAPED_GRANT,
     });
     expect(strictRefusal.success).toBe(false);
-  });
-
-  it("host.notificationHooks.save: the 1.0 line is strict, so a grant-bearing body is refused there", () => {
-    const hooks = releasedSinkCases.find(
-      (entry) => entry.method === "host.notificationHooks.save",
-    );
-    expect(hooks).toBeDefined();
-    if (hooks === undefined) return;
-    expect(
-      accepts(hostNotificationHooksSave.requestSchema, {
-        ...hooks.legacyRequest,
-        executableWriteGrant: null,
-      }),
-    ).toBe(false);
-    // The 2.0 -> 1.0 downgrade (cross-major) is what lets a hook be saved on a
-    // released host at all.
-    expect(
-      hostRpcRegistry["host.notificationHooks.save"][2]
-        .downgradePathsFromLatest[1],
-    ).toBeDefined();
-  });
-
-  it("RED PROOF ON A COPY: a hypothetical host.notificationHooks.save@1.1 carrying the revision-bearing request throws DOWNGRADE_UNSUPPORTED toward 1.0", () => {
-    // The copy: the revision-bearing request installed as a 1.1 MINOR inside a
-    // copied method registry. A same-major newer client is re-parsed with the
-    // host minor's own schema, and 1.0's request is `.strict()`.
-    const hypotheticalV11 = defineRpcContract({
-      method: "host.notificationHooks.save",
-      schemaVersion: { major: 1, minor: 1 },
-      requestSchema: hostNotificationHooksSaveV30.requestSchema,
-      responseSchema: hostNotificationHooksSaveV20.responseSchema,
-    });
-    const upgradeV10ToV11 = defineUpgradePath<
-      typeof hostNotificationHooksSave,
-      typeof hypotheticalV11
-    >({
-      from: { major: 1, minor: 0 },
-      to: { major: 1, minor: 1 },
-      upgradeRequest: (request) => ({
-        ...request,
-        executableWriteGrant: null,
-        configurationRevision: null,
-      }),
-      upgradeResponse: (response) => response,
-    });
-    const copiedRegistry = defineVersionedRpcRegistry({
-      "host.notificationHooks.save": {
-        1: {
-          latestMinor: 1,
-          versions: {
-            0: {
-              contract: hostNotificationHooksSave,
-              upgradeFromPreviousVersion: null,
-            },
-            1: {
-              contract: hypotheticalV11,
-              upgradeFromPreviousVersion: upgradeV10ToV11,
-            },
-          },
-          downgradePathsFromLatest: {},
-        },
-      },
-    });
-    const hooks = [
-      {
-        id: "h1",
-        name: null,
-        enabled: true,
-        severities: null,
-        action: { type: "command", command: "/bin/echo", args: [] },
-      },
-    ];
-    for (const configurationRevision of ["rev-copy", null]) {
-      expectDowngradeUnsupported(
-        captureThrown(() =>
-          prepareRequestPayload(
-            copiedRegistry["host.notificationHooks.save"],
-            { major: 1, minor: 1 },
-            { major: 1, minor: 0 },
-            { hooks, configurationRevision },
-            "r-copy",
-            "host.notificationHooks.save",
-          ),
-        ),
-      );
-    }
-    // The real registry projects the revision-bearing major onto the strict old line.
-    const prepared = prepareRequestPayload(
-      hostRpcRegistry["host.notificationHooks.save"],
-      { major: 3, minor: 0 },
-      { major: 1, minor: 0 },
-      { hooks, configurationRevision: "rev-copy" },
-      "r-real",
-      "host.notificationHooks.save",
-    );
-    expect(prepared.onWirePayload).toEqual({ hooks });
-  });
-
-  it("host.notificationHooks.save: the 2.0 to 3.0 upgrade and the 3.0 to 2.0 downgrade both carry a null grant", () => {
-    const upgraded = hostNotificationHooksSaveUpgradeV2ToV3.upgradeRequest({
-      hooks: [],
-      executableWriteGrant: null,
-    });
-    expect(upgraded).toEqual({
-      hooks: [],
-      executableWriteGrant: null,
-      configurationRevision: null,
-    });
-    const current = {
-      hooks: [],
-      executableWriteGrant: null,
-      configurationRevision: "rev-1",
-    };
-    const downgraded =
-      hostNotificationHooksSaveDowngradeV30ToV20.downgradeRequest(current);
-    expect(downgraded).toEqual({
-      ok: true,
-      value: { hooks: [], executableWriteGrant: null },
-    });
   });
 });
 

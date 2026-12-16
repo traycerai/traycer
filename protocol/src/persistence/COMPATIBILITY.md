@@ -705,9 +705,9 @@ no permission to send. A reader or repair never submits feedback itself.
 `chat.subscribe` 1.45 interprets both additions. Released lines through 1.44
 keep their frozen assistant and tool-block leaves; outbound projection removes
 both additions across full snapshots, tails and ranges. The previous 1.42
-feedback stamp stays available to 1.42–1.44 task-card readers. `bot.subscribe`
-contains no transcript bodies and does not change. Raw replica/history pipes
-preserve bytes and rely on the chat-sync envelope for interpretation.
+feedback stamp stays available to 1.42–1.44 task-card readers. Raw
+replica/history pipes preserve bytes and rely on the chat-sync envelope for
+interpretation.
 
 The legacy epic record is unchanged. A host producer must not write these
 fields through legacy regeneration by stripping them: it must refuse an
