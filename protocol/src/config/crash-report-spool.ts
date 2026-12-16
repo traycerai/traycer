@@ -1,4 +1,3 @@
-import { lstatSync, readFileSync } from "node:fs";
 import {
   mkdir,
   readFile,
@@ -9,6 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { readRegularFileBytesNoFollowSync } from "./host-update-attempt-fs";
 
 // A small on-disk queue of crash and error reports from a sandbox that had no
 // path out when they were made.
@@ -55,9 +55,9 @@ export function crashReportSpoolDir(hostDataDir: string): string {
 export function isSandboxHostDataDir(hostDataDir: string): boolean {
   const path = join(hostDataDir, SANDBOX_HOST_KIND_MARKER_FILENAME);
   try {
-    const stats = lstatSync(path);
-    if (!stats.isFile() || stats.size > 16) return false;
-    const text = readFileSync(path, "utf8");
+    const marker = readRegularFileBytesNoFollowSync(path, 16);
+    if (marker.kind !== "bytes") return false;
+    const text = marker.bytes.toString("utf8");
     return text === "sandbox" || text === "sandbox\n" || text === "sandbox\r\n";
   } catch {
     return false;
