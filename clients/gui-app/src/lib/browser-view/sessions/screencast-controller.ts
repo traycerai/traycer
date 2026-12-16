@@ -54,6 +54,7 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toast } from "sonner";
 import {
   applyTextFieldEdit,
+  insertedAtCaret,
   singleLineValue,
   TextFieldMirror,
   type FieldReconciliation,
@@ -712,6 +713,23 @@ function landsPress(input: ControllerInput): boolean {
   return input.kind === "pointer" && input.type === "down";
 }
 
+function isTabDown(input: ControllerInput): boolean {
+  return (
+    input.kind === "key" &&
+    input.frame.type === "rawKeyDown" &&
+    input.frame.key === "Tab"
+  );
+}
+
+/**
+ * While the page's focus may have moved since the mirrored field's last
+ * sample (K13): `open` until the input that may have moved it has gone to
+ * the page whole, then `probing` until the page answers the read `seq`.
+ */
+type FocusWindow =
+  | { readonly kind: "open" }
+  | { readonly kind: "probing"; readonly seq: number };
+
 /** The one finger a touch gesture is being translated from. */
 interface ActiveTouch {
   readonly pointerId: number;
@@ -1107,6 +1125,8 @@ export function createScreencastController(options: {
    * page's focus.
    */
   let textTargetLost = false;
+  /** Read only through `focusMayHaveMoved`. */
+  let focusWindow: FocusWindow | null = null;
   /**
    * A printable key's frames, held from its keydown until the rest of its
    * keystroke says what it did. A keyboard that is not yet composing can
@@ -1266,6 +1286,7 @@ export function createScreencastController(options: {
   ): void => {
     if (inputAccess === "none" && !maySendWhileHeld(wireFrame(input))) return;
     sendAllowedWireInput(input, channel);
+    if (endsFocusInput(input)) probeFocus();
   };
 
   const trackSentKey = (input: ControllerInput): void => {
@@ -1280,7 +1301,8 @@ export function createScreencastController(options: {
    * before it is held (`inputIsHeld`, `flushPendingInput`). Typing still
    * waiting ahead of it, the undecided key, is settled for the field it was
    * typed in first. Owed releases and what is typed after it are untouched.
-   * Only a press that reaches the page makes the text target known again.
+   * Only a press that reaches the page makes the text target known again,
+   * and from then the page's focus may have moved (`focusMayHaveMoved`).
    */
   const notePressLeaving = (input: ControllerInput): void => {
     if (
@@ -1292,7 +1314,23 @@ export function createScreencastController(options: {
     )
       tellTypingDropped();
     if (landsPress(input)) textTargetLost = false;
+    if (movesFocusOnPage(input)) openFocusWindow();
   };
+
+  /** Input that can move the page's focus once the page has it (K13). */
+  const movesFocusOnPage = (input: ControllerInput): boolean =>
+    landsPress(input) || isTabDown(input) || isNavigationFrame(input);
+
+  /**
+   * The frame that completes such input, so the probe behind it sees what
+   * it did: a pointer's release, a native tap's lift, the Tab, the
+   * navigation.
+   */
+  const endsFocusInput = (input: ControllerInput): boolean =>
+    (input.kind === "pointer" && input.type === "up") ||
+    (input.kind === "touch" && landsPress(input)) ||
+    isTabDown(input) ||
+    isNavigationFrame(input);
 
   const sendAllowedWireInput = (
     input: ControllerInput,
@@ -1578,6 +1616,82 @@ export function createScreencastController(options: {
   const typingTargetLost = (): boolean =>
     textTargetLost && !typingWaitsForGrant();
 
+  /**
+   * K13, the one answer to whether the page's focus may have moved since the
+   * mirrored field's last sample. It opens when a press lands, or a Tab or a
+   * navigation command goes to the page, and closes on the answer to one probe
+   * read of that field sent behind it (`probeFocus`). The tab's one input
+   * path applies the read after the input, so its answer and every sample
+   * after it postdate the input. A lost press opens nothing: the target is
+   * unknown until a fresh press (`typingTargetLost`).
+   */
+  const focusMayHaveMoved = (): boolean => focusWindow !== null;
+
+  /**
+   * Whether typing made now names no field: behind a press held for the
+   * grant, or while focus may have moved. It leaves in the grant queue's
+   * order, behind what was made before it, and reaches whatever is focused
+   * when it lands.
+   */
+  const typingNamesNoField = (): boolean =>
+    typingWaitsForGrant() || focusMayHaveMoved();
+
+  /** A window only while a field is mirrored: with none, typing names none. */
+  const openFocusWindow = (): void => {
+    focusWindow = isMirroring() ? { kind: "open" } : null;
+  };
+
+  /**
+   * The one read of an open window, behind the input that opened it: it
+   * names the mirrored field and predicts nothing. Whether the page applies
+   * it or refuses it, its answer says which field is focused now; a refusal
+   * tells nothing. It goes now, or in turn behind the field's earlier work.
+   */
+  const probeFocus = (): void => {
+    if (focusWindow?.kind !== "open" || activeArmEpoch === null) return;
+    const value = mirrorValue;
+    const waits = fieldQueueHolds();
+    const probe =
+      isMirroring() && value !== null
+        ? fieldMirror.read(value, value, mirrorWindowStart)
+        : null;
+    if (probe === null) {
+      focusWindow = null;
+      return;
+    }
+    focusWindow = { kind: "probing", seq: probe.editSeq };
+    if (shouldBufferFieldAction()) {
+      heldFieldActions.push({ kind: "edit", seq: probe.editSeq });
+      return;
+    }
+    if (waits) return;
+    lastSentEditSeq = probe.editSeq;
+    sendWireInput(probe, inputChannel(probe));
+  };
+
+  /**
+   * Closes the window on the probe's answer. A probe the page never takes,
+   * dropped behind an earlier refusal or before it was sent, is sent again.
+   */
+  const settleFocusWindow = (frame: TextField): void => {
+    if (focusWindow?.kind !== "probing") return;
+    const { seq } = focusWindow;
+    if (frame.appliedSeq >= seq || frame.refusedSeq === seq) {
+      focusWindow = null;
+      return;
+    }
+    const dropped =
+      frame.refusedSeq !== null
+        ? frame.refusedSeq < seq
+        : seq > lastSentEditSeq &&
+          !fieldMirror
+            .unacknowledged()
+            .some((operation) => operation.editSeq === seq);
+    if (!dropped) return;
+    focusWindow = { kind: "open" };
+    probeFocus();
+  };
+
   /** Whether the field's queue holds input, or an operation not yet sent. */
   const fieldQueueHolds = (): boolean =>
     heldFieldActions.length !== 0 ||
@@ -1851,14 +1965,20 @@ export function createScreencastController(options: {
    * Whether `why` retires this entry of the grant queue: text and
    * text-changing keys at every edge, and the desktop words' operations at
    * every edge but another word's and a change of target, which they
-   * survive until the host withdraws theirs.
+   * survive until the host withdraws theirs. While focus may have moved,
+   * typing was made for whichever field the page now focuses, so a change of
+   * field is the one it expects.
    */
   const retiresFromGrant = (
     entry: PendingInput,
     why: TypingRetirement,
   ): boolean => {
     if (entry.kind !== "composition")
-      return isEdge(why) && isGrantTyping(entry);
+      return (
+        isEdge(why) &&
+        isGrantTyping(entry) &&
+        !(why.kind === "retarget" && why.why === "field" && focusMayHaveMoved())
+      );
     if (sparesDesktopWords(why)) return false;
     if (why.kind !== "word") return true;
     const { compositionId, targetToken } = entry.frame;
@@ -2188,9 +2308,9 @@ export function createScreencastController(options: {
       mirrorComposing
     )
       return;
-    // A caret moved after input the grant queue holds, or after a lost press,
-    // is not this field's.
-    if (typingWaitsForGrant() || typingTargetLost()) {
+    // A caret moved while typing names no field, or after a lost press, is
+    // not this field's.
+    if (typingNamesNoField() || typingTargetLost()) {
       keyInput()?.setSelectionRange(
         mirrorValue.selectionStart,
         mirrorValue.selectionEnd,
@@ -2361,23 +2481,32 @@ export function createScreencastController(options: {
   };
 
   /**
-   * What is typed or pasted while a page dialog is open, after input the
-   * grant queue holds (`typingWaitsForGrant`), or after a lost press
+   * What is typed or pasted while a page dialog is open, while typing names
+   * no field (`typingNamesNoField`), or after a lost press
    * (`typingTargetLost`), never becomes an edit of this field, now or later:
-   * the field shows what it held and the drop is told. A word under way is
-   * not taken from here on (`tellDisplacedWord`). Answers whether it refused.
+   * the field shows what it held. Text typed at the caret while typing names
+   * no field goes as typed text (`commitText`); anything else is dropped and
+   * told. A word under way is not taken from here on (`tellDisplacedWord`).
+   * Answers whether it refused.
    */
   const refusesMirrorInput = (input: ScreencastTextControl): boolean => {
-    if (activeDialog === null && !typingWaitsForGrant() && !typingTargetLost())
+    const namesNoField = typingNamesNoField();
+    if (activeDialog === null && !namesNoField && !typingTargetLost())
       return false;
+    const before = beforeMirrorInput ?? mirrorValue;
     if (mirrorComposing) {
-      const before = beforeMirrorInput ?? mirrorValue;
       beforeMirrorInput = null;
       rejectedMark = "displaced";
       tellDisplacedWord(input, before);
       return true;
     }
-    if (restoreMirrorControl(input)) tellTypingDropped();
+    const inserted =
+      namesNoField && activeDialog === null && before !== null
+        ? insertedAtCaret(before, readMirrorControl(input))
+        : null;
+    const removed = restoreMirrorControl(input);
+    if (inserted !== null) commitText(inserted, typedStamp());
+    else if (removed) tellTypingDropped();
     return true;
   };
 
@@ -2629,12 +2758,34 @@ export function createScreencastController(options: {
     return lost;
   };
 
+  /**
+   * A refusal on this stream that takes back no edit, only reads, takes back
+   * no text: the key before each read reached the page as itself. The keys
+   * and navigation held behind them go there too, as themselves, naming no
+   * field, and their reads are dropped. Across a reconnect they were made
+   * against a field the page never confirmed, and go with it. Answers that
+   * input, taken out of the field's queue.
+   */
+  const takeInputPastRefusal = (frame: TextField): HeldFieldAction[] => {
+    if (
+      frame.refusedSeq === null ||
+      fieldMirror.awaitsNewSubscription() ||
+      fieldMirror.dropsTyping(frame, lastSentEditSeq)
+    )
+      return [];
+    const held = heldFieldActions.filter((action) => action.kind === "input");
+    heldFieldActions = [];
+    fieldMirror.dropUnsent(lastSentEditSeq);
+    return held;
+  };
+
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
     const resumingField = resumeStillFocused();
     let lost = settleResumeFocus();
     // A refusal leaves the field as the page holds it, like a new target.
     const changed = fieldTargetChanged(frame) || frame.refusedSeq !== null;
+    const keptInput = takeInputPastRefusal(frame);
     if (changed) lost = leaveFieldState(frame) || lost;
     else flushFieldSelection();
     // A notice outlives its field only into the first sample after a reset.
@@ -2644,12 +2795,14 @@ export function createScreencastController(options: {
     if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
     lost =
       resumeFieldActions(resumingField && !changed, reconciliation) || lost;
+    heldFieldActions = [...keptInput, ...heldFieldActions];
     publishField(lost || reconciliation.editConflict || keepsNotice);
     mirrorReadyToSend = true;
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
       applyFieldSnapshot(input, frame, reconciliation.value, changed);
     settleTyping({ kind: "release" });
+    settleFocusWindow(frame);
   };
 
   /**
@@ -2670,6 +2823,7 @@ export function createScreencastController(options: {
     }
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
+    focusWindow = null;
     rejectedMark = null;
     mirrorValue = null;
     mirrorReadyToSend = true;
@@ -2789,6 +2943,7 @@ export function createScreencastController(options: {
     abandonTouches(performance.now());
     dropHeldInput(() => true);
     focusPress = null;
+    focusWindow = null;
     setPendingKey(null);
     forwardedKeyDowns.clear();
     sentKeyDowns.clear();
@@ -3416,7 +3571,7 @@ export function createScreencastController(options: {
       if (droppedTypingClaims()) armForGesture();
       return;
     }
-    const followsGrantQueue = typingWaitsForGrant();
+    const followsGrantQueue = typingNamesNoField();
     const holds = shouldHoldFieldInput() && !followsGrantQueue;
     const drops = refusesUnchecked() || (!holds && losesTextTarget());
     // Typing that is about to be dropped keeps the notice up.
@@ -3440,6 +3595,7 @@ export function createScreencastController(options: {
     }
     armForGesture();
     holdTextForGrant(text, stamp);
+    settleTyping({ kind: "release" });
   };
 
   /** Text held for the grant, up to what may be held; the rest is told. */
@@ -4390,11 +4546,20 @@ export function createScreencastController(options: {
     enforceTextFocus();
   };
 
+  /**
+   * Whether a pointer down is a press the person made: any mouse or pen
+   * button, or the first finger of a touch gesture.
+   */
+  const startsGesture = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean =>
+    event.pointerType !== "touch" ||
+    (event.isPrimary && nativeTouches.size === 0 && activeTouch === null);
+
   const onPointerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
-    if (inputAccess !== "all") return;
     let focusIme: PressImeFocus = null;
     let surface: PressSurface | null = null;
     if (!chorded) {
@@ -5029,10 +5194,15 @@ export function createScreencastController(options: {
     enforceTextFocus();
   };
 
+  /**
+   * A key that names no field, and a Tab, which can move the page's focus,
+   * leave as presses do: once nothing made before them is held, naming no
+   * field (`flushPendingInput`).
+   */
   const forwardKeyDown = (identity: string, down: ForwardedKeyDown): void => {
-    if (typingWaitsForGrant()) {
+    if (typingNamesNoField() || (down.key === "Tab" && isMirroring())) {
       pendingInput.push({ kind: "key", identity, down });
-      publishFieldInput();
+      settleTyping({ kind: "release" });
       return;
     }
     forwardedKeyDowns.set(identity, down);
@@ -5079,12 +5249,23 @@ export function createScreencastController(options: {
     const key = pendingKey;
     setPendingKey(null);
     if (key === null) return;
-    // Typed after input the grant queue holds: its text waits behind it,
-    // naming no field, and a mirrored field shows what it held.
-    if (typingWaitsForGrant()) {
+    // Naming no field, a mirrored field shows what it held. The key goes as
+    // itself when nothing made before it waits; behind what does, its text
+    // waits there.
+    if (typingNamesNoField()) {
       const input = keyInput();
       if (input !== null) restoreMirrorControl(input);
-      holdTextForGrant(key.down.key, key.stamp);
+      if (activeArmEpoch === null || inputIsHeld()) {
+        holdTextForGrant(key.down.key, key.stamp);
+        return;
+      }
+      forwardedKeyDowns.set(key.identity, key.down);
+      sendUnheld({
+        kind: "key",
+        identity: key.identity,
+        frame: key.down.frame,
+      });
+      sendUnheld({ kind: "key", identity: key.identity, frame: key.char });
       return;
     }
     if (
@@ -5426,7 +5607,7 @@ export function createScreencastController(options: {
       tellTypingDropped();
       return;
     }
-    const followsGrantQueue = typingWaitsForGrant();
+    const followsGrantQueue = typingNamesNoField();
     if (shouldHoldFieldInput() && !followsGrantQueue) {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       sendInput({ kind: "key", identity, frame: down.frame });
@@ -5437,6 +5618,7 @@ export function createScreencastController(options: {
       armForGesture();
       holdKey(key);
       holdKeyUp(key);
+      settleTyping({ kind: "release" });
     } else {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       forwardKeyDown(identity, down);
@@ -6049,7 +6231,13 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
-        if (!inputEnabled || inputAccess !== "all") return;
+        if (!inputEnabled) return;
+        // A press the page cannot take now never reaches it: a lost press,
+        // whichever part of the gesture the hold catches (K11).
+        if (inputAccess !== "all") {
+          if (startsGesture(event)) noteLostPress();
+          return;
+        }
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;

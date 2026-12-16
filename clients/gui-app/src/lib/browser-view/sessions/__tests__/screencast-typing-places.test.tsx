@@ -54,6 +54,7 @@ import {
   pageFrames,
   singlePressMarks,
   aEditsOf,
+  aEditsBesidesProbes,
   type WorldStep,
   runSteps,
   requestReload,
@@ -152,7 +153,7 @@ const OTHER_FIELD = field({
   text: "z",
   selectionStart: 1,
   selectionEnd: 1,
-  sampleSeq: 3,
+  sampleSeq: 9,
 });
 const NO_TARGET = field({
   mode: "keys",
@@ -214,6 +215,24 @@ const X_LANDED = field({
   appliedSeq: 1,
   sampleSeq: 2,
 });
+
+/**
+ * The page's answer to x's read, whichever number the read carries: a world
+ * that began with a tap has already used the first read for its probe.
+ */
+function xLandedFor(mounted: MountedController): TextField {
+  const read = mounted.sent.findLast(
+    (frame) => frame.kind === "textRead" && frame.targetToken === "field-1",
+  );
+  if (read?.kind !== "textRead") throw new Error("x sent no read");
+  return field({
+    text: "ax",
+    selectionStart: 2,
+    selectionEnd: 2,
+    appliedSeq: read.editSeq,
+    sampleSeq: read.editSeq + 1,
+  });
+}
 
 function row1Before(end: End): Trace {
   const mounted = afterXPending();
@@ -1576,13 +1595,15 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     openEmptyWord: openMirroredWord,
     finish: (mounted) => mounted.controller.noteTextField(X_LANDED),
     expected: (edge) => {
-      // The press waits behind the typing, which goes before it with nothing told.
+      // The press waits behind the typing, which goes before it with nothing
+      // told; the probe of the mirrored field follows the press.
       if (edge === "press")
         return {
           frames: [
             ...READ_OF_X,
             "key rawKeyDown Backspace",
             "key keyUp Backspace",
+            "read",
           ],
           told: 0,
         };
@@ -1594,11 +1615,13 @@ const EDGE_PLACES: readonly EdgePlace[] = [
             ...READ_OF_X,
             "key rawKeyDown Backspace",
             "key keyUp Backspace",
+            "read",
           ],
           told: 0,
         };
       // The field already has its tokens and mode.
-      if (edge === "pressThenSample") return { frames: READ_OF_X, told: 1 };
+      if (edge === "pressThenSample")
+        return { frames: [...READ_OF_X, "read"], told: 1 };
       return momentOr(edge, ["firstSample", "modeBecomesMirrored"], {
         frames: READ_OF_X,
         told: 1,
@@ -1708,7 +1731,8 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     },
     expected: (edge) => {
       if (edge === "pressThenSample") return DROPPED;
-      if (edge === "answerThenPress") return { frames: ["edit b"], told: 0 };
+      if (edge === "answerThenPress")
+        return { frames: ["edit b", "read"], told: 0 };
       // The draft's field is already mirrored, so these are not moments here.
       if (
         edge === "withdrawn" ||
@@ -1917,10 +1941,12 @@ describe("every edge retires the typing a place holds", () => {
       for (const column of columns) {
         it(`${place.name} [${place.identity}] · ${edge} · ${column}`, () => {
           const mounted = place.build();
+          const built = mounted.sent.length;
           if (edge === "notEditable") {
             mounted.controller.noteTextFocusReady(true);
             if (place.focusedByTap) refocusViaTap(mounted);
           }
+          const setup = typingFrames(mounted.sent.slice(built));
           place.type(mounted);
           if (column === "empty word") place.openEmptyWord?.(mounted);
           if (edge === "answerThenPress") place.finish(mounted);
@@ -1928,7 +1954,11 @@ describe("every edge retires the typing a place holds", () => {
           const toldAtEdge = timesTold(mounted.fieldConflicts);
           if (edge !== "answerThenPress") place.finish(mounted);
           if (place.tellsAtEdge(edge)) expect(toldAtEdge).toBe(expected.told);
-          expect(traceOf(mounted)).toEqual(expected);
+          // What the setup sent (a tap's probe of a mirrored field) is on the wire first.
+          expect(traceOf(mounted)).toEqual({
+            ...expected,
+            frames: [...setup, ...expected.frames],
+          });
         });
       }
     }
@@ -2361,39 +2391,51 @@ describe("the press waits behind what was typed before it", () => {
   }
 
   describe.each(PRESS_KINDS)("$name", ({ phone, press: pressAt }) => {
-    it("sends a key typed behind a read as its own key and read, ahead of the press", () => {
+    it("sends a key typed behind a read as its own key and read, ahead of the press, and the press's probe follows", () => {
       const mounted = phone();
+      // A settled focus tap's own opening tap has sent its probe already.
+      const setup = typingFrames(mounted.sent);
       physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
       physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
       pressAt(mounted, TAP);
-      mounted.controller.noteTextField(X_LANDED);
+      mounted.controller.noteTextField(xLandedFor(mounted));
       mounted.controller.noteTextField(OTHER_FIELD);
 
       expect(traceOf(mounted)).toEqual({
-        frames: [...READ_OF_X, ...K_FRAMES],
+        frames: [...setup, ...READ_OF_X, ...K_FRAMES, "read"],
         told: 0,
       });
       const { sent } = mounted;
-      expect(indexOfKind(sent, "textRead")).toBeLessThan(
-        indexOfKind(sent, "pointer"),
-      );
       expect(indexOfKind(sent, "textEdit")).toBe(-1);
+      // The typed reads went before the press; one probe read follows it.
+      const pressAtIndex = indexOfKind(sent, "pointer");
+      const readsAfter = sent
+        .slice(pressAtIndex)
+        .filter((frame) => frame.kind === "textRead");
+      expect(readsAfter).toHaveLength(1);
+      expect(
+        sent.slice(0, pressAtIndex).filter((frame) => frame.kind === "textRead")
+          .length,
+      ).toBeGreaterThan(0);
     });
 
     it("sends a Backspace typed behind a read after the read's answer, ahead of the press, and tells nothing", () => {
       const mounted = phone();
+      const setup = typingFrames(mounted.sent);
       physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
       tap(mounted, "Backspace", "Backspace");
       pressAt(mounted, TAP);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
-      mounted.controller.noteTextField(X_LANDED);
+      mounted.controller.noteTextField(xLandedFor(mounted));
       mounted.controller.noteTextField(OTHER_FIELD);
 
       expect(traceOf(mounted)).toEqual({
         frames: [
+          ...setup,
           ...READ_OF_X,
           "key rawKeyDown Backspace",
           "key keyUp Backspace",
+          "read",
         ],
         told: 0,
       });
@@ -2407,7 +2449,7 @@ describe("the press waits behind what was typed before it", () => {
     physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
     fireTap(mounted.overlay, TAP);
     physical(mounted, { key: "m", code: "KeyM", value: "axkm", caret: 4 });
-    mounted.controller.noteTextField(X_LANDED);
+    mounted.controller.noteTextField(xLandedFor(mounted));
 
     expect(traceOf(mounted)).toEqual({
       frames: [...READ_OF_X, ...K_FRAMES, "text m"],
@@ -2429,7 +2471,7 @@ describe("the press waits behind what was typed before it", () => {
     physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
     press(mounted, "Shift", "ShiftLeft", false);
     fireTap(mounted.overlay, TAP);
-    mounted.controller.noteTextField(X_LANDED);
+    mounted.controller.noteTextField(xLandedFor(mounted));
 
     const shift = typingFrames(mounted.sent).filter((mark) =>
       mark.includes("ShiftLeft"),
@@ -2440,10 +2482,18 @@ describe("the press waits behind what was typed before it", () => {
 
 /** What the page receives for one press of each kind. */
 function pressMarks(kind: PressKind): string[] {
-  if (kind.native) return ["pointer touchStart", "pointer touchEnd"];
+  const probe = "textRead field-1";
+  if (kind.native) return ["pointer touchStart", "pointer touchEnd", probe];
   if (kind.name === "a settled focus tap")
-    return ["pointer down", "pointer up", "pointer down", "pointer up"];
-  return ["pointer down", "pointer up"];
+    return [
+      "pointer down",
+      "pointer up",
+      probe,
+      "pointer down",
+      "pointer up",
+      probe,
+    ];
+  return ["pointer down", "pointer up", probe];
 }
 
 function playNamed(
@@ -2526,11 +2576,11 @@ describe("the named schedules", () => {
         "sampleA",
       ]);
       expect(pageFrames(mounted.sent)).toEqual([...pressMarks(kind), "text k"]);
-      expect(aEditsOf(mounted.sent)).toEqual([]);
+      expect(aEditsBesidesProbes(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
 
-    it("a soft-keyboard insertion after the press is told once and never an edit of the field before it", () => {
+    it("a soft-keyboard insertion after the press goes out as text and never an edit of the field before it", () => {
       const mounted = playNamed(kind, [
         "reconnect",
         "pressB",
@@ -2538,9 +2588,13 @@ describe("the named schedules", () => {
         "grant",
         "sampleA",
       ]);
-      expect(pageFrames(mounted.sent)).toEqual(pressMarks(kind));
-      expect(aEditsOf(mounted.sent)).toEqual([]);
-      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      expect(pageFrames(mounted.sent)).toEqual([...pressMarks(kind), "text k"]);
+      expect(
+        aEditsBesidesProbes(mounted.sent).filter(
+          (frame) => frame.kind === "textEdit",
+        ),
+      ).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
 
     it("Backspace after the press goes out as the key behind the press", () => {
@@ -2556,7 +2610,7 @@ describe("the named schedules", () => {
         "key rawKeyDown Backspace",
         "key keyUp Backspace",
       ]);
-      expect(aEditsOf(mounted.sent)).toEqual([]);
+      expect(aEditsBesidesProbes(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
 
@@ -2574,7 +2628,7 @@ describe("the named schedules", () => {
         "text k",
         ...singlePressMarks(kind),
       ]);
-      expect(aEditsOf(mounted.sent)).toEqual([]);
+      expect(aEditsBesidesProbes(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
   });
@@ -2583,12 +2637,29 @@ describe("the named schedules", () => {
     {
       name: "Tab",
       key: "nontext",
-      marks: ["key rawKeyDown Tab", "key keyUp Tab"],
+      // The Tab's own probe of A goes before the press; the press's probe
+      // waits for B's sample and then names B, behind the text held for it.
+      marks: [
+        "key rawKeyDown Tab",
+        "key keyUp Tab",
+        "textRead field-1",
+        "pointer down",
+        "pointer up",
+        "text m",
+        "textRead field-2",
+      ],
     },
     {
       name: "ArrowLeft",
       key: "arrowLeft",
-      marks: ["key rawKeyDown ArrowLeft", "key keyUp ArrowLeft"],
+      marks: [
+        "key rawKeyDown ArrowLeft",
+        "key keyUp ArrowLeft",
+        "pointer down",
+        "pointer up",
+        "textRead field-1",
+        "text m",
+      ],
     },
   ] as const)(
     "$name typed behind a read goes before the press, and the letter after the press is text",
@@ -2608,8 +2679,6 @@ describe("the named schedules", () => {
         "textRead field-1",
         "key keyUp KeyK",
         ...marks,
-        ...pressMarks(kind),
-        "text m",
       ]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     },

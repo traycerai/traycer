@@ -2843,10 +2843,21 @@ describe("remote text field mirror", () => {
         url: "https://example.test/next",
       });
 
-      expect(orderedKinds(sent)).toEqual(["textRead", "navigate"]);
+      // The navigation is followed by the one probe read of the mirrored field.
+      expect(orderedKinds(sent)).toEqual(["textRead", "navigate", "textRead"]);
       expect(timesTold(fieldConflicts)).toBe(1);
       const read = sent.findLast((frame) => frame.kind === "textRead");
       if (read?.kind !== "textRead") throw new Error("missing caret read");
+      // The page applies the probe: its focus stayed, so typing names A again.
+      controller.noteTextField(
+        field({
+          text: "axy",
+          selectionStart: 3,
+          selectionEnd: 3,
+          appliedSeq: read.editSeq,
+          sampleSeq: 2,
+        }),
+      );
 
       imeInput.value = "axyz";
       imeInput.setSelectionRange(4, 4);
@@ -2879,7 +2890,7 @@ describe("remote text field mirror", () => {
       );
       controller.setInputAccess("all");
 
-      expect(orderedKinds(sent)).toEqual(["textEdit", "navigate"]);
+      expect(orderedKinds(sent)).toEqual(["textEdit", "navigate", "textRead"]);
     });
   });
 
@@ -3747,7 +3758,7 @@ describe("remote text field mirror", () => {
               frame.kind === "navigate",
           )
           .map((frame) => frame.kind),
-      ).toEqual(["navigate"]);
+      ).toEqual(["navigate", "textRead"]);
       expect(timesTold(fieldConflicts)).toBe(1);
     });
   });

@@ -299,6 +299,29 @@ export function singleLineValue(
   };
 }
 
+/**
+ * The text `after` adds at `before`'s collapsed caret, with the caret left
+ * after it, or `null` for any other change: a replacement, a deletion, a
+ * caret move.
+ */
+export function insertedAtCaret(
+  before: TextFieldValue,
+  after: TextFieldValue,
+): string | null {
+  const caret = before.selectionStart;
+  const end = caret + after.text.length - before.text.length;
+  if (
+    before.selectionEnd !== caret ||
+    end <= caret ||
+    after.selectionStart !== end ||
+    after.selectionEnd !== end ||
+    !after.text.startsWith(before.text.slice(0, caret)) ||
+    after.text.slice(end) !== before.text.slice(caret)
+  )
+    return null;
+  return after.text.slice(caret, end);
+}
+
 function changedTextRange(
   before: TextFieldValue,
   after: TextFieldValue,
@@ -536,16 +559,27 @@ export class TextFieldMirror {
   }
 
   /**
-   * Whether taking `snapshot` in place of the mirror drops typing: everything
-   * above the applied edit when it carries a refusal, otherwise what was
-   * never sent.
+   * Whether a refusal that applied through `appliedSeq` takes back typing: an
+   * edit above it. A read takes back none on this stream, its key having gone
+   * to the page as itself; across a reconnect that key may never have landed.
+   */
+  private refusalDropsTyping(appliedSeq: number): boolean {
+    return this.pending.some(
+      (operation) =>
+        operation.editSeq > appliedSeq &&
+        (operation.kind === "textEdit" ||
+          (this.awaitingSnapshot && this.changesText(operation))),
+    );
+  }
+
+  /**
+   * Whether taking `snapshot` in place of the mirror drops typing: what its
+   * refusal takes back (`refusalDropsTyping`), otherwise what was never sent.
    */
   dropsTyping(snapshot: TextFieldSnapshot, lastSentSequence: number): boolean {
-    return this.typedAfter(
-      snapshot.refusedSeq === null
-        ? this.sentThrough(lastSentSequence)
-        : snapshot.appliedSeq,
-    );
+    return snapshot.refusedSeq === null
+      ? this.typedAfter(this.sentThrough(lastSentSequence))
+      : this.refusalDropsTyping(snapshot.appliedSeq);
   }
 
   /** The first caret read still waiting for the page, or `null`. */
@@ -898,7 +932,7 @@ export class TextFieldMirror {
     snapshot: TextFieldSnapshot,
     initial: TextFieldValue,
   ): FieldReconciliation {
-    const lost = this.typedAfter(snapshot.appliedSeq);
+    const lost = this.refusalDropsTyping(snapshot.appliedSeq);
     this.pending = [];
     this.predictions.clear();
     this.states = [];

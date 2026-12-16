@@ -226,6 +226,25 @@ export function refocusViaTap(mounted: MountedController): void {
   if (up?.kind !== "pointer" || up.focusTapId === undefined)
     throw new Error("the release carried no focus tap id");
   report(up.focusTapId);
+  answerFocusProbe(mounted);
+}
+
+/**
+ * The page applies the one probe read that follows a press: its focus stayed
+ * in A. With no mirrored field there is no probe to answer.
+ */
+export function answerFocusProbe(mounted: MountedController): void {
+  const probe = mounted.sent.findLast((frame) => frame.kind === "textRead");
+  if (probe?.kind !== "textRead") return;
+  mounted.controller.noteTextField(
+    field({
+      text: "a",
+      selectionStart: 1,
+      selectionEnd: 1,
+      sampleSeq: 2,
+      appliedSeq: probe.editSeq,
+    }),
+  );
 }
 
 export const TAP = { clientX: 200, clientY: 300 } as const;
@@ -350,7 +369,9 @@ export type NamedEvent =
   | "imeLetterX"
   | "streamLoss"
   | "streamOpen"
-  | "urlUpdate";
+  | "urlUpdate"
+  | "heldPicture"
+  | "pictureBack";
 
 export type PressInput = "pressB" | "pressC";
 export type PersonInput = "letter" | "nontext" | "backspace" | PressInput;
@@ -503,6 +524,12 @@ export interface ScheduleWorld {
   accessNone: boolean;
   /** How many same-document URL updates the page has made. */
   urlUpdates: number;
+  /** Each sample delivered: how much wire there was, and the operations it answers. */
+  readonly answers: Array<{
+    readonly at: number;
+    readonly applied: number;
+    readonly refused: number | null;
+  }>;
   readonly kind: PressKind;
   /** The presses the person made, in order. */
   readonly pressesMade: PressInput[];
@@ -538,6 +565,7 @@ export function newWorld(kind: PressKind, answer: HostAnswer): ScheduleWorld {
     secondBoundarySampled: false,
     accessNone: false,
     urlUpdates: 0,
+    answers: [],
     kind,
     pressesMade: [],
     pressesLost: new Set(),
@@ -605,6 +633,11 @@ export function holdsTab(world: ScheduleWorld): boolean {
 export function deliverSample(world: ScheduleWorld, sample: TextField): void {
   if (!holdsTab(world)) return;
   world.fieldText.set(sample.targetToken ?? "", sample.text);
+  world.answers.push({
+    at: wireOf(world).length,
+    applied: sample.appliedSeq,
+    refused: sample.refusedSeq,
+  });
   world.mounted.controller.noteTextField(sample);
 }
 
@@ -720,6 +753,21 @@ export function deliverFirstSample(world: ScheduleWorld): void {
   );
 }
 
+/**
+ * The probe the page has not answered: the last read of A that is not a key's.
+ * A sample naming another field is the page's refusal of it.
+ */
+function unansweredProbe(world: ScheduleWorld): number | null {
+  const answered = (seq: number): boolean =>
+    world.answers.some(
+      (answer) => answer.applied >= seq || answer.refused === seq,
+    );
+  const probe = focusProbesOf(wireOf(world))
+    .flatMap((frame) => (frame.kind === "textRead" ? [frame.editSeq] : []))
+    .findLast((seq) => !answered(seq));
+  return probe ?? null;
+}
+
 export function deliverBoundarySample(world: ScheduleWorld): void {
   if (holdsTab(world)) world.boundarySampled = true;
   deliverSample(
@@ -729,6 +777,7 @@ export function deliverBoundarySample(world: ScheduleWorld): void {
       text: "z",
       selectionStart: 1,
       selectionEnd: 1,
+      refusedSeq: unansweredProbe(world),
     }),
   );
 }
@@ -803,6 +852,7 @@ export function deliverSecondBoundarySample(world: ScheduleWorld): void {
       text: "y",
       selectionStart: 1,
       selectionEnd: 1,
+      refusedSeq: unansweredProbe(world),
     }),
   );
 }
@@ -900,6 +950,15 @@ export const SCHEDULE_ACTIONS: Record<
     world.mounted.controller.setInputAccess("none");
   },
   accessAll: (world) => {
+    world.accessNone = false;
+    world.mounted.controller.setInputAccess("all");
+  },
+  // The held picture: input is held back while the page stays navigable.
+  heldPicture: (world) => {
+    world.accessNone = true;
+    world.mounted.controller.setInputAccess("navigation");
+  },
+  pictureBack: (world) => {
     world.accessNone = false;
     world.mounted.controller.setInputAccess("all");
   },
@@ -1297,9 +1356,14 @@ export function expectFreshTapGoes(world: ScheduleWorld): void {
   expect(
     after.filter((frame) => frame.kind === "arm").length,
   ).toBeLessThanOrEqual(1);
-  expect(pageFrames(after.filter((frame) => frame.kind !== "arm"))).toEqual(
-    singlePressMarks(world.kind),
-  );
+  // The fresh tap's frames, then at most one probe read of the field that is
+  // mirrored: none where no field is mirrored any more.
+  const marks = pageFrames(after.filter((frame) => frame.kind !== "arm"));
+  const own = singlePressMarks(world.kind);
+  expect(marks.slice(0, own.length)).toEqual(own);
+  const probes = marks.slice(own.length);
+  expect(probes.length).toBeLessThanOrEqual(1);
+  for (const probe of probes) expect(probe).toMatch(/^textRead field-\d+$/);
 }
 
 /**
@@ -1367,6 +1431,7 @@ export function expectOneOrder(
       event === "reconnect" ||
       event === "streamLoss" ||
       event === "urlUpdate" ||
+      event === "heldPicture" ||
       event === "sampleA" ||
       event === "sampleB",
   );
@@ -1418,6 +1483,30 @@ export function aEditsOf(
       (frame.kind === "textRead" || frame.kind === "textEdit") &&
       frame.targetToken === "field-1",
   );
+}
+
+/**
+ * The reads of the mirrored field that probe whether a press, a Tab or a
+ * navigation moved focus: a read that is not the one a key sends behind its
+ * own character.
+ */
+export function focusProbesOf(
+  sent: readonly BrowserScreencastClientFrame[],
+): BrowserScreencastClientFrame[] {
+  return sent.filter((frame, index) => {
+    if (frame.kind !== "textRead") return false;
+    if (index === 0) return true;
+    const before = sent[index - 1];
+    return !(before.kind === "keyboard" && before.type === "char");
+  });
+}
+
+/** Reads and edits of A other than focus probes. */
+export function aEditsBesidesProbes(
+  sent: readonly BrowserScreencastClientFrame[],
+): BrowserScreencastClientFrame[] {
+  const probes = new Set(focusProbesOf(sent));
+  return aEditsOf(sent).filter((frame) => !probes.has(frame));
 }
 
 export type WorldStep = NamedEvent | ((world: ScheduleWorld) => void);
@@ -1562,3 +1651,400 @@ export const INERT_CONTACTS: ReadonlyArray<{
     pointers: ["touchStart", "touchStart", "touchEnd", "touchEnd"],
   },
 ];
+
+/**
+ * Every order in which `events` can happen when each `[earlier, later]` pair
+ * in `before` holds and `allowed` accepts the whole order. Plain recursion over
+ * the events not yet placed whose predecessors all are.
+ */
+export function validOrders<E extends string>(
+  events: readonly E[],
+  before: ReadonlyArray<readonly [E, E]>,
+  allowed: (order: readonly E[]) => boolean,
+): E[][] {
+  const orders: E[][] = [];
+  const place = (placed: readonly E[], remaining: readonly E[]): void => {
+    if (remaining.length === 0) {
+      if (allowed(placed)) orders.push([...placed]);
+      return;
+    }
+    for (const event of remaining) {
+      const ready = before.every(
+        ([earlier, later]) => later !== event || placed.includes(earlier),
+      );
+      if (!ready) continue;
+      place(
+        [...placed, event],
+        remaining.filter((other) => other !== event),
+      );
+    }
+  };
+  place([], events);
+  return orders;
+}
+
+/** One `it.each` row per order, named by the order itself. */
+export function orderRows<E extends string>(
+  orders: readonly E[][],
+): Array<{ readonly name: string; readonly order: readonly E[] }> {
+  return orders.map((order) => ({ name: order.join(" → "), order }));
+}
+
+/** Every subset of `events` of `size`, as the order they appear in `events`. */
+export function subsetsOf<E>(events: readonly E[], size: number): E[][] {
+  if (size === 0) return [[]];
+  return events.flatMap((event, index) =>
+    subsetsOf(events.slice(index + 1), size - 1).map((rest) => [
+      event,
+      ...rest,
+    ]),
+  );
+}
+
+/** A native contact that travels past the tap slop and lifts. */
+export const nativeDrag: PressAt = (mounted, point) => {
+  const touch = nativeContact(point);
+  const far = { clientX: point.clientX + 40, clientY: point.clientY };
+  fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+  fireEvent.pointerMove(mounted.overlay, { ...touch, ...far, buttons: 1 });
+  fireEvent.pointerUp(mounted.overlay, { ...touch, ...far, buttons: 0 });
+};
+
+/** A native contact the platform cancels. */
+export const nativeCancel: PressAt = (mounted, point) => {
+  const touch = nativeContact(point);
+  fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+  fireEvent.pointerCancel(mounted.overlay, touch);
+};
+
+/** Native contacts that cannot act as a tap, held and dropped like a press but losing nothing. */
+export const [, NATIVE_TAP_KIND] = PRESS_KINDS;
+export const INERT_NATIVE_KINDS: readonly PressKind[] = [
+  {
+    ...NATIVE_TAP_KIND,
+    name: "a native drag",
+    press: nativeDrag,
+    movesFocus: false,
+  },
+  {
+    ...NATIVE_TAP_KIND,
+    name: "a native cancel",
+    press: nativeCancel,
+    movesFocus: false,
+  },
+];
+
+export const SCHEDULE_EVENTS: readonly ScheduleEvent[] = [
+  "letter",
+  "nontext",
+  "backspace",
+  "pressB",
+  "pressC",
+  "answer",
+  "sampleA",
+  "sampleB",
+  "grant",
+  "reconnect",
+];
+
+export const SCHEDULE_BEFORE: ReadonlyArray<
+  readonly [ScheduleEvent, ScheduleEvent]
+> = [
+  ["letter", "answer"],
+  ["reconnect", "grant"],
+  ["pressB", "pressC"],
+];
+
+export function scheduleOrders(): ScheduleEvent[][] {
+  const small = [3, 4].flatMap((size) => subsetsOf(SCHEDULE_EVENTS, size));
+  const large = subsetsOf(SCHEDULE_EVENTS, 5).filter(
+    (subset) =>
+      subset.includes("letter") &&
+      subset.includes("pressB") &&
+      subset.includes("reconnect") &&
+      subset.includes("grant"),
+  );
+  return [...small, ...large]
+    .filter(
+      (subset) =>
+        subset.includes("pressB") &&
+        (!subset.includes("answer") || subset.includes("letter")) &&
+        (!subset.includes("grant") || subset.includes("reconnect")) &&
+        (!subset.includes("pressC") || subset.includes("pressB")),
+    )
+    .flatMap((subset) =>
+      validOrders(
+        subset,
+        SCHEDULE_BEFORE.filter(
+          ([earlier, later]) =>
+            subset.includes(earlier) && subset.includes(later),
+        ),
+        () => true,
+      ),
+    );
+}
+
+/**
+ * Orders where access falls to `none` and may return, with a reconnect and the
+ * host's answer to it somewhere among them, so a revocation can arrive while
+ * access is `none`.
+ */
+export function accessOrders(): NamedEvent[][] {
+  const required: NamedEvent[] = ["pressB", "reconnect", "grant", "accessNone"];
+  const pool: NamedEvent[] = ["letter", "nontext", "pressC", "accessAll"];
+  const extras = [
+    ...[0, 1].flatMap((size) => subsetsOf(pool, size)),
+    ["accessAll", "letter"] satisfies NamedEvent[],
+  ];
+  return extras.flatMap((extra) => {
+    const events = [...required, ...extra];
+    const before: Array<readonly [NamedEvent, NamedEvent]> = [
+      ["reconnect", "grant"],
+      ["accessNone", "accessAll"],
+      ["pressB", "pressC"],
+    ];
+    const kept = before.filter(
+      ([earlier, later]) => events.includes(earlier) && events.includes(later),
+    );
+    return validOrders(events, kept, () => true);
+  });
+}
+
+/**
+ * Two letters before a press (the second while the first's read is
+ * outstanding), a stream loss, a third letter wherever it can fall after the
+ * press, and the host's answer to the redial.
+ */
+export function lossOrders(third: "letterX" | "imeLetterX"): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "streamLoss",
+    "streamOpen",
+    "grant",
+    third,
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["pressB", "streamLoss"],
+    ["streamLoss", "streamOpen"],
+    ["streamOpen", "grant"],
+    ["pressB", third],
+  ];
+  return validOrders(events, before, () => true);
+}
+
+/** Typed letters, a tap behind them, a same-document URL update, and the read's answer. */
+export function urlOrders(): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "urlUpdate",
+    "answer",
+    "letterX",
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["letter", "answer"],
+    ["pressB", "letterX"],
+    ["pressB", "urlUpdate"],
+  ];
+  return validOrders(events, before, () => true);
+}
+
+/** The same, with the stream lost after the update and the resume answered. */
+export function urlRedialOrders(): NamedEvent[][] {
+  const events: NamedEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "urlUpdate",
+    "streamLoss",
+    "streamOpen",
+    "grant",
+    "letterX",
+  ];
+  const before: Array<readonly [NamedEvent, NamedEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["pressB", "urlUpdate"],
+    ["urlUpdate", "streamLoss"],
+    ["streamLoss", "streamOpen"],
+    ["streamOpen", "grant"],
+    ["pressB", "letterX"],
+  ];
+  return validOrders(events, before, () => true);
+}
+
+export interface ScheduleRow {
+  readonly name: string;
+  readonly kind: PressKind;
+  readonly answer: HostAnswer;
+  readonly order: readonly NamedEvent[];
+}
+
+const HOST_ANSWERS: readonly HostAnswer[] = ["honoured", "declined", "revoked"];
+
+function scheduleRowOf(
+  kind: PressKind,
+  answer: HostAnswer,
+  name: string,
+  order: readonly NamedEvent[],
+): ScheduleRow {
+  const [translated] = PRESS_KINDS;
+  return {
+    name: `${kind === translated ? "" : `${kind.name} · `}${answer} · ${name}`,
+    kind,
+    answer,
+    order,
+  };
+}
+
+/** Orders over the generic alphabet that never reconnect. */
+export function plainScheduleRows(): ScheduleRow[] {
+  const [translated] = PRESS_KINDS;
+  return orderRows(scheduleOrders())
+    .filter(({ order }) => !order.includes("reconnect"))
+    .map(({ name, order }) =>
+      scheduleRowOf(translated, "honoured", name, order),
+    );
+}
+
+/**
+ * Orders over the generic alphabet that reconnect, on every answer: which
+ * orders a declined resume changes is not decided here.
+ */
+export function redialScheduleRows(): ScheduleRow[] {
+  const [translated] = PRESS_KINDS;
+  return orderRows(scheduleOrders())
+    .filter(({ order }) => order.includes("reconnect"))
+    .flatMap(({ name, order }) =>
+      HOST_ANSWERS.map((answer) =>
+        scheduleRowOf(translated, answer, name, order),
+      ),
+    );
+}
+
+/** Orders where access falls to none and may return. */
+export function accessScheduleRows(): ScheduleRow[] {
+  const [translated] = PRESS_KINDS;
+  return orderRows(accessOrders()).flatMap(({ name, order }) =>
+    (["honoured", "revoked"] as const).map((answer) =>
+      scheduleRowOf(translated, answer, name, order),
+    ),
+  );
+}
+
+/** Orders where a press is held and lost: a stream loss or a URL update. */
+export function lossScheduleRows(): ScheduleRow[] {
+  const loss = [
+    ...orderRows(lossOrders("letterX")),
+    ...orderRows(lossOrders("imeLetterX")),
+  ];
+  const heldKinds = [...PRESS_KINDS, ...INERT_NATIVE_KINDS];
+  const withLoss = heldKinds.flatMap((kind) =>
+    loss.flatMap(({ name, order }) =>
+      HOST_ANSWERS.map((answer) => scheduleRowOf(kind, answer, name, order)),
+    ),
+  );
+  const withUrl = heldKinds.flatMap((kind) => [
+    ...orderRows(urlOrders()).map(({ name, order }) =>
+      scheduleRowOf(kind, "honoured", name, order),
+    ),
+    ...orderRows(urlRedialOrders()).flatMap(({ name, order }) =>
+      HOST_ANSWERS.map((answer) => scheduleRowOf(kind, answer, name, order)),
+    ),
+  ]);
+  return [...withLoss, ...withUrl];
+}
+
+/**
+ * A contact that could not tap costs the person no typing: every letter made
+ * once the claim it was held for has ended (a URL update) and, after a lost
+ * stream, resumed reaches the page.
+ */
+export function expectNoTypingLostToInertContact(
+  order: readonly NamedEvent[],
+  world: ScheduleWorld,
+): void {
+  const claimEnd = order.includes("streamLoss")
+    ? order.indexOf("grant")
+    : order.indexOf("urlUpdate");
+  const owed = order.slice(claimEnd + 1).flatMap((event) => {
+    const character = LETTER_CHARACTER[event];
+    return character === undefined ? [] : [`letter:${character}`];
+  });
+  const reached = parseWire(wireOf(world)).units.map((unit) => unit.identity);
+  for (const identity of owed) expect(reached).toContain(identity);
+}
+
+export type InertMixEvent =
+  | "letter"
+  | "letterM"
+  | "letterX"
+  | "pressB"
+  | "streamLoss"
+  | "streamOpen"
+  | "grant"
+  | "swipe"
+  | "swipeAgain";
+
+/**
+ * Two letters, a tap at B that waits behind them and is lost with the stream,
+ * a letter typed after it, the redial and the host's answer, and two inert
+ * contacts that can fall anywhere after the first letter: before the loss,
+ * while the grant is pending or after it.
+ */
+export function inertMixOrders(): InertMixEvent[][] {
+  const events: InertMixEvent[] = [
+    "letter",
+    "letterM",
+    "pressB",
+    "streamLoss",
+    "streamOpen",
+    "grant",
+    "letterX",
+    "swipe",
+    "swipeAgain",
+  ];
+  const before: Array<readonly [InertMixEvent, InertMixEvent]> = [
+    ["letter", "letterM"],
+    ["letterM", "pressB"],
+    ["pressB", "streamLoss"],
+    ["streamLoss", "streamOpen"],
+    ["streamOpen", "grant"],
+    ["pressB", "letterX"],
+    ["letter", "swipe"],
+    ["swipe", "swipeAgain"],
+  ];
+  return validOrders(events, before, () => true);
+}
+
+export function runInertMix(
+  gesture: readonly WorldStep[],
+  order: readonly InertMixEvent[],
+): ScheduleWorld {
+  const world = newWorld(NATIVE_TAP_KIND, "honoured");
+  const contact: WorldStep = (target) => runSteps(target, gesture);
+  const actions: Record<InertMixEvent, WorldStep> = {
+    letter: "letter",
+    letterM: "letterM",
+    letterX: "letterX",
+    pressB: "pressB",
+    streamLoss: "streamLoss",
+    streamOpen: (target) => runSteps(target, ["streamOpen", freshFrame]),
+    grant: "grant",
+    swipe: contact,
+    swipeAgain: contact,
+  };
+  runSteps(
+    world,
+    order.map((event) => actions[event]),
+  );
+  settle(world);
+  return world;
+}
