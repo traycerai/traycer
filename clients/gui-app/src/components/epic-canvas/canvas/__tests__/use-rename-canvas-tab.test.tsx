@@ -5,7 +5,7 @@
  * rename gets. See the module doc on `use-rename-canvas-tab.ts`.
  *
  * Mocks ONLY the network layer (the chat and artifact rename mutation hooks);
- * `useOpenEpicHandle` is backed by a REAL `createOpenEpicStore` session and
+ * `useMaybeOpenEpicHandle` is backed by a REAL `createOpenEpicStore` session and
  * `useEpicCanvasStore` is the real Zustand canvas store.
  *
  * Call sites use `void mutateAsync(vars).then(landed, failed)`, and
@@ -96,10 +96,7 @@ function makeMutateAsync<TVariables>(
 }
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useOpenEpicHandle: () => {
-    if (mocks.handle.current === null) throw new Error("no handle seeded");
-    return mocks.handle.current;
-  },
+  useMaybeOpenEpicHandle: () => mocks.handle.current,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({

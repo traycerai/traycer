@@ -24,12 +24,16 @@ import {
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
+import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_PROJECTED_SLICES,
+  type ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -57,6 +61,7 @@ import {
   threadsOf,
   writtenThreadsOnly,
 } from "./task-bots-model";
+import { useFirstTaskBot } from "./use-first-task-bot";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 const rowsByChats = new WeakMap<
@@ -155,6 +160,7 @@ const archivedByRows = new WeakMap<
     readonly result: ReadonlyArray<ArchivedTaskBot>;
   }
 >();
+const NO_CHAT_IDS: readonly string[] = [];
 const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
 
 function sharedTaskDerivation<T>(
@@ -181,8 +187,14 @@ function sharedTaskDerivation<T>(
 
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
-  const chats = useEpicStore((state) => state.chats);
-  const starters = useEpicStore((state) => state.chatRecordStarters);
+  const chats = useMaybeEpicStore(
+    (state) => state.chats,
+    EMPTY_PROJECTED_SLICES.chats,
+  );
+  const starters = useMaybeEpicStore(
+    (state) => state.chatRecordStarters,
+    EMPTY_CHAT_RECORD_STARTERS,
+  );
   return useMemo(() => {
     const cached = rowsByChats.get(chats);
     if (cached !== undefined && cached.starters === starters) {
@@ -274,7 +286,11 @@ function sameFailures(
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
-  return bots;
+  const first = useFirstTaskBot(epicId);
+  return useMemo(
+    () => (first === null ? bots : [first, ...bots]),
+    [first, bots],
+  );
 }
 
 /**
@@ -293,10 +309,19 @@ function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const chats = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const chats = useMaybeEpicStore(
+    (state) => state.chats,
+    EMPTY_PROJECTED_SLICES.chats,
+  );
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
@@ -464,9 +489,15 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
   return useMemo(
     () =>
       enabled

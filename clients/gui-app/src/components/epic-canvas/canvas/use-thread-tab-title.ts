@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -22,8 +22,9 @@ export function useThreadTabTitle(
 ): string | null {
   const chatId = tab.type === "chat" ? tab.id : null;
   const hostId = "hostId" in tab ? tab.hostId : null;
-  const facts = useEpicStore(
+  const facts = useMaybeEpicStore(
     useShallow((s) => threadTabFacts(s, chatId, hostId)),
+    null,
   );
   const anchorText = useThreadAnchorText({
     taskId: epicId,

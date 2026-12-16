@@ -1,3 +1,4 @@
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { markOpenGate } from "@/lib/perf/open-timing";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -164,6 +165,7 @@ function TileCanvasLive(
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
   const restoredOnly = props.restoreGeometryOnly === true;
+  const openingTask = useNewTaskHandoff(epicId) !== null;
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
     markOpenGate(epicId, tabId, "canvasLiveMs");
@@ -199,10 +201,9 @@ function TileCanvasLive(
   }, [root, sizesByGroupId]);
 
   if (root === null) {
-    // During a fresh create the eager-opened chat tab populates the canvas a
-    // tick after mount. Hold the skeleton until it lands instead of flashing
-    // the opener for a frame.
-    if (hasActiveHandoff || props.restoreGeometryOnly === true) {
+    // The layout effect places the first chat before the browser paints.
+    if (openingTask && !restoredOnly) return null;
+    if (hasActiveHandoff || restoredOnly) {
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;

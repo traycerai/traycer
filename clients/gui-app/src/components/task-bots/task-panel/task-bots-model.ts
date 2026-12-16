@@ -141,6 +141,8 @@ function hasThreadParent(
 }
 
 export interface TaskBotSummary {
+  /** The first message is visible while its bot record is on its way. */
+  readonly opening?: true;
   readonly chat: TaskChatRow;
   readonly state: TaskBotState;
   /** Newest first. */

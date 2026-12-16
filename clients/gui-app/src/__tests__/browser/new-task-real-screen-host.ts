@@ -1,0 +1,182 @@
+import * as Y from "yjs";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import type {
+  EpicStreamClientFactory,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { fixtureTreeSlice } from "./chat-tree-fixture-session";
+
+/**
+ * The host side of a new task's first moments on the Start Page fixture
+ * (`?ack=held`), released by the spec one step at a time:
+ *
+ * - `acknowledge()` answers the held `epic.create`;
+ * - `openSession()` registers the task's session with no snapshot yet and
+ *   starts the app's session controller, which adopts it;
+ * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
+ *   no artifacts.
+ *
+ * Nothing else about the task is answered, so before `openSession()` the tab
+ * has no session handle.
+ */
+export interface NewTaskRealScreenApi {
+  /** The ids the held `epic.create` named, once it reached the host. */
+  readonly created: () => { epicId: string; chatId: string } | null;
+  readonly acknowledge: () => void;
+  readonly openSession: () => void;
+  readonly deliverSnapshot: () => void;
+}
+
+declare global {
+  interface Window {
+    __newTaskRealScreen?: NewTaskRealScreenApi;
+  }
+}
+
+export function installNewTaskRealScreen(input: {
+  readonly hostId: string;
+  readonly userId: string;
+  /** Starts the app's session controller, which adopts the registered handle. */
+  readonly startController: () => void;
+}): {
+  readonly createHandler: MockMethodHandler<HostRpcRegistry, "epic.create">;
+} {
+  const acknowledged = Promise.withResolvers<void>();
+  let created: { epicId: string; chatId: string } | null = null;
+  let session: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly callbacks: EpicStreamCallbacks;
+  } | null = null;
+
+  const requireCreated = (): { epicId: string; chatId: string } => {
+    if (created === null) throw new Error("no epic.create reached the host");
+    return created;
+  };
+
+  window.__newTaskRealScreen = {
+    created: () => created,
+    acknowledge: () => {
+      acknowledged.resolve();
+    },
+    openSession: () => {
+      const { epicId } = requireCreated();
+      const captured: { value: EpicStreamCallbacks | null } = { value: null };
+      const factory: EpicStreamClientFactory = (_id, callbacks) => {
+        captured.value = callbacks;
+        return {
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        };
+      };
+      const handle = openStoreForTestAtHost(
+        {
+          epicId,
+          userId: input.userId,
+          factories: { streamClientFactory: factory, laneSelection: null },
+          writeCommand: null,
+        },
+        input.hostId,
+      );
+      if (captured.value === null)
+        throw new Error("stream factory not invoked");
+      handleHostIds.set(handle, input.hostId);
+      getOpenEpicRegistry().acquire(epicId, () => handle);
+      session = { handle, callbacks: captured.value };
+      input.startController();
+    },
+    deliverSnapshot: () => {
+      const { epicId, chatId } = requireCreated();
+      if (session === null) throw new Error("the session is not open");
+      const now = Date.now();
+      session.callbacks.onSnapshot(
+        snapshotMeta(epicId, input.userId),
+        Y.encodeStateAsUpdate(new Y.Doc()),
+      );
+      session.handle.store.setState({
+        tree: fixtureTreeSlice([
+          {
+            id: chatId,
+            parentId: null,
+            title: "Inspect project",
+            type: "chat",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]),
+        artifacts: { allIds: [], byId: {} },
+        chats: {
+          allIds: [chatId],
+          byId: {
+            [chatId]: {
+              id: chatId,
+              title: "Inspect project",
+              parentId: null,
+              createdAt: now,
+              updatedAt: now,
+              userId: input.userId,
+              ownedByViewer: true,
+              hostId: input.hostId,
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              archivedAt: null,
+              settings: null,
+            },
+          },
+        },
+      });
+    },
+  };
+
+  return {
+    createHandler: async (request) => {
+      if (request.chat === null || request.chat === undefined) {
+        throw new Error("the Start Page create named no chat");
+      }
+      created = { epicId: request.epic.id, chatId: request.chat.chatId };
+      await acknowledged.promise;
+      return { roomInfo: null, task: null, initialTurnStarted: false };
+    },
+  };
+}
+
+function snapshotMeta(epicId: string, userId: string): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: epicId,
+      title: "Untitled task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: userId,
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: btoa(
+      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
+    ),
+  };
+}

@@ -33,7 +33,13 @@ import {
   setCourierDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
@@ -131,14 +137,17 @@ function warmTask(): void {
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
           <EpicViewTabContext.Provider value={tabId}>
             <SnapshotLoadingProvider
-              value={{ snapshotLoaded: true, snapshotFetchError: null }}
+              value={{
+                snapshotLoaded:
+                  handle?.store.getState().snapshotLoaded === true,
+                snapshotFetchError: null,
+              }}
             >
               {props.children}
             </SnapshotLoadingProvider>
@@ -193,6 +202,11 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useMobileTaskPanelStore.setState({ openTabId: null });
+  useInitialChatHandoffStore.setState(
+    useInitialChatHandoffStore.getInitialState(),
+    true,
+  );
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   taskPanelLayout.reset();
 });
 
@@ -387,5 +401,53 @@ describe("the phone's task drawer while its task reconnects", () => {
     expect(
       screen.getByTestId("mobile-task-panel-drawer").hasAttribute("inert"),
     ).toBe(false);
+  });
+});
+
+describe("the phone's task drawer for a task just sent, before its session opens", () => {
+  const USER = "drawer-escape-user";
+
+  it("lists the one New bot, then shows Artifacts empty", async () => {
+    const user = userEvent.setup();
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: USER,
+        userName: "Drawer User",
+        email: "drawer@example.invalid",
+      },
+      { userId: USER, username: "Drawer User" },
+      [],
+    );
+    expect(
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: USER,
+        epicId: EPIC_ID,
+        chatId: "drawer-escape-first-chat",
+        content: { type: "doc", content: [] },
+        settings: PICKED_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        messageId: "drawer-escape-message",
+        clientActionId: "drawer-escape-action",
+        createdAt: 1,
+      }),
+    ).toBe(true);
+    coolAllEpics();
+    renderOpenDrawer(null);
+
+    await user.click(await screen.findByRole("tab", { name: /bots/i }));
+    const rows = await screen.findAllByTestId("task-panel-bot-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("New bot");
+
+    await user.click(screen.getByRole("tab", { name: /artifacts/i }));
+    expect(await screen.findByText("No artifacts yet.")).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("mobile-task-panel-drawer")
+        .querySelector('[aria-busy="true"], [data-slot="skeleton"]'),
+    ).toBeNull();
   });
 });
