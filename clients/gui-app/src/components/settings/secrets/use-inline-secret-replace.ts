@@ -1,78 +1,75 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  SecretEditorProblem,
-  SecretReplaceSubmission,
-} from "@/components/settings/secrets/secret-inline-editor";
-import { useEnvironmentSecretsReplaceValueMutation } from "@/hooks/environment/team/use-secret-value-mutations";
+import type { SecretReplaceSubmission } from "@/components/settings/secrets/secret-inline-editor";
+import { useEnvironmentSecretReplaceMutation } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 import { SECRET_REPLACE_UNCONFIRMED } from "@/lib/sandboxes/secrets-page-copy";
 
-export interface InlineSecretReplace {
-  readonly isPending: boolean;
-  readonly problem: SecretEditorProblem | null;
-  readonly clearProblem: () => void;
-  readonly replace: (
-    input: SecretReplaceSubmission,
-    onAccepted: () => void,
-  ) => void;
-}
+/**
+ * A replacement's answer for its form: accepted, or the line to show. A
+ * stale answer also names the version now current, which the form targets
+ * only when the person chooses to replace it anyway.
+ */
+export type InlineReplaceAnswer =
+  | { readonly kind: "accepted" }
+  | {
+      readonly kind: "refused";
+      readonly message: string;
+      /** Null unless the answer was stale. */
+      readonly stale: { readonly currentVersionId: string } | null;
+    };
 
 /**
  * Replace from an inline editor. The submitted value is read once at
  * dispatch and dropped when the request settles or the editor's owner
- * unmounts. A thrown answer may have landed: the editor keeps its pinned
- * version, so a retry answers stale instead of writing again. `clearProblem`
- * never changes, and `replace` changes only with `onChanged`.
+ * unmounts. A thrown answer may have landed: the form keeps the version it
+ * compared against, so a retry answers stale instead of writing again.
  */
 export function useInlineSecretReplace(
   client: HostClient<HostRpcRegistry>,
-  onChanged: () => void,
-): InlineSecretReplace {
+): (input: SecretReplaceSubmission) => Promise<InlineReplaceAnswer> {
   const {
     set: submitValue,
     read: readSubmittedValue,
     clear: clearSubmittedValue,
   } = useSubmittedSecretInput<string>(SECRET_REPLACE_UNCONFIRMED);
-  const { isPending, mutateAsync } = useEnvironmentSecretsReplaceValueMutation(
+  const { mutateAsync } = useEnvironmentSecretReplaceMutation(
     client,
     readSubmittedValue,
   );
-  const [problem, setProblem] = useState<SecretEditorProblem | null>(null);
-  const clearProblem = useCallback(() => setProblem(null), []);
-  const replace = useCallback(
-    (input: SecretReplaceSubmission, onAccepted: () => void): void => {
-      const fail = (message: string): void =>
-        setProblem({ kind: "validation", field: null, message });
-      const run = async (): Promise<void> => {
-        submitValue(input.value);
-        try {
-          const resolved = replaceOutcome(
-            await mutateAsync({
-              secretId: input.secretId,
-              expectedVersionId: input.expectedVersionId,
-            }),
-          );
-          if (resolved.kind === "accepted") {
-            setProblem(null);
-            onAccepted();
-            onChanged();
-            return;
-          }
-          fail(resolved.text);
-          if (resolved.reread) onChanged();
-        } catch {
-          fail(SECRET_REPLACE_UNCONFIRMED);
-          onChanged();
-        } finally {
-          clearSubmittedValue();
+  return useCallback(
+    async (input: SecretReplaceSubmission): Promise<InlineReplaceAnswer> => {
+      submitValue(input.value);
+      try {
+        const answer = await mutateAsync({
+          secretId: input.secretId,
+          expectedVersionId: input.expectedVersionId,
+        });
+        if ("kind" in answer) {
+          return { ...answer, stale: null };
         }
-      };
-      void run();
+        const resolved = replaceOutcome(answer);
+        if (resolved.kind === "accepted") return resolved;
+        return {
+          kind: "refused",
+          message: resolved.text,
+          stale:
+            answer.outcome === "stale"
+              ? { currentVersionId: answer.currentVersionId }
+              : null,
+        };
+      } catch {
+        return {
+          kind: "refused",
+          message: SECRET_REPLACE_UNCONFIRMED,
+          stale: null,
+        };
+      } finally {
+        clearSubmittedValue();
+      }
     },
-    [clearSubmittedValue, mutateAsync, onChanged, submitValue],
+    [clearSubmittedValue, mutateAsync, submitValue],
   );
-  return { isPending, problem, clearProblem, replace };
 }

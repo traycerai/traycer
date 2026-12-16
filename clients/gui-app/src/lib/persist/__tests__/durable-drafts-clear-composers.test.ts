@@ -149,6 +149,7 @@ describe("Clear local app state", () => {
     const view = renderHook(() =>
       useChatComposerDraft({
         address: ADDRESS,
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef: editor.editorRef,
         editorReadyTick: 0,
@@ -261,6 +262,7 @@ describe("Clear local app state", () => {
     const view = renderHook(() =>
       useChatComposerDraft({
         address: ADDRESS,
+        followsStoredDraft: true,
         hostId: "host-1",
         editorRef: editor.editorRef,
         editorReadyTick: 0,

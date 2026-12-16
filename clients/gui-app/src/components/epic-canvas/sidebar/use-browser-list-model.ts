@@ -1,3 +1,7 @@
+import {
+  useNewTaskHandoff,
+  useTaskInventoryLoading,
+} from "@/stores/epics/use-new-task-handoff";
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { BrowserCatalogRecord } from "@traycer/protocol/host/browser/catalog-contracts";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
@@ -146,6 +150,7 @@ export function useBrowserListModel(
   query: string,
   revealNodeId: string | null,
 ): BrowserListModel {
+  const opening = useNewTaskHandoff(epicId);
   const catalog = useBrowserCatalogContext();
   const live = useBrowserSessionsContext();
   // The catalog is read on the Epic session's host client.
@@ -188,13 +193,18 @@ export function useBrowserListModel(
     revealNodeId,
   });
   const status = catalog?.status ?? "ready";
+  const loading = useTaskInventoryLoading(
+    epicId,
+    opening !== null,
+    status === "loading" && rows.length === 0,
+  );
   return {
     status,
     preferences,
     groups,
     rows,
     matches,
-    loading: status === "loading" && rows.length === 0,
+    loading,
     hiddenOfflineMatches:
       !preferences.showOffline &&
       filterBrowserTabRows(

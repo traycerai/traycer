@@ -141,7 +141,6 @@ function mountDialog(working: ReadonlyArray<string>): void {
               epicId={TASK_ID}
               bot={bot}
               hostId={HOST_ID}
-              last={false}
               onOpenChange={() => undefined}
               onArchived={() => undefined}
               returnFocusTo={null}

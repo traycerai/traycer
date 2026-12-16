@@ -31,6 +31,7 @@ import {
   type PrConversationEntry,
   type PrReviewActivityItem,
 } from "@/lib/pr/pr-conversation";
+import type { PrQuoteTo } from "@/lib/pr/pr-quote";
 import { buildPrReviewHunkPatch } from "@/lib/pr/pr-review-hunk";
 import {
   DiffContentFrame,
@@ -80,7 +81,7 @@ const REVIEW_EVENT: Record<
 
 export function PrDetailDescriptionCard(props: {
   readonly core: PrDetailCore;
-  readonly onQuote: (() => void) | null;
+  readonly quoteDescription: PrQuoteTo<PrDetailCore> | null;
 }): ReactNode {
   const body = props.core.body ?? "";
   return (
@@ -93,9 +94,10 @@ export function PrDetailDescriptionCard(props: {
             Description
           </h2>
           <PrQuoteAction
-            label="Quote the description to the selected agent"
+            quoted="the description"
+            fact={props.core}
+            quoteTo={props.quoteDescription}
             testId="pr-detail-description-quote"
-            onQuote={props.onQuote}
           />
         </>
       }
@@ -117,8 +119,8 @@ export function PrDetailConversation(props: {
   readonly core: PrDetailCore;
   readonly activity: PrActivitySection;
   readonly reviewThreads: PrReviewThreadsSection;
-  readonly onQuoteItem: ((item: PrActivityItem) => void) | null;
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteActivity: PrQuoteTo<PrActivityItem> | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): ReactNode {
   const { entries, orphanThreads } = groupPrConversation(
     props.activity.items,
@@ -143,14 +145,14 @@ export function PrDetailConversation(props: {
         <PrConversationRow
           key={entry.key}
           entry={entry}
-          onQuoteItem={props.onQuoteItem}
-          onQuoteThread={props.onQuoteThread}
+          quoteActivity={props.quoteActivity}
+          quoteThread={props.quoteThread}
         />
       ))}
       {orphanThreads.length > 0 ? (
         <PrOrphanThreads
           threads={orphanThreads}
-          onQuoteThread={props.onQuoteThread}
+          quoteThread={props.quoteThread}
         />
       ) : null}
       {props.activity.isTruncated && props.core.prUrl !== null ? (
@@ -171,8 +173,8 @@ export function PrDetailConversation(props: {
 
 function PrConversationRow(props: {
   readonly entry: PrConversationEntry;
-  readonly onQuoteItem: ((item: PrActivityItem) => void) | null;
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteActivity: PrQuoteTo<PrActivityItem> | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): ReactNode {
   if (props.entry.kind === "event") {
     return (
@@ -204,15 +206,10 @@ function PrConversationRow(props: {
           <span className="flex-1" aria-hidden />
           <PrRelativeTime timestamp={item.createdAt} />
           <PrQuoteAction
-            label={`Quote ${formatPrActorName(item.author)}'s ${item.kind} to the selected agent`}
+            quoted={`${formatPrActorName(item.author)}'s ${item.kind}`}
+            fact={item}
+            quoteTo={props.quoteActivity}
             testId="pr-detail-activity-quote"
-            onQuote={
-              props.onQuoteItem === null
-                ? null
-                : () => {
-                    props.onQuoteItem?.(item);
-                  }
-            }
           />
         </>
       }
@@ -224,10 +221,7 @@ function PrConversationRow(props: {
         <PrCardBody body={item.body} emptyBody="No content." density="card" />
       ) : null}
       {threads.length > 0 ? (
-        <PrReviewThreadList
-          threads={threads}
-          onQuoteThread={props.onQuoteThread}
-        />
+        <PrReviewThreadList threads={threads} quoteThread={props.quoteThread} />
       ) : null}
     </PrSurfaceCard>
   );
@@ -244,7 +238,7 @@ function PrConversationRow(props: {
  */
 function PrReviewThreadList(props: {
   readonly threads: readonly PrReviewThread[];
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): ReactNode {
   const { open, resolved } = partitionThreadsByResolution(props.threads);
   return (
@@ -256,7 +250,7 @@ function PrReviewThreadList(props: {
         <PrReviewThreadCard
           key={thread.id}
           thread={thread}
-          onQuoteThread={props.onQuoteThread}
+          quoteThread={props.quoteThread}
           onCollapse={null}
         />
       ))}
@@ -264,7 +258,7 @@ function PrReviewThreadList(props: {
         <PrResolvedThreadRow
           key={thread.id}
           thread={thread}
-          onQuoteThread={props.onQuoteThread}
+          quoteThread={props.quoteThread}
         />
       ))}
     </div>
@@ -283,7 +277,7 @@ function PrReviewThreadList(props: {
  */
 function PrResolvedThreadRow(props: {
   readonly thread: PrReviewThread;
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): ReactNode {
   const [isOpen, setIsOpen] = useState(false);
   const swapRef = useRef<HTMLDivElement | null>(null);
@@ -311,7 +305,7 @@ function PrResolvedThreadRow(props: {
       {isOpen ? (
         <PrReviewThreadCard
           thread={props.thread}
-          onQuoteThread={props.onQuoteThread}
+          quoteThread={props.quoteThread}
           onCollapse={() => {
             movesFocus.current = true;
             setIsOpen(false);
@@ -353,7 +347,7 @@ function PrResolvedThreadRow(props: {
  */
 function PrReviewThreadCard(props: {
   readonly thread: PrReviewThread;
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
   readonly onCollapse: (() => void) | null;
 }): ReactNode {
   const { thread } = props;
@@ -415,15 +409,10 @@ function PrReviewThreadCard(props: {
           </span>
         ) : null}
         <PrQuoteAction
-          label={`Quote the inline comment on ${anchor.label} to the selected agent`}
+          quoted={`the inline comment on ${anchor.label}`}
+          fact={thread}
+          quoteTo={props.quoteThread}
           testId="pr-detail-thread-quote"
-          onQuote={
-            props.onQuoteThread === null
-              ? null
-              : () => {
-                  props.onQuoteThread?.(thread);
-                }
-          }
         />
       </div>
       <PrReviewThreadHunk thread={thread} />
@@ -511,7 +500,7 @@ function PrReviewThreadHunk(props: {
  */
 function PrOrphanThreads(props: {
   readonly threads: readonly PrReviewThread[];
-  readonly onQuoteThread: ((thread: PrReviewThread) => void) | null;
+  readonly quoteThread: PrQuoteTo<PrReviewThread> | null;
 }): ReactNode {
   return (
     <PrSurfaceCard
@@ -525,7 +514,7 @@ function PrOrphanThreads(props: {
     >
       <PrReviewThreadList
         threads={props.threads}
-        onQuoteThread={props.onQuoteThread}
+        quoteThread={props.quoteThread}
       />
     </PrSurfaceCard>
   );
@@ -634,30 +623,46 @@ function PrCardBody(props: {
 
 /**
  * Hover-revealed on pointer, always present for keyboard and screen readers.
- * `null` means no chat is selected to send to, which disables rather than
- * hides it - a missing button reads as "this cannot be quoted".
+ * With no recipient in the task it is disabled rather than hidden - a missing
+ * button reads as "this cannot be quoted". The tooltip names the recipient,
+ * since a quote leaves its chat closed and nothing else on the tab says where
+ * it went.
  */
-function PrQuoteAction(props: {
-  readonly label: string;
+function PrQuoteAction<Fact>(props: {
+  /** What the label says is quoted: "the description". */
+  readonly quoted: string;
+  readonly fact: Fact;
+  readonly quoteTo: PrQuoteTo<Fact> | null;
   readonly testId: string;
-  readonly onQuote: (() => void) | null;
 }): ReactNode {
+  const { quoteTo } = props;
+  const label =
+    quoteTo === null
+      ? `Quote ${props.quoted}`
+      : `Quote ${props.quoted} to ${quoteTo.recipientTitle}`;
   return (
-    <button
-      type="button"
-      onClick={props.onQuote ?? undefined}
-      disabled={props.onQuote === null}
-      aria-label={props.label}
-      data-testid={props.testId}
-      className={cn(
-        "shrink-0 rounded p-1 text-muted-foreground/0 transition-colors",
-        "group-hover/header:text-muted-foreground hover:text-foreground",
-        "focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-        "disabled:pointer-events-none disabled:opacity-50",
-      )}
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
     >
-      <TextQuote className="size-3.5" aria-hidden />
-    </button>
+      <button
+        type="button"
+        onClick={quoteTo === null ? undefined : () => quoteTo.quote(props.fact)}
+        disabled={quoteTo === null}
+        aria-label={label}
+        data-testid={props.testId}
+        className={cn(
+          "shrink-0 rounded p-1 text-muted-foreground/0 transition-colors",
+          "group-hover/header:text-muted-foreground hover:text-foreground",
+          "focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          "disabled:pointer-events-none disabled:opacity-50",
+        )}
+      >
+        <TextQuote className="size-3.5" aria-hidden />
+      </button>
+    </TooltipWrapper>
   );
 }
 

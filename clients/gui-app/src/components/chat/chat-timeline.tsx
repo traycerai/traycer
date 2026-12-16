@@ -29,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -45,6 +46,10 @@ import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import {
+  TranscriptShownContext,
+  type TranscriptShownListener,
+} from "@/components/chat/transcript-shown-context";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -519,6 +524,34 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   const header = use(ChatTimelineHeaderContext);
   const setupTranscript = use(SandboxSetupTranscriptContext);
+  const shownListener = use(TranscriptShownContext);
+  const drawsList = rows.length > 0;
+  useLayoutEffect(() => {
+    if (drawsList) shownListener?.mounted();
+  }, [drawsList, shownListener]);
+  // Shown once the list holds the rows it shows at the heights they are drawn
+  // at: it can become ready on a first measure its rows have since left, and
+  // move them a frame later when it takes their new size.
+  const loadedRef = useRef(false);
+  const shownReportedRef = useRef(false);
+  const reportShownOnceMeasured = useCallback((): void => {
+    const list = listRef.current;
+    if (
+      shownListener === null ||
+      !loadedRef.current ||
+      shownReportedRef.current ||
+      list === null ||
+      !listHoldsDrawnSizes(list, rows.length)
+    )
+      return;
+    shownReportedRef.current = true;
+    shownListener.shown();
+  }, [listRef, rows.length, shownListener]);
+  const handleLoad = useCallback((): void => {
+    loadedRef.current = true;
+    reportShownOnceMeasured();
+  }, [reportShownOnceMeasured]);
+  const rowsHeld = useRowsHeldUnseen(shownListener);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -735,8 +768,9 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       followLatch.followEndIfPermitted();
       onItemSizeChanged?.();
+      reportShownOnceMeasured();
     },
-    [followLatch, onItemSizeChanged, rowHeightMemory],
+    [followLatch, onItemSizeChanged, reportShownOnceMeasured, rowHeightMemory],
   );
 
   // The patched list pins a row whose measured height keeps flipping between
@@ -980,16 +1014,8 @@ export const ChatTimeline = memo(function ChatTimeline({
           onViewableItemsChanged={handleViewableItemsChanged}
           showsVerticalScrollIndicator
           className={cn(
-            // The Legend List node is the sole scroll owner. It deliberately uses
-            // the app-wide thin, transparent-track scrollbar theme from index.css.
-            // Its gutter is always reserved, and the lower surfaces overlay
-            // reserves the same one, so the transcript's column and the message
-            // box's share both edges whether or not the transcript scrolls.
-            "h-full overflow-x-hidden overflow-y-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable]",
-            // The message box overlays the list's foot. A scroll that brings
-            // something into view (a jump to a card, a focused control)
-            // stops above it rather than under it.
-            "scroll-pb-(--transcript-end-inset)",
+            CHAT_TIMELINE_SCROLLER_CLASS,
+            rowsHeld && "invisible",
             className,
           )}
           style={
@@ -1000,12 +1026,142 @@ export const ChatTimeline = memo(function ChatTimeline({
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
           ListFooterComponent={listFooter}
+          onLoad={handleLoad}
           {...rest}
         />
       </ChatTimelineRowCtx>
     </NavigationHighlightStoreContext>
   );
 });
+
+/**
+ * The list's scroller. The Legend List node is the sole scroll owner. It
+ * deliberately uses the app-wide thin, transparent-track scrollbar theme from
+ * index.css. Its gutter is always reserved, and the lower surfaces overlay
+ * reserves the same one, so the transcript's column and the message box's
+ * share both edges whether or not the transcript scrolls. The message box
+ * overlays the list's foot: a scroll that brings something into view (a jump
+ * to a card, a focused control) stops above it rather than under it.
+ */
+const CHAT_TIMELINE_SCROLLER_CLASS =
+  "h-full overflow-x-hidden overflow-y-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable] scroll-pb-(--transcript-end-inset)";
+
+const subscribeNothing = (): (() => void) => () => undefined;
+
+/** Whether the list's rows are held unseen until it is shown. */
+function useRowsHeldUnseen(listener: TranscriptShownListener | null): boolean {
+  return useSyncExternalStore(
+    listener === null ? subscribeNothing : listener.subscribe,
+    () => listener !== null && !listener.isShown(),
+  );
+}
+
+/** Whether the list holds each row it draws at the height it is drawn at. */
+function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
+  const state = list.getState();
+  for (let index = 0; index < rowCount; index += 1) {
+    const element: unknown = state.elementAtIndex(index);
+    if (!(element instanceof HTMLElement)) continue;
+    const size = state.sizeAtIndex(index);
+    if (
+      size === undefined ||
+      Math.abs(size - element.getBoundingClientRect().height) > 0.5
+    )
+      return false;
+  }
+  return true;
+}
+
+/** The list's content box and item box, as Legend List lays them out. */
+const SEEDED_CONTENT_CLASS =
+  "box-border block min-h-full [overflow-anchor:none]";
+const SEEDED_ITEM_CLASS = "[contain:layout_style_paint]";
+
+const noSeededMessageActions = (): null => null;
+const NO_SEEDED_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
+const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
+  taskTitle: "",
+  backgroundToolBlockIds: NO_SEEDED_TOOL_BLOCK_IDS,
+  getMessageActions: noSeededMessageActions,
+  nextStepActions: null,
+  onRowMount: undefined,
+};
+
+/**
+ * Rows known before their chat draws any, each drawn where the chat's list
+ * draws it and painted from the first frame: the list measures a row before
+ * it shows it, and these have nothing to wait for. The rows take no actions;
+ * the chat's own list replaces them (a new task's opening,
+ * `OpeningChatTranscript`).
+ */
+export function SeededChatTimeline(props: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  /** The message box's height, reserved under the last row as the list does. */
+  readonly contentInsetEndAdjustment: number;
+}): ReactNode {
+  const { rows, contentInsetEndAdjustment } = props;
+  const courierSkin = useCourierSkin();
+  const header = use(ChatTimelineHeaderContext);
+  const highlightStore = useNavigationHighlightStore(null, null, undefined);
+  const rowSharedStore = useChatTimelineRowSharedStore(SEEDED_ROW_SHARED_STATE);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  // At the end, where a fresh chat's list starts, through every size the list,
+  // its rows and the inset under them settle at.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const content = contentRef.current;
+    if (scroller === null || content === null) return;
+    const toEnd = (): void => {
+      scroller.scrollTop = scroller.scrollHeight;
+    };
+    toEnd();
+    const observer = new ResizeObserver(toEnd);
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+    };
+  }, [rows, contentInsetEndAdjustment]);
+  return (
+    <NavigationHighlightStoreContext value={highlightStore}>
+      <ChatTimelineRowCtx value={rowSharedStore}>
+        <div
+          ref={scrollerRef}
+          className={CHAT_TIMELINE_SCROLLER_CLASS}
+          style={
+            {
+              "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
+            } as CSSProperties
+          }
+          {...TRANSCRIPT_LAYOUT_PASSIVE}
+        >
+          <div ref={contentRef} className={SEEDED_CONTENT_CLASS}>
+            <div>
+              {CHAT_TIMELINE_LIST_HEADER}
+              {header}
+            </div>
+            <div className="relative">
+              {rows.map((row) =>
+                row.kind === "hydrated" ? (
+                  <div key={row.key} className={SEEDED_ITEM_CLASS}>
+                    <ChatTimelineRow
+                      rowKey={row.key}
+                      message={row.model}
+                      part={row.part}
+                    />
+                  </div>
+                ) : null,
+              )}
+            </div>
+            {courierSkin ? null : <div>{CHAT_TIMELINE_LIST_FOOTER}</div>}
+            <div className="h-(--transcript-end-inset)" />
+          </div>
+        </div>
+      </ChatTimelineRowCtx>
+    </NavigationHighlightStoreContext>
+  );
+}
 
 /**
  * The transcript body is non-editable chrome, so the layout editor dims it

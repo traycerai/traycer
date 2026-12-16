@@ -65,7 +65,9 @@ export function skillListsForActions(
       readFailed || builtInConflict,
     ),
     removedHere,
-    currentDeleted: deletedReady ? removedHere : undefined,
+    // A current tombstone decides which review opens even if Skills still
+    // holds an older revision. Reconciled rows and writes use removedHere.
+    currentDeleted: deletedReady ? deletedData : undefined,
     deletedView: {
       failed: removedHere === undefined ? deletedFailed : readFailed,
       rows: removedHere?.map((skill) => {

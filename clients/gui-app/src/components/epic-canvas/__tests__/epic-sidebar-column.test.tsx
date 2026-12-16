@@ -37,6 +37,10 @@ import {
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   labelledOrganization,
@@ -1274,6 +1278,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
 
   afterEach(() => {
     cleanup();
+    useInitialChatHandoffStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
     __getOpenEpicRegistryForTests().disposeAll();
     useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -1378,6 +1383,47 @@ describe("<EpicSidebarColumn /> panel task header", () => {
 
     renderColumnWithSession(handle);
     expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
+  });
+
+  it("keeps a sent task's pencil drawn enabled while its role has not followed the snapshot", () => {
+    const handle = buildEditableTitleSession([], null);
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "user-1", userName: "Owner", email: "o@example.com" },
+    });
+    registerInitialChatHandoff({
+      hostId: "test-host",
+      userId: "user-1",
+      epicId: EPIC_ID,
+      chatId: "chat-1",
+      content: { type: "doc", content: [] },
+      settings: {
+        ultracode: false,
+        harnessId: "codex",
+        model: "codex-test",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "epic",
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      createdAt: 1,
+    });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+
+    expect(
+      screen.getByTestId("epic-sidebar-task-header-rename").dataset
+        .retainEnabledAppearance,
+    ).toBe("true");
   });
 
   it("keeps an open panel title draft when a queued task-title write makes the field busy", async () => {

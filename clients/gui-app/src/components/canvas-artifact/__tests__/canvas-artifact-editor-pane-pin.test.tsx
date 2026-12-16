@@ -116,9 +116,6 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
     })),
   }),
 }));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => [],
-}));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => false,
 }));

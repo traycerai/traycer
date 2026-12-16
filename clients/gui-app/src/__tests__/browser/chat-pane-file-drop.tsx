@@ -33,7 +33,7 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -287,7 +287,7 @@ export function Fixture(): ReactElement {
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
-    useLowerSurfacesInsetHeight(false);
+    useMeasuredElementHeight(false);
   const composerStatus = resolvedTurnStatus(
     state,
     composerTurnStatus(state.runStatus),

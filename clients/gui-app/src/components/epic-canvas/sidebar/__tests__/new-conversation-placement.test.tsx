@@ -178,7 +178,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    line: null,
+    preparation: testState.preparation,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 
@@ -237,6 +241,13 @@ const testState = vi.hoisted(() => ({
     readonly initialContent: ComposerBodyProps["initialContent"];
   }>,
   installEditor: null as (() => void) | null,
+  /** The editor's first authored edit, as the modal wired it. */
+  authored: (() => undefined) as () => void,
+  /** What a staged New sandbox's send hook offers, in place of the real runner. */
+  preparation: {
+    run: vi.fn<(fresh: boolean) => void>(),
+    costLine: "$0.12 an hour while awake",
+  },
   /** Drives what the modal's placement resolves to, per test. */
   placement: placementHolder(),
   pinIsPinned: { current: false },
@@ -314,6 +325,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
+      testState.authored = props.onAuthoredDocumentChange ?? (() => undefined);
       testState.bodySnapshots.push({ initialContent: props.initialContent });
       testState.workspaceControlsElements.push(props.workspaceControls);
       testState.installEditor = () => {
@@ -362,6 +374,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -1360,10 +1373,16 @@ afterEach(() => {
   testState.onSubmitted.mockClear();
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.authored = () => undefined;
+  testState.preparation.run.mockClear();
   testState.poolActionsEnabled = false;
   testState.poolEntry = null;
   testState.poolDirectoryListeners.clear();
-  useAuthStore.setState({ profile: null, contextMetadata: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalOpenStore.getState().close();
   useAddHostDialogStore.getState().closeDialog();
@@ -2101,6 +2120,35 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     ).toEqual(restoredPatch.workspace);
     expect(testState.createChat).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it("offers Start once at the first authored edit of the pool's New sandbox, and starts the staged runner from it", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "fake-user", username: "fake-user" },
+    });
+    const authority = prepareRealPoolPlacement({
+      hosts: [],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: false,
+    });
+    authority.publishRegistry([]);
+    const key = newConversationSurfaceKey("epic-1");
+    renderModalHost({ hostId: null });
+    expect(readStagedSandbox(key)?.target.kind).toBe("new");
+    expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+    expect(testState.preparation.run).not.toHaveBeenCalled();
+
+    act(() => testState.authored());
+    fireEvent.click(screen.getByRole("button", { name: "Start once" }));
+
+    expect(testState.preparation.run).toHaveBeenCalledTimes(1);
+    expect(testState.createChat).not.toHaveBeenCalled();
+    expect(readStagedSandbox(key)).toMatchObject({
+      ownerId: "tab-1",
+      sendTaken: false,
+      openTerminal: false,
+    });
   });
 
   it("keeps a typed New sandbox when the task's resting sandbox arrives", () => {

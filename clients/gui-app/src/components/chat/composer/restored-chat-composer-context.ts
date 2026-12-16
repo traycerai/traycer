@@ -12,6 +12,11 @@ export interface RestoredComposerOwner {
   readonly clear: (id: symbol) => void;
   readonly refused: boolean;
   readonly settle: (writable: boolean) => void;
+  /**
+   * The live chat's lower rows are drawn in the dock. A message box among
+   * them has registered (`update`) earlier in the same commit.
+   */
+  readonly lowerRowsDrawn: () => void;
 }
 
 export const RestoredComposerContext =

@@ -104,7 +104,7 @@ function renderTab(args: {
           files={FILES}
           viewTabId={args.viewTabId}
           hostId={args.hostId}
-          onQuoteFile={null}
+          quoteFile={null}
         />
       </RunnerHostContext.Provider>
     </QueryClientProvider>,
@@ -235,7 +235,7 @@ describe("PrDetailFilesTab", () => {
             }}
             viewTabId={viewTabId}
             hostId="host-1"
-            onQuoteFile={null}
+            quoteFile={null}
           />
         </RunnerHostContext.Provider>
       </QueryClientProvider>,

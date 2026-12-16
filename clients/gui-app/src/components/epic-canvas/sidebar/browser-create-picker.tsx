@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
@@ -149,6 +150,7 @@ export function BrowserCreatePicker(props: {
   readonly testId: string;
   readonly trigger: "icon" | "label";
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const options = useHostOptions();
   const onPool = useSelectionAuthorityStore(
     (state) => state.servingPeer?.kind === "pool",
@@ -288,12 +290,14 @@ export function BrowserCreatePicker(props: {
   );
   const adding = useIsMutatingOf({ mutationKey: key }) > 0;
   const hosts = creationDevices(options.hosts, scope, localSessions.hostId);
-  const canOpen = (poolServing: boolean): boolean =>
+  const hasCreateTarget = (poolServing: boolean): boolean =>
     scope !== "inaccessible" &&
     (!poolServing ||
       hosts.some((host) =>
         canCreateBrowserOn(host, poolServing, canDialOwner),
       ));
+  const creationAvailable = !adding && hasCreateTarget(onPool);
+  const awaitingSession = opening && creationAvailable;
   const readPoolServing = (): boolean =>
     useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
   const choices = open
@@ -364,8 +368,9 @@ export function BrowserCreatePicker(props: {
   function changeOpen(next: boolean): void {
     setOpen(
       next &&
+        !opening &&
         queryClient.isMutating({ mutationKey: key }) === 0 &&
-        canOpen(readPoolServing()),
+        hasCreateTarget(readPoolServing()),
     );
   }
   const feedback = creationFeedback(options, catalog, scope);
@@ -384,7 +389,8 @@ export function BrowserCreatePicker(props: {
             }
           }}
           data-testid={props.testId}
-          disabled={adding || !canOpen(onPool)}
+          disabled={opening || !creationAvailable}
+          retainEnabledAppearance={awaitingSession}
         >
           {adding ? (
             <AgentSpinningDots

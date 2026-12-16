@@ -173,16 +173,13 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => [],
 }));
-// The real draft box runs, with its Send to chat slot. What it asks the open
+// The real draft box runs, with its Send to slot. What it asks the open
 // epic for lies outside it.
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
   useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
-}));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => [],
 }));
 vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
   AnchoredDraftSendToChatSlot: () => null,

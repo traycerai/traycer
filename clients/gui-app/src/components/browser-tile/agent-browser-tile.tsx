@@ -335,7 +335,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     props.node.sessionId,
     props.binding.tabId,
   );
-  const annotationPreferredChatId = drivenBy.at(-1)?.chatId ?? null;
+  const driverChatId = drivenBy.at(-1)?.chatId ?? null;
 
   const placement = props.placement;
   const tileInstanceId = props.node.instanceId;
@@ -533,8 +533,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     status: effectiveStatus,
     epicId: epicId ?? "",
     browserHostId: props.node.hostId,
-    preferredChatId: annotationPreferredChatId,
-    fallbackChatId: null,
+    driverChatId,
   });
   const chromeCapabilities = PRIMARY_TILE_CHROME_CAPABILITIES;
   const latchAttemptedUrl = useCallback((url: string) => {

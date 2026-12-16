@@ -208,6 +208,7 @@ async function renderLateComposer(late: { window: DraftWindow }) {
   const view = renderHook(() =>
     useChatComposerDraft({
       address: ADDRESS,
+      followsStoredDraft: true,
       hostId: "host-1",
       editorRef: editor.editorRef,
       editorReadyTick: 0,

@@ -135,16 +135,16 @@ describe("terminalSelectionAnchor", () => {
 
   it("holds off the right edge so the control still fits beside it", () => {
     // Column 95 sits 958px in; placing the control there would run it off the
-    // pane, so it stops with just enough room for the pill.
+    // pane, so it stops with just enough room for the button and a short name.
     const anchor = terminalSelectionAnchor({
       ...GRID,
       selectionStartRow: 10,
       selectionStartColumn: 95,
       viewportY: 0,
     });
-    expect(anchor.left).toBe(1016 - 8 - 136);
+    expect(anchor.left).toBe(1016 - 8 - 200);
     // What is left beside it is exactly the room reserved for it.
-    expect(anchor.maxWidth).toBe(136);
+    expect(anchor.maxWidth).toBe(200);
   });
 
   it("holds off the left edge for a selection starting in column zero", () => {

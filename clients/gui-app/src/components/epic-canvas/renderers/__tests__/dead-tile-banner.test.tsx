@@ -175,7 +175,7 @@ describe("<TerminalDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner />", () => {
-  it("leads with the clone action and names the offline host and says the original stays there (host-offline)", () => {
+  it("offers to move the chat and names the offline host (host-offline)", () => {
     render(
       <ChatDeadTileBanner
         chatKind="agent"
@@ -187,24 +187,20 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead"
         className={undefined}
       />,
     );
 
-    // The clone fires immediately from this banner, so it is the only place the
-    // user is told the original stays where it is.
     expect(screen.getByTestId("chat-dead").textContent).toContain(
-      'Clone this worker to continue while "mac-mini" is offline; the original stays there.',
+      'Continue this worker on another computer while "mac-mini" is offline.',
     );
-    // The clone lands on the connected computer, which need not be the machine
-    // the reader is at, so the sentence names no place for it.
     expect(screen.getByTestId("chat-dead").textContent).not.toContain(
       "on this device",
     );
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     // "thread" is outside the approved vocabulary.
     expect(screen.getByTestId("chat-dead").textContent).not.toContain(
       "Continue this thread",
@@ -223,8 +219,8 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-null"
         className={undefined}
       />,
@@ -251,8 +247,8 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-absent"
         className={undefined}
       />,
@@ -282,8 +278,8 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-here"
         className={undefined}
       />,
@@ -322,8 +318,8 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-revoked"
         className={undefined}
       />,
@@ -347,7 +343,7 @@ describe("<ChatDeadTileBanner />", () => {
   });
 
   it.each([
-    ["host-offline", "Clone this worker"],
+    ["host-offline", "Continue this worker"],
     ["chat-not-visible", "history isn't available"],
     ["chat-not-on-this-host", "no longer on this host"],
     ["chat-no-longer-shared", "no longer shared with you"],
@@ -365,8 +361,8 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId={`chat-dead-${reason}`}
           className={undefined}
         />,
@@ -395,8 +391,8 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId="chat-dead-foreign"
           className={undefined}
         />,
@@ -453,8 +449,8 @@ describe("<ChatDeadTileBanner />", () => {
             environmentOwned={false}
             showsPublishedCopy
             continueTargetLabel={null}
-            cloning={false}
-            onClone={() => undefined}
+            actionPending={false}
+            onAction={() => undefined}
             testId="chat-dead-foreign-named"
             className={undefined}
           />,
@@ -482,8 +478,8 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId="chat-dead-foreign-no-copy"
           className={undefined}
         />,
@@ -515,8 +511,8 @@ describe("<ChatDeadTileBanner />", () => {
             environmentOwned={false}
             showsPublishedCopy
             continueTargetLabel={null}
-            cloning={false}
-            onClone={() => undefined}
+            actionPending={false}
+            onAction={() => undefined}
             testId={`chat-dead-foreign-${reason}`}
             className={undefined}
           />,
@@ -545,8 +541,8 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy={false}
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId="chat-dead-foreign-revoked"
           className={undefined}
         />,
@@ -577,8 +573,8 @@ describe("<ChatDeadTileBanner />", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId={`chat-dead-report-${reason}`}
           className={undefined}
         />,
@@ -604,8 +600,8 @@ describe("<ChatDeadTileBanner />", () => {
         environmentOwned={false}
         showsPublishedCopy
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-report-offline"
         className={undefined}
       />,
@@ -637,8 +633,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           environmentOwned
           showsPublishedCopy
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId={testId}
           className={undefined}
         />,
@@ -678,8 +674,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-env-live"
         className={undefined}
       />,
@@ -703,8 +699,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-env-report"
         className={undefined}
       />,
@@ -731,8 +727,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
         environmentOwned
         showsPublishedCopy
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-env-revoked"
         className={undefined}
       />,
@@ -755,8 +751,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           cloneTargetLabel={null}
           environmentOwned
           showsPublishedCopy
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           continueTargetLabel="l-e2e-team-e7"
           testId="chat-dead-sandbox-removed"
           className={undefined}
@@ -788,8 +784,8 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
           cloneTargetLabel={null}
           environmentOwned
           showsPublishedCopy
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           continueTargetLabel="l-e2e-team-e7"
           testId="chat-dead-sandbox-removed-unlabelled"
           className={undefined}
@@ -826,8 +822,8 @@ describe("the chat banners name the chat by its kind", () => {
         environmentOwned={input.environmentOwned}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="named-banner"
         className={undefined}
       />,
@@ -846,9 +842,9 @@ describe("the chat banners name the chat by its kind", () => {
         hostLabel: "mac-mini",
       });
       expect(text).toContain(
-        `Clone this ${kind} to continue while "mac-mini" is offline; the original stays there.`,
+        `Continue this ${kind} on another computer while "mac-mini" is offline.`,
       );
-      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
     },
   );
 
@@ -910,7 +906,7 @@ describe("the chat banners name the chat by its kind", () => {
       environmentOwned: false,
       hostLabel: "mac-mini",
     });
-    expect(text).toContain("Clone this agent to continue");
+    expect(text).toContain("Continue this agent on another computer");
   });
 });
 
@@ -948,11 +944,7 @@ describe("<ChatCatchingUpBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
-  const REASONS = [
-    "host-offline",
-    "chat-not-visible",
-    "chat-not-on-this-host",
-  ] as const;
+  const REASONS = ["chat-not-visible", "chat-not-on-this-host"] as const;
 
   function bannerText(
     reason: "host-offline" | "chat-not-visible" | "chat-not-on-this-host",
@@ -969,8 +961,8 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
         environmentOwned={false}
         showsPublishedCopy={false}
         continueTargetLabel={null}
-        cloning={false}
-        onClone={() => undefined}
+        actionPending={false}
+        onAction={() => undefined}
         testId="chat-dead-kind"
         className={undefined}
       />,
@@ -999,10 +991,10 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
     );
   });
 
-  it("says a bot's host-offline sentence names the bot and the button stays Clone", () => {
+  it("says a bot's host-offline sentence names the bot and the button offers Change host", () => {
     const text = bannerText("host-offline", "bot");
     expect(text).toContain(
-      'Clone this bot to continue while "mac-mini" is offline; the original stays there.',
+      'Continue this bot on another computer while "mac-mini" is offline.',
     );
   });
 
@@ -1019,8 +1011,8 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
           environmentOwned={false}
           showsPublishedCopy
           continueTargetLabel={null}
-          cloning={false}
-          onClone={() => undefined}
+          actionPending={false}
+          onAction={() => undefined}
           testId="chat-dead-copy"
           className={undefined}
         />,
