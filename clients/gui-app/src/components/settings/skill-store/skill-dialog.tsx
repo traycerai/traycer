@@ -341,7 +341,7 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
           align="center"
         >
           {derivedFrom.open === null ? (
-            <Badge variant="muted" wrap>
+            <Badge variant="muted" wrap tabIndex={0}>
               {derivedFrom.label}
             </Badge>
           ) : (
@@ -373,7 +373,10 @@ function SkillMark(props: {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted">{props.label}</Badge>
+      {/* A tab stop, so the tooltip shows on keyboard focus too. */}
+      <Badge variant="muted" tabIndex={0}>
+        {props.label}
+      </Badge>
     </TooltipWrapper>
   );
 }
