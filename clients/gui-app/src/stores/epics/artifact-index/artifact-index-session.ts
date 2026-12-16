@@ -638,7 +638,7 @@ export function createArtifactIndexSession(
     update((state) =>
       state.connection === connection ? state : { ...state, connection },
     );
-    if (connection === "closed") readSync.onClosed();
+    readSync.onStatus(connection);
   }
 
   /** What the ended subscription answered or was told is not in force any more. */

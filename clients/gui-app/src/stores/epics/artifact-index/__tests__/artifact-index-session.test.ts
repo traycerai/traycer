@@ -1604,7 +1604,7 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     });
   });
 
-  describe("a stream that ends for good", () => {
+  describe("a stream that closes", () => {
     it("settles a mark-all asked for in the gap cancelled, and every later one at once", async () => {
       const r = openRig([entryOf("m1", { activity: "5" })]);
       r.lane.session.drop();
@@ -1627,6 +1627,69 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
       r.lane.session.closeFatally();
 
       await expect(sent).resolves.toEqual({ kind: "unconfirmed" });
+    });
+  });
+
+  describe("a stream that closes and then reconnects", () => {
+    it("cancels a mark-all while closed, and syncs again after the fresh standing", async () => {
+      const r = openRig([entryOf("m1", { activity: "5" })]);
+      r.lane.upsert([entryOf("m2", { activity: "9" })]);
+      r.session.acquirePin("m2", "row");
+      r.settle();
+
+      r.lane.session.closeFatally();
+      await expect(r.session.markAllRead()).resolves.toEqual({
+        kind: "cancelled",
+      });
+      expect(r.lane.session.sentOfKind("markAllRead")).toEqual([]);
+      r.lane.session.connect();
+      r.settle();
+
+      r.session.markRead("m2", readTokenOf(r, "m2"));
+      expect(r.lane.session.sentOfKind("markRead")).toEqual([
+        expect.objectContaining({ artifactId: "m2", activity: "9" }),
+      ]);
+      r.lane.upsert([entryOf("m3", { activity: "12" })]);
+      await expect(r.session.markAllRead()).resolves.toEqual({
+        kind: "issued",
+      });
+      expect(r.lane.session.sentOfKind("markAllRead")).toHaveLength(1);
+    });
+  });
+
+  describe("a cut held back by a row the lane served again", () => {
+    it("holds a mark-all after a reconnect that answers the held range unchanged, until a cut covers the row", async () => {
+      const r = openRig([entryOf("m1", { activity: "5" })]);
+      r.lane.publishCut("5");
+      r.lane.upsert([entryOf("m2", { activity: "9" })]);
+      const hold = r.session.holdLevel(ROOT_LEVEL);
+      hold.setWindow({ start: 0, end: 5 });
+      r.settle();
+      const unreadOfM2 = () => {
+        const level = levelOfKey(r, ROOT_LEVEL);
+        const shown = level === null ? null : indexLevelRowAt(level, 1);
+        return shown?.row.row === "artifact" ? shown.row.unread : null;
+      };
+      expect(unreadOfM2()).toBe("self");
+
+      r.lane.session.drop();
+      r.lane.session.connect();
+      r.settle();
+      expect(r.lane.session.deliveredOfKind("rangeUnchanged")).toHaveLength(1);
+      let outcome: string | null = null;
+      const pending = r.session.markAllRead().then((result) => {
+        outcome = result.kind;
+        return result;
+      });
+      await Promise.resolve();
+
+      expect(outcome).toBeNull();
+      expect(unreadOfM2()).toBe("self");
+      r.lane.publishCut("9");
+
+      await expect(pending).resolves.toEqual({ kind: "issued" });
+      r.settle();
+      expect(unreadOfM2()).toBe("none");
     });
   });
 

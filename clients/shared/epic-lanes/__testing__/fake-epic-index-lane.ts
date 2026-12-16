@@ -635,8 +635,14 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private deletionsRevision = 1;
   /** Bumped on every change to the index, so cached levels are read again. */
   private indexVersion = 0;
-  /** A published cut above every activity held, set by {@link publishCut}. */
-  private publishedCut: EpicIndexActivity | null = null;
+  /**
+   * The published cut and the history it was published in, set by
+   * {@link publishCut}; it says nothing of another history.
+   */
+  private publishedCut: {
+    readonly history: string;
+    readonly cut: EpicIndexActivity;
+  } | null = null;
 
   constructor(options: FakeEpicIndexLaneOptions) {
     this.autoConnect = options.autoConnect;
@@ -748,7 +754,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
    * goes out as soon as it is.
    */
   publishCut(cut: EpicIndexActivity): void {
-    this.publishedCut = cut;
+    this.publishedCut = { history: this.history, cut };
     for (const session of this.sessions) {
       const connection = session.connection;
       if (connection === null) continue;
@@ -836,12 +842,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   // ─── Serving ────────────────────────────────────────────────────────────
 
   /**
-   * The watermark the lane may issue on `connection` now. With no cut
+   * The watermark the lane may issue on `connection` now. With no cut ever
    * published, the fake publishes as it goes: the highest activity held or
-   * served there. With one published, that cut while it is at or above every
-   * activity the connection was served in this history, a row deleted since
-   * included, and otherwise `null`: nothing may be issued until a later cut
-   * covers them.
+   * served there. Once one is, only a cut published in the lane's current
+   * history, and only while it is at or above every activity the connection
+   * was served in that history, a row deleted since included; otherwise
+   * `null`: nothing may be issued until a later cut covers them.
    */
   private cut(connection: ServedConnection): EpicIndexActivity | null {
     const served =
@@ -860,10 +866,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       }
       return highest;
     }
-    if (served === null) return this.publishedCut;
-    return compareEpicIndexActivity(this.publishedCut, served) >= 0
-      ? this.publishedCut
-      : null;
+    if (this.publishedCut.history !== this.history) return null;
+    const { cut } = this.publishedCut;
+    if (served === null) return cut;
+    return compareEpicIndexActivity(cut, served) >= 0 ? cut : null;
   }
 
   /** Issue `watermark` for the lane's history, as a `standing`. */
@@ -1047,6 +1053,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
           range.heldRevision === computed.revision &&
           connection.standing.state !== "withheld"
         ) {
+          // Unchanged vouches for exactly the rows the client holds there,
+          // so they count as served on this connection.
+          this.serveRows(
+            connection,
+            computed.rows.slice(range.start, range.start + range.count),
+          );
           session.deliver({
             kind: "rangeUnchanged",
             hasBinaryPayload: false,
@@ -1098,9 +1110,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     range: { readonly start: number; readonly count: number },
   ): void {
     const rows = computed.rows.slice(range.start, range.start + range.count);
-    for (const row of rows) {
-      if (row.row === "artifact") connection.serve(this.history, row.activity);
-    }
+    this.serveRows(connection, rows);
     session.deliver({
       kind: "range",
       hasBinaryPayload: false,
@@ -1112,6 +1122,15 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       start: range.start,
       rows,
     });
+  }
+
+  private serveRows(
+    connection: ServedConnection,
+    rows: readonly EpicIndexLevelRow[],
+  ): void {
+    for (const row of rows) {
+      if (row.row === "artifact") connection.serve(this.history, row.activity);
+    }
   }
 
   private sendStanding(

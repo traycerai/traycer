@@ -33,6 +33,7 @@ import type {
   EpicIndexMarkOutcome,
   EpicIndexRefusalReason,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
+import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   epicIndexDeviceReadMarksFromWire,
   epicIndexReadMarksForWire,
@@ -104,8 +105,12 @@ export interface IndexReadSync {
   readonly onStanding: (standing: IndexLaneStanding) => void;
   readonly onDeclared: () => void;
   readonly onSubscriptionEnded: () => void;
-  /** The lane closed for good: nothing more goes on it. */
-  readonly onClosed: () => void;
+  /**
+   * The lane's connection status. While it is `closed` nothing goes on it
+   * and nothing waits for it; a close can be recovered, and the next
+   * subscription's declaration resumes.
+   */
+  readonly onStatus: (status: StreamConnectionStatus) => void;
   readonly onMarkRefused: (
     artifactId: string | null,
     reason: EpicIndexRefusalReason,
@@ -175,6 +180,7 @@ export function createIndexReadSync(options: {
   let pendingMarkAll: PendingMarkAll | null = null;
   let refusals = 0;
   let resubscribeScheduled = false;
+  /** The lane's connection is `closed`, until it reports another status. */
   let closed = false;
   let disposed = false;
 
@@ -375,8 +381,11 @@ export function createIndexReadSync(options: {
       if (pendingMarkAll?.sent === true) settleMarkAll({ kind: "unconfirmed" });
     },
 
-    onClosed() {
-      closed = true;
+    onStatus(status) {
+      closed = status === "closed";
+      if (!closed) return;
+      // Nothing waits on a closed lane: a close that is recovered later
+      // starts a new subscription, and the request is asked again there.
       const pending = pendingMarkAll;
       if (pending === null) return;
       settleMarkAll({ kind: pending.sent ? "unconfirmed" : "cancelled" });

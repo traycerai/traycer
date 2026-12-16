@@ -871,6 +871,30 @@ describe("epic index lane adapter", () => {
       });
     });
 
+    it("withholds read state in a new history until a cut is published in it", () => {
+      const h = harness({ autoConnect: true, mode: "sync" });
+      h.lane.upsert([entryOf("big", { activity: "9500" })]);
+      h.lane.publishCut("9000");
+      h.adapter.pin([{ artifactId: "big", grade: "row" }]);
+      h.lane.history = "history-2";
+      h.lane.upsert([entryOf("big", { activity: "10" })]);
+
+      session(h).drop();
+      session(h).connect();
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "withheld",
+        reason: "cutNotPublished",
+      });
+      h.lane.publishCut("10");
+
+      expect(h.adapter.readStanding()).toEqual({
+        state: "issued",
+        history: "history-2",
+        watermark: "10",
+      });
+    });
+
     it("lets a row that was inserted but never served leave a published cut below it standing", () => {
       const h = harness({ autoConnect: false, mode: "sync" });
       h.lane.upsert([entryOf("late", { activity: "50" })]);
