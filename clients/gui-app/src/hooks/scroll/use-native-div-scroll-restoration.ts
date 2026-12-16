@@ -14,12 +14,6 @@ interface NativeScrollMetrics {
   readonly scrollWidth: number;
 }
 
-export interface NativeScrollHandover {
-  readonly detach: () => void;
-  readonly cancelled: () => boolean;
-  readonly finish: () => void;
-}
-
 interface NativeDivScrollRestoration {
   /** Callback ref - attach to the scrolling element's `ref`. */
   readonly scrollContainerRef: (element: HTMLDivElement | null) => void;
@@ -29,8 +23,8 @@ interface NativeDivScrollRestoration {
 /**
  * Scroll preservation for a native overflow-scroll `<div>` tile body (artifact
  * editors, single-file diffs, file viewers). Spread the returned `ref` and
- * `onScroll` onto the scrolling element. Pass false while content is loading.
- * A replaceable editor also supplies the handover that spans its remount.
+ * `onScroll` onto the scrolling element. `contentReady` should be false while
+ * the body shows a loading/skeleton state so restore waits for real content.
  *
  * Captures both axes; vertical-only surfaces simply restore `scrollLeft` 0.
  * Exposes a callback ref (not a ref object) so it can be forwarded into shared
@@ -38,13 +32,9 @@ interface NativeDivScrollRestoration {
  */
 export function useNativeDivScrollRestoration(
   instanceId: string,
-  content:
-    | boolean
-    | { readonly ready: boolean; readonly handover: NativeScrollHandover },
+  contentReady: boolean,
 ): NativeDivScrollRestoration {
   const visible = useTileBodyVisible();
-  const contentReady = typeof content === "boolean" ? content : content.ready;
-  const handover = typeof content === "boolean" ? null : content.handover;
   const identity = useMemo(
     () => readingPositionIdentityForTileInstance(instanceId),
     [instanceId],
@@ -55,10 +45,9 @@ export function useNativeDivScrollRestoration(
 
   const scrollContainerRef = useCallback(
     (element: HTMLDivElement | null): void => {
-      if (element === null) handover?.detach();
       elementRef.current = element;
     },
-    [handover],
+    [],
   );
 
   const adapter = useMemo<ScrollRestorationAdapter>(
@@ -69,9 +58,8 @@ export function useNativeDivScrollRestoration(
         if (metrics === null) return null;
         return { kind: "native", ...metrics };
       },
-      onRestoreSettled: () => handover?.finish(),
       applyAnchor: (anchor: TileScrollAnchor) => {
-        if (anchor.kind !== "native" || handover?.cancelled()) return "gave-up";
+        if (anchor.kind !== "native") return "gave-up";
         const el = elementRef.current;
         // `clientHeight === 0` is the not-laid-out / concealed signal;
         // `scrollHeight` is always >= `clientHeight`, so a separate
@@ -92,7 +80,7 @@ export function useNativeDivScrollRestoration(
         return "applied";
       },
     }),
-    [handover],
+    [],
   );
 
   const { commit } = useScrollRestoration(
@@ -105,9 +93,8 @@ export function useNativeDivScrollRestoration(
   const onScroll = useCallback(
     (event: UIEvent<HTMLDivElement>): void => {
       const el = event.currentTarget;
-      // A concealed container reports a zero-height box; ignore so a
-      // hidden-state read never clobbers the saved position.
-      if (el.clientHeight === 0) return;
+      // A late scroll from a removed or concealed box can report a spurious zero.
+      if (!el.isConnected || el.clientHeight === 0) return;
       liveMetricsRef.current = {
         scrollTop: el.scrollTop,
         scrollLeft: el.scrollLeft,

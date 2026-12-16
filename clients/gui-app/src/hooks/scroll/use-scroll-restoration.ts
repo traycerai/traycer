@@ -1,14 +1,5 @@
-import {
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
-import type {
-  ScrollRestorationAdapter,
-  TileScrollAnchor,
-} from "@/hooks/scroll/scroll-restoration-adapter";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ScrollRestorationAdapter } from "@/hooks/scroll/scroll-restoration-adapter";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import {
   clearReadingPositionTombstones,
@@ -23,11 +14,6 @@ import { isTileScrollAnchor } from "@/hooks/scroll/scroll-anchor-types";
 
 /** Frames to keep retrying a restore while content is still laying out. */
 const MAX_RESTORE_FRAMES = 8;
-
-interface RetryState {
-  rafId: number;
-  frame: number;
-}
 
 /**
  * Preserve and restore a tile's scroll position across keep-alive hiding and a
@@ -72,14 +58,12 @@ export function useScrollRestoration(
   const mountedRef = useRef(false);
   const restoredRef = useRef(false);
   const reconciledExternalRef = useRef(false);
-  const retryRef = useRef<RetryState>({ rafId: 0, frame: 0 });
+  const pendingFrameRef = useRef<number | null>(null);
 
   const cancelRetry = useCallback((): void => {
-    if (retryRef.current.rafId !== 0) {
-      cancelAnimationFrame(retryRef.current.rafId);
-      retryRef.current.rafId = 0;
-    }
-    retryRef.current.frame = 0;
+    if (pendingFrameRef.current === null) return;
+    cancelAnimationFrame(pendingFrameRef.current);
+    pendingFrameRef.current = null;
   }, []);
 
   const commit = useCallback((): void => {
@@ -99,22 +83,31 @@ export function useScrollRestoration(
   }, [commit, identity.viewKey]);
 
   const runRestore = useCallback((): void => {
-    if (restoredRef.current) return;
-    if (retryRef.current.rafId !== 0) return; // a retry loop is already in flight
-    const resolvedAnchor = readReadingPosition(
-      identity,
-      surfaceKind,
-      isTileScrollAnchor,
-    );
-    if (resolvedAnchor !== null) {
-      const result = adapterRef.current.applyAnchor(resolvedAnchor);
-      if (result === "retry" || result === "defend") {
-        scheduleRestoreRetry(adapterRef, retryRef, restoredRef, resolvedAnchor);
+    if (restoredRef.current || pendingFrameRef.current !== null) return;
+
+    function attempt(frame: number): void {
+      // A scroll can save a newer position while the surface waits for layout.
+      const anchor = readReadingPosition(
+        identity,
+        surfaceKind,
+        isTileScrollAnchor,
+      );
+      const result =
+        anchor === null ? "gave-up" : adapterRef.current.applyAnchor(anchor);
+      if (
+        (result === "retry" || result === "defend") &&
+        frame < MAX_RESTORE_FRAMES
+      ) {
+        pendingFrameRef.current = requestAnimationFrame(() => {
+          pendingFrameRef.current = null;
+          attempt(frame + 1);
+        });
         return;
       }
+      restoredRef.current = true;
     }
-    restoredRef.current = true;
-    adapterRef.current.onRestoreSettled?.();
+
+    attempt(0);
   }, [identity, surfaceKind]);
 
   useLayoutEffect(() => {
@@ -174,32 +167,4 @@ export function useScrollRestoration(
   }, [commitIfTileLive, cancelRetry]);
 
   return { cancelRetry, commit };
-}
-
-/**
- * Re-attempt `applyAnchor` on the next animation frame while it reports
- * `"retry"` (content still laying out) or `"defend"` (applied but an external
- * autoscroll may overwrite it), bounded by `MAX_RESTORE_FRAMES`. Using rAF (not
- * setTimeout) means each attempt reads layout post-paint, so `scrollHeight` is
- * populated, and does one read + one write per frame.
- */
-function scheduleRestoreRetry(
-  adapterRef: RefObject<ScrollRestorationAdapter>,
-  retryRef: RefObject<RetryState>,
-  restoredRef: RefObject<boolean>,
-  anchor: TileScrollAnchor,
-): void {
-  retryRef.current.rafId = requestAnimationFrame(() => {
-    retryRef.current.rafId = 0;
-    retryRef.current.frame += 1;
-    const result = adapterRef.current.applyAnchor(anchor);
-    const keepGoing = result === "retry" || result === "defend";
-    if (keepGoing && retryRef.current.frame < MAX_RESTORE_FRAMES) {
-      scheduleRestoreRetry(adapterRef, retryRef, restoredRef, anchor);
-      return;
-    }
-    restoredRef.current = true;
-    retryRef.current.frame = 0;
-    adapterRef.current.onRestoreSettled?.();
-  });
 }

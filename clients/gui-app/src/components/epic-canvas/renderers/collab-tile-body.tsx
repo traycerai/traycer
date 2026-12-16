@@ -1279,10 +1279,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const {
     scrollContainerRef: scrollRestorationRef,
     onScroll: onScrollRestoration,
-  } = useNativeDivScrollRestoration(node.instanceId, {
-    ready: editor !== null,
-    handover: focusHandover.scroll,
-  });
+  } = useNativeDivScrollRestoration(node.instanceId, editor !== null);
   const setScrollContainerRef = useCallback(
     (element: HTMLDivElement | null): void => {
       editorRootRef.current = element;

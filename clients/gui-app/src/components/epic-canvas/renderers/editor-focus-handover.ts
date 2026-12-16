@@ -5,10 +5,8 @@ import type { EditorView } from "@tiptap/pm/view";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
-import type { NativeScrollHandover } from "@/hooks/scroll/use-native-div-scroll-restoration";
 
 export interface EditorFocusHandover {
-  readonly scroll: NativeScrollHandover;
   readonly observe: (editor: Editor, available: () => boolean) => () => void;
   readonly capture: (editor: Editor) => void;
   readonly restore: (editor: Editor) => void;
@@ -35,41 +33,10 @@ export interface EditorFocusScope {
   readonly forTile: (tile: string) => EditorFocusHandover;
 }
 
-const SCROLL_KEYS = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End| )$/;
-
-function watchScrollInput(document: Document): AbortController {
-  const input = new AbortController();
-  const interrupt = (event: Event): void => {
-    if (event instanceof KeyboardEvent && !SCROLL_KEYS.test(event.key)) return;
-    input.abort();
-  };
-  // A native scroll event can also be a layout clamp during teardown.
-  for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
-    document.addEventListener(type, interrupt, {
-      signal: input.signal,
-      capture: true,
-      passive: true,
-    });
-  }
-  return input;
-}
-
 /** The focused document can outlive any of its editor views. */
 export function createEditorFocusScope(): EditorFocusScope {
   let owner: FocusOwner | null = null;
   let observer: MutationObserver | null = null;
-
-  // The shell outlives the canvas. Input can arrive before the new scroller
-  // mounts or after it regains focus but before its first usable layout.
-  let pendingScroll: {
-    readonly tile: string;
-    readonly input: AbortController;
-  } | null = null;
-
-  function finishScroll(): void {
-    pendingScroll?.input.abort();
-    pendingScroll = null;
-  }
 
   function clear(): void {
     const document = owner?.document;
@@ -168,25 +135,10 @@ export function createEditorFocusScope(): EditorFocusScope {
   }
 
   return {
-    clear: () => {
-      finishScroll();
-      clear();
-    },
+    clear,
     forTile: (tile: string): EditorFocusHandover => {
       let binding: Binding | null = null;
       return {
-        scroll: {
-          detach: () => {
-            if (owner?.tile !== tile || pendingScroll?.tile === tile) return;
-            finishScroll();
-            pendingScroll = { tile, input: watchScrollInput(owner.document) };
-          },
-          cancelled: () =>
-            pendingScroll?.tile === tile && pendingScroll.input.signal.aborted,
-          finish: () => {
-            if (pendingScroll?.tile === tile) finishScroll();
-          },
-        },
         observe: (editor, available) =>
           observeMountedEditorView(editor, (view) => {
             const attached = { editor, view, available };
