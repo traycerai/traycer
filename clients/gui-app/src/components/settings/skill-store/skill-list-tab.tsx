@@ -46,9 +46,8 @@ import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /**
- * The Skills tab: the store's skills that apply in this environment, from the
- * page's list. A read that fails keeps the last list on screen, with what is
- * open over it; the failure is said only when there is nothing to show.
+ * The Skills tab shows the store's skills that apply in this environment.
+ * A transport failure keeps the last list visible and offers Retry beside it.
  */
 export function SkillListTab(props: {
   readonly list: UseQueryResult<SkillList | null>;
@@ -61,10 +60,18 @@ export function SkillListTab(props: {
 }): ReactNode {
   const { list } = props;
   const name = useConfigurationName();
+  const readFailure =
+    list.data === null || list.isError ? (
+      <TeamReadFailed
+        message={skillsReadFailed(name)}
+        onRetry={() => void list.refetch()}
+      />
+    ) : null;
   if (list.data !== undefined && list.data !== null)
     return (
       <SkillList
         skills={list.data.skills}
+        readFailure={readFailure}
         filter={props.filter}
         search={props.search}
         onFilter={props.onFilter}
@@ -73,13 +80,7 @@ export function SkillListTab(props: {
         onOpen={props.onOpen}
       />
     );
-  if (list.data === null || list.isError)
-    return (
-      <TeamReadFailed
-        message={skillsReadFailed(name)}
-        onRetry={() => void list.refetch()}
-      />
-    );
+  if (readFailure !== null) return readFailure;
   return (
     <p role="status" className="flex items-center">
       <MutedAgentSpinner />
@@ -89,6 +90,7 @@ export function SkillListTab(props: {
 
 function SkillList(props: {
   readonly skills: readonly ListedSkill[];
+  readonly readFailure: ReactNode;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
@@ -107,6 +109,7 @@ function SkillList(props: {
   );
   return (
     <div className="flex flex-col gap-4">
+      {props.readFailure}
       <NeedsApproval
         skills={props.skills}
         personal={personal}

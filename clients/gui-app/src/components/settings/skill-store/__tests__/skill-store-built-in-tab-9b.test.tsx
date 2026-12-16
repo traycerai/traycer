@@ -35,6 +35,7 @@ import {
   SIGNED_IN_USER,
   unmountSkillsPage,
   waitingChange,
+  whenQueryState,
   type ListedSkill,
 } from "./skill-store-test-support";
 
@@ -181,29 +182,6 @@ function shellWith(...skills: ListedSkill[]): SkillStoreShell {
     }
   }
   return shell;
-}
-
-function whenQueryState(
-  harness: TeamPageHarness,
-  queryKey: readonly unknown[],
-  ready: () => boolean,
-): Promise<void> {
-  if (ready()) return Promise.resolve();
-  const serializedKey = JSON.stringify(queryKey);
-  return new Promise((resolve) => {
-    let unsubscribe = (): void => {};
-    let done = false;
-    const check = (): void => {
-      if (done || !ready()) return;
-      done = true;
-      unsubscribe();
-      resolve();
-    };
-    unsubscribe = harness.queryClient.getQueryCache().subscribe((event) => {
-      if (JSON.stringify(event.query.queryKey) === serializedKey) check();
-    });
-    check();
-  });
 }
 
 function deletedBuiltIn(fields: {
@@ -930,6 +908,20 @@ describe("the Built-in tab", () => {
         SIGNED_IN_USER,
         ENVIRONMENT_ID,
       );
+      const expectSecondProposalShown = async (
+        review: HTMLElement,
+      ): Promise<void> => {
+        expect(
+          await within(review).findByText(/Change from Second submitter/),
+        ).toBeTruthy();
+        const comparison = await within(review).findByTestId("diff-patch");
+        expect(comparison.textContent).toContain(
+          "Second proposal instructions.",
+        );
+        expect(comparison.textContent).not.toContain(
+          "First proposal instructions.",
+        );
+      };
       const deletedStarted = whenQueryState(
         harness,
         deletedKey,
@@ -966,18 +958,8 @@ describe("the Built-in tab", () => {
           }),
         );
 
-        const review = await screen.findByRole("dialog", {
-          name: "traycer-removed",
-        });
-        expect(
-          await within(review).findByText(/Change from Second submitter/),
-        ).toBeTruthy();
-        const comparison = await within(review).findByTestId("diff-patch");
-        expect(comparison.textContent).toContain(
-          "Second proposal instructions.",
-        );
-        expect(comparison.textContent).not.toContain(
-          "First proposal instructions.",
+        await expectSecondProposalShown(
+          await screen.findByRole("dialog", { name: "traycer-removed" }),
         );
         if (releaseDeleted !== null) {
           expect(harness.queryClient.getQueryState(deletedKey)).toMatchObject({
@@ -1021,19 +1003,8 @@ describe("the Built-in tab", () => {
               harness.queryClient.getQueryState(listKey)?.fetchStatus ===
               "idle",
           );
-          const reopened = await screen.findByRole("dialog", {
-            name: "traycer-removed",
-          });
-          expect(
-            await within(reopened).findByText(/Change from Second submitter/),
-          ).toBeTruthy();
-          const reopenedComparison =
-            await within(reopened).findByTestId("diff-patch");
-          expect(reopenedComparison.textContent).toContain(
-            "Second proposal instructions.",
-          );
-          expect(reopenedComparison.textContent).not.toContain(
-            "First proposal instructions.",
+          await expectSecondProposalShown(
+            await screen.findByRole("dialog", { name: "traycer-removed" }),
           );
 
           shell.failing.set("deleted", {
@@ -1060,9 +1031,9 @@ describe("the Built-in tab", () => {
                 "idle",
             );
           });
-          expect(
+          await expectSecondProposalShown(
             screen.getByRole("dialog", { name: "traycer-removed" }),
-          ).toBeTruthy();
+          );
         }
       } finally {
         releaseDeleted?.();
