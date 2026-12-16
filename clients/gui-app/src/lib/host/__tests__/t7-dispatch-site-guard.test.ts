@@ -482,20 +482,6 @@ const dispatchExceptions = [
     evidence: "openEpicFromList(navigate, item.epicId",
     reason: "This opens a History route and dispatches no write RPC.",
   },
-  {
-    name: "Unmounted AddImageToArtifactButton",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.prepareBytes",
-    reason:
-      "The component has no production mount at this head, so it is not a live dispatch site.",
-  },
-  {
-    name: "Unmounted AddImageToArtifactButton commit",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.commit",
-    reason:
-      "The component has no production mount at this head, so its image finish is not a live dispatch site.",
-  },
 ] as const;
 
 const t7WriteMethods = [
@@ -623,19 +609,6 @@ const methodCensus: readonly (readonly [
     "Tab-requester exception and press failure label",
     { "epic.updateTitle": 2 },
     ['onWritePress(write, "epic.updateTitle", null, () =>'],
-  ],
-  [
-    "src/components/artifacts/add-image-to-artifact-button.tsx",
-    "Mention: press failure labels for unmounted image operations",
-    { "epic.prepareArtifactImage": 4, "epic.finishArtifactImage": 2 },
-    [
-      "failedOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, ADD_FAILED, () =>",
-      "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
-      "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
-      "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n              operations.commit",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
-    ],
   ],
   [
     "src/hooks/epic/use-epic-send-queued-invites-mutation.ts",

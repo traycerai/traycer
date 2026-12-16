@@ -26,6 +26,14 @@ export interface RootSearchCandidate {
    * tier: see `RECENT_PICK_SCORE_BOOST`.
    */
   readonly pickedAt: number | null;
+  /**
+   * The row's place in an answer whose source already matched and ordered it
+   * for this query (the serving computer's artifact title search), or `null`
+   * for a row this ranking matches itself. Such a row counts as matched even
+   * where the fuzzy pass cannot see the match (a title in another Unicode
+   * normalization), and such rows keep the source's order among themselves.
+   */
+  readonly serverRank: number | null;
 }
 
 /**
@@ -222,15 +230,49 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
+  const matched = keepServerOrder([
+    ...matches.map((match) => match.item.candidate),
+    ...candidates.filter(
+      (candidate, index) =>
+        candidate.serverRank !== null && !matchedIndices.has(index),
+    ),
+  ]);
   const unmatched = candidates.filter(
-    (_candidate, index) => !matchedIndices.has(index),
+    (candidate, index) =>
+      candidate.serverRank === null && !matchedIndices.has(index),
   );
   return {
     candidates,
     entries: [
-      ...matches.map((match) => match.item.candidate.entry),
+      ...matched.map((candidate) => candidate.entry),
       ...unmatched.map((candidate) => candidate.entry),
     ],
-    matchedCount: matches.length,
+    matchedCount: matched.length,
   };
+}
+
+/**
+ * `matched` with its server-ranked rows reordered by `serverRank` inside the
+ * slots they hold, so the ranking decides where those rows sit among the
+ * others and the source decides their order among themselves.
+ */
+function keepServerOrder(
+  matched: ReadonlyArray<RootSearchCandidate>,
+): ReadonlyArray<RootSearchCandidate> {
+  const serverOrder = matched
+    .flatMap((candidate) =>
+      candidate.serverRank === null
+        ? []
+        : [{ candidate, rank: candidate.serverRank }],
+    )
+    .toSorted((left, right) => left.rank - right.rank)
+    .map(({ candidate }) => candidate);
+  if (serverOrder.length === 0) return matched;
+  let next = 0;
+  return matched.map((candidate) => {
+    if (candidate.serverRank === null) return candidate;
+    const placed = serverOrder[next];
+    next += 1;
+    return placed;
+  });
 }

@@ -4,11 +4,8 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  useHostQuery,
-  type HostQueryResult,
-} from "@/hooks/host/use-host-query";
-import { useEpicIndexQuestionOptions } from "@/hooks/epic/use-epic-index-question-options";
+import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import { useEpicIndexQuestion } from "@/hooks/epic/use-epic-index-question";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
 export interface UseEpicIndexSearchTitlesArgs {
@@ -39,7 +36,6 @@ export function useEpicIndexSearchTitles(
   ResponseOfMethod<HostRpcRegistry, "epic.index.searchTitles">
 > {
   const { epicId, query, kinds, limit } = args;
-  const options = useEpicIndexQuestionOptions(args.session, args.enabled);
   const params = useMemo(
     () => ({
       epicId,
@@ -50,11 +46,11 @@ export function useEpicIndexSearchTitles(
     }),
     [epicId, query, kinds, limit],
   );
-  return useHostQuery<HostRpcRegistry, "epic.index.searchTitles">({
-    cacheKeyIdentity: undefined,
+  return useEpicIndexQuestion({
+    session: args.session,
     client: args.client,
     method: "epic.index.searchTitles",
     params,
-    options,
+    enabled: args.enabled,
   });
 }

@@ -3,30 +3,16 @@
  * current task's artifact suggestions are the serving computer's title-search
  * hits, in its order, in place of the cloud's copies of that task's artifacts.
  */
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
 import {
-  createFakeEpicIndexQuestions,
-  type FakeEpicIndexQuestions,
-} from "@/lib/host/test-support/fake-epic-index-questions";
-import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
-import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
-import { createAppQueryClient } from "@/lib/query-client";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import {
-  fakeArtifactIndexLaneSource,
-  setTestArtifactIndexLane,
-  setTestEpicSessionHostClientResolver,
-} from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+  createIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
 import {
   createComposerPickerStore,
   type ComposerPickerStore,
@@ -40,6 +26,7 @@ import {
 const mocks = vi.hoisted(() => ({
   supportsArtifactIndex: false,
   cloudEntries: [] as unknown[],
+  hosts: [] as Array<{ hostId: string; label: string; kind: string }>,
   authState: { status: "signed-in" },
 }));
 
@@ -70,7 +57,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryListQuery: () => ({
-    data: [],
+    data: mocks.hosts,
     isPending: false,
     isError: false,
   }),
@@ -151,12 +138,12 @@ const ARTIFACTS_STEP: MentionFlowStep = {
   stepId: "root",
   workspacePath: null,
 };
+const FAR_PAST_ANY_RETRY_MS = 10 * 60_000;
 const MARKDOWN_KINDS = ["review", "spec", "story", "ticket"];
 
-let lane: FakeEpicIndexLane;
-let questions: FakeEpicIndexQuestions;
+let rig: IndexLaneRig;
 let pickerStore: ComposerPickerStore;
-let queryClient: QueryClient;
+const dismiss = vi.fn();
 
 function cloudArtifact(
   epicId: string,
@@ -181,7 +168,7 @@ function cloudArtifact(
 
 /** Hits for `titles`; `updatedAt` rises down the list, against a recency sort. */
 function answerWith(titles: ReadonlyArray<string>): void {
-  questions.answer("searchTitles", {
+  rig.questions.answer("searchTitles", {
     kind: "answer",
     hits: titles.map((title, index) => ({
       artifact: entryOf(`id-${title}`, { title, updatedAt: index + 1 })
@@ -192,7 +179,7 @@ function answerWith(titles: ReadonlyArray<string>): void {
   });
 }
 
-function openArtifactsStep(query: string): void {
+function openPicker(query: string): void {
   pickerStore.getState().openPicker({
     sessionId: 1,
     kind: "mention",
@@ -201,10 +188,14 @@ function openArtifactsStep(query: string): void {
     range: { from: 0, to: query.length + 1 },
     query,
     commit: vi.fn(),
-    dismiss: null,
+    dismiss,
     focusEditor: null,
     clientRect: null,
   });
+}
+
+function openArtifactsStep(query: string): void {
+  openPicker(query);
   pickerStore.getState().setStep(ARTIFACTS_STEP);
 }
 
@@ -222,8 +213,6 @@ async function settle(ms: number): Promise<void> {
 }
 
 function mount(): void {
-  setTestEpicSessionHostClientResolver(() => questions.hostClient);
-  setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
   const params: UseMentionItemsParams = {
     pickerStore,
     hostClient: null,
@@ -231,38 +220,34 @@ function mount(): void {
     currentEpicId: EPIC_ID,
     currentChatId: null,
   };
-  renderHook(() => useMentionItems(params), {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <TestEpicSessionTab epicId={EPIC_ID} tabId="tab-mention-lane">
-          {props.children}
-        </TestEpicSessionTab>
-      </QueryClientProvider>
-    ),
-  });
+  renderHook(() => useMentionItems(params), { wrapper: rig.Wrapper });
+}
+
+/** Opens the root menu once the task session is up, as in the app, where the tab opens it first. */
+async function openRootMenuOnceSessionIsUp(query: string): Promise<void> {
+  mount();
+  await settle(0);
+  act(() => openPicker(query));
+  await settle(1_000);
+}
+
+function searchTitleRequests() {
+  return rig.questions.requests("searchTitles");
 }
 
 describe("useMentionItems on the index lane", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    window.localStorage.clear();
-    __getOpenEpicRegistryForTests().disposeAll();
-    __resetEpicParkingForTests();
-    resetFakeDurableStreamTransports();
-    lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: "tab-mention-lane" });
     pickerStore = createComposerPickerStore();
-    queryClient = createAppQueryClient();
-    questions = createFakeEpicIndexQuestions(queryClient);
+    dismiss.mockReset();
     mocks.supportsArtifactIndex = false;
     mocks.cloudEntries = [];
+    mocks.hosts = [];
   });
   afterEach(() => {
     cleanup();
-    setTestEpicSessionHostClientResolver(null);
-    __getOpenEpicRegistryForTests().disposeAll();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    __resetEpicParkingForTests();
-    useSelectionAuthorityStore.getState().reset();
+    disposeIndexLaneRig();
     vi.useRealTimers();
   });
 
@@ -284,9 +269,6 @@ describe("useMentionItems on the index lane", () => {
       "spec:other:b1",
       "spec:other:b2",
     ]);
-    expect(pickerStore.getState().items.map((item) => item.id)).not.toContain(
-      `spec:${EPIC_ID}:cloud-only`,
-    );
   });
 
   it.each([
@@ -301,7 +283,7 @@ describe("useMentionItems on the index lane", () => {
       mount();
       await settle(1_000);
 
-      expect(questions.requests("searchTitles")).toEqual([
+      expect(searchTitleRequests()).toEqual([
         {
           epicId: EPIC_ID,
           query: "al",
@@ -312,39 +294,6 @@ describe("useMentionItems on the index lane", () => {
       ]);
     },
   );
-
-  it("shows the cloud's entries alone, with the menu not loading, while the lane does not hold the index confirmed", async () => {
-    lane.setIndexConfirmed(false);
-    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
-    answerWith(["Zeta"]);
-    openArtifactsStep("");
-    mount();
-    await settle(1_000);
-
-    expect(questions.requests("searchTitles")).toEqual([]);
-    expect(offeredIds()).toEqual(["spec:other:b1"]);
-    expect(pickerStore.getState().loading).toBe(false);
-
-    act(() => lane.setIndexConfirmed(true));
-    await settle(1_000);
-
-    expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-Zeta`, "spec:other:b1"]);
-  });
-
-  it("shows the cloud's entries alone, not loading, while the answer is unavailable", async () => {
-    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
-    questions.answer("searchTitles", {
-      kind: "unavailable",
-      reason: "loading",
-    });
-    openArtifactsStep("");
-    mount();
-    await settle(1_000);
-
-    expect(questions.requests("searchTitles")).toHaveLength(1);
-    expect(offeredIds()).toEqual(["spec:other:b1"]);
-    expect(pickerStore.getState().loading).toBe(false);
-  });
 
   it("asks nothing while the step does not ask the task's artifacts", async () => {
     answerWith(["Zeta"]);
@@ -358,6 +307,155 @@ describe("useMentionItems on the index lane", () => {
     mount();
     await settle(1_000);
 
-    expect(questions.requests("searchTitles")).toEqual([]);
+    expect(searchTitleRequests()).toEqual([]);
+  });
+
+  it("asks nothing and loads on the Artifacts step until the lane holds the index confirmed, then offers the hits", async () => {
+    rig.lane.setIndexConfirmed(false);
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    answerWith(["Zeta"]);
+    openArtifactsStep("");
+    mount();
+    await settle(1_000);
+
+    expect(searchTitleRequests()).toEqual([]);
+    expect(offeredIds()).toEqual(["spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(true);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settle(1_000);
+
+    expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-Zeta`, "spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(false);
+  });
+
+  it("asks an unavailable answer once more, then nothing, and loads meanwhile on the Artifacts step", async () => {
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "loading",
+    });
+    openArtifactsStep("");
+    mount();
+    await settle(1_000);
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(searchTitleRequests()).toHaveLength(2);
+    expect(offeredIds()).toEqual(["spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(true);
+  });
+
+  it("stops loading on the Artifacts step once the search fails, and offers the cloud's entries", async () => {
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    rig.questions.fail("searchTitles", "the connection dropped");
+    openArtifactsStep("");
+    mount();
+    await settle(FAR_PAST_ANY_RETRY_MS);
+
+    expect(offeredIds()).toEqual(["spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(false);
+  });
+
+  describe("a typed root search whose only hit is this task's artifact", () => {
+    it("stays open while the lane does not hold the index confirmed, and offers the hit once it does", async () => {
+      rig.lane.setIndexConfirmed(false);
+      answerWith(["Zeta report"]);
+      await openRootMenuOnceSessionIsUp("Zeta");
+
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(offeredIds()).toEqual([]);
+
+      act(() => rig.lane.setIndexConfirmed(true));
+      await settle(1_000);
+
+      expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-Zeta report`]);
+      expect(dismiss).not.toHaveBeenCalled();
+    });
+
+    it("stays open while the answer is unavailable", async () => {
+      rig.questions.answer("searchTitles", {
+        kind: "unavailable",
+        reason: "loading",
+      });
+      await openRootMenuOnceSessionIsUp("Zeta");
+      await settle(FAR_PAST_ANY_RETRY_MS);
+
+      expect(dismiss).not.toHaveBeenCalled();
+    });
+
+    it("closes once the answer says nothing matched", async () => {
+      answerWith([]);
+      await openRootMenuOnceSessionIsUp("Zeta");
+
+      expect(dismiss).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("keeps the server's order for the root list through both ranking passes", async () => {
+    mocks.hosts = [{ hostId: "studio-1", label: "Studio", kind: "personal" }];
+    answerWith(["Alpha reference", "Alpha"]);
+    await openRootMenuOnceSessionIsUp("Alpha");
+
+    expect(offeredIds().filter((id) => id.startsWith("spec:"))).toEqual([
+      `spec:${EPIC_ID}:id-Alpha reference`,
+      `spec:${EPIC_ID}:id-Alpha`,
+    ]);
+  });
+
+  it("counts a hit as matched when the query and its title are in different Unicode normalizations", async () => {
+    const composed = "가";
+    const decomposed = "가";
+    answerWith([`${decomposed} notes`]);
+    await openRootMenuOnceSessionIsUp(composed);
+
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-${decomposed} notes`]);
+  });
+
+  describe("Refresh artifacts", () => {
+    function refresh() {
+      const chrome = pickerStore.getState().stepChrome;
+      if (chrome === null || chrome.refresh === null) {
+        throw new Error("the Artifacts step offers no refresh");
+      }
+      return chrome.refresh;
+    }
+
+    it("asks the title search again, and shows refreshing until it answers", async () => {
+      answerWith(["Zeta"]);
+      openArtifactsStep("");
+      mount();
+      await settle(1_000);
+
+      expect(searchTitleRequests()).toHaveLength(1);
+
+      const held = rig.questions.holdNext("searchTitles");
+      act(() => {
+        void refresh().onRefresh();
+      });
+      await settle(0);
+
+      expect(searchTitleRequests()).toHaveLength(2);
+      expect(refresh().refreshing).toBe(true);
+
+      held.release({
+        kind: "answer",
+        hits: [],
+        nextCursor: null,
+      });
+      await settle(0);
+
+      expect(refresh().refreshing).toBe(false);
+    });
+
+    it("asks nothing while the lane does not hold the index confirmed", async () => {
+      rig.lane.setIndexConfirmed(false);
+      openArtifactsStep("");
+      mount();
+      await settle(1_000);
+      await act(() => refresh().onRefresh());
+
+      expect(searchTitleRequests()).toEqual([]);
+    });
   });
 });

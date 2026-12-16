@@ -16,6 +16,8 @@
  * - `answer` sets what every later request of that question gets, a value or
  *   a function of the request. A question with no answer set fails the test.
  * - `fail` makes later requests of a question fail with a host error.
+ * - `holdNext` keeps the next request of a question unanswered until
+ *   `release` gives it a reply, so a test can land a reply late.
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -81,6 +83,15 @@ export interface FakeEpicIndexQuestions {
   ) => void;
   /** Every later request of the question fails with a host error. */
   readonly fail: (name: EpicIndexQuestionName, message: string) => void;
+  /**
+   * The next request of the question is held: it is received at once and
+   * answered only when the returned `release` is called with its reply.
+   */
+  readonly holdNext: <Name extends EpicIndexQuestionName>(
+    name: Name,
+  ) => {
+    readonly release: (response: QuestionContracts[Name]["response"]) => void;
+  };
   /** One question's requests received so far, in order. */
   readonly requests: <Name extends EpicIndexQuestionName>(
     name: Name,
@@ -108,6 +119,16 @@ export function createFakeEpicIndexQuestions(
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
   const failures = new Map<EpicIndexQuestionName, string>();
+  const heldPromises: {
+    [Name in EpicIndexQuestionName]: Array<
+      Promise<QuestionContracts[Name]["response"]>
+    >;
+  } = {
+    resolvePaths: [],
+    searchTitles: [],
+    summarizeSubtrees: [],
+    firstOpenable: [],
+  };
   let requestCount = 0;
 
   function serve<Name extends EpicIndexQuestionName>(
@@ -116,11 +137,19 @@ export function createFakeEpicIndexQuestions(
       QuestionContracts[Name]["request"],
       QuestionContracts[Name]["response"]
     >,
-  ): (raw: unknown) => QuestionContracts[Name]["response"] {
+  ): (
+    raw: unknown,
+  ) =>
+    | QuestionContracts[Name]["response"]
+    | Promise<QuestionContracts[Name]["response"]> {
     return (raw) => {
       const request = contract.request.parse(raw);
       received[name].push(request);
       arrivals.push(request);
+      const held = heldPromises[name].shift();
+      if (held !== undefined) {
+        return held.then((response) => contract.response.parse(response));
+      }
       const failure = failures.get(name);
       if (failure !== undefined) throw new Error(failure);
       const answer = answers[name];
@@ -175,6 +204,17 @@ export function createFakeEpicIndexQuestions(
     },
     fail: (name, message) => {
       failures.set(name, message);
+    },
+    holdNext: (name) => {
+      let release: (
+        response: QuestionContracts[typeof name]["response"],
+      ) => void = () => undefined;
+      heldPromises[name].push(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      return { release: (response) => release(response) };
     },
     requests: (name) => received[name],
     allRequests: () => arrivals,

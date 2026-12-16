@@ -158,6 +158,13 @@ export interface ArtifactIndexState {
    */
   readonly indexConfirmed: boolean;
   /**
+   * Counts the times `indexConfirmed` turned true. An `epic.index.*` answer
+   * belongs to one of them, under one authority epoch: a question is asked
+   * afresh under each, and an `unavailable` answer is not asked again under
+   * the one it came in.
+   */
+  readonly indexConfirmations: number;
+  /**
    * Counts `deletionsChanged` frames: the Deleted list reads its pages again,
    * and drops any page still in flight, each time it moves. A count, not the
    * frame's token: a new subscription may lead with the same token, and the
@@ -175,6 +182,7 @@ export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
   authorityEpoch: null,
   standing: null,
   indexConfirmed: false,
+  indexConfirmations: 0,
   deletionsCue: 0,
   levels: {},
   pins: {},

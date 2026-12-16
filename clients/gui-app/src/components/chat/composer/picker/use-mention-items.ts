@@ -462,6 +462,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
+      titleSearchRanks: EMPTY_TITLE_SEARCH_RANKS,
       hostCount: 0,
     }),
     [currentEpicId, emptyGithubContext, epicAttachedRoots, mentionRoots, query],
@@ -483,6 +484,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
+      titleSearchRanks: EMPTY_TITLE_SEARCH_RANKS,
       hostCount: 0,
     }),
     [
@@ -539,6 +541,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     query: debouncedQuery,
     supportsArtifactIndex,
     requested: epicRequests.length > 0,
+    artifactsStep: isArtifactMentionStep(step),
   });
   const indexedArtifactEntries = indexedArtifacts.entries;
 
@@ -645,6 +648,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: github.context,
       recentPicks,
+      // The hits answer the debounced query, and rank nothing typed past it.
+      titleSearchRanks:
+        query.trim() === debouncedQuery.trim()
+          ? indexedArtifacts.ranks
+          : EMPTY_TITLE_SEARCH_RANKS,
       hostCount: mentionHosts.length,
     }),
     [
@@ -654,9 +662,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,
+      debouncedQuery,
       epicEntries,
       epicRequests.length,
       github.context,
+      indexedArtifacts.ranks,
       mentionHosts.length,
       mentionRoots,
       query,
@@ -699,10 +709,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   );
 
   // A source counts only when it was actually asked for rows: an idle query's
-  // flags say nothing about a step that never requested it. The title search
-  // counts only while it is fetching: a question held back until the serving
-  // computer holds the task's index is disabled, not pending, so it never pins
-  // the menu open waiting.
+  // flags say nothing about a step that never requested it.
   const loading =
     active &&
     anySourcePending({
@@ -710,7 +717,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
       epicPending: epicLoading,
-      indexPending: indexedArtifacts.titleSearch.isLoading,
+      indexPending: indexedArtifacts.loading,
       githubPending: github.loading,
     });
 
@@ -730,22 +737,17 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       githubPending: github.checking,
     });
 
-  // The manual refresh re-reads the verdict at click time: the request list
-  // above is a rendered fact, and a demotion between the render and the
-  // click would otherwise refetch the queries it still holds.
-  const refetchEpicMentionsIfAuthorized = useCallback(
-    (): Promise<void> =>
-      authorizesCloudCapability(useAuthStore.getState().status)
-        ? refetchEpicMentions()
-        : Promise.resolve(),
-    [refetchEpicMentions],
-  );
+  const artifactRefresh = useArtifactRefresh({
+    refetchEpicMentions,
+    epicFetching,
+    titleSearch: indexedArtifacts.titleSearch,
+  });
   const stepChrome = useMentionStepChrome({
     active,
     step,
     githubChrome: github.chrome,
-    artifactRefetch: refetchEpicMentionsIfAuthorized,
-    artifactFetching: epicFetching,
+    artifactRefetch: artifactRefresh.refetch,
+    artifactFetching: artifactRefresh.fetching,
     hostId: readiness.hostId,
     epicId: epicIdOrEmpty,
   });
@@ -811,6 +813,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     workspaceError,
     epicRequestCount: epicRequests.length,
     epicError,
+    titleSearchUnanswered: indexedArtifacts.unanswered,
     // The terminal list feeds root-search entries but lives outside the
     // aggregated loading/fetching flags above (those cover only the
     // query-driven workspace/epic requests) - so its state gates the
@@ -886,8 +889,27 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   readonly query: string;
   readonly supportsArtifactIndex: boolean;
   readonly requested: boolean;
+  /** The picker is on the Artifacts step, whose list is this search's answer. */
+  readonly artifactsStep: boolean;
 }): {
   readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
+  /** Each entry's place in the answer, by row id. */
+  readonly ranks: ReadonlyMap<string, number>;
+  /**
+   * True while the search is asked for and has no answer for this query:
+   * the serving computer has not answered, cannot yet (its index is not
+   * confirmed or is loading), or failed. Which of this task's artifacts
+   * match is then unknown.
+   */
+  readonly unanswered: boolean;
+  /**
+   * Whether the picker shows this search as loading: while its first answer
+   * is in flight, and on the Artifacts step until it has an answer or has
+   * failed, so that step never says nothing matched before the computer has
+   * looked. The root list shows its other rows meanwhile, with no spinner held
+   * for a computer that may take a while.
+   */
+  readonly loading: boolean;
   readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
 } {
   const { handle, currentEpicId, supportsArtifactIndex } = args;
@@ -925,7 +947,48 @@ function useIndexedCurrentEpicArtifactEntries(args: {
       ),
     );
   }, [answer, currentEpicId, handle, indexSession]);
-  return { entries, titleSearch };
+  const ranks = useMemo<ReadonlyMap<string, number>>(
+    () =>
+      entries === null
+        ? EMPTY_TITLE_SEARCH_RANKS
+        : new Map(entries.map((entry, index) => [entry.id, index])),
+    [entries],
+  );
+  const unanswered =
+    indexSession !== null &&
+    currentEpicId !== null &&
+    args.requested &&
+    answer?.kind !== "answer";
+  const loading =
+    titleSearch.isLoading ||
+    (args.artifactsStep && unanswered && titleSearch.error === null);
+  return { entries, ranks, unanswered, loading, titleSearch };
+}
+
+/**
+ * The Artifacts step's refresh: the queries that list the artifacts, read
+ * again. This task's artifacts come from the title search where it is asked,
+ * so it is asked again too, under the same rule as the search itself.
+ */
+function useArtifactRefresh(args: {
+  readonly refetchEpicMentions: () => Promise<void>;
+  readonly epicFetching: boolean;
+  readonly titleSearch: HostQueryResult<EpicIndexSearchTitlesResponse>;
+}): { readonly refetch: () => Promise<void>; readonly fetching: boolean } {
+  const { refetchEpicMentions, epicFetching, titleSearch } = args;
+  const refetchTitleSearch = titleSearch.refetch;
+  // The cloud refetch re-reads the verdict at click time: the request list is
+  // a rendered fact, and a demotion between the render and the click would
+  // otherwise refetch the queries it still holds.
+  const refetch = useCallback(async (): Promise<void> => {
+    await Promise.all([
+      authorizesCloudCapability(useAuthStore.getState().status)
+        ? refetchEpicMentions()
+        : Promise.resolve(),
+      refetchTitleSearch(),
+    ]);
+  }, [refetchEpicMentions, refetchTitleSearch]);
+  return { refetch, fetching: epicFetching || titleSearch.isFetching };
 }
 
 interface MentionStepChromeInput {
@@ -953,8 +1016,8 @@ interface MentionStepChromeInput {
  * and this is where the long-standing no-op is fixed. The button used to call
  * `setStep` with the step it was already on, which the picker store
  * early-returns from - so it spun for its 350ms minimum and refetched nothing.
- * It now calls the `epic.mention*` queries' real `refetch`, which was exposed
- * all along and never called.
+ * It now calls the real `refetch` of the queries that list the artifacts: the
+ * `epic.mention*` queries, and this task's title search where it is asked.
  */
 function useMentionStepChrome(
   input: MentionStepChromeInput,
@@ -1036,6 +1099,12 @@ interface MentionNoMatchVerdictInput {
   readonly workspaceError: Error | null;
   readonly epicRequestCount: number;
   readonly epicError: Error | null;
+  /**
+   * This task's title search is asked and has no answer for the query, so
+   * which of its artifacts match is unknown: the root never concludes it
+   * matched nothing. Escape and the prose rules still close it.
+   */
+  readonly titleSearchUnanswered: boolean;
   readonly terminalRequested: boolean;
   readonly terminalLoading: boolean;
   readonly terminalFetching: boolean;
@@ -1071,6 +1140,7 @@ export function mentionNoMatchDismissVerdict(
     (input.terminalLoading || input.terminalFetching);
   return (
     input.active &&
+    !input.titleSearchUnanswered &&
     shouldCloseMentionForNoMatches({
       stepKind: input.stepKind,
       query: input.query,
@@ -1092,6 +1162,7 @@ const EMPTY_ATTACHED_ROOTS: ReadonlySet<string> = new Set();
 const EMPTY_ARTIFACT_ENTRIES: ReadonlyArray<EpicMentionArtifactSuggestion> = [];
 /** A title search over every kind: the contract reads an empty set as no constraint. */
 const EVERY_ARTIFACT_KIND: readonly EpicArtifactKind[] = [];
+const EMPTY_TITLE_SEARCH_RANKS: ReadonlyMap<string, number> = new Map();
 const EMPTY_TITLE_MAP: ReadonlyMap<string, string> = new Map();
 
 function buildChatMentionEntry(
@@ -1563,7 +1634,7 @@ export function mergeCurrentEpicArtifactMentions(
  * capped copies of the same task's artifacts. Other tasks' entries follow,
  * by last update, as before.
  */
-export function mergeIndexedCurrentEpicArtifactMentions(
+function mergeIndexedCurrentEpicArtifactMentions(
   indexedCurrentEpicEntries: ReadonlyArray<EpicMentionArtifactSuggestion>,
   cloudEntries: ReadonlyArray<EpicMentionEntry>,
   currentEpicId: string,

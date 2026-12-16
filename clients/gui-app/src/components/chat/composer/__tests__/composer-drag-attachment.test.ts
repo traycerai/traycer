@@ -193,6 +193,7 @@ function pickerMentionFor(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 1,
   };
   const fromRoot = mentionProviderRegistry

@@ -677,6 +677,9 @@ export function createArtifactIndexSession(
         : { ...state, authorityEpoch: event.authorityEpoch }),
       standing: event.readMarks,
       indexConfirmed: event.indexConfirmed,
+      indexConfirmations:
+        state.indexConfirmations +
+        (event.indexConfirmed && !state.indexConfirmed ? 1 : 0),
     }));
     readSync.onStanding(event.readMarks);
     const withheld = event.readMarks.state === "withheld";
