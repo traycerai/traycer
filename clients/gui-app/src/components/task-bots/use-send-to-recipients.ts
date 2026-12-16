@@ -4,6 +4,7 @@ import {
   taskRecipients,
   type Recipient,
 } from "@/components/task-bots/recipients";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
 import { useOpenTileContentIds } from "@/stores/epics/canvas/store";
@@ -12,6 +13,8 @@ import { useOpenTileContentIds } from "@/stores/epics/canvas/store";
 export function useTaskRecipients(
   sourceHostId: string | null,
 ): ReadonlyArray<Recipient> {
+  const sessionHostId = useEpicSessionHostId();
+  const epicId = useEpicStore((state) => state.epicId);
   const chats = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
@@ -19,10 +22,19 @@ export function useTaskRecipients(
   return useMemo(
     () =>
       taskRecipients(
-        { chats, artifacts, deletedArtifacts, chatMigration },
+        { epicId, chats, artifacts, deletedArtifacts, chatMigration },
+        sessionHostId,
         sourceHostId,
       ),
-    [artifacts, chatMigration, chats, deletedArtifacts, sourceHostId],
+    [
+      artifacts,
+      chatMigration,
+      chats,
+      deletedArtifacts,
+      epicId,
+      sessionHostId,
+      sourceHostId,
+    ],
   );
 }
 

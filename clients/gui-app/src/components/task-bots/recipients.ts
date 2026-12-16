@@ -1,22 +1,24 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   chatRow,
+  taskPanelBotsAndThreads,
   taskPanelChatList,
   threadParentId,
+  threadWritten,
 } from "@/components/task-bots/chat-rows";
-import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
 import {
-  taskChatCensus,
-  type TaskChatCensusState,
-} from "@/lib/bots-in-tasks/task-chat-census";
-import { displayTitle } from "@/lib/display-title";
+  chatPowersIn,
+  readChatPowersFacts,
+} from "@/lib/bots-in-tasks/use-chat-powers";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * A chat a person can send something to: a bot the task panel lists, or a
- * thread it lists under one. A worker's chat has no message box, so it is
- * never one; nor is an archived chat or one the panel lists nowhere.
+ * thread it lists under one, whose message box is the person's to write in.
+ * A worker's chat has no message box, so it is never one; nor is an archived
+ * chat, one the panel lists nowhere, or a teammate's.
  */
 export interface Recipient {
   readonly chatId: string;
@@ -32,74 +34,98 @@ export interface Recipient {
   readonly canReceive: boolean;
 }
 
+/** The open task's state its recipients are read from. */
+export type RecipientsState = Pick<
+  OpenEpicState,
+  "epicId" | "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+>;
+
 /**
  * The task's recipients in the task panel's order: each bot in the order it
  * was added, followed by its threads, newest first.
  *
- * `sourceHostId` is the computer the content lives on, or `null` when it
- * lives on none in particular (an artifact is on every computer serving the
- * task). A chat bound to another computer cannot receive it; one with no
- * recorded computer adopts the tab's when opened, so it can. A bot that
- * cannot receive is listed alone, without its threads, and a thread that
- * cannot receive is left out.
+ * `sessionHostId` is the computer serving the task's session; with none, no
+ * message box can be written in. `sourceHostId` is the computer the content
+ * lives on, or `null` when it lives on none in particular (an artifact is on
+ * every computer serving the task). A chat bound to another computer cannot
+ * receive it; one with no recorded computer adopts the tab's when opened, so
+ * it can. A bot that cannot receive is listed alone, without its threads,
+ * and a thread that cannot receive is left out.
  */
 export function taskRecipients(
-  state: TaskChatCensusState,
+  state: RecipientsState,
+  sessionHostId: string | null,
   sourceHostId: string | null,
 ): ReadonlyArray<Recipient> {
-  const chats = state.chats.allIds.flatMap((id) => {
-    const chat = chatRow(state.chats.byId, id);
-    return chat === null ? [] : [chat];
-  });
-  const threadsByBot = new Map<string, ChatProjection[]>();
-  for (const chat of chats) {
-    const botId = threadParentId(chat);
-    if (botId === null || recipientKind(state, chat) !== "thread") continue;
-    const threads = threadsByBot.get(botId);
-    if (threads === undefined) threadsByBot.set(botId, [chat]);
-    else threads.push(chat);
+  if (sessionHostId === null) return [];
+  const recipients: Recipient[] = [];
+  // Whether the bot last listed can receive, so its threads may follow it.
+  let botReceives = false;
+  for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
+    const writable = personCanWriteIn(state, chat, sessionHostId);
+    const canReceive =
+      sourceHostId === null ||
+      chat.hostId === null ||
+      chat.hostId === sourceHostId;
+    if (kind === "bot") {
+      botReceives = writable && canReceive;
+      if (!writable) continue;
+    } else if (!botReceives || !writable || !canReceive) {
+      continue;
+    }
+    recipients.push({
+      chatId: chat.id,
+      kind,
+      title,
+      appearance: kind === "bot" ? (chat.appearance ?? null) : null,
+      canReceive,
+    });
   }
-  const canReceive = (chat: ChatProjection): boolean =>
-    sourceHostId === null ||
-    chat.hostId === null ||
-    chat.hostId === sourceHostId;
-  return botsForPane(
-    chats.map((chat) => classifiableChat(chat)),
-    taskChatCensus(state),
-  ).flatMap(({ id }) => {
-    const bot = state.chats.byId[id];
-    const botRecipient: Recipient = {
-      chatId: bot.id,
-      kind: "bot",
-      title: displayTitle(bot.title, "bot"),
-      appearance: bot.appearance ?? null,
-      canReceive: canReceive(bot),
-    };
-    if (!botRecipient.canReceive) return [botRecipient];
-    const threads = (threadsByBot.get(bot.id) ?? [])
-      .filter(canReceive)
-      .toSorted(newestFirst)
-      .map((thread): Recipient => ({
-        chatId: thread.id,
-        kind: "thread",
-        // The panel names an untitled thread by its anchor message, which
-        // is not read here; it shows the panel's own fallback until its
-        // first message titles it.
-        title: threadDisplayTitle(thread.title, null),
-        appearance: null,
-        canReceive: true,
-      }));
-    return [botRecipient, ...threads];
-  });
+  return recipients;
 }
 
 /**
- * The bot behind a chat: the nearest recipient above it in its parent chain,
- * a worker's bot or thread, a thread's bot. `null` when nothing above it is a
- * recipient.
+ * Whether the person can write in a chat's message box: it is their own, it
+ * does not open as a published copy, and its computer has checked it.
+ */
+export function personCanWriteIn(
+  state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
+  chat: Pick<ChatProjection, "id" | "hostId" | "userId" | "ownedByViewer">,
+  sessionHostId: string,
+): boolean {
+  if (
+    !chat.ownedByViewer ||
+    taskChatOpensPublishedCopy({
+      taskId: state.epicId,
+      chatId: chat.id,
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId,
+    })
+  ) {
+    return false;
+  }
+  const hostId = chat.hostId ?? sessionHostId;
+  return (
+    chatPowersIn(
+      state,
+      { chatId: chat.id, hostId },
+      sessionHostId,
+      readChatPowersFacts(chat.id, hostId, sessionHostId),
+    ) !== "unchecked"
+  );
+}
+
+/**
+ * The bot behind a chat: the nearest chat above it in its parent chain that
+ * the task panel lists as a bot or a thread, a worker's bot or thread, a
+ * thread's bot. `null` when there is none.
  */
 export function botBehindChat(
-  state: TaskChatCensusState,
+  state: Pick<
+    OpenEpicState,
+    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  >,
   chatId: string,
 ): string | null {
   const seen = new Set<string>([chatId]);
@@ -109,7 +135,11 @@ export function botBehindChat(
     if (aboveId === null || seen.has(aboveId)) return null;
     seen.add(aboveId);
     chat = chatRow(state.chats.byId, aboveId);
-    if (chat !== null && recipientKind(state, chat) !== null) return aboveId;
+    if (chat === null) return null;
+    const list = taskPanelChatList(state, aboveId);
+    if (list === "bots" || (list === "threads" && threadWritten(chat))) {
+      return aboveId;
+    }
   }
   return null;
 }
@@ -130,34 +160,4 @@ export function preferredRecipient(
     if (preferred !== undefined) return preferred;
   }
   return receiving.at(0) ?? null;
-}
-
-/**
- * Whether the task panel lists a chat as a bot, or as a thread under one. The
- * panel lists a thread someone has written in: one is made untitled and its
- * first message titles it, unless it branched from a message.
- */
-function recipientKind(
-  state: TaskChatCensusState,
-  chat: ChatProjection,
-): Recipient["kind"] | null {
-  switch (taskPanelChatList(state, chat.id)) {
-    case "bots":
-      return "bot";
-    case "threads":
-      return chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0
-        ? "thread"
-        : null;
-    case "agents":
-    case null:
-      return null;
-  }
-}
-
-function newestFirst(left: ChatProjection, right: ChatProjection): number {
-  if (right.updatedAt !== left.updatedAt)
-    return right.updatedAt - left.updatedAt;
-  if (left.id < right.id) return -1;
-  if (left.id > right.id) return 1;
-  return 0;
 }

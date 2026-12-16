@@ -31,8 +31,8 @@ interface SendToButtonProps {
   readonly disabled: boolean;
   /** A send is under way: the main part shows it and both parts wait. */
   readonly pending: boolean;
-  readonly menuOpen: boolean;
-  readonly onMenuOpenChange: (open: boolean) => void;
+  /** Told when the list opens and closes; `null` where nothing needs to know. */
+  readonly onMenuOpenChange: ((open: boolean) => void) | null;
   /**
    * The list has left the screen, after its exit animation: later than
    * `onMenuOpenChange(false)`. A caller that screenshots the window after a
@@ -99,6 +99,8 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
         ) : (
           <>
             <span className="shrink-0">{props.verb}</span>
+            {/* Not drawn between flex items, but read: the button's name is
+                "Send to <name>", not one run-on word. */}{" "}
             <RecipientMark recipient={sendTo} />
             <span className="min-w-0 truncate">{sendTo.title}</span>
           </>
@@ -106,8 +108,7 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
       </Button>
       <DropdownMenu
         modal={false}
-        open={props.menuOpen}
-        onOpenChange={props.onMenuOpenChange}
+        onOpenChange={props.onMenuOpenChange ?? undefined}
       >
         <DropdownMenuTrigger asChild>
           <Button
@@ -178,7 +179,8 @@ function RecipientItem(props: {
   const meta = recipientMeta(recipient, props.lastUsed);
   return (
     <DropdownMenuItem
-      inset={recipient.kind === "thread"}
+      // The row indents on the attribute's presence, so a bot passes none.
+      inset={recipient.kind === "thread" ? true : undefined}
       disabled={!recipient.canReceive}
       onSelect={() => props.onSend(recipient.chatId)}
     >

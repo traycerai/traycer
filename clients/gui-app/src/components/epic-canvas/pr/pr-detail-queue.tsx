@@ -1,4 +1,4 @@
-import { useCallback, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, type MouseEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   Check,
@@ -196,7 +196,6 @@ function PrQueueRow(
   },
 ): ReactNode {
   const { item, onOpenDetails } = props;
-  const [menuOpen, setMenuOpen] = useState(false);
   const Glyph = KIND_GLYPH[item.kind];
   const tone = item.kind === "review-required" ? "pending" : "fail";
   const text = prAttentionRowText(item);
@@ -287,8 +286,7 @@ function PrQueueRow(
           variant="outline"
           disabled={false}
           pending={false}
-          menuOpen={menuOpen}
-          onMenuOpenChange={setMenuOpen}
+          onMenuOpenChange={null}
           onMenuClosed={null}
           menuContainer={null}
         />

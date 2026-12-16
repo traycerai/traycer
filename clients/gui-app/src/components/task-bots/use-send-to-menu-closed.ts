@@ -9,7 +9,7 @@ import { useRef } from "react";
 const MENU_CLOSE_WAIT_MS = 500;
 
 export interface SendToMenuClosed {
-  /** Wire to `SendToButton.onMenuOpenChange`, wrapping the caller's setter. */
+  /** Wire to `SendToButton.onMenuOpenChange`. */
   readonly onOpenChange: (open: boolean) => void;
   /** Wire to `SendToButton.onMenuClosed`. */
   readonly onClosed: () => void;
@@ -24,15 +24,12 @@ export interface SendToMenuClosed {
  * fading list in it. `onClosed` fires from the list's unmount, after that
  * animation.
  */
-export function useSendToMenuClosed(
-  setOpen: (open: boolean) => void,
-): SendToMenuClosed {
+export function useSendToMenuClosed(): SendToMenuClosed {
   const present = useRef(false);
   const waiter = useRef<(() => void) | null>(null);
   return {
     onOpenChange: (open) => {
       if (open) present.current = true;
-      setOpen(open);
     },
     onClosed: () => {
       present.current = false;

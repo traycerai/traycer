@@ -17,6 +17,7 @@ import {
   taskChatMention,
   type MessageBotTargets,
 } from "@/components/task-bots/message-bot-about-chat";
+import { personCanWriteIn } from "@/components/task-bots/recipients";
 import type { TaskChatRow } from "@/components/task-bots/task-panel/task-bots-model";
 import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { Button } from "@/components/ui/button";
@@ -30,11 +31,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
-import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
-import {
-  chatPowersIn,
-  readChatPowersFacts,
-} from "@/lib/bots-in-tasks/use-chat-powers";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -115,7 +111,7 @@ export function MessageBotButton(props: {
       if (
         bot === null ||
         mention === null ||
-        !botUsable(state, epicId, bot, sessionHostId)
+        !personCanWriteIn(state, bot, sessionHostId)
       ) {
         // The bot is no longer one to message: show what is offered now.
         refresh();
@@ -215,50 +211,17 @@ export function MessageBotButton(props: {
   );
 }
 
-/**
- * A message destination must be the person's own. An unchecked bot or a bot
- * that opens as a published copy has no writable message box for the chip.
- */
-function botUsable(
-  state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
-  taskId: string,
-  bot: TaskChatRow,
-  sessionHostId: string,
-): boolean {
-  if (
-    !bot.ownedByViewer ||
-    taskChatOpensPublishedCopy({
-      taskId,
-      chatId: bot.id,
-      ownerHostId: bot.hostId,
-      ownerUserId: bot.userId,
-      sessionHostId,
-    })
-  ) {
-    return false;
-  }
-  const hostId = bot.hostId ?? sessionHostId;
-  return (
-    chatPowersIn(
-      state,
-      { chatId: bot.id, hostId },
-      sessionHostId,
-      readChatPowersFacts(bot.id, hostId, sessionHostId),
-    ) !== "unchecked"
-  );
-}
-
 function messageLabel(bot: TaskChatRow): string {
   return `Message ${displayTitle(bot.title, "bot")}`;
 }
 
 /**
  * {@link messageBotTargets} for the open task, as it changes, over the bots
- * {@link botUsable} admits; `null` also while the task holds no record of
- * `chatId`, whose chip could not be built, or no session host is known. Read
- * again when the task's chats change, when a bot's computer is found to
- * refuse the task's store or no longer does, when the task's tabs change,
- * and on `refresh`.
+ * {@link personCanWriteIn} admits; `null` also while the task holds no record
+ * of `chatId`, whose chip could not be built, or no session host is known.
+ * Read again when the task's chats change, when a bot's computer is found to
+ * refuse the task's store or no longer does, when the task's tabs change, and
+ * on `refresh`.
  */
 function useMessageBotTargets(
   handle: OpenEpicStoreHandle | null,
@@ -323,7 +286,7 @@ function useMessageBotTargets(
       chatMigration,
     };
     return messageBotTargets(state, chatId, (bot) =>
-      botUsable(state, taskId, bot, sessionHostId),
+      personCanWriteIn(state, bot, sessionHostId),
     );
   }, [
     artifacts,

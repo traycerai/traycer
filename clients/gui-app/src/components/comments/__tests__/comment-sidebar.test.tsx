@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -33,7 +34,10 @@ import {
   type CommentSidebarProps,
 } from "@/components/comments/comment-sidebar";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   type EpicStreamClientFactory,
   type OpenEpicStoreHandle,
@@ -224,6 +228,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useNewConversationModalOpenStore.getState().close();
+  useNewConversationModalStore.getState().resetForTests();
   vi.restoreAllMocks();
   setMobileApp(false);
   useAuthStore.getState().setSignedOut();
@@ -1888,6 +1894,26 @@ describe("<CommentSidebar /> host scope", () => {
   });
 });
 
+/** The task holds one bot, so Send to names it. */
+function holdHelperBot(handle: OpenEpicStoreHandle): void {
+  handleHostIds.set(handle, mockLocalHostEntry.hostId);
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1"],
+        byId: {
+          "bot-1": chatProjection("bot-1", {
+            chatKind: "bot",
+            title: "Helper",
+          }),
+        },
+      },
+    });
+  });
+}
+
+const CHOOSE_WHO = { name: "Choose who to send to" };
+
 function shareableThreads(threads: readonly CommentThreadWire[]) {
   return (
     <QueryClientProvider client={queryClient}>
@@ -1911,7 +1937,8 @@ function shareableThreads(threads: readonly CommentThreadWire[]) {
   );
 }
 
-it("quotes the saved HTML discussion as it was when the agent picker opened", async () => {
+it("quotes the saved HTML discussion as it was when the list opened", async () => {
+  holdHelperBot(defaultEpicHandle);
   const thread = threadFixture();
   const comments = ["Looks cluttered", "Group the controls"].map(
     (text, index) => ({
@@ -1925,7 +1952,10 @@ it("quotes the saved HTML discussion as it was when the agent picker opened", as
   );
   const view = render(shareableThreads([{ ...thread, comments }]));
   fireEvent.click(await screen.findByText(QUOTED_TEXT));
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Send to agent" }), {
+  expect(
+    screen.getByRole("button", { name: /^Send to\s*Helper$/ }),
+  ).toBeTruthy();
+  fireEvent.pointerDown(screen.getByRole("button", CHOOSE_WHO), {
     button: 0,
     ctrlKey: false,
     pointerType: "mouse",
@@ -1934,7 +1964,7 @@ it("quotes the saved HTML discussion as it was when the agent picker opened", as
     shareableThreads([{ ...thread, comments: comments.slice(0, 1) }]),
   );
   expect(screen.queryByText("Group the controls")).toBeNull();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "New agent" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New bot" }));
   expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
     epicId: EPIC_ID,
     tabId: "tab-1",
@@ -1962,11 +1992,10 @@ it("quotes the saved HTML discussion as it was when the agent picker opened", as
       },
     ],
   });
-  useNewConversationModalOpenStore.getState().close();
-  useNewConversationModalStore.getState().resetForTests();
 });
 
 it("selects only visible threads and appends the checked discussions together with one citation", async () => {
+  holdHelperBot(defaultEpicHandle);
   render(
     shareableThreads([
       threadFixtureWith("a", "Header"),
@@ -1975,7 +2004,9 @@ it("selects only visible threads and appends the checked discussions together wi
     ]),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
-  expect(screen.getByRole("button", { name: "Send 2 to agent" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /^Send 2 to\s*Helper$/ }),
+  ).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole("tab", { name: "All" }), {
     button: 0,
     ctrlKey: false,
@@ -1985,11 +2016,12 @@ it("selects only visible threads and appends the checked discussions together wi
   fireEvent.click(
     screen.getByRole("checkbox", { name: "Select thread: Navigation" }),
   );
-  fireEvent.pointerDown(
-    screen.getByRole("button", { name: "Send 2 to agent" }),
-    { button: 0, ctrlKey: false, pointerType: "mouse" },
-  );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "New agent" }));
+  fireEvent.pointerDown(screen.getByRole("button", CHOOSE_WHO), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: "mouse",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New bot" }));
   const draft =
     useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
   expect(draft?.content?.content).toMatchObject([
@@ -2007,8 +2039,6 @@ it("selects only visible threads and appends the checked discussions together wi
   expect(quote).toContain(".comments/c.md");
   expect(quote).not.toContain(".comments/b.md");
   expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(3);
-  useNewConversationModalOpenStore.getState().close();
-  useNewConversationModalStore.getState().resetForTests();
 });
 
 // The list RPC is the released floor - every host serves it - and the state

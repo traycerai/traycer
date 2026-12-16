@@ -30,7 +30,7 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
@@ -400,7 +400,7 @@ describe("PrDetailBody", () => {
   }
 
   const renderBody = (props: RenderProps): OpenEpicStoreHandle => {
-    const task = warmTask(props.epicId, props.chats);
+    const task = warmSendToTask(props.epicId, props.chats);
     render(
       <QueryClientProvider client={queryClient}>
         <MarkTask handle={task}>
@@ -422,7 +422,7 @@ describe("PrDetailBody", () => {
   };
 
   const renderBodyWithVisibleList = (props: RenderProps): void => {
-    const task = warmTask(props.epicId, props.chats);
+    const task = warmSendToTask(props.epicId, props.chats);
     render(
       <QueryClientProvider client={queryClient}>
         <StreamRuntimeContext.Provider
