@@ -1,0 +1,358 @@
+/**
+ * The questions the app asks about a task's artifact index instead of scanning
+ * it: unary, task-scoped, each capped or paged.
+ *
+ * - `epic.index.resolvePaths`     - paths to artifacts and their content objects, in a batch.
+ * - `epic.index.searchTitles`     - artifacts by title, optionally by kind, paged.
+ * - `epic.index.summarizeSubtrees` - what deleting or exporting a selection reaches.
+ * - `epic.index.firstOpenable`    - the first artifact of some kinds in tree order.
+ *
+ * "Where is artifact X" is asked on `epic.index.subscribe` (`locate`), not
+ * here: its offsets must be comparable with the level revisions that
+ * connection reads, and a read filter needs that connection's marks.
+ *
+ * ## Answered from the whole index, or not at all
+ *
+ * The serving computer answers from the index it holds in memory, never from
+ * the disk mirror, so the questions work for every role and from Traycer
+ * cloud. Every response is a union with `unavailable`: the serving computer
+ * does not hold the task's whole index as confirmed yet (a first load, a
+ * reload, a source it is waiting on). Absence in a partial index proves
+ * nothing, so it answers nothing rather than a partial answer, and the app
+ * asks again later.
+ *
+ * None of these answers depends on read state.
+ *
+ * ## Degrade story
+ *
+ * New methods, off the released floor. A host without them answers
+ * `E_HOST_UNSUPPORTED`, and such a host still serves the whole index on
+ * `epic.state.subscribe@1`.
+ */
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
+import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import {
+  artifactManifestPathSchema,
+  artifactObjectRefSchema,
+} from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  epicIndexAncestorSchema,
+  epicIndexArtifactSchema,
+  refineStrictlyAscending,
+} from "@traycer/protocol/host/epic/index-subscribe";
+
+/** Paths one `epic.index.resolvePaths` request may name. */
+export const EPIC_INDEX_MAX_PATHS_PER_REQUEST = 200;
+/** Hits one `epic.index.searchTitles` page may hold. */
+export const EPIC_INDEX_MAX_SEARCH_HITS = 50;
+/** The longest `epic.index.searchTitles` query, in UTF-16 code units. */
+export const EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH = 200;
+/** Artifacts one `epic.index.summarizeSubtrees` request may select. */
+export const EPIC_INDEX_MAX_SUMMARY_ARTIFACTS = 500;
+
+const epicArtifactKindSchema = getRecordSchema(
+  commonRecordRegistry,
+  "epic-artifact-kind",
+  "latest",
+);
+
+const unavailableSchema = lazySchema(() =>
+  z.object({ kind: z.literal("unavailable") }),
+);
+
+/** A set of artifact kinds, strictly ascending so one set has one spelling. */
+const kindSetSchema = lazySchema(() =>
+  z.array(epicArtifactKindSchema).superRefine(refineStrictlyAscending),
+);
+
+// ─── epic.index.resolvePaths ────────────────────────────────────────────────
+
+/**
+ * Paths relative to the task's artifact root, as the artifacts' own files sit
+ * there. An artifact's TREE PATH is each ancestor's and its own `relativePath`,
+ * or `folderName` where it has none, joined by `/`; a file-layout entry's
+ * `relativePath` names its file. Each path once per request.
+ *
+ * A path names an artifact by the first of these that applies:
+ *
+ * 1. Exact: the artifact whose tree path it is, and the HTML or canvas
+ *    artifact one of whose head files sits at it. A folder-layout artifact's
+ *    head files sit under its tree path; a file-layout artifact's sit beside
+ *    its file, under its parent's folder.
+ * 2. Bundle: the deepest folder-layout HTML or canvas artifact whose tree path
+ *    it is under, with or without a head file there.
+ * 3. Markdown file: `<tree path>/index.md` names the folder-layout markdown
+ *    artifact at that tree path, and `<folderName>.md` beside it names a
+ *    file-layout markdown artifact that has no `relativePath`.
+ *
+ * Two different artifacts named at the same step make the path `ambiguous`,
+ * and no later step answers for it.
+ */
+export const epicIndexResolvePathsRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    paths: z
+      .array(artifactManifestPathSchema)
+      .min(1)
+      .max(EPIC_INDEX_MAX_PATHS_PER_REQUEST)
+      .superRefine(refineStrictlyAscending),
+  }),
+);
+export type EpicIndexResolvePathsRequest = z.infer<
+  typeof epicIndexResolvePathsRequestSchema
+>;
+
+/**
+ * The content object stored at exactly the path, with its coverage, as a
+ * pin's content is stated (`index-subscribe.ts`, "Rows are index metadata"):
+ *
+ * - `confirmed` - from content coverage the serving computer holds as
+ *   confirmed: a file artifact's object at its tree path, or the head file
+ *   at the path; `null` where there is none (a markdown artifact, a
+ *   folder-layout HTML or canvas root, a path in a bundle with no head file
+ *   there). An HTML or canvas head as a whole is read by pinning the
+ *   artifact at the `content` grade.
+ * - `unavailable` - the path's artifact is established but the coverage of
+ *   its content is not confirmed. It is never "not found". Where an
+ *   unconfirmed head could change which artifact the path names, the whole
+ *   path is `unconfirmed` instead ({@link epicIndexResolvedPathSchema}).
+ *
+ * Descriptive only: `epic.readArtifactObject` still decides every read.
+ */
+export const epicIndexPathObjectSchema = lazySchema(() =>
+  z.discriminatedUnion("coverage", [
+    z.object({
+      coverage: z.literal("confirmed"),
+      object: artifactObjectRefSchema.nullable(),
+    }),
+    z.object({ coverage: z.literal("unavailable") }),
+  ]),
+);
+export type EpicIndexPathObject = z.infer<typeof epicIndexPathObjectSchema>;
+
+function refineMarkdownHasNoObject(
+  resolved: {
+    readonly artifactKind: string;
+    readonly object:
+      | { readonly coverage: "confirmed"; readonly object: unknown }
+      | { readonly coverage: "unavailable" };
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    resolved.artifactKind !== "spec" &&
+    resolved.artifactKind !== "ticket" &&
+    resolved.artifactKind !== "story" &&
+    resolved.artifactKind !== "review"
+  )
+    return;
+  if (
+    resolved.object.coverage === "confirmed" &&
+    resolved.object.object === null
+  )
+    return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["object"],
+    message: "A markdown artifact has no object at a path.",
+  });
+}
+
+/**
+ * What one path names, by the steps on the request. The artifact's identity
+ * (`artifactId`, its kind and title) is answered from the index; `object`
+ * follows its own coverage. A path two artifacts claim at one step is
+ * `ambiguous` and resolves to neither, never to the first one found.
+ *
+ * Step 1 reads head files. A head the serving computer does not hold as
+ * confirmed may place a file at the path when its artifact is HTML or canvas
+ * and the path is under its tree path (folder layout) or under its parent's
+ * folder (file layout). The answer stands only when every such artifact is
+ * the one the path names whether or not its head places a file there; then
+ * its `object` is `unavailable`. Otherwise the path is `unconfirmed`: an
+ * unconfirmed head may add a claim that changes the answer, and the app asks
+ * again later. `notFound` is stated only from confirmed coverage, and
+ * `unconfirmed` is never read as it.
+ *
+ * A markdown artifact (`spec`, `ticket`, `story`, `review`) has no object at
+ * any path: its `object` is always `confirmed` with `null`.
+ */
+export const epicIndexResolvedPathSchema = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    z
+      .object({
+        result: z.literal("artifact"),
+        artifactId: z.string().min(1),
+        artifactKind: epicArtifactKindSchema,
+        title: z.string(),
+        object: epicIndexPathObjectSchema,
+      })
+      .superRefine(refineMarkdownHasNoObject),
+    z.object({ result: z.literal("ambiguous") }),
+    z.object({ result: z.literal("unconfirmed") }),
+    z.object({ result: z.literal("notFound") }),
+  ]),
+);
+export type EpicIndexResolvedPath = z.infer<typeof epicIndexResolvedPathSchema>;
+
+/** One entry per requested path, in request order. */
+export const epicIndexResolvePathsResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("answer"),
+      paths: z
+        .array(
+          z.object({
+            path: artifactManifestPathSchema,
+            resolved: epicIndexResolvedPathSchema,
+          }),
+        )
+        .min(1)
+        .max(EPIC_INDEX_MAX_PATHS_PER_REQUEST),
+    }),
+    unavailableSchema,
+  ]),
+);
+export type EpicIndexResolvePathsResponse = z.infer<
+  typeof epicIndexResolvePathsResponseSchema
+>;
+
+// ─── epic.index.searchTitles ────────────────────────────────────────────────
+
+/**
+ * Artifacts of `kinds` (empty: every kind) whose title contains `query`.
+ *
+ * Matching and order are fixed so every serving computer gives the same page:
+ * the query and each title are normalized to NFC and lower-cased with
+ * `toLowerCase()`; a title matches when it contains the query (an empty query
+ * matches every title). Titles that start with the query come first, then the
+ * other matches; within each group, higher activity first (compared as
+ * `index-subscribe.ts` defines; an artifact with no confirmed activity last),
+ * then artifact id ascending. The order reads only the index: never read
+ * marks or a read-mark history.
+ *
+ * `cursor` is `null` for the first page, else the previous page's
+ * `nextCursor`, under the same query and kinds.
+ */
+export const epicIndexSearchTitlesRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    query: z.string().max(EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH),
+    kinds: kindSetSchema,
+    limit: z.number().int().min(1).max(EPIC_INDEX_MAX_SEARCH_HITS),
+    cursor: z.string().min(1).max(512).nullable(),
+  }),
+);
+export type EpicIndexSearchTitlesRequest = z.infer<
+  typeof epicIndexSearchTitlesRequestSchema
+>;
+
+/**
+ * One page. `nextCursor` is `null` on the last page. A cursor the serving
+ * computer can no longer continue (another computer, a reload) answers
+ * `cursorExpired`, and the app starts again from the first page.
+ */
+export const epicIndexSearchTitlesResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("answer"),
+      hits: z
+        .array(
+          z.object({
+            artifact: epicIndexArtifactSchema,
+            ancestors: z.array(epicIndexAncestorSchema),
+          }),
+        )
+        .max(EPIC_INDEX_MAX_SEARCH_HITS),
+      nextCursor: z.string().min(1).max(512).nullable(),
+    }),
+    z.object({ kind: z.literal("cursorExpired") }),
+    unavailableSchema,
+  ]),
+);
+export type EpicIndexSearchTitlesResponse = z.infer<
+  typeof epicIndexSearchTitlesResponseSchema
+>;
+
+// ─── epic.index.summarizeSubtrees ───────────────────────────────────────────
+
+/**
+ * A selection of artifacts: one row for a row's own menu, several for a bulk
+ * action. Each id once.
+ */
+export const epicIndexSummarizeSubtreesRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS)
+      .superRefine(refineStrictlyAscending),
+  }),
+);
+export type EpicIndexSummarizeSubtreesRequest = z.infer<
+  typeof epicIndexSummarizeSubtreesRequestSchema
+>;
+
+/**
+ * What the selection reaches BEYOND itself: every live descendant of every
+ * selected artifact, counted once by kind, the selected artifacts not counted
+ * (a selected child is a row the person already named). Every kind is present.
+ * `notLive` lists the selected ids that are not live artifacts, which add
+ * nothing to the counts.
+ *
+ * Chats are not counted: a chat is never a descendant of an artifact for a
+ * delete (deleting an artifact removes artifacts alone), and the app holds a
+ * task's chats whole, so it counts them itself.
+ */
+export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("answer"),
+      descendantsByKind: z.record(
+        epicArtifactKindSchema,
+        z.number().int().nonnegative(),
+      ),
+      notLive: z.array(z.string().min(1)).max(EPIC_INDEX_MAX_SUMMARY_ARTIFACTS),
+    }),
+    unavailableSchema,
+  ]),
+);
+export type EpicIndexSummarizeSubtreesResponse = z.infer<
+  typeof epicIndexSummarizeSubtreesResponseSchema
+>;
+
+// ─── epic.index.firstOpenable ───────────────────────────────────────────────
+
+/**
+ * The first live artifact whose kind is in `kinds`, in tree order: depth
+ * first from the roots, each artifact before its children, siblings by
+ * `createdAt` ascending and then id ascending. Tree order follows `parentId`
+ * alone; folder rows are presentation and do not take part. Chats are not in
+ * this walk; the app holds them whole and places them itself.
+ */
+export const epicIndexFirstOpenableRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    kinds: kindSetSchema.min(1),
+  }),
+);
+export type EpicIndexFirstOpenableRequest = z.infer<
+  typeof epicIndexFirstOpenableRequestSchema
+>;
+
+/** `artifact` is `null` when the task holds none of those kinds. */
+export const epicIndexFirstOpenableResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("answer"),
+      artifact: epicIndexArtifactSchema.nullable(),
+    }),
+    unavailableSchema,
+  ]),
+);
+export type EpicIndexFirstOpenableResponse = z.infer<
+  typeof epicIndexFirstOpenableResponseSchema
+>;

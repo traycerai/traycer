@@ -4,14 +4,16 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeServerFrameSchemaV110,
   hostChatRecordsSubscribeServerFrameSchemaV111,
+  hostChatRecordsSubscribeServerFrameSchemaV112,
   type ChatRecordRemovalReason,
   type ChatRecordSummaryStreamV16,
-  type ChatRecordSummaryStreamV111,
+  type ChatRecordSummaryStreamV112,
   type HostChatRecordsSubscribeServerFrameV16,
   type HostChatRecordsSubscribeServerFrameV17,
   type HostChatRecordsSubscribeServerFrameV19,
   type HostChatRecordsSubscribeServerFrameV110,
   type HostChatRecordsSubscribeServerFrameV111,
+  type HostChatRecordsSubscribeServerFrameV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -55,13 +57,14 @@ export type ChatRecordDelta =
        *
        * `publicId` is required on the `@1.7` wire and absent below it, so the
        * key's presence says the frame stated it. The bot facts come from
-       * `@1.9`, the description from `@1.10` and the external conversation
-       * from `@1.11`; on an older stream they are absent.
+       * `@1.9`, the description from `@1.10`, the external conversation from
+       * `@1.11` and the parent kind from `@1.12`; on an older stream they are
+       * absent, and an absent parent kind reads as `unconfirmed`.
        */
       readonly record: ChatRecordSummaryStreamV16 &
         Partial<
           Pick<
-            ChatRecordSummaryStreamV111,
+            ChatRecordSummaryStreamV112,
             | "publicId"
             | "appearance"
             | "threadOf"
@@ -71,6 +74,7 @@ export type ChatRecordDelta =
             | "oldHistory"
             | "description"
             | "external"
+            | "parentKind"
           >
         >;
     }
@@ -123,7 +127,8 @@ type ParsedFrame =
         | HostChatRecordsSubscribeServerFrameV17
         | HostChatRecordsSubscribeServerFrameV19
         | HostChatRecordsSubscribeServerFrameV110
-        | HostChatRecordsSubscribeServerFrameV111;
+        | HostChatRecordsSubscribeServerFrameV111
+        | HostChatRecordsSubscribeServerFrameV112;
     }
   | { readonly success: false };
 
@@ -138,7 +143,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 11;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 12;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -160,8 +165,11 @@ function parseNegotiatedFrame(
   }
   // EXACT minors, never `>=`. An unsettled handshake (`null`) parses at
   // `@1.6`, the floor, which states no public id and no bot facts. `@1.9`
-  // adds the bot facts to the chat row, `@1.10` the description and `@1.11`
-  // the external conversation.
+  // adds the bot facts to the chat row, `@1.10` the description, `@1.11`
+  // the external conversation and `@1.12` the parent kind.
+  if (negotiated !== null && negotiated.minor === 12) {
+    return hostChatRecordsSubscribeServerFrameSchemaV112.safeParse(envelope);
+  }
   if (negotiated !== null && negotiated.minor === 11) {
     return hostChatRecordsSubscribeServerFrameSchemaV111.safeParse(envelope);
   }

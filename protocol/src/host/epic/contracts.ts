@@ -217,6 +217,7 @@ import {
   listChatRecordsResponseV110Schema,
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
+  listChatRecordsResponseV113Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -239,6 +240,16 @@ import {
   readThreadStartsRequestSchema,
   readThreadStartsResponseSchema,
 } from "@traycer/protocol/host/epic/thread-starts";
+import {
+  epicIndexFirstOpenableRequestSchema,
+  epicIndexFirstOpenableResponseSchema,
+  epicIndexResolvePathsRequestSchema,
+  epicIndexResolvePathsResponseSchema,
+  epicIndexSearchTitlesRequestSchema,
+  epicIndexSearchTitlesResponseSchema,
+  epicIndexSummarizeSubtreesRequestSchema,
+  epicIndexSummarizeSubtreesResponseSchema,
+} from "@traycer/protocol/host/epic/index-questions";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -2185,6 +2196,67 @@ export const epicListChatRecordsUpgradeV111ToV112 = defineUpgradePath<
   to: epicListChatRecordsV112.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// `@1.13` adds the required `parentKind`, what the chat's parent is. Request
+// unchanged from `@1.3`; a `@1.12` peer's schema strips the added key.
+export const epicListChatRecordsV113 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 13 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV113Schema,
+});
+
+/** A `@1.12` host has not confirmed what any row's parent is. */
+export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
+  typeof epicListChatRecordsV112,
+  typeof epicListChatRecordsV113
+>({
+  from: epicListChatRecordsV112.schemaVersion,
+  to: epicListChatRecordsV113.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "snapshot"
+      ? {
+          ...response,
+          chats: response.chats.map((chat) => ({
+            ...chat,
+            parentKind: "unconfirmed" as const,
+          })),
+        }
+      : response,
+});
+
+// The artifact index questions (`index-questions.ts`), answered by the
+// computer serving the task's index. Optional and off the released floor: a
+// host that predates them answers `E_HOST_UNSUPPORTED`, and still serves the
+// whole index on `epic.state.subscribe@1`.
+export const epicIndexResolvePathsV10 = defineRpcContract({
+  method: "epic.index.resolvePaths",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexResolvePathsRequestSchema,
+  responseSchema: epicIndexResolvePathsResponseSchema,
+});
+
+export const epicIndexSearchTitlesV10 = defineRpcContract({
+  method: "epic.index.searchTitles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexSearchTitlesRequestSchema,
+  responseSchema: epicIndexSearchTitlesResponseSchema,
+});
+
+export const epicIndexSummarizeSubtreesV10 = defineRpcContract({
+  method: "epic.index.summarizeSubtrees",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexSummarizeSubtreesRequestSchema,
+  responseSchema: epicIndexSummarizeSubtreesResponseSchema,
+});
+
+export const epicIndexFirstOpenableV10 = defineRpcContract({
+  method: "epic.index.firstOpenable",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexFirstOpenableRequestSchema,
+  responseSchema: epicIndexFirstOpenableResponseSchema,
 });
 
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the

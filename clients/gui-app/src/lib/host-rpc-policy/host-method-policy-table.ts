@@ -1538,6 +1538,12 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
   },
   "epic.resolveArtifactByPath": { ...LATEST_SCHEDULING, poll: null },
+  // The artifact index questions. Not polled: the index lane's level
+  // revisions and deletions signal say when an answer may have moved.
+  "epic.index.resolvePaths": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.searchTitles": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.summarizeSubtrees": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.firstOpenable": { ...LATEST_SCHEDULING, poll: null },
   "epic.searchArtifacts": { ...LATEST_SCHEDULING, poll: null },
   // The workspace context the decomposed lanes fetch at tab open. A read, so
   // `latest`; `poll: null` because it is refetched on EVENTS - a reconnect, or

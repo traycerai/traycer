@@ -972,9 +972,15 @@ import {
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
+  epicIndexResolvePathsV10,
+  epicIndexSearchTitlesV10,
+  epicIndexSummarizeSubtreesV10,
+  epicIndexFirstOpenableV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1123,7 +1129,9 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
+  epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
@@ -1542,6 +1550,7 @@ import {
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -10844,6 +10853,62 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capabilities: the artifact index questions
+  // (`epic/index-questions.ts`), answered by the computer serving the task's
+  // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
+  // index on `epic.state.subscribe@1`.
+  "epic.index.resolvePaths": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexResolvePathsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.searchTitles": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexSearchTitlesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.summarizeSubtrees": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexSummarizeSubtreesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.firstOpenable": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexFirstOpenableV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capability: durable host-backed archive toggle for a
   // chat OR terminal-agent record (single method keyed by id). The
   // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
@@ -11553,10 +11618,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key.
+  // conversation of a thread, each an optional added key. @1.13 says on each
+  // row what the chat's parent is (`parentKind`, required); a @1.12 peer's
+  // rows upgrade with `unconfirmed`.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11585,6 +11652,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.12 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -16806,6 +16878,29 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: { contract: epicStateSubscribeV17 },
       },
     },
+    // `@2` drops the artifact rows and tombstones, which ride
+    // `epic.index.subscribe`, and counts its own contiguous cursor; a `@1`
+    // cursor is never accepted on it. `@1` stays installed beside it. The
+    // client advertises `@1` only until it reads the index lane
+    // (`CLIENT_SERVED_STREAM_MAJORS`).
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicStateSubscribeV20 },
+      },
+    },
+  },
+  // The task's artifact index by coverage: levels read by row range, pinned
+  // ids, and the reader's read marks held for the connection
+  // (`epic/index-subscribe.ts`). Shares `epic.state.subscribe`'s source and
+  // authority. A peer without it serves the index on `epic.state.subscribe@1`.
+  "epic.index.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicIndexSubscribeV10 },
+      },
+    },
   },
   // `@1.0` shipped in cli-v1.3.0 and is frozen there. The durability legs this
   // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
@@ -17405,11 +17500,13 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // speaks @1.6; an older client is refused before it subscribes.
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
   // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
-  // bot's description and @1.11 the external conversation of a thread, each an
-  // optional key an older subscriber's schema strips.
+  // bot's description and @1.11 the external conversation of a thread, each
+  // an optional key an older subscriber's schema strips. @1.12 says what the
+  // chat's parent is (`parentKind`, required), a key an older subscriber's
+  // schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17421,6 +17518,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
+        12: { contract: hostChatRecordsSubscribeV112 },
       },
     },
   },

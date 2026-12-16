@@ -32,7 +32,7 @@ import * as Y from "yjs";
 // makes the next field added to this response fail HERE, at compile time, instead
 // of silently leaving the mock a shape no host can produce - which is exactly how
 // `docResident` slipped past this file.
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -105,20 +105,22 @@ interface Fixture {
   readonly listFailureCode: {
     value: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null;
   };
-  readonly records: ChatRecordSummaryV18[];
+  readonly records: ChatRecordSummaryV113[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -210,7 +212,7 @@ function newSession(): OpenedStoreForTest {
 function createFixture(
   initialListFailureCode: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null,
 ): Fixture {
-  const records: ChatRecordSummaryV18[] = [];
+  const records: ChatRecordSummaryV113[] = [];
   const listCalls = { value: 0 };
   const listFailureCode = { value: initialListFailureCode };
   const requestSeq = { value: 0 };
