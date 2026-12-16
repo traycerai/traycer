@@ -8,6 +8,7 @@ import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import type {
   ChatMessageDeliveryState,
@@ -24,6 +25,7 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import {
   useInitialChatHandoffStore,
   registerInitialChatHandoff,
+  selectInitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -45,6 +47,7 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import type { MainDraftHandBack } from "@/lib/persist/landing-sends-port";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -58,6 +61,24 @@ vi.mock("sonner", () => ({
 const hostSpine = vi.hoisted(() => ({
   contextUserId: null as string | null,
 }));
+
+/** Main's hand-back of a refused send, when a case stands one in. */
+const mainHandBack = vi.hoisted(() => ({
+  current: null as MainDraftHandBack | null,
+}));
+
+vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/persist/landing-sends-port")>();
+  return {
+    ...actual,
+    peekMainDraftHandBack: (messageId: string | null, actionId: string) =>
+      mainHandBack.current ?? actual.peekMainDraftHandBack(messageId, actionId),
+    consumeMainDraftHandBack: (messageId: string | null, actionId: string) =>
+      mainHandBack.current ??
+      actual.consumeMainDraftHandBack(messageId, actionId),
+  };
+});
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -297,10 +318,12 @@ function mountDriver(
   // only the first half, which is why the line read as correct.
   const getDraftBlobBridgeSupported = (): boolean =>
     handle.store.getState().draftBlobBridgeSupported;
+  const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
   renderHook(() =>
     useInitialChatHandoffDriver({
       handle,
       nodeId: CHAT_ID,
+      draftTarget,
       scope: SCOPE,
       profileUserId: USER_ID,
       // Read from the store at the moment of the resend, never a boolean
@@ -348,6 +371,7 @@ afterEach(() => {
   cleanup();
   for (const handle of handles) handle.dispose();
   writePersistedDeliveryRestoreAck(ADDRESS, null);
+  mainHandBack.current = null;
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
@@ -374,10 +398,12 @@ describe("follow-ups queued during task creation", () => {
     markSnapshotLoadedAndActable(first, false);
     markSnapshotLoadedAndActable(other, false);
     const getDraftBlobBridgeSupported = (): boolean => false;
+    const otherTarget = plainRestoreTarget(other.epicId, "another-chat");
     renderHook(() =>
       useInitialChatHandoffDriver({
         handle: other,
         nodeId: "another-chat",
+        draftTarget: otherTarget,
         scope: SCOPE,
         profileUserId: USER_ID,
         getDraftBlobBridgeSupported,
@@ -564,11 +590,12 @@ describe("follow-ups waiting for the first message's delivery", () => {
       expect(draftText()).toBe("first queued\nsecond queued\nunfinished input"),
     );
     expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
     renderHook(() =>
       useChatMessageDeliveryRestoreDriver({
         waitingForFollowUps: false,
         handle,
-        nodeId: CHAT_ID,
+        draftTarget,
         profileUserId: USER_ID,
       }),
     );
@@ -837,11 +864,13 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     const getDraftBlobBridgeSupported = (): boolean => false;
     const isQueueEditOpen = (): boolean =>
       queueEditOpenForChat(HOST_ID, EPIC_ID, CHAT_ID);
+    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
     return renderHook(
       (props: { readonly edit: QueueEditSession | null }) => {
         const waitingForFollowUps = useInitialChatHandoffDriver({
           handle,
           nodeId: CHAT_ID,
+          draftTarget,
           scope: SCOPE,
           profileUserId: USER_ID,
           getDraftBlobBridgeSupported,
@@ -849,7 +878,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
         });
         useChatMessageDeliveryRestoreDriver({
           handle,
-          nodeId: CHAT_ID,
+          draftTarget,
           profileUserId: USER_ID,
           waitingForFollowUps,
         });
@@ -953,10 +982,12 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     // there); the second sees none. That isolates the stale snapshot: the
     // second one's effect runs after the first has consumed the restoration it
     // was built from.
+    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
     renderHook(() => {
       useInitialChatHandoffDriver({
         handle,
         nodeId: CHAT_ID,
+        draftTarget,
         scope: SCOPE,
         profileUserId: USER_ID,
         getDraftBlobBridgeSupported,
@@ -965,6 +996,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
       useInitialChatHandoffDriver({
         handle,
         nodeId: CHAT_ID,
+        draftTarget,
         scope: SCOPE,
         profileUserId: USER_ID,
         getDraftBlobBridgeSupported,
@@ -986,3 +1018,205 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     ).toHaveLength(1);
   });
 });
+
+describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's hand-back", () => {
+  const REFUSED = {
+    clientActionId: "cai-1",
+    messageId: "msg-1",
+    content: textDoc("first message"),
+    browserAnnotations: [],
+    reason: "Refused",
+    displacedReason: "Refused",
+    reasonIsRemovedProfile: false,
+    stated: false,
+    worktreeIntent: null,
+  } as const;
+
+  function refuseOpeningWithFollowUps(): ChatSessionStoreHandle {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    return handle;
+  }
+
+  it("puts the follow-ups after the prompt Main handed back into the shown slot, not ahead of it", async () => {
+    const handle = refuseOpeningWithFollowUps();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("first message"), null);
+    const returnedId =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
+    if (returnedId === undefined || returnedId === null) {
+      throw new Error("expected a returned row");
+    }
+    mainHandBack.current = {
+      outcome: "slot",
+      returnedTo: {
+        address: { kind: "chat-composer", key: chatDraftKey(ADDRESS) },
+        draftId: returnedId,
+      },
+      holdsReturn: true,
+    };
+    mountDriver(handle, () => false);
+
+    act(() => {
+      handle.store.setState({ failedSendRestoration: REFUSED });
+    });
+
+    await waitFor(() =>
+      expect(draftText()).toBe("first message\nfirst queued\nsecond queued"),
+    );
+    expect(handle.store.getState().failedSendRestoration).toBeNull();
+    expect(selectFollowUps()).toEqual([]);
+  });
+
+  it("acknowledges nothing and writes nothing twice while the handoff will not release the follow-ups, then settles once it does", async () => {
+    const handle = refuseOpeningWithFollowUps();
+    const { attachFollowUps } = useInitialChatHandoffStore.getState();
+    useInitialChatHandoffStore.setState({ attachFollowUps: () => false });
+    mountDriver(handle, () => false);
+
+    act(() => {
+      handle.store.setState({ failedSendRestoration: REFUSED });
+    });
+    const written = "first message\nfirst queued\nsecond queued";
+    await waitFor(() => expect(draftText()).toBe(written));
+    expect(handle.store.getState().failedSendRestoration).not.toBeNull();
+    expect(selectFollowUps()).toHaveLength(2);
+
+    act(() => {
+      handle.store.setState({ acceptedActions: {} });
+    });
+    expect(draftText()).toBe(written);
+    expect(handle.store.getState().failedSendRestoration).not.toBeNull();
+
+    useInitialChatHandoffStore.setState({ attachFollowUps });
+    act(() => {
+      handle.store.setState({ acceptedActions: {} });
+    });
+    await waitFor(() =>
+      expect(handle.store.getState().failedSendRestoration).toBeNull(),
+    );
+    expect(draftText()).toBe(written);
+    expect(selectFollowUps()).toEqual([]);
+  });
+
+  it("holds only the restoration while a queue edit is open: the opening still goes out, and the prompt lands when the edit closes", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    attachTwoFollowUps();
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    const editOpen = (): boolean => true;
+    const editClosed = (): boolean => false;
+    const getDraftBlobBridgeSupported = (): boolean => false;
+    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+    const view = renderHook(
+      (props: { readonly isQueueEditOpen: () => boolean }) =>
+        useInitialChatHandoffDriver({
+          handle,
+          nodeId: CHAT_ID,
+          draftTarget,
+          scope: SCOPE,
+          profileUserId: USER_ID,
+          getDraftBlobBridgeSupported,
+          isQueueEditOpen: props.isQueueEditOpen,
+        }),
+      { initialProps: { isQueueEditOpen: editOpen } },
+    );
+
+    act(() => {
+      handle.store.setState({
+        failedSendRestoration: {
+          ...REFUSED,
+          clientActionId: "returned-1",
+          messageId: null,
+          content: textDoc("returned words"),
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        handle.store
+          .getState()
+          .pendingUserMessages.map((message) => message.messageId),
+      ).toContain("msg-1"),
+    );
+    expect(draftText()).toBe("");
+    expect(handle.store.getState().failedSendRestoration).not.toBeNull();
+
+    view.rerender({ isQueueEditOpen: editClosed });
+    await waitFor(() => expect(draftText()).toBe("returned words"));
+    expect(handle.store.getState().failedSendRestoration).toBeNull();
+  });
+});
+
+describe("initial-chat-handoff driver: a follow-up that cannot be sent meets a queue edit", () => {
+  it("keeps the follow-ups on the handoff while a queue edit is open, and puts them in the composer once when the edit closes", () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        {
+          text: "queued words",
+          messageId: "queued-1",
+          clientActionId: "queued-action-1",
+        },
+      ]);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    let editOpen = true;
+    mountDriver(handle, () => editOpen);
+
+    // The opening is accepted; the follow-up's send does not go out.
+    act(() => {
+      handle.store.setState({
+        sendSeededUserMessage: () => null,
+        messages: [
+          {
+            role: "user",
+            messageId: "msg-1",
+            sender: { type: "user", userId: USER_ID },
+            message: {
+              kind: "user",
+              content: textDoc("first message"),
+              browserAnnotations: [],
+            },
+            timestamp: 1,
+            sessionAnchor: null,
+          },
+        ],
+      });
+    });
+
+    expect(draftText()).toBe("");
+    expect(selectFollowUps().map((item) => item.messageId)).toEqual([
+      "queued-1",
+    ]);
+
+    editOpen = false;
+    act(() => {
+      useWorktreeIntentStagingStore.setState({});
+    });
+
+    expect(draftText()).toBe("queued words");
+    expect(selectFollowUps()).toEqual([]);
+  });
+});
+
+function selectFollowUps() {
+  return (
+    selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+      ?.followUps ?? []
+  );
+}

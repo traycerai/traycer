@@ -625,22 +625,29 @@ describe("<ProviderAutoJudgeSection />", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
-  const CLASSIFIER_WARNING =
-    "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations.";
+  it.each([
+    ["traycer", "Checks each command against your rules."],
+    [
+      "provider",
+      "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations.",
+    ],
+  ] as const)(
+    "describes the selected reviewer (%s) under the Select for a native provider",
+    (autoJudge, help) => {
+      guiHarnessesQueryMock.data = {
+        harnesses: [harnessRow({ nativeAutoJudge: true })],
+      };
 
-  it("shows the classifier-cost warning under the Select for a native provider", () => {
-    guiHarnessesQueryMock.data = {
-      harnesses: [harnessRow({ nativeAutoJudge: true })],
-    };
+      render(<ProviderAutoJudgeSection state={providerState({ autoJudge })} />);
 
-    render(<ProviderAutoJudgeSection state={providerState({})} />);
+      expect(screen.getByRole("combobox")).toBeTruthy();
+      expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
+        help,
+      );
+    },
+  );
 
-    expect(screen.getByRole("combobox")).toBeTruthy();
-    const warning = screen.getByTestId("provider-auto-judge-warning");
-    expect(warning.textContent).toBe(CLASSIFIER_WARNING);
-  });
-
-  it("omits the classifier-cost warning on the read-only line for a non-native provider", () => {
+  it("omits the reviewer description on the read-only line for a non-native provider", () => {
     guiHarnessesQueryMock.data = {
       harnesses: [harnessRow({ nativeAutoJudge: false })],
     };
@@ -648,10 +655,10 @@ describe("<ProviderAutoJudgeSection />", () => {
     render(<ProviderAutoJudgeSection state={providerState({})} />);
 
     expect(screen.getByTestId("provider-auto-judge-readonly")).toBeTruthy();
-    expect(screen.queryByTestId("provider-auto-judge-warning")).toBeNull();
+    expect(screen.queryByTestId("provider-auto-judge-help")).toBeNull();
   });
 
-  it("omits the classifier-cost warning on the unreadable panel", () => {
+  it("omits the reviewer description on the unreadable panel", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": { major: 9, minor: 1 },
       "providers.setAutoJudge": { major: 1, minor: 0 },
@@ -668,10 +675,10 @@ describe("<ProviderAutoJudgeSection />", () => {
     );
 
     expect(screen.getByTestId("provider-auto-judge-unreadable")).toBeTruthy();
-    expect(screen.queryByTestId("provider-auto-judge-warning")).toBeNull();
+    expect(screen.queryByTestId("provider-auto-judge-help")).toBeNull();
   });
 
-  it("omits the classifier-cost warning on the unsupported panel", () => {
+  it("omits the reviewer description on the unsupported panel", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": { major: 9, minor: 1 },
       "providers.list": { major: 9, minor: 1 },
@@ -687,7 +694,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     );
 
     expect(screen.getByTestId("provider-auto-judge-unsupported")).toBeTruthy();
-    expect(screen.queryByTestId("provider-auto-judge-warning")).toBeNull();
+    expect(screen.queryByTestId("provider-auto-judge-help")).toBeNull();
   });
 
   it("control: keeps showing the echo across a rerender when providers.list has not refetched", () => {

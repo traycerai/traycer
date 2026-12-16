@@ -97,7 +97,7 @@ export function useHostMethodSupportReader(
     hostId,
     readProcessHostRpcTierPlan(),
     null,
-    useAppServingDecision(),
+    useAppServingDecision(method),
     environmentId,
   );
   return useCallback(

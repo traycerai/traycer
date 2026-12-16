@@ -1,3 +1,5 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -6,8 +8,10 @@ import {
 } from "@/lib/persist/preference-storage";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
+  acknowledgeDesktopDraftRestore,
   desktopLandingSends,
   consumeMainDraftHandBack,
+  peekMainDraftHandBack,
   desktopQueueEditProofTargets,
   observeDesktopChatDraftSends,
   observeDesktopQueueEditDrafts,
@@ -23,8 +27,14 @@ import {
   hasSavedLandingRecovery,
   useLandingSendStamps,
   type DesktopDraftDelivery,
+  type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
+import {
+  composerShowsHandBack,
+  useComposerDraftProjection,
+} from "@/stores/composer/composer-draft-store";
 import type {
+  ChatDraftRestoreClaim,
   ChatDraftTakeProjection,
   QueueEditDraftEvidence,
   QueueEditDraftProof,
@@ -1280,8 +1290,8 @@ export interface SentChatMessageAction {
 }
 
 /**
- * A withdrawn opening's prompt, taken for the composer by
- * `takeMessageDeliveryRestoration`.
+ * A withdrawn opening's prompt, read for the composer by
+ * `peekMessageDeliveryRestoration`.
  */
 export interface MessageDeliveryRestoration {
   readonly messageId: string;
@@ -1725,7 +1735,7 @@ export interface ChatSessionState {
    * not a setup-failure restore. When it turns `withdrawn`, every such copy is
    * dropped in the same update that seats it, and what goes back to the
    * composer is the view's own `restore`, through
-   * `takeMessageDeliveryRestoration`.
+   * `peekMessageDeliveryRestoration`.
    */
   readonly messageDelivery: ChatMessageDeliveryV142 | null;
   /**
@@ -2768,8 +2778,17 @@ export interface ChatSessionState {
    *
    * Always `null` for a message the host's delivery view names
    * ({@link ChatSessionState.messageDelivery}): the view restores that one.
+   * Also `null`, with every slot left as it was, while the send still waits on
+   * the desktop to settle its draft take
+   * ({@link setupFailedRestorationAwaitsCustody}).
    */
   takeSetupFailedRestoration: (messageId: string) => JsonContent | null;
+  /**
+   * What {@link ChatSessionState.takeSetupFailedRestoration} would hand back
+   * for `messageId`, read without clearing any slot: a restore reads it,
+   * lands it, and only then takes it.
+   */
+  peekSetupFailedRestoration: (messageId: string) => JsonContent | null;
   /**
    * The withdrawn opening's prompt, for the composer - once, and only when this
    * client is the one to restore it: the view says `withdrawn` with a
@@ -2782,14 +2801,46 @@ export interface ChatSessionState {
    * one that opens the chat afterwards does not push an old prompt into a
    * composer that has moved on.
    *
-   * Taking it marks the message handled, retracts the blob acks its images
-   * rode on - the host may have withdrawn it for bytes it no longer holds - and
-   * says why it came back, as the restoration slot does. A withdrawal with
-   * nothing to restore (an agent's opening, or one a later message already
-   * released) is marked handled and returns `null`. The caller acknowledges
-   * with `messageDeliveryRestored` once the composer has it.
+   * Reading it consumes nothing: the prompt stays claimable until
+   * {@link ChatSessionState.settleMessageDeliveryRestoration}. A withdrawal
+   * with nothing to restore (an agent's opening, or one a later message
+   * already released) is marked handled and returns `null`.
    */
-  takeMessageDeliveryRestoration: () => MessageDeliveryRestoration | null;
+  peekMessageDeliveryRestoration: () => MessageDeliveryRestoration | null;
+  /**
+   * A peeked prompt that landed: in this window's composer (`restoredHere`),
+   * or in the slot another window's restore claimed first. Marks the message
+   * handled and retracts the blob acks its images rode on - the host may have
+   * withdrawn it for bytes it no longer holds - and, when it landed here, says
+   * why it came back, as the restoration slot does. The caller acknowledges
+   * with `messageDeliveryRestored` only for a prompt restored here.
+   */
+  settleMessageDeliveryRestoration: (
+    restoration: MessageDeliveryRestoration,
+    restoredHere: boolean,
+  ) => void;
+  /**
+   * Registers what a mounted composer of this chat would restore into now
+   * (`null` while it cannot take a restore), until the returned call; bound
+   * in the commit that mounts it, so no frame can find a mounted composer
+   * unregistered. A draft main hands back after a reconnect is called
+   * restored only when one of these shows its slot, waits while one cannot
+   * take a restore yet, and is given as a copy when none is mounted.
+   */
+  bindComposerRestoreTarget: (
+    resolve: () => ChatDraftAddress | null,
+  ) => () => void;
+  /**
+   * What a restore into this chat's composer claims on this device: the
+   * withdrawn message (`message-delivery`), the setup interruption
+   * (`setup-interruption`), the refused send (`refused-send`) or the handoff
+   * opening whose follow-ups go back (`handoff-follow-ups`) `id` names.
+   * `null` without a signed-in owner.
+   */
+  draftRestoreClaim: (
+    kind: ChatDraftRestoreClaim["kind"],
+    id: string,
+  ) => ChatDraftRestoreClaim | null;
   setCurrentComposerSettings: (settings: ChatRunSettings) => void;
   dispose: () => void;
 }
@@ -4310,6 +4361,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           epicId: options.epicId,
           chatId: options.chatId,
         };
+  const draftRestoreClaim = (
+    kind: ChatDraftRestoreClaim["kind"],
+    id: string,
+  ): ChatDraftRestoreClaim | null =>
+    chatDraftScope === null ? null : { ...chatDraftScope, kind, id };
+  /** Main keeps the restored row for the withdrawn message until this lands. */
+  const acknowledgeDeliveryRestoreClaim = (messageId: string): void => {
+    const claim = draftRestoreClaim("message-delivery", messageId);
+    if (claim !== null) acknowledgeDesktopDraftRestore(claim);
+  };
   const noteSendAck = (
     action: PendingChatAction | null,
     status: "accepted" | "rejected",
@@ -5287,7 +5348,7 @@ export function createChatSessionStoreWithNotificationDependencies(
    * the ones this store WATCHED. A client that watched a withdrawal takes the
    * prompt back even if another device already claimed it: this one was showing
    * the row, so the prompt returning to its composer is what the user saw
-   * happen. See `takeMessageDeliveryRestoration`.
+   * happen. See `peekMessageDeliveryRestoration`.
    */
   const watchedMessageDeliveryIds = ownedStateAccount.createPrivateStringSet(
     "watchedMessageDeliveryIds",
@@ -5355,6 +5416,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         { epicId: options.epicId, chatId: options.chatId },
         null,
       );
+      acknowledgeDeliveryRestoreClaim(marker.messageId);
       return null;
     }
     const clientActionId = uuidv4();
@@ -5390,16 +5452,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     get: ChatSessionGetState,
     clientActionId: string,
   ): void => {
-    if (
-      get().unacknowledgedDeliveryRestore?.clientActionId !== clientActionId
-    ) {
-      return;
-    }
+    const marker = get().unacknowledgedDeliveryRestore;
+    if (marker === null || marker.clientActionId !== clientActionId) return;
     set(() => ({ unacknowledgedDeliveryRestore: null }));
     writePersistedDeliveryRestoreAck(
       { epicId: options.epicId, chatId: options.chatId },
       null,
     );
+    acknowledgeDeliveryRestoreClaim(marker.messageId);
   };
 
   const closeStreamClient = (): void => {
@@ -5738,6 +5798,102 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    /** What each mounted composer of this chat would restore into now. */
+    const composerRestoreTargets = new Set<() => ChatDraftAddress | null>();
+    /**
+     * Takes main put back in a slot after a reconnect whose hand-back waits
+     * to be judged: the composers of this chat mounted here take no restore
+     * yet, or main holds the draft in a composer's slot and the projection
+     * here does not show it yet. Judged again when a composer binds or
+     * unbinds or a projection lands. Each keeps the desktop clear revision it
+     * first waited under.
+     */
+    const pendingResumedHandBacks = new Map<
+      string,
+      {
+        readonly take: ChatDraftTakeProjection;
+        readonly clearRevision: number | null;
+      }
+    >();
+    const resumedHandBackShown = (
+      handBack: MainDraftHandBack | null,
+    ): "shown" | "hidden" | "pending" => {
+      if (handBack === null || composerRestoreTargets.size === 0)
+        return "hidden";
+      const verdicts = [...composerRestoreTargets].flatMap((resolve) => {
+        const address = resolve();
+        return address === null
+          ? []
+          : [composerShowsHandBack(address, handBack)];
+      });
+      if (verdicts.includes("shown")) return "shown";
+      return verdicts.length === 0 || verdicts.includes("pending")
+        ? "pending"
+        : "hidden";
+    };
+    /**
+     * A draft main put back in a slot after a reconnect: restored only where
+     * a composer of this chat shows it; a slot none shows is kept as a copy to
+     * take, not called restored. Main is read again at each judgement: the
+     * draft can leave the slot while the composer is still opening.
+     */
+    const settleResumedHandBack = (
+      take: ChatDraftTakeProjection,
+      clearRevision: number | null,
+    ): void => {
+      const shown = resumedHandBackShown(
+        peekMainDraftHandBack(take.messageId, take.actionId),
+      );
+      if (shown === "pending") {
+        pendingResumedHandBacks.set(take.actionId, { take, clearRevision });
+        return;
+      }
+      pendingResumedHandBacks.delete(take.actionId);
+      consumeMainDraftHandBack(take.messageId, take.actionId);
+      if (shown === "hidden") {
+        // A clear applied since removed the hand-back on purpose: no copy
+        // brings back what it cleared.
+        if (currentDesktopClearRevision() !== clearRevision) return;
+        const copy = submittedSendCopy(
+          take.actionId,
+          take.submitted,
+          captureAccountWriteLifetime(),
+        );
+        if (copy !== null)
+          set((current) => ({
+            errorNotices: appendErrorNotice(
+              current.errorNotices,
+              unrecoverableSendNotice(copy),
+              current.deliveredNoticeActionIds,
+            ),
+            lastCopyPrompts: recordLastCopyPrompt(
+              current.lastCopyPrompts,
+              copy,
+            ),
+          }));
+        return;
+      }
+      set((current) => ({
+        errorNotices: appendErrorNotice(
+          current.errorNotices,
+          {
+            code: SEND_RESTORED_NOTICE_CODE,
+            message:
+              "Message was not confirmed after reconnect. Your draft was restored.",
+            severity: "warning",
+            clientActionId: take.actionId,
+          },
+          current.deliveredNoticeActionIds,
+        ),
+      }));
+    };
+    const reviewPendingResumedHandBacks = (): void => {
+      if (disposed) return;
+      for (const { take, clearRevision } of [
+        ...pendingResumedHandBacks.values(),
+      ])
+        settleResumedHandBack(take, clearRevision);
+    };
     let resumedDraftDeadlineTimer: number | null = null;
     const resumedDraftDeadlinePassed = (
       take: ChatDraftTakeProjection,
@@ -5772,22 +5928,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         returnDesktopDraftTake(scope, take.messageId, {
           clientActionId: take.actionId,
           fromChat: true,
-        }) === "slot"
-      ) {
-        set((current) => ({
-          errorNotices: appendErrorNotice(
-            current.errorNotices,
-            {
-              code: SEND_RESTORED_NOTICE_CODE,
-              message:
-                "Message was not confirmed after reconnect. Your draft was restored.",
-              severity: "warning",
-              clientActionId: take.actionId,
-            },
-            current.deliveredNoticeActionIds,
-          ),
-        }));
-      }
+        }) !== "slot"
+      )
+        return;
+      settleResumedHandBack(take, currentDesktopClearRevision());
     };
 
     const reviewResumedDraftTakes = (): void => {
@@ -5909,21 +6053,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         const state = get();
         if (adoptDisplacedCustody(actionId)) continue;
         if (state.deliveredLastCopyActionIds.has(actionId)) continue;
-        const draft = parseMirroredDraftRow(submitted);
-        const content = jsonContentRecordV100.schema.safeParse(draft?.content);
-        if (!content.success) continue;
-        const refused: UnrecoverableSend = {
-          clientActionId: actionId,
-          content: content.data,
-          browserAnnotations: parseBrowserAnnotationRecords(
-            draft?.browserAnnotations,
-          ),
-          circumstance: "A message was not confirmed after reconnect",
-          reasonIsRemovedProfile: false,
-          account: EMPTY_DEAD_SEND_ACCOUNT,
-          lifetime,
-          mainDisplaced: true,
-        };
+        const copy = submittedSendCopy(actionId, submitted, lifetime);
+        if (copy === null) continue;
+        const refused: UnrecoverableSend = { ...copy, mainDisplaced: true };
         set({
           errorNotices: appendErrorNotice(
             state.errorNotices,
@@ -6461,8 +6593,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           // never delivers is precisely the failure the gate exists for.
           preSnapshotRetries: null,
           transcriptBaselineEpoch,
-          worktreeBinding: frame.snapshot.worktreeBinding,
-          missingWorktreePaths: frame.snapshot.missingWorktreePaths,
+          // A transcript snapshot decodes the workspace again. Keep equal
+          // inputs stable for the composer's folder controls and fork action.
+          worktreeBinding: replaceEqualDeep(
+            state.worktreeBinding,
+            frame.snapshot.worktreeBinding,
+          ),
+          missingWorktreePaths: replaceEqualDeep(
+            state.missingWorktreePaths,
+            frame.snapshot.missingWorktreePaths,
+          ),
           liveAssistantMessage: liveAssistantForTurnStateFrame({
             current: state.liveAssistantMessage,
             previousTurnId,
@@ -10942,7 +11082,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const restore = withDisplacedCustody(recovery.restore, mainDisplaced);
       const mainKeptPrompt =
         closing &&
-        consumeMainDraftHandBack(recovery.messageId, recovery.clientActionId);
+        consumeMainDraftHandBack(
+          recovery.messageId,
+          recovery.clientActionId,
+        ) !== null;
       // ONE account for all three outcomes, computed BEFORE the updater so the
       // caller can have the same sentence the notice got. The notice path
       // already rendered an account; the restoration path stored the host's
@@ -14331,6 +14474,9 @@ export function createChatSessionStoreWithNotificationDependencies(
     const unsubscribeSweptObserver = useWorktreeIntentStagingStore.subscribe(
       observeSweptForLiveConsumers,
     );
+    const stopResumedHandBackReview = useComposerDraftProjection.subscribe(
+      reviewPendingResumedHandBacks,
+    );
     const stopDisplacedRecovery = desktopLandingSends()
       ? useLandingSendStamps.subscribe(({ view }, previous) => {
           if (
@@ -16286,6 +16432,17 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         });
       },
+      peekSetupFailedRestoration: (messageId) => {
+        const state = get();
+        if (
+          messageDeliveryNames(state.messageDelivery, messageId) ||
+          state.queue.items.some(
+            (item) => item.kind === "prompt" && item.messageId === messageId,
+          )
+        )
+          return null;
+        return setupFailedRestorationMatch(state, messageId)?.restored ?? null;
+      },
       takeSetupFailedRestoration: (messageId) => {
         const state = get();
         // The host's delivery view is this message's one restorer (see
@@ -16310,26 +16467,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           (item) => item.kind === "prompt" && item.messageId === messageId,
         );
         if (stillQueued) return null;
-        // A send with no restore copy (a person's reaction) was never the
-        // composer's, so nothing of it goes back there.
-        const pendingUserMatch = state.pendingUserMessages.find(
-          (message) =>
-            message.messageId === messageId && message.restore !== null,
-        );
-        const pendingActionMatch = findRestorableSendByMessageId(
-          Object.values(state.pendingActions),
-          messageId,
-        );
-        const acceptedActionMatch = findRestorableSendByMessageId(
-          Object.values(state.acceptedActions),
-          messageId,
-        );
-        const restored =
-          pendingUserMatch?.content ??
-          pendingActionMatch?.content ??
-          acceptedActionMatch?.content ??
-          null;
-        if (restored === null) return null;
+        const match = setupFailedRestorationMatch(state, messageId);
+        if (match === null) return null;
+        const {
+          restored,
+          pendingUserMatch,
+          pendingActionMatch,
+          acceptedActionMatch,
+        } = match;
         // Clear every restorable slot in lockstep so a duplicate
         // `setup.failed` event cannot double-restore. The action records
         // themselves stay in place - only their `restore` slot is
@@ -16372,7 +16517,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         forgetRefusedContentBlobAcks(options.hostId, restored);
         return restored;
       },
-      takeMessageDeliveryRestoration: () => {
+      peekMessageDeliveryRestoration: () => {
         const state = get();
         const delivery = state.messageDelivery;
         if (delivery === null) return null;
@@ -16406,13 +16551,37 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           return null;
         }
+        return {
+          messageId,
+          revision: delivery.revision,
+          content: withdrawn.restore.content,
+        };
+      },
+      bindComposerRestoreTarget: (resolve) => {
+        composerRestoreTargets.add(resolve);
+        queueMicrotask(reviewPendingResumedHandBacks);
+        return () => {
+          composerRestoreTargets.delete(resolve);
+          // With no composer left to show it, a waiting return settles as a
+          // copy; another composer still resolving keeps it waiting.
+          queueMicrotask(reviewPendingResumedHandBacks);
+        };
+      },
+      draftRestoreClaim,
+      settleMessageDeliveryRestoration: (restoration, restoredHere) => {
+        const { messageId, content } = restoration;
+        if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
-        const content = withdrawn.restore.content;
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the
         // memo that said it did.
         forgetRefusedContentBlobAcks(options.hostId, content);
+        const delivery = get().messageDelivery;
+        const withdrawn =
+          delivery?.messageId === messageId ? delivery.state : null;
+        if (!restoredHere || withdrawn?.phase !== "withdrawn") return;
+        const { reason } = withdrawn;
         // The restoration slot's feedback, spoken the same way: the prompt is
         // back in the composer and this is why.
         set((current) => ({
@@ -16420,18 +16589,18 @@ export function createChatSessionStoreWithNotificationDependencies(
             current.errorNotices,
             {
               code: SEND_RESTORED_NOTICE_CODE,
-              message: withdrawn.reason,
+              message: reason,
               severity: "warning",
               clientActionId: uuidv4(),
             },
             current.deliveredNoticeActionIds,
           ),
         }));
-        return { messageId, revision: delivery.revision, content };
       },
       dispose: () => {
         if (disposed) return;
         stopDisplacedRecovery?.();
+        stopResumedHandBackReview();
         if (resumedDraftDeadlineTimer !== null)
           window.clearTimeout(resumedDraftDeadlineTimer);
         unsubscribeSendTimings?.();
@@ -18844,7 +19013,7 @@ function reconcileBackgroundStopAll(
  *     bytes are re-uploaded under it and the drain resumes - while this arm
  *     answers the user ABANDONING one, so the row goes and its content returns
  *     to the composer as the only copy left.
- *  5. A WITHDRAWN OPENING (`takeMessageDeliveryRestoration`). The host hands the
+ *  5. A WITHDRAWN OPENING (`settleMessageDeliveryRestoration`). The host hands the
  *     prompt back through its delivery view, and it can withdraw one for bytes
  *     it no longer holds (`missingHashes`). Retracted over the whole document
  *     rather than those hashes alone, by the asymmetry below: the view's code is
@@ -18871,6 +19040,104 @@ function forgetRefusedContentBlobAcks(
   content: JsonContent,
 ): void {
   invalidateDraftBlobConfirmations(hostId, blobHashesFromContent(content));
+}
+
+/**
+ * The restore copy `setup.failed` hands back for `messageId`, and every slot
+ * holding it. `null` while a desktop take still holds its custody: the
+ * rejection that settles the take needs this send's restore copy and action
+ * id to hand the draft back through main. A send with no restore copy (a
+ * person's reaction) was never the composer's, so nothing of it goes back.
+ */
+function setupFailedRestorationMatch(
+  state: Pick<
+    ChatSessionState,
+    "pendingUserMessages" | "pendingActions" | "acceptedActions"
+  >,
+  messageId: string,
+) {
+  if (setupFailedRestorationAwaitsCustody(state, messageId)) return null;
+  const pendingUserMatch = state.pendingUserMessages.find(
+    (message) => message.messageId === messageId && message.restore !== null,
+  );
+  const pendingActionMatch = findRestorableSendByMessageId(
+    Object.values(state.pendingActions),
+    messageId,
+  );
+  const acceptedActionMatch = findRestorableSendByMessageId(
+    Object.values(state.acceptedActions),
+    messageId,
+  );
+  const restored =
+    pendingUserMatch?.content ??
+    pendingActionMatch?.content ??
+    acceptedActionMatch?.content ??
+    null;
+  return restored === null
+    ? null
+    : { restored, pendingUserMatch, pendingActionMatch, acceptedActionMatch };
+}
+
+/** A draft main took for a send, as a copy the user can take back. */
+function submittedSendCopy(
+  actionId: string,
+  submitted: string,
+  lifetime: AccountWriteLifetime,
+): UnrecoverableSend | null {
+  const draft = parseMirroredDraftRow(submitted);
+  const content = jsonContentRecordV100.schema.safeParse(draft?.content);
+  if (!content.success) return null;
+  return {
+    clientActionId: actionId,
+    content: content.data,
+    browserAnnotations: parseBrowserAnnotationRecords(
+      draft?.browserAnnotations,
+    ),
+    circumstance: "A message was not confirmed after reconnect",
+    reasonIsRemovedProfile: false,
+    account: EMPTY_DEAD_SEND_ACCOUNT,
+    lifetime,
+  };
+}
+
+/**
+ * Whether a send of `messageId` still waits on the desktop to settle the draft
+ * it took. Its restore copy records a take (`draftDeliveries`, an empty list
+ * included), and the host has not confirmed the message: `messageAccepted`, or
+ * another confirmation door for an accepted record. An accepted `actionAck`
+ * only says the host received the frame. While this holds, a setup failure
+ * does not restore the send. The rejection or reconcile that settles the take
+ * hands the draft back through main, which holds the lease the take left at
+ * the composer's slot.
+ */
+export function setupFailedRestorationAwaitsCustody(
+  state: Pick<
+    ChatSessionState,
+    "pendingUserMessages" | "pendingActions" | "acceptedActions"
+  >,
+  messageId: string,
+): boolean {
+  const takes = (restore: ChatSendRestore | null): boolean =>
+    restore?.draftDeliveries !== undefined;
+  return (
+    state.pendingUserMessages.some(
+      (message) => message.messageId === messageId && takes(message.restore),
+    ) ||
+    Object.values(state.pendingActions).some(
+      (action) =>
+        action.action === "send" &&
+        action.messageId === messageId &&
+        !action.messageConfirmedByHost &&
+        takes(action.restore),
+    ) ||
+    Object.values(state.acceptedActions).some(
+      (action) =>
+        action.action === "send" &&
+        action.messageId === messageId &&
+        !action.confirmedByHost &&
+        takes(action.restore),
+    )
+  );
 }
 
 /**

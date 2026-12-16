@@ -1592,8 +1592,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // interval here would re-fetch megabytes to re-learn a constant.
   "epic.readChatAttachment": { ...LATEST_SCHEDULING, poll: null },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
-  // like the image read, so nothing polls it. Up to 16 MiB in one response, so
-  // it declares the same two-minute budget `drafts.putBlob` does.
+  // like the image read, so nothing polls it. Its 64 MiB cap needs the same
+  // response budget as `drafts.putBlob`.
   "epic.readChatFile": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
@@ -2845,11 +2845,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // The tab refetches on mount and on its own refresh; a cadence here would
   // wake the host for a log that grows only while an Auto mode turn runs.
   "autoJudge.listRecent": { ...LATEST_SCHEDULING, poll: null },
-  // The host's live "Allow in this chat" passes (Permissions ▸ Allowed). Not
-  // polled here: the tab re-reads on its own only while the host is still
-  // filling the list.
+  // The host's live allows (Permissions ▸ Allowed). Not polled here: the tab
+  // re-reads on its own only while the host is still filling the list.
   "permissionAllows.list": { ...LATEST_SCHEDULING, poll: null },
   "permissionAllows.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "permissionAllows.removeRule": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

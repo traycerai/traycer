@@ -222,18 +222,23 @@ vi.mock("@/components/settings/panels/permissions/rules-tab", () => ({
 }));
 vi.mock("@/components/settings/panels/permissions/activity-tab", () => ({
   ActivityTab: (props: {
-    readonly onAllowFromNowOn: (draft: SettingsRuleDraft) => void;
+    readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
     readonly onFixInJudge: () => void;
   }): ReactNode => (
     <div data-testid="activity-body">
-      <button
-        type="button"
-        onClick={() =>
-          props.onAllowFromNowOn({ section: "allow", text: "from activity" })
-        }
-      >
-        stub allow
-      </button>
+      {props.onAllowFromNowOn === null ? null : (
+        <button
+          type="button"
+          onClick={() =>
+            props.onAllowFromNowOn?.({
+              section: "allow",
+              text: "from activity",
+            })
+          }
+        >
+          stub allow
+        </button>
+      )}
       <button type="button" onClick={props.onFixInJudge}>
         stub fix
       </button>
@@ -721,7 +726,7 @@ describe("PermissionsSettingsPanel", () => {
       );
     });
 
-    it("shows the Allowed tab, as Judge, only when the Team's matching computer is this window's", () => {
+    it("shows the Allowed and Activity tabs, as Judge, only when the Team's matching computer is this window's, with no account-rule draft from Activity", async () => {
       physicalHostFixture.current = "host-a";
       placementFixtures.byHostId.set(
         "host-a",
@@ -731,7 +736,9 @@ describe("PermissionsSettingsPanel", () => {
 
       expect(screen.getByTestId("permissions-tab-allowed")).not.toBeNull();
       expect(screen.getByTestId("permissions-tab-judge")).not.toBeNull();
-      expect(screen.queryByTestId("permissions-tab-activity")).toBeNull();
+      await userEvent.click(screen.getByTestId("permissions-tab-activity"));
+      expect(screen.getByTestId("activity-body")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "stub allow" })).toBeNull();
     });
 
     it("hides the Allowed tab while following a remote computer with a matching Team binding", () => {
@@ -744,6 +751,7 @@ describe("PermissionsSettingsPanel", () => {
       renderPicked();
 
       expect(screen.queryByTestId("permissions-tab-allowed")).toBeNull();
+      expect(screen.queryByTestId("permissions-tab-activity")).toBeNull();
       expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
     });
 

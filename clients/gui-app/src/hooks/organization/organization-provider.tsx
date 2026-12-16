@@ -103,7 +103,7 @@ export function OrganizationProvider({
     hostId,
     readProcessHostRpcTierPlan(),
     null,
-    useAppServingDecision(),
+    useAppServingDecision("organization.read"),
     null,
   );
   const accountUserId = useAuthStore(

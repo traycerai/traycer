@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { expect, it } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -23,6 +21,8 @@ import {
   dispatchCaptured,
   mountEchoHost,
   parkComposerProjection,
+  savedComposerState,
+  savedLease,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -67,36 +67,6 @@ async function syncedChat(sendFirst: boolean) {
   await main.flush();
   expect(host.upserts.map((write) => write.draftId)).toContain(deleted);
   return { ...started, host, deleted, messageId };
-}
-
-interface SavedComposerState {
-  readonly drafts: Record<string, string | undefined>;
-  readonly draftSlotsByAddress: Record<
-    string,
-    { draftId: string; used: boolean; released?: boolean } | undefined
-  >;
-}
-
-/** The composer record state main has saved, once main has written what it holds. */
-async function savedComposerState(main: {
-  flush: () => Promise<void>;
-  directory: string;
-}): Promise<SavedComposerState> {
-  await main.flush();
-  const record = JSON.parse(
-    await readFile(
-      join(main.directory, "composer-drafts-by-task.json"),
-      "utf8",
-    ),
-  ) as { body: { state: SavedComposerState } };
-  return record.body.state;
-}
-
-/** The lease main's saved composer record holds for the test's chat. */
-async function savedLease(main: Parameters<typeof savedComposerState>[0]) {
-  return (await savedComposerState(main)).draftSlotsByAddress[
-    chatDraftKey(address)
-  ];
 }
 
 /** The test chat's row in main's saved composer record. */

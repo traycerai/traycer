@@ -8,7 +8,9 @@ import type {
   PermissionAllowsListResponse,
   PermissionAllowsRemoveRequest,
   PermissionAllowsRemoveResponse,
+  PermissionAllowsRemoveRuleRequest,
 } from "@traycer/protocol/host/permission-allows/contracts";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
@@ -23,7 +25,8 @@ const FILLING_POLL_MS = 3_000;
 
 /**
  * `permissionAllows.list` on the surface's host: every live "Allow in this
- * chat" the viewer may act on, newest first. Refetched on every mount, because
+ * chat" and "Always allow" rule the viewer may act on, newest first. A host
+ * that predates rules answers at 1.0 and lists chat passes only. Refetched on every mount, because
  * allows come and go while the tab is closed, and re-read every few seconds
  * only while the host says the list is not `complete` yet.
  */
@@ -61,38 +64,77 @@ export function usePermissionAllowsQuery(): UseQueryResult<
   return query;
 }
 
+interface RemovalContext {
+  readonly hostId: string | null;
+}
+
 /**
- * Takes one allow back. Stays pending until the list has been re-read, so the
- * removed row leaves the table while its button still shows the spinner.
- * `hostId` is captured in `onMutate` so the re-read is the host that was asked.
+ * Both removals stay pending until the list has been re-read, so the removed
+ * row leaves the table while its button still shows the spinner. `hostId` is
+ * captured in `onMutate` so the re-read is the host that was asked.
  */
+function useRemovalOptions(client: HostClient<HostRpcRegistry>): {
+  readonly onMutate: () => RemovalContext;
+  readonly onSuccess: (
+    data: unknown,
+    variables: unknown,
+    ctx: RemovalContext,
+  ) => Promise<void>;
+  readonly onError: (error: HostRpcError) => void;
+} {
+  const queryClient = useQueryClient();
+  return {
+    onMutate: () => ({ hostId: client.getActiveHostId() ?? null }),
+    onSuccess: (_data, _variables, ctx) =>
+      queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          ctx.hostId,
+          "permissionAllows.list",
+        ),
+      }),
+    onError: (error) =>
+      toastFromHostError(error, "Couldn't remove the allowed action."),
+  };
+}
+
+/** Takes one "Allow in this chat" back. */
 export function usePermissionAllowRemoveMutation(): UseMutationResult<
   PermissionAllowsRemoveResponse,
   HostRpcError,
   PermissionAllowsRemoveRequest,
-  { readonly hostId: string | null }
+  RemovalContext
 > {
   const client = useHostClient();
-  const queryClient = useQueryClient();
+  const options = useRemovalOptions(client);
   return useHostMutation<
     HostRpcRegistry,
     "permissionAllows.remove",
-    { readonly hostId: string | null }
+    RemovalContext
   >({
     client,
     method: "permissionAllows.remove",
     mapVariables: (variables) => variables,
-    options: {
-      onMutate: () => ({ hostId: client.getActiveHostId() ?? null }),
-      onSuccess: (_data, _variables, ctx) =>
-        queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.methodScope(
-            ctx.hostId,
-            "permissionAllows.list",
-          ),
-        }),
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't remove the allowed action."),
-    },
+    options,
+  });
+}
+
+/** Removes one of the viewer's "Always allow" rules. */
+export function usePermissionAllowRemoveRuleMutation(): UseMutationResult<
+  PermissionAllowsRemoveResponse,
+  HostRpcError,
+  PermissionAllowsRemoveRuleRequest,
+  RemovalContext
+> {
+  const client = useHostClient();
+  const options = useRemovalOptions(client);
+  return useHostMutation<
+    HostRpcRegistry,
+    "permissionAllows.removeRule",
+    RemovalContext
+  >({
+    client,
+    method: "permissionAllows.removeRule",
+    mapVariables: (variables) => variables,
+    options,
   });
 }

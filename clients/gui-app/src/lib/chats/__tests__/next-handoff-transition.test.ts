@@ -57,6 +57,7 @@ function makeCtx(
     acceptedActions: {},
     messages: [],
     failedSendRestoration: null,
+    restorationHeld: false,
     deliveryMessageId: null,
     ...overrides,
   };
@@ -249,9 +250,7 @@ describe("nextHandoffTransition", () => {
     });
     expect(nextHandoffTransition(handoff, ctx)).toEqual({
       kind: "restoreAndAckFailed",
-      clientActionId: "action-1",
-      content: CONTENT,
-      browserAnnotations: [],
+      restoration: ctx.failedSendRestoration,
     });
   });
 
@@ -271,9 +270,57 @@ describe("nextHandoffTransition", () => {
     });
     expect(nextHandoffTransition(null, ctx)).toEqual({
       kind: "restoreAndAckFailed",
+      restoration: ctx.failedSendRestoration,
+    });
+  });
+});
+
+describe("nextHandoffTransition: a held restoration", () => {
+  const FAILED = {
+    clientActionId: "action-1",
+    messageId: null,
+    content: CONTENT,
+    browserAnnotations: [],
+    reason: "Rejected",
+    displacedReason: "Rejected",
+    worktreeIntent: null,
+    reasonIsRemovedProfile: false,
+    stated: false,
+  };
+
+  it("skips restoreAndAckFailed, so an unrelated waiting handoff still sends", () => {
+    const handoff = makeHandoff({
+      status: "waitingChat",
+      clientActionId: "another-action",
+    });
+    const ctx = makeCtx({
+      failedSendRestoration: FAILED,
+      restorationHeld: true,
+    });
+    expect(nextHandoffTransition(handoff, ctx)).toEqual({ kind: "send" });
+  });
+
+  it("is a noop when nothing else is due", () => {
+    const ctx = makeCtx({
+      failedSendRestoration: FAILED,
+      restorationHeld: true,
+    });
+    expect(nextHandoffTransition(null, ctx)).toEqual({ kind: "noop" });
+  });
+
+  it("still marks the matching handoff failed", () => {
+    const handoff = makeHandoff({
+      status: "sending",
       clientActionId: "action-1",
-      content: CONTENT,
-      browserAnnotations: [],
+    });
+    const ctx = makeCtx({
+      failedSendRestoration: FAILED,
+      restorationHeld: true,
+    });
+    expect(nextHandoffTransition(handoff, ctx)).toEqual({
+      kind: "markFailedByAction",
+      clientActionId: "action-1",
+      reason: "Rejected",
     });
   });
 });

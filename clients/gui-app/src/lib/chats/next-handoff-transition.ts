@@ -28,6 +28,8 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  *   any state + failedSendRestoration matches → "markFailedByAction"
  *   failedSendRestoration exists → "restoreAndAckFailed" (idempotent;
  *      the chat-session-store's ackFailedSendRestoration clears the slot)
+ *   failedSendRestoration held (`restorationHeld`) → the handoff's own
+ *      transitions above, the restoration left pending for a later pass
  *
  * ASYNC WORKTREE PROVISIONING adds no state and no transition, and the reason
  * is worth stating because the failure it would otherwise leave is invisible.
@@ -51,9 +53,7 @@ export type HandoffStep =
     }
   | {
       readonly kind: "restoreAndAckFailed";
-      readonly clientActionId: string;
-      readonly content: FailedSendRestorationState["content"];
-      readonly browserAnnotations: FailedSendRestorationState["browserAnnotations"];
+      readonly restoration: FailedSendRestorationState;
     };
 
 export interface HandoffTransitionContext {
@@ -63,6 +63,12 @@ export interface HandoffTransitionContext {
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
+  /**
+   * Whether the failed restoration cannot be settled now: no composer can
+   * take it yet, or main still holds the draft it hands back. It stays
+   * pending without holding up the handoff's own transitions.
+   */
+  readonly restorationHeld: boolean;
   /**
    * The message the host's delivery view names (`chat.subscribe@1.15`), in any
    * phase, or `null` without one. Naming the handoff's message means the host
@@ -89,7 +95,8 @@ export function nextHandoffTransition(
   // been moved to `failed`) so the originating handoff sees the failure
   // before the prompt restore consumes the slot.
   if (ctx.failedSendRestoration !== null) {
-    return failedSendStep(handoff, ctx, ctx.failedSendRestoration);
+    const step = failedSendStep(handoff, ctx, ctx.failedSendRestoration);
+    if (step.kind === "markFailedByAction" || !ctx.restorationHeld) return step;
   }
 
   if (handoff === null || handoff.chatId !== ctx.nodeId) {
@@ -134,12 +141,7 @@ function failedSendStep(
       reason: failed.reason,
     };
   }
-  return {
-    kind: "restoreAndAckFailed",
-    clientActionId: failed.clientActionId,
-    content: failed.content,
-    browserAnnotations: failed.browserAnnotations,
-  };
+  return { kind: "restoreAndAckFailed", restoration: failed };
 }
 
 function sendingStep(

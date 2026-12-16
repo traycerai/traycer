@@ -1317,7 +1317,7 @@ describe("merged notifications feed", () => {
     });
   });
 
-  describe("personReply preview markdown stripping", () => {
+  describe("personReply rows", () => {
     const markdownEntry: HostNotificationEntry = {
       id: "reply-md-1",
       updatedAt: 300,
@@ -1342,6 +1342,66 @@ describe("merged notifications feed", () => {
         },
       },
     };
+
+    it("opens the first unread reply, then the previewed reply on host and cloud", () => {
+      const entry = {
+        ...markdownEntry,
+        payload: {
+          ...markdownEntry.payload,
+          messageId: "first",
+          personReply: {
+            count: 3,
+            preview: "Latest",
+            blockId: "first-block",
+            latest: { messageId: "last", blockId: "last-block" },
+          },
+        },
+      };
+      for (const readAt of [null, 400]) {
+        const current = { ...entry, readAt };
+        const cloud = rowFromCloudFeedRow({
+          entryId: "cloud-reply",
+          originHostId: "host-a",
+          coalesceKey: "agent.stopped:chat-1",
+          entry: current,
+          presentation: { epicTitle: null, chatTitle: null },
+        });
+        for (const row of [rowFromHostEntry(current), cloud]) {
+          expect(row.payload).toMatchObject(
+            readAt === null
+              ? { messageId: "first", personReply: { blockId: "first-block" } }
+              : { messageId: "last", personReply: { blockId: "last-block" } },
+          );
+        }
+      }
+      const legacy = rowFromHostEntry({
+        ...entry,
+        readAt: 400,
+        payload: {
+          ...entry.payload,
+          personReply: { count: 3, preview: "Latest", blockId: "first-block" },
+        },
+      });
+      expect(legacy.payload).toMatchObject({
+        messageId: "first",
+        personReply: { blockId: "first-block" },
+      });
+      const read = rowFromHostEntry({
+        ...entry,
+        readAt: 400,
+        payload: {
+          ...entry.payload,
+          personReply: {
+            ...entry.payload.personReply,
+            latest: { messageId: "last" },
+          },
+        },
+      });
+      expect(read.payload).toMatchObject({
+        messageId: "last",
+        personReply: { blockId: undefined },
+      });
+    });
 
     it("strips markdown from personReply preview on host rows without altering the agent name", () => {
       const row = rowFromHostEntry(markdownEntry);

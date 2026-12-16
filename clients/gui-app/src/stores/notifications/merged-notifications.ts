@@ -3092,7 +3092,8 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       readAt: entry.readAt,
       title: presentation.title,
       body: presentation.body,
-      payload: known === null ? null : navigationPayloadFromKnown(known),
+      payload:
+        known === null ? null : navigationPayloadFromKnown(known, entry.readAt),
       agentSurface: agentSurfaceOfKnown(known),
       requestKind: requestKindOfKnown(known),
       chatSender,
@@ -3191,7 +3192,10 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     readAt: row.entry.readAt,
     title,
     body: fallback.body,
-    payload: known === null ? null : navigationPayloadFromKnown(known),
+    payload:
+      known === null
+        ? null
+        : navigationPayloadFromKnown(known, row.entry.readAt),
     agentSurface: agentSurfaceOfKnown(known),
     requestKind: requestKindOfKnown(known),
     chatSender,
@@ -3434,12 +3438,13 @@ function isUnshownPayload(
 
 function navigationPayloadFromKnown(
   known: HostNotificationKnownPayload,
+  readAt: number | null,
 ): NotificationPayload | null {
   if (isRowCompletePayload(known) || isUnshownPayload(known)) return null;
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
   switch (known.kind) {
     case "chat":
-      return navigationPayloadForChatStopped(known);
+      return navigationPayloadForChatStopped(known, readAt);
     case "agent_stalled":
     case "agent_request":
     case "workspace_operation_failed":
@@ -3549,28 +3554,31 @@ function navigationPayloadForCollabRow(
 
 function navigationPayloadForChatStopped(
   known: HostNotificationChatStoppedPayload,
+  readAt: number | null,
 ): NotificationPayload {
-  // A final, unqualified Done describes the current end-state, so it always
-  // opens at the end of the transcript. Failures and qualified Done rows
-  // retain their occurrence anchor.
-  const personReply =
-    known.outcome === "errored" ? undefined : known.personReply;
-  const includeTranscriptAnchor =
-    personReply !== undefined ||
-    known.outcome === "errored" ||
-    known.backgroundWorkRunning === true;
-  const scrollToEnd =
-    personReply === undefined &&
-    known.outcome === "completed" &&
-    known.backgroundWorkRunning !== true;
-  return {
-    kind: "chat",
+  const chat = {
+    kind: "chat" as const,
     epicId: known.epicId,
     chatId: known.chatId ?? undefined,
     ...(known.hostId === undefined ? {} : { hostId: known.hostId }),
-    ...(personReply === undefined
-      ? {}
-      : { personReply: { blockId: personReply.blockId } }),
+  };
+  if (known.outcome !== "errored" && known.personReply !== undefined) {
+    const latest = readAt === null ? undefined : known.personReply.latest;
+    // A preview without a block must fall back to its own message.
+    return {
+      ...chat,
+      personReply: { blockId: (latest ?? known.personReply).blockId },
+      messageId: latest?.messageId ?? known.messageId,
+      eventId: latest === undefined ? known.eventId : undefined,
+    };
+  }
+  // Final Done describes the current end of the transcript.
+  const includeTranscriptAnchor =
+    known.outcome === "errored" || known.backgroundWorkRunning === true;
+  const scrollToEnd =
+    known.outcome === "completed" && known.backgroundWorkRunning !== true;
+  return {
+    ...chat,
     messageId: includeTranscriptAnchor ? known.messageId : undefined,
     eventId: includeTranscriptAnchor ? known.eventId : undefined,
     ...(scrollToEnd ? { scrollToEnd: true as const } : {}),

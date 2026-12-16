@@ -13,7 +13,7 @@
  *    already owns that harness.)
  *  - recovery suppressed while the view names a message:
  *    `takeSetupFailedRestoration` and a rejected `send`.
- *  - `takeMessageDeliveryRestoration`'s take gates.
+ *  - `peekMessageDeliveryRestoration`'s take gates (read with `takeRestoration`).
  *  - the `messageDeliveryRestored` acknowledgement marker, including its
  *    localStorage-backed persistence across a reload (the coordinator's
  *    "duplicate merge after reload" fix).
@@ -35,6 +35,7 @@ import {
   createChatSessionStore,
   type ChatSessionState,
   type ChatSessionStoreHandle,
+  type MessageDeliveryRestoration,
 } from "@/stores/chats/chat-session-store";
 import { SEND_RESTORED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
@@ -312,6 +313,17 @@ function queuedMessageIds(state: ChatSessionState): string[] {
   );
 }
 
+/** What a restoring window does: read the prompt, then settle it as restored here. */
+function takeRestoration(
+  handle: ChatSessionStoreHandle,
+): MessageDeliveryRestoration | null {
+  const state = handle.store.getState();
+  const restoration = state.peekMessageDeliveryRestoration();
+  if (restoration !== null)
+    state.settleMessageDeliveryRestoration(restoration, true);
+  return restoration;
+}
+
 describe("chat-session-store messageDelivery: synchronous drop", () => {
   it("onMessageDeliveryChanged drops every local copy of the withdrawn message in the SAME update, leaving another message's copies untouched", () => {
     harness = createHarness();
@@ -490,9 +502,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
           restoreClaimed: false,
         }),
       );
-      expect(
-        harness.handle.store.getState().takeMessageDeliveryRestoration(),
-      ).toBeNull();
+      expect(takeRestoration(harness.handle)).toBeNull();
       emitMessageDeliveryChanged(callbacks, null);
     }
 
@@ -504,25 +514,19 @@ describe("chat-session-store messageDelivery: take gates", () => {
     harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, {});
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
 
     emitMessageDeliveryChanged(
       callbacks,
       pendingDelivery("message-1", 1, "pending"),
     );
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
 
     emitMessageDeliveryChanged(
       callbacks,
       pendingDelivery("message-1", 2, "preparing"),
     );
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
   });
 
   it("a viewer's take returns null WITHOUT marking the message handled - it restores once access becomes owner", () => {
@@ -535,9 +539,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
 
     emitSnapshot(callbacks, {
       role: "owner",
@@ -546,9 +548,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toEqual({
+    expect(takeRestoration(harness.handle)).toEqual({
       messageId: "message-1",
       revision: 1,
       content: CONTENT,
@@ -564,9 +564,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
 
     // Same message, a later revision that now DOES carry restore content -
     // still null, because "handled" is permanent for this message id.
@@ -577,9 +575,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     );
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
   });
 
   it("claimed-and-not-watched returns null WITHOUT marking handled - it restores once the claim clears", () => {
@@ -594,9 +590,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: true,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
 
     // Not marked handled: the SAME message, once no longer claimed (the other
     // window's claim lapsed), still restores here.
@@ -607,9 +601,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     );
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toEqual({
+    expect(takeRestoration(harness.handle)).toEqual({
       messageId: "message-1",
       revision: 1,
       content: CONTENT,
@@ -632,9 +624,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: true,
       }),
     );
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toEqual({
+    expect(takeRestoration(harness.handle)).toEqual({
       messageId: "message-1",
       revision: 2,
       content: CONTENT,
@@ -650,9 +640,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toEqual({
+    expect(takeRestoration(harness.handle)).toEqual({
       messageId: "message-1",
       revision: 1,
       content: CONTENT,
@@ -668,12 +656,8 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).not.toBeNull();
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).not.toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
   });
 
   it("a successful take appends a notice carrying the host's own reason", () => {
@@ -685,7 +669,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
         restoreClaimed: false,
       }),
     });
-    harness.handle.store.getState().takeMessageDeliveryRestoration();
+    takeRestoration(harness.handle);
 
     const notices = harness.handle.store.getState().errorNotices;
     expect(notices).toHaveLength(1);
@@ -693,6 +677,48 @@ describe("chat-session-store messageDelivery: take gates", () => {
     expect(notices[0]?.message).toBe(
       "The opening message was not sent. Retry when ready.",
     );
+  });
+
+  it("a peek consumes nothing: it can be read again, adds no notice and marks nothing handled", () => {
+    harness = createHarness();
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, {
+        restore: CONTENT,
+        restoreClaimed: false,
+      }),
+    });
+    const state = harness.handle.store.getState();
+
+    const first = state.peekMessageDeliveryRestoration();
+    const second = state.peekMessageDeliveryRestoration();
+
+    expect(first).toEqual({
+      messageId: "message-1",
+      revision: 1,
+      content: CONTENT,
+    });
+    expect(second).toEqual(first);
+    expect(harness.handle.store.getState().errorNotices).toEqual([]);
+  });
+
+  it("settling as not restored here marks the message handled without a notice", () => {
+    harness = createHarness();
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, {
+        restore: CONTENT,
+        restoreClaimed: false,
+      }),
+    });
+    const state = harness.handle.store.getState();
+    const restoration = state.peekMessageDeliveryRestoration();
+    if (restoration === null) throw new Error("expected a restoration");
+
+    state.settleMessageDeliveryRestoration(restoration, false);
+
+    expect(harness.handle.store.getState().errorNotices).toEqual([]);
+    expect(
+      harness.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).toBeNull();
   });
 
   it("take-time read: a marker another window persisted for this message makes the take return null (coordinator addendum)", () => {
@@ -712,9 +738,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
       expectedRevision: 1,
     });
 
-    expect(
-      harness.handle.store.getState().takeMessageDeliveryRestoration(),
-    ).toBeNull();
+    expect(takeRestoration(harness.handle)).toBeNull();
   });
 });
 
@@ -728,9 +752,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
         restoreClaimed: false,
       }),
     });
-    const restoration = harness.handle.store
-      .getState()
-      .takeMessageDeliveryRestoration();
+    const restoration = takeRestoration(harness.handle);
     expect(restoration).not.toBeNull();
     if (restoration === null) throw new Error("expected a restoration");
 
@@ -795,9 +817,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
         restoreClaimed: false,
       }),
     });
-    const restoration = harness.handle.store
-      .getState()
-      .takeMessageDeliveryRestoration();
+    const restoration = takeRestoration(harness.handle);
     if (restoration === null) throw new Error("expected a restoration");
     harness.handle.store.getState().messageDeliveryRestored({
       messageId: restoration.messageId,
@@ -825,9 +845,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
         restoreClaimed: false,
       }),
     });
-    const restoration = harness.handle.store
-      .getState()
-      .takeMessageDeliveryRestoration();
+    const restoration = takeRestoration(harness.handle);
     if (restoration === null) throw new Error("expected a restoration");
     harness.handle.store.getState().messageDeliveryRestored({
       messageId: restoration.messageId,
@@ -898,9 +916,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
         restoreClaimed: false,
       }),
     });
-    const restoration = harness.handle.store
-      .getState()
-      .takeMessageDeliveryRestoration();
+    const restoration = takeRestoration(harness.handle);
     if (restoration === null) throw new Error("expected a restoration");
     harness.handle.store.getState().messageDeliveryRestored({
       messageId: restoration.messageId,

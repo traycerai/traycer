@@ -21,6 +21,7 @@ import {
   HELD_LANDING_SEND_DEADLINE_MS,
 } from "@traycer-clients/shared/landing-send-operations";
 import { expect, it, vi } from "vitest";
+import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -50,9 +51,13 @@ import {
   target,
 } from "./mirrored-draft-delivery-test-support";
 
-it.each(["present", "absent"] as const)(
-  "settles a resumed task-chat send after the launch deadline with its message %s from the complete index",
-  async (evidence) => {
+it.each([
+  ["present", "bound"],
+  ["absent", "bound"],
+  ["absent", "unbound"],
+] as const)(
+  "settles a resumed task-chat send after the launch deadline with its message %s from the complete index and a %s composer target",
+  async (evidence, composer) => {
     const { main, ledger, renderer } = await start();
     const draftId = "mirrored-interrupted-send";
     await renderer.mirror.applyIncomingDraftDocument(
@@ -93,6 +98,9 @@ it.each(["present", "absent"] as const)(
     vi.setSystemTime(deadline - 1);
     const callbacks = reader.session.callbacks();
     const { store } = reader.session.handle;
+    // A composer that shows the take's slot, or none at all (hidden).
+    if (composer === "bound")
+      store.getState().bindComposerRestoreTarget(() => address);
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(
       windowedProofSnapshot({
@@ -156,12 +164,23 @@ it.each(["present", "absent"] as const)(
     if (evidence === "present") {
       expect(replacement.draftId).toBeNull();
       expect(store.getState().errorNotices).toEqual([]);
-    } else {
+    } else if (composer === "bound") {
       expect(replacement.content).toEqual(MESSAGE_CONTENT);
       expect(replacement.draftId).not.toBe(draftId);
       expect(store.getState().errorNotices).toMatchObject([
         { code: "SEND_RESTORED" },
       ]);
+    } else {
+      // Main put the draft back, but no composer shows its slot: the person
+      // is given the prompt to copy, not told it was restored.
+      expect(store.getState().errorNotices).toMatchObject([
+        { code: SEND_NOT_RECORDED_NOTICE_CODE },
+      ]);
+      expect(
+        Object.values(store.getState().lastCopyPrompts).map(
+          (prompt) => prompt.content,
+        ),
+      ).toEqual([MESSAGE_CONTENT]);
     }
   },
 );

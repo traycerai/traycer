@@ -82,7 +82,7 @@ function choiceFor(
 ): HostChoice {
   const flags: ChoiceFlags = {
     ...BASE_FLAGS,
-    immediate: mode === "wake" || mode === "fork",
+    immediate: mode === "wake" || mode === "transfer",
     consequence: hostChoiceConsequence(host, mode),
     mode,
     stageWakeHint,
@@ -175,7 +175,7 @@ describe("HostChoiceInfoContent", () => {
       },
     });
 
-    renderInfo(host, "fork", {
+    renderInfo(host, "transfer", {
       extra: null,
       stageWakeHint: null,
       surfaceState: null,
