@@ -57,6 +57,7 @@ import {
   insertedAtCaret,
   singleLineValue,
   TextFieldMirror,
+  type FieldCarry,
   type FieldReconciliation,
   type TextFieldOperation,
   type TextFieldValue,
@@ -597,7 +598,12 @@ type TypingCut =
   /** The page is left: nothing waits for its answer. */
   | { readonly kind: "departure" }
   /** All of the field's unsent typing. */
-  | { readonly kind: "unsent" };
+  | { readonly kind: "unsent" }
+  /**
+   * The field's held typing from its action `at` on: what a field carried
+   * onto the page's own text could not take (`plainHeldRun`).
+   */
+  | { readonly kind: "held"; readonly at: number };
 
 /**
  * How held typing leaves the place that holds it (`settleTyping`): it goes
@@ -625,6 +631,16 @@ interface TypingPlace {
 }
 
 type PressImeFocus = "current" | (() => void) | null;
+
+/** Whether held `action` is a press of Shift. */
+function pressesShift(action: HeldFieldAction): boolean {
+  return (
+    action.kind === "input" &&
+    action.input.kind === "key" &&
+    action.input.frame.type === "rawKeyDown" &&
+    action.input.frame.key === "Shift"
+  );
+}
 
 /** `frame`, naming the frame `press` was made on instead of its own. */
 function onFrameOf(
@@ -1869,13 +1885,12 @@ export function createScreencastController(options: {
       : why.kind !== "overtaken";
 
   /**
-   * The held presses whose own read became a text edit (`drafted`): the draft
-   * keeps their text. A press is its character, whose read follows it, and
-   * the last down of that key before it; another press of the same key is
-   * not one of them.
+   * The held presses whose own read `named` takes. A press is its character,
+   * whose read follows it, and the last down of that key before it; another
+   * press of the same key is not one of them.
    */
-  const pressesInDraft = (
-    drafted: ReadonlySet<number>,
+  const heldPresses = (
+    named: (seq: number) => boolean,
   ): ReadonlySet<HeldFieldAction> => {
     const kept = new Set<HeldFieldAction>();
     for (const [index, action] of heldFieldActions.entries()) {
@@ -1885,7 +1900,7 @@ export function createScreencastController(options: {
         action.input.kind !== "key" ||
         action.input.frame.type !== "char" ||
         read?.kind !== "edit" ||
-        !drafted.has(read.seq)
+        !named(read.seq)
       )
         continue;
       const { identity } = action.input;
@@ -1969,7 +1984,54 @@ export function createScreencastController(options: {
     let at = 0;
     if (from.kind === "from") at = heldPlaceOf(from.seq);
     else if (from.kind === "departure") at = heldDeparture();
+    else if (from.kind === "held") at = from.at;
     return at < heldFieldActions.length && dropHeldTyping(at, false, new Set());
+  };
+
+  /**
+   * How far the held typing runs as plain letters the page can take at its
+   * own caret (`TextFieldMirror.plainInsertion`), with what waits for them,
+   * the Shift pressed for them, and their releases: the place of the first
+   * other key or operation, and the first numbered operation held from there
+   * (`carry.before`). Only a field still focused on the live arm carries
+   * typing on: elsewhere nothing carries, from the start.
+   */
+  const plainHeldRun = (): {
+    readonly at: number;
+    readonly carry: FieldCarry | null;
+  } => {
+    if (!fieldIsFocused() || activeArmEpoch === null)
+      return { at: 0, carry: null };
+    const plain = (seq: number): boolean => fieldMirror.plainInsertion(seq);
+    const presses = heldPresses(plain);
+    // A Shift goes with the plain letter it was pressed for, and with
+    // nothing else.
+    const shiftsLetter = (index: number): boolean => {
+      const next = heldFieldActions
+        .slice(index + 1)
+        .find((action) => action.kind !== "wait" && !pressesShift(action));
+      return next !== undefined && presses.has(next);
+    };
+    const at = heldFieldActions.findIndex(
+      (action, index) =>
+        action.kind !== "wait" &&
+        !presses.has(action) &&
+        !(action.kind === "edit" && plain(action.seq)) &&
+        !(pressesShift(action) && shiftsLetter(index)) &&
+        !(
+          action.kind === "input" &&
+          action.input.kind === "key" &&
+          action.input.frame.type === "keyUp"
+        ),
+    );
+    if (at < 0) return { at: heldFieldActions.length, carry: { before: null } };
+    const slot = heldFieldActions
+      .slice(at)
+      .find((action) => action.kind === "edit");
+    return {
+      at,
+      carry: { before: slot?.kind === "edit" ? slot.seq : null },
+    };
   };
 
   /**
@@ -1984,12 +2046,17 @@ export function createScreencastController(options: {
     const drafted = isMirroring()
       ? fieldMirror.draftReads(lastSentEditSeq)
       : new Set<number>();
-    return dropHeldTyping(0, true, pressesInDraft(drafted));
+    // The draft keeps the text of presses whose read became a text edit.
+    return dropHeldTyping(
+      0,
+      true,
+      heldPresses((seq) => drafted.has(seq)),
+    );
   };
 
   const cutFieldOperations = (from: TypingCut): boolean => {
     // A failed check has already cut the mirror's own chain.
-    if (from.kind === "from") return false;
+    if (from.kind === "from" || from.kind === "held") return false;
     return from.kind === "departure"
       ? fieldMirror.abandonReads(lastSentEditSeq)
       : fieldMirror.dropUnsent(lastSentEditSeq);
@@ -2759,7 +2826,7 @@ export function createScreencastController(options: {
   const validateHeldEdits = (frame: TextField): void => {
     const result = fieldMirror.validatePending(frame, lastSentEditSeq);
     if (result === null) return;
-    const lost = resumeFieldActions(false, result);
+    const lost = resumeFieldActions(false, result, heldFieldActions.length);
     if (result.editConflict || lost) tellTypingDropped();
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
@@ -2792,8 +2859,9 @@ export function createScreencastController(options: {
   const resumeFieldActions = (
     resumingField: boolean,
     reconciliation: FieldReconciliation,
+    carriedTo: number,
   ): boolean => {
-    const { renumbered, matchedTail, cutSeq } = reconciliation;
+    const { renumbered, matchedTail } = reconciliation;
     if (!matchedTail)
       return settleTyping({ kind: "cut", from: { kind: "unsent" } });
     if (renumbered !== null) {
@@ -2802,12 +2870,8 @@ export function createScreencastController(options: {
       if (resumingField) restampResumedKeys = true;
       noteResumedMark(reconciliation);
     }
-    // Typing after an operation that no longer fits, or whose predicted
-    // effect the page does not show, depended on it: a Backspace typed after
-    // an insertion the page refused or prevented must not reach it alone.
-    const lost =
-      cutSeq !== null &&
-      settleTyping({ kind: "cut", from: { kind: "from", seq: cutSeq } });
+    const from = dependentTyping(reconciliation, carriedTo);
+    const lost = from !== null && settleTyping({ kind: "cut", from });
     if (renumbered === null) return lost;
     heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
       if (action.kind === "input") return [action];
@@ -2815,6 +2879,24 @@ export function createScreencastController(options: {
       return seq === undefined ? [] : [{ ...action, seq }];
     });
     return lost;
+  };
+
+  /**
+   * Typing after an operation that no longer fits, or whose predicted effect
+   * the page does not show, depended on it: a Backspace typed after an
+   * insertion the page refused or prevented must not reach it alone. Where
+   * plain letters go on from the page's own text, the cut starts at the
+   * first press their run could not carry (`carriedTo`), or at the operation
+   * the mirror could not keep, whichever comes first. `null` cuts nothing.
+   */
+  const dependentTyping = (
+    { cutSeq, rebased }: FieldReconciliation,
+    carriedTo: number,
+  ): TypingCut | null => {
+    if (!rebased) return cutSeq === null ? null : { kind: "from", seq: cutSeq };
+    const at =
+      cutSeq === null ? carriedTo : Math.min(carriedTo, heldPlaceOf(cutSeq));
+    return at < heldFieldActions.length ? { kind: "held", at } : null;
   };
 
   /**
@@ -2855,12 +2937,14 @@ export function createScreencastController(options: {
    * no text: the key before each read reached the page as itself. The keys
    * and navigation held behind them go there too, as themselves, naming no
    * field, and their reads are dropped. Across a reconnect they were made
-   * against a field the page never confirmed, and go with it. Answers that
+   * against a field the page never confirmed, and go with it, as they do
+   * when the refusal names another document, target or mode. Answers that
    * input, taken out of the field's queue.
    */
   const takeInputPastRefusal = (frame: TextField): HeldFieldAction[] => {
     if (
       frame.refusedSeq === null ||
+      fieldTargetChanged(frame) ||
       fieldMirror.awaitsNewSubscription() ||
       fieldMirror.dropsTyping(frame, lastSentEditSeq)
     )
@@ -2884,10 +2968,20 @@ export function createScreencastController(options: {
     // A notice outlives its field only into the first sample after a reset.
     const keepsNotice = fieldEditConflict && (!changed || textField === null);
     textField = frame;
-    const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
+    // Read before the sample's acknowledgement retires what it confirmed.
+    const carried = plainHeldRun();
+    const reconciliation = fieldMirror.reconcile(
+      frame,
+      lastSentEditSeq,
+      carried.carry,
+    );
     if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
     lost =
-      resumeFieldActions(resumingField && !changed, reconciliation) || lost;
+      resumeFieldActions(
+        resumingField && !changed,
+        reconciliation,
+        carried.at,
+      ) || lost;
     heldFieldActions = [...keptInput, ...heldFieldActions];
     publishField(lost || reconciliation.editConflict || keepsNotice);
     mirrorReadyToSend = true;
