@@ -461,6 +461,11 @@ describe("Guarded catalogue writes from the combined list", () => {
         timeout: 5000,
       }),
     ).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "This connector changed. Refresh Connectors and try again.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
@@ -1391,7 +1396,13 @@ describe("mapped direct connector starts from an environment row", () => {
       "slack",
       "name_taken",
       409,
-      "A connector already uses this name. Rename the existing connector or choose a different name.",
+      "A connector already uses this name. Refresh Connectors and check the existing connection.",
+    ],
+    [
+      "linear",
+      null,
+      403,
+      "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.",
     ],
   ] as const)(
     "shows safe guidance when %s start is refused with %s",
@@ -1449,7 +1460,10 @@ describe("mapped direct connector starts from an environment row", () => {
         `POST /api/v3/environments/env-a/connector-installs/${provider}/start`,
         () => ({
           status,
-          text: JSON.stringify({ error: "synthetic refusal detail", code }),
+          text:
+            code === null
+              ? "{}"
+              : JSON.stringify({ error: "synthetic refusal detail", code }),
         }),
       );
 

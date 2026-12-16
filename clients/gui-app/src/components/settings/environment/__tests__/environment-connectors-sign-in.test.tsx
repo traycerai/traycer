@@ -1948,9 +1948,9 @@ describe("one press creates then connects", () => {
   }
 
   async function pressGithubConnect(input: {
-    readonly createStatus: 201 | 409;
+    readonly createStatus: 201 | 401 | 409;
     readonly services: "match" | "other" | "absent";
-    readonly connectStatus?: 200 | 409;
+    readonly connectStatus?: 200 | 401 | 409;
     readonly switchSignIn?: boolean;
   }): Promise<TeamPageHarness> {
     negotiateMethods(ALL_METHODS);
@@ -2004,6 +2004,7 @@ describe("one press creates then connects", () => {
           text: JSON.stringify({ code: "revision_conflict" }),
         };
       }
+      if (input.createStatus === 401) return { status: 401, text: "{}" };
       return {
         status: 201,
         text: JSON.stringify({
@@ -2013,16 +2014,20 @@ describe("one press creates then connects", () => {
     });
     harness.cloudResponses.set(
       `POST ${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-      () => ({
-        status: input.connectStatus ?? 200,
-        text:
-          input.connectStatus === 409
-            ? JSON.stringify({ code: "revision_conflict" })
-            : JSON.stringify({
-                server: oauthAuthnServer(declaration, "CONNECTING", false),
-                authorizationUrl: "https://github.example.test/oauth/authorize",
-              }),
-      }),
+      () => {
+        if (input.connectStatus === 401) return { status: 401, text: "{}" };
+        return {
+          status: input.connectStatus ?? 200,
+          text:
+            input.connectStatus === 409
+              ? JSON.stringify({ code: "revision_conflict" })
+              : JSON.stringify({
+                  server: oauthAuthnServer(declaration, "CONNECTING", false),
+                  authorizationUrl:
+                    "https://github.example.test/oauth/authorize",
+                }),
+        };
+      },
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = (await screen.findAllByRole("listitem")).find((item) =>
@@ -2050,6 +2055,18 @@ describe("one press creates then connects", () => {
       await screen.findByText(
         "This connector changed. Refresh Connectors and try again.",
       ),
+    ).toBeTruthy();
+    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+  });
+
+  it("preserves a sign-in refusal for an empty create 401 and does not connect", async () => {
+    const harness = await pressGithubConnect({
+      createStatus: 401,
+      services: "absent",
+    });
+
+    expect(
+      await screen.findByText("Sign in to Traycer again to connect."),
     ).toBeTruthy();
     expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
   });
@@ -2112,6 +2129,22 @@ describe("one press creates then connects", () => {
       catalogueId: "github",
       actionSnapshot: freshSnapshot(SELECTED_TOOLS_SERVER_ID),
     });
+  });
+
+  it("preserves a sign-in refusal for an empty tools Connect 401 without retrying", async () => {
+    const harness = await pressGithubConnect({
+      createStatus: 201,
+      services: "match",
+      connectStatus: 401,
+    });
+
+    expect(
+      await screen.findByText("Sign in to Traycer again to connect."),
+    ).toBeTruthy();
+    expect(postPaths(harness)).toEqual([
+      `${base}/mcp-servers`,
+      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+    ]);
   });
 });
 

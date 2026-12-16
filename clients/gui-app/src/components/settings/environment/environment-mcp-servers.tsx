@@ -140,6 +140,7 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
+const CONNECT_SIGN_IN_REQUIRED = "Sign in to Traycer again to connect.";
 const CONNECT_PERMISSION_REQUIRED =
   "You don’t have permission to connect here. Ask an environment admin for access or choose another environment.";
 const CONNECT_UNAVAILABLE =
@@ -156,6 +157,7 @@ const connectRefusals = new Map([
     "connector_callback_forbidden",
     "This connection can’t finish in this session. Sign in to Traycer as the person who started it and try again.",
   ],
+  ["unauthorized", CONNECT_SIGN_IN_REQUIRED],
   ["connector_authority_changed", CONNECT_PERMISSION_REQUIRED],
   ["environment_action_forbidden", CONNECT_PERMISSION_REQUIRED],
   ["forbidden", CONNECT_PERMISSION_REQUIRED],
@@ -194,18 +196,26 @@ const connectRefusals = new Map([
   ],
   [
     "name_taken",
-    "A connector already uses this name. Rename the existing connector or choose a different name.",
+    "A connector already uses this name. Refresh Connectors and check the existing connection.",
   ],
 ]);
 
+function connectRefusalLine(code: string): string {
+  return connectRefusals.get(code) ?? CONNECT_FAILED;
+}
+
 function directConnectFailureLine(error: unknown): string {
-  if (error instanceof EnvironmentCloudError && error.kind === "unauthorized")
-    return "Sign in to Traycer again to connect.";
+  if (!(error instanceof EnvironmentCloudError)) return CONNECT_FAILED;
+  if (error.kind === "unauthorized") return CONNECT_SIGN_IN_REQUIRED;
   if (error instanceof ConnectorRevisionConflictError)
-    return connectRefusals.get("revision_conflict") ?? CONNECT_FAILED;
-  if (error instanceof ConnectorStartRefusal)
-    return connectRefusals.get(error.code) ?? CONNECT_FAILED;
-  return CONNECT_FAILED;
+    return connectRefusalLine("revision_conflict");
+  if (error instanceof ConnectorStartRefusal) {
+    const line = connectRefusals.get(error.code);
+    if (line !== undefined) return line;
+  }
+  return error.kind === "forbidden"
+    ? CONNECT_PERMISSION_REQUIRED
+    : CONNECT_FAILED;
 }
 
 /** An endpoint edit leaves the server's sign-in as it is. */
@@ -260,11 +270,17 @@ function servicesReadMissing(
   return environmentId !== null && data === undefined;
 }
 
+interface SavedConnectRefusal {
+  readonly line: string;
+  readonly origin: EnvironmentCloud;
+}
+
 function connectorServicesGate(props: {
   readonly queryPending: boolean;
   readonly queryError: boolean;
   readonly name: string;
   readonly stopControl: ReactNode;
+  readonly refusal: SavedConnectRefusal | null;
   readonly onRetryQuery: () => void;
   readonly environmentId: string | null;
   readonly viewAllowed: boolean;
@@ -278,9 +294,16 @@ function connectorServicesGate(props: {
       </McpPage>
     );
   }
+  const refusal =
+    props.refusal !== null && props.refusal.origin.onOriginSignIn() ? (
+      <ConfigurationWriteFeedback
+        issue={{ kind: "refused", line: props.refusal.line }}
+      />
+    ) : null;
   if (props.queryError) {
     return (
       <McpPage>
+        {refusal}
         <TeamReadFailed
           message={mcpReadFailed(props.name)}
           onRetry={props.onRetryQuery}
@@ -293,10 +316,13 @@ function connectorServicesGate(props: {
     return (
       <McpPage>
         {props.accessRefused ? (
-          <TeamReadFailed
-            message={mcpReadFailed(props.name)}
-            onRetry={props.onRetryServices}
-          />
+          <>
+            {refusal}
+            <TeamReadFailed
+              message={mcpReadFailed(props.name)}
+              onRetry={props.onRetryServices}
+            />
+          </>
         ) : (
           <MutedAgentSpinner />
         )}
@@ -775,9 +801,6 @@ function EnvironmentMcpServers({
   const queries = useQueryClient();
   const cloudSource = useEnvironmentCloud();
   const openLink = useOpenLink();
-  const action = useConnectorAction();
-  const direct = useDirectConnectorAction();
-  const mutateDirect = direct.mutate;
   // Captured in the render the rows below are built from, so every stamp this
   // page sends travels with the answer it was read from.
   const renderedRead = useRenderedConnectorServicesRead(services.answer);
@@ -792,6 +815,24 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const [connectRefusal, setConnectRefusal] =
+    useState<SavedConnectRefusal | null>(null);
+  // A spent read may take down the rows before the mutation callback runs.
+  // Store only the fixed refusal line while the write still owns this view.
+  const rememberConnectRefusal = (
+    line: string,
+    origin: EnvironmentCloud,
+  ): void => {
+    if (!pageCurrent() || !origin.onOriginSignIn()) return;
+    setConnectRefusal({ line, origin });
+  };
+  const action = useConnectorAction((reason, origin) =>
+    rememberConnectRefusal(connectRefusalLine(reason), origin),
+  );
+  const direct = useDirectConnectorAction((error, origin) =>
+    rememberConnectRefusal(directConnectFailureLine(error), origin),
+  );
+  const mutateDirect = direct.mutate;
   const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const startNextStep = useCallback(
@@ -835,6 +876,7 @@ function EnvironmentMcpServers({
         setIssue({ kind: "refused", line: CONNECT_FAILED });
         return;
       }
+      setConnectRefusal(null);
       mutateDirect(
         {
           kind: "start",
@@ -872,6 +914,7 @@ function EnvironmentMcpServers({
       pageCurrent,
       runner,
       setIssue,
+      setConnectRefusal,
       setAwaitingInstall,
       source,
     ],
@@ -996,6 +1039,7 @@ function EnvironmentMcpServers({
       queryPending: query.isPending,
       queryError: query.isError,
       name,
+      refusal: connectRefusal,
       stopControl:
         query.isError && livePending !== null ? (
           <Button type="button" variant="ghost" onClick={stopWaiting}>
@@ -1087,6 +1131,7 @@ function EnvironmentMcpServers({
       next.kind === "create"
     ) {
       setIssue(null);
+      setConnectRefusal(null);
       if (result.serverId === null) {
         setFallback({
           entry: next.entry,
@@ -1106,10 +1151,11 @@ function EnvironmentMcpServers({
       const server = query.data.find((row) => row.serverId === next.serverId);
       if (server !== undefined) {
         setIssue(null);
+        setConnectRefusal(null);
         setEditingToken({
           server,
           enableAfterSave: result.reason === "oauth_client_unconfigured",
-          notice: connectRefusals.get(result.reason) ?? CONNECT_FAILED,
+          notice: connectRefusalLine(result.reason),
         });
         return true;
       }
@@ -1119,7 +1165,7 @@ function EnvironmentMcpServers({
       line:
         next.kind === "disconnect"
           ? DISCONNECT_FAILED
-          : (connectRefusals.get(result.reason) ?? CONNECT_FAILED),
+          : connectRefusalLine(result.reason),
     });
     return true;
   };
@@ -1128,6 +1174,7 @@ function EnvironmentMcpServers({
     nextStep: ConnectorNextStep | null,
   ): void => {
     const origin = cloudSource?.() ?? null;
+    setConnectRefusal(null);
     action.mutate(next, {
       onSuccess: (result) => {
         if (!pageCurrent() || origin === null || !origin.onOriginSignIn())
@@ -1170,6 +1217,7 @@ function EnvironmentMcpServers({
       !managedWithoutTools &&
       service.events !== null
     ) {
+      setConnectRefusal(null);
       mutateDirect(
         {
           kind: "disconnect",

@@ -79,6 +79,14 @@ function mutationOutcome(answer: EnvironmentAnswer): {
   return { outcome: "refused", reason: errorBodyCode(answer.body) };
 }
 
+function mcpServerCreateOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentConfigurationWriteResponse {
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  return mutationOutcome(answer);
+}
+
 /** Authoritative even with zero hosts; never derived from a host or item rows. */
 export async function readConfigurationRevision(
   cloud: EnvironmentCloud,
@@ -625,7 +633,7 @@ export async function putConfigurationMcpServer(
     `${path}/mcp-servers`,
     withRenderedFence({ ...body, ...credentialBody(credential, true) }, fence),
   );
-  const written = mutationOutcome(answer);
+  const written = mcpServerCreateOutcome(answer);
   if (written.outcome !== "saved") return { ...written, serverId: null };
   const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
   // The row reaches hosts only through its item: a row whose item cannot be written
@@ -660,6 +668,13 @@ export async function putConfigurationMcpServer(
     return { outcome: "saved", reason: null, serverId: saved.id };
   }
   await rollBack();
+  if (itemAnswer.status === 401 || itemAnswer.status === 403) {
+    return {
+      outcome: "refused",
+      reason: itemAnswer.status === 401 ? "unauthorized" : "forbidden",
+      serverId: null,
+    };
+  }
   if (isRedirect(itemAnswer)) throw settingsRefusal(itemAnswer);
   return {
     outcome: "refused",
@@ -746,7 +761,7 @@ export async function createConfigurationOAuthMcpServer(
       fence,
     ),
   );
-  const result = mutationOutcome(answer);
+  const result = mcpServerCreateOutcome(answer);
   if (result.outcome !== "saved") return { ...result, serverId: null };
   return {
     ...result,
