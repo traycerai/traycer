@@ -624,6 +624,10 @@ export function chatServingHostId(
 }
 
 export const HOST_UNARY_RPC_ROUTES = {
+  "a2aReview.decide": "target-host",
+  "a2aReview.list": "target-host",
+  "a2aReview.read": "target-host",
+  "a2aReview.screening.status": "target-host",
   "agent.archive": "target-host",
   "agent.configure": "target-host",
   "agent.create": "target-host",
@@ -745,6 +749,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.put": "account-wide",
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
+  "environment.configuration.a2aScreeningPolicy.get": "account-wide",
+  "environment.configuration.a2aScreeningPolicy.put": "account-wide",
   "environment.configuration.skills.import": "target-host",
   "environment.configuration.skills.restoreBundled": "target-host",
   "environment.configuration.skills.search": "target-host",

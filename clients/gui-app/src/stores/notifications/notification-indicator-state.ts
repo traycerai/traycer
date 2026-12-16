@@ -1,8 +1,8 @@
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV210,
-  type HostNotificationsCloudFeedRowV110,
+  type HostNotificationCloudEntryV212,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -18,7 +18,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV110,
+  HostNotificationsCloudFeedRowV112,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -466,7 +466,7 @@ interface CloudIndicatorAccumulator {
 /** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV210;
+  readonly entry: HostNotificationCloudEntryV212;
 };
 
 type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
@@ -545,7 +545,7 @@ function mergeOptionalIndicatorFlags(
  * drafts to the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -570,7 +570,7 @@ function indicatorContribution(
 }
 
 /** A request row whose kind this build cannot read counts as a question. */
-function isQuestionRequest(entry: HostNotificationCloudEntryV210): boolean {
+function isQuestionRequest(entry: HostNotificationCloudEntryV212): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
 }
@@ -591,7 +591,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV210;
+  readonly candidate: HostNotificationCloudEntryV212;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -627,7 +627,7 @@ function terminalCandidateSupersedes(
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -638,19 +638,19 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV210> {
+): ReadonlyArray<HostNotificationCloudEntryV212> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV210> {
+): ReadonlyArray<HostNotificationCloudEntryV212> {
   return [...winners.values()].map((candidate) => candidate.entry);
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV210>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -674,7 +674,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV210): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV212): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -693,7 +693,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV210,
+  entry: HostNotificationCloudEntryV212,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   return {

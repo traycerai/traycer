@@ -13,7 +13,7 @@ import {
   hostNotificationEntrySchema,
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
-  hostNotificationCloudEntrySchemaV210,
+  hostNotificationCloudEntrySchemaV212,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV11,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV12,
@@ -28,6 +28,8 @@ import {
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV110,
+  hostNotificationsCloudFeedSubscribeV111,
+  hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -409,10 +411,16 @@ describe("registry wiring", () => {
     expect(Object.keys(line.versions)).toEqual(["0"]);
   });
 
-  it("advertises cloud feed @1.10 with the prior minors installed for older peers", () => {
+  it("advertises cloud feed @1.12 with the prior minors installed for older peers", () => {
     const line =
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(12);
+    expect(line.versions[12].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV112,
+    );
+    expect(line.versions[11].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV111,
+    );
     expect(line.versions[10].contract).toBe(
       hostNotificationsCloudFeedSubscribeV110,
     );
@@ -611,6 +619,8 @@ describe("negotiated-version visibility projection", () => {
           "collab.thread.resolved",
           "collab.thread.deleted",
           "request.opened",
+          "a2a.review.decided",
+          "a2a.review.pending",
         ]);
       }
     }
@@ -619,7 +629,7 @@ describe("negotiated-version visibility projection", () => {
   it("keeps a fully-capable caller's exclusion to the retired kinds", () => {
     const hidden = hiddenHostNotificationKinds(
       { method: "host.notifications.cloudFeed.subscribe" },
-      { major: 1, minor: 10 },
+      { major: 1, minor: 12 },
     );
     expect([...hidden].sort()).toEqual(
       [...RETIRED_HOST_NOTIFICATION_KINDS].sort(),
@@ -627,7 +637,7 @@ describe("negotiated-version visibility projection", () => {
   });
 
   it("covers every kind the entry unions can carry", () => {
-    const armKinds = hostNotificationCloudEntrySchemaV210.options.map(
+    const armKinds = hostNotificationCloudEntrySchemaV212.options.map(
       (option) => option.shape.kind.value,
     );
     expect([...ALL_HOST_NOTIFICATION_KINDS].sort()).toEqual(

@@ -12,6 +12,9 @@ import {
   prepareRequestPayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
+  environmentConfigurationA2aScreeningPolicyGetV10,
+  environmentConfigurationA2aScreeningPolicyPutV10,
+  ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
   environmentConfigurationRevisionV10,
   environmentConfigurationGuideGetUpgradeV10ToV11,
   environmentConfigurationGuideGetV10,
@@ -1274,6 +1277,30 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badResponse: { outcome: "elsewhere", reason: null },
   },
   {
+    method: "environment.configuration.a2aScreeningPolicy.get",
+    contract: environmentConfigurationA2aScreeningPolicyGetV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: {},
+    response: { mode: "auto", guide: "No customer data.", revision: "3" },
+    badResponse: { mode: "manual", guide: null, revision: "3" },
+  },
+  {
+    method: "environment.configuration.a2aScreeningPolicy.put",
+    contract: environmentConfigurationA2aScreeningPolicyPutV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      revision: "3",
+      change: { kind: "guide", guide: "No customer data." },
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      revision: "03",
+      change: { kind: "reset_guide" },
+    },
+    response: { outcome: "refused", reason: "team_only" },
+    badResponse: { outcome: "refused", reason: "denied" },
+  },
+  {
     method: "environment.configuration.policy.put",
     contract: environmentConfigurationPolicyPutV10,
     request: {
@@ -1531,6 +1558,52 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badResponse: { outcome: "dismissed" },
   },
 ];
+
+describe("the a2a screening guide bounds", () => {
+  const put = environmentConfigurationA2aScreeningPolicyPutV10.requestSchema;
+  const guideRequest = (guide: string) => ({
+    environmentId: TEAM.environmentId,
+    revision: "0",
+    change: { kind: "guide", guide },
+  });
+
+  it("takes a guide of exactly the byte bound and refuses one byte more", () => {
+    expect(
+      put.safeParse(
+        guideRequest("a".repeat(ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES)),
+      ).success,
+    ).toBe(true);
+    expect(
+      put.safeParse(
+        guideRequest("a".repeat(ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES + 1)),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("counts UTF-8 bytes, not characters", () => {
+    const withinCharacters = "\u00e9".repeat(
+      ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES / 2 + 1,
+    );
+    expect(withinCharacters.length).toBeLessThan(
+      ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
+    );
+    expect(put.safeParse(guideRequest(withinCharacters)).success).toBe(false);
+  });
+
+  it.each([
+    ["an empty guide", ""],
+    ["a NUL", "a\u0000b"],
+    ["a lone high surrogate", "a\uD83Db"],
+    ["a lone low surrogate", "a\uDE00b"],
+    ["a trailing lone high surrogate", "ab\uD83D"],
+  ])("refuses %s", (_name, guide) => {
+    expect(put.safeParse(guideRequest(guide)).success).toBe(false);
+  });
+
+  it("takes a paired surrogate", () => {
+    expect(put.safeParse(guideRequest("ok \u{1F600}")).success).toBe(true);
+  });
+});
 
 describe("the environments redesign's new @1.0 methods", () => {
   it.each(REDESIGN_WIRE_CASES.map((c) => [c.method, c] as const))(
