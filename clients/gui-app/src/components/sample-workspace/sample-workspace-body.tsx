@@ -294,6 +294,7 @@ export function SampleWorkspaceBody() {
                   onQueueCancel={sampleNoop}
                   onQueueAbortSteer={sampleNoop}
                   onQueueReorder={sampleNoop}
+                  onQueueLegacyResume={null}
                   onQueueSteerNow={sampleNoop}
                   onBackgroundItemClick={sampleNoop}
                   onBackgroundItemStop={sampleNoopAction}

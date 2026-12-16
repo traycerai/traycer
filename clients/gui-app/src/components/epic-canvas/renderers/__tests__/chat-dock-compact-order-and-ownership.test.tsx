@@ -273,6 +273,7 @@ function surfacesProps(patch: {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

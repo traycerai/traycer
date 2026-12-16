@@ -65,14 +65,15 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   allowRuleDraftSettings,
   autoModeRuleDisplayName,
   autoModeRuleDraftAction,
   autoModeRuleDraftWorkspace,
 } from "@/lib/auto-mode/auto-mode-rule-copy";
-import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
@@ -254,7 +255,11 @@ function SettledPermissionCard(props: {
   const { subject, settlement, session } = props;
   const look = outcomeLook(settlement.outcome);
   const summary = permissionSummary(subject);
-  const outcomeSentence = permissionOutcomeLine(settlement.outcome, subject);
+  const outcomeSentence = permissionOutcomeLine(
+    settlement.outcome,
+    subject,
+    useHostSavesAllowRules(),
+  );
   const approval = session.live?.payload.approval ?? null;
   const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
@@ -286,8 +291,9 @@ function SettledPermissionCard(props: {
       footer={
         <PermissionChoices
           // The scopes it was offered are the live request's; once that is
-          // gone the card shows every answer there is.
-          scopes={session.live?.payload.allowScopes ?? ALL_SCOPES}
+          // gone the card shows the one every card offers, plus the answer
+          // the person took.
+          scopes={session.live?.payload.allowScopes ?? ONCE_ONLY}
           actions={null}
           chosen={chosen}
         />
@@ -319,21 +325,48 @@ function SettledPermissionCard(props: {
 }
 
 /**
+ * An allow in this chat also covers the chat that started it and every agent
+ * under that one, when the host knows the folder the call runs in; for an
+ * agent whose folder it cannot know, only this chat. The request does not say
+ * which, so the card says "may".
+ */
+const FAMILY_REACH = "Agents working with it may not be asked either.";
+
+/**
+ * Whether this chat's host saves "Always allow" as a repo rule. A host that
+ * predates rules (no `permissionAllows.removeRule`) turns it into a pass for
+ * this chat only. Fails closed: unknown reads as the older host.
+ */
+function useHostSavesAllowRules(): boolean {
+  const scope = useChatAttachmentScope();
+  return useHostSupportsMethod(
+    scope?.hostId ?? null,
+    "permissionAllows.removeRule",
+  );
+}
+
+/**
  * The sentence in a frozen card, when the verdict alone does not say what the
  * answer means for the call.
  */
 function permissionOutcomeLine(
   outcome: ChatRequestSettlement["outcome"],
   subject: PermissionSubject,
+  savesRules: boolean,
 ): string | null {
   const edit = subject.kind === "fileEdit";
   switch (outcome) {
     case "allowedInChat":
       return edit
-        ? "The agent can make this edit again in this chat without asking."
-        : "The agent can run this again in this chat without asking.";
+        ? `The agent can make this edit again in this chat without asking. ${FAMILY_REACH}`
+        : `The agent can run this again in this chat without asking. ${FAMILY_REACH}`;
     case "allowedAlways":
-      return "The agent can do this from now on without asking.";
+      if (!savesRules) {
+        return edit
+          ? "The agent can make this edit again in this chat without asking."
+          : "The agent can run this again in this chat without asking.";
+      }
+      return "The agent can do this in this repo from now on without asking.";
     case "autoAllowed":
       return "Full access was on, so it ran without asking.";
     case "denied":
@@ -475,8 +508,8 @@ function toolPermissionContent(
 
 /**
  * Why it was asked. The detailed view shows the judge's whole reason with its
- * rule, without its own "Allow from now on…" link (the footer's action of
- * that name drafts the same rule); the focused view the reason alone, whole.
+ * rule, without its own "Allow from now on…" link (the footer's "Always allow"
+ * covers the call); the focused view the reason alone, whole.
  */
 function PermissionJudgeReason(props: {
   readonly reason: ChatApprovalReason;
@@ -579,6 +612,7 @@ function PermissionActions(props: {
   const [note, setNote] = useState("");
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
+  const savesRules = useHostSavesAllowRules();
   const openSettingsOnHost = useOpenSettingsOnChatHost();
   const { canDraftRule } = useApprovalSettingsReach();
   // Each step unmounts the one before it, and the button pressed with it: the
@@ -610,10 +644,17 @@ function PermissionActions(props: {
         variant={undefined}
       />
     ) : null;
-  const allowFromNowOn = (): void => {
+  // A host that saves no rules keeps only a chat pass, so the lasting part is
+  // the account rule drafted in Settings for the person to save.
+  const allowAlways = (): void => {
     const approval = request.payload.approval;
     const reason = approval.kind === "tool" ? approval.card.reason : null;
-    if (canDraftRule && approval.kind === "tool" && reason?.tier === "soft") {
+    if (
+      !savesRules &&
+      canDraftRule &&
+      approval.kind === "tool" &&
+      reason?.tier === "soft"
+    ) {
       const action = autoModeRuleDraftAction({
         inputSummary: deriveToolInputSummary(
           approval.card.toolName,
@@ -633,7 +674,6 @@ function PermissionActions(props: {
     }
     decide("allowAlways", null);
   };
-
   if (step === "confirmChat") {
     let covers = "run this same call";
     if (subject.kind === "fileEdit") {
@@ -645,7 +685,8 @@ function PermissionActions(props: {
     return (
       <div className="flex w-full min-w-0 flex-col gap-2">
         <p className="m-0 text-foreground/85">
-          The agent can {covers} again in this chat without asking.
+          The agent can {covers} again in this chat without asking.{" "}
+          {FAMILY_REACH}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -738,7 +779,7 @@ function PermissionActions(props: {
         spinner,
         onAllowOnce: () => decide("allowOnce", null),
         onChooseChat: () => setStep("confirmChat"),
-        onAllowAlways: allowFromNowOn,
+        onAllowAlways: allowAlways,
         onChooseDeny: () => setStep("denyNote"),
         chatRef: returnFocus("chat"),
         denyRef: returnFocus("deny"),
@@ -749,7 +790,7 @@ function PermissionActions(props: {
 }
 
 type AllowScope = PermissionRequest["payload"]["allowScopes"][number];
-const ALL_SCOPES: ReadonlyArray<AllowScope> = ["once", "chat", "always"];
+const ONCE_ONLY: ReadonlyArray<AllowScope> = ["once"];
 
 /** What the open card's answers do; `null` on a frozen card. */
 interface PermissionChoiceActions {

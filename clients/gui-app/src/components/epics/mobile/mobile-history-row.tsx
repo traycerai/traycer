@@ -1,8 +1,5 @@
 import { HistoryOrganizationDropdown } from "@/components/organization/task-organization-menu";
-import {
-  OrganizationMetadata,
-  TaskPersonalDecoration,
-} from "@/components/organization/organization-metadata";
+import { OrganizationMetadata } from "@/components/organization/organization-metadata";
 import {
   memo,
   useCallback,
@@ -451,10 +448,6 @@ function RowTitleBlock(props: {
             aria-label="Pinned"
           />
         ) : null}
-        <TaskPersonalDecoration
-          taskId={props.item.epicId}
-          fallback={props.item.organization}
-        />
         <span className="truncate font-medium text-foreground">
           {props.displayTitle}
         </span>

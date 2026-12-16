@@ -313,7 +313,7 @@ function ScopedAppStatusBar(props: {
           with a pick that cannot be reached.
         */}
         <Popover open={usagePanelOpen} onOpenChange={setUsageOpen}>
-          <div className="flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
+          <div className="@container/status-bar flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
             {cluster("left")}
             {/*
               The row's one GROWER: the spare room has to be absorbed by
@@ -442,7 +442,7 @@ function StatusBarHostNotice(props: { readonly scope: HostScope }): ReactNode {
           className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           data-testid="status-bar-host-return-to-active"
         >
-          Show the active host
+          Show the connected computer
         </button>
       )}
     </span>

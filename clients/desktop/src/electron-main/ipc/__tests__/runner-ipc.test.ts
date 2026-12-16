@@ -85,7 +85,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  decideSecretRequestViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
@@ -185,13 +184,6 @@ const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
     summary: { version: 3, grants: [], github: null },
   })),
 );
-const decideSecretRequestViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof decideSecretRequestViaHttp>(async () => ({
-    kind: "ok",
-    status: "approved",
-    decidedBy: null,
-  })),
-);
 /** The team environment and provider counts the two handlers read, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
@@ -235,7 +227,6 @@ vi.mock(
     fetchSandboxGrantsViaHttp: fetchSandboxGrantsViaHttpMock,
     fetchTeamEnvironmentViaHttp: fetchTeamEnvironmentViaHttpMock,
     fetchEnvironmentProvidersViaHttp: fetchEnvironmentProvidersViaHttpMock,
-    decideSecretRequestViaHttp: decideSecretRequestViaHttpMock,
   }),
 );
 /**
@@ -1015,7 +1006,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getTeamEnvironment,
           RunnerHostInvoke.getEnvironmentProviders,
           RunnerHostInvoke.replaceEnvironmentApiKey,
-          RunnerHostInvoke.decideSecretRequest,
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
@@ -1276,7 +1266,6 @@ describe("RunnerIpcBridge", () => {
           // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
-          RunnerHostInvoke.selectionActivate,
           RunnerHostInvoke.selectionRefreshFleet,
         ].sort(),
       );
@@ -2071,7 +2060,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("routes the grants read and the grant decision to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
+  it("routes the grants read to the secrets broker on authn with the bearer, and rejects a malformed argument before any request", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -2085,10 +2074,7 @@ describe("RunnerIpcBridge", () => {
     });
     bridge.install();
     const grants = ipcMainState.handlers.get(RunnerHostInvoke.getSandboxGrants);
-    const decide = ipcMainState.handlers.get(
-      RunnerHostInvoke.decideSecretRequest,
-    );
-    if (grants === undefined || decide === undefined) {
+    if (grants === undefined) {
       throw new Error("a secrets handler is missing");
     }
 
@@ -2105,17 +2091,6 @@ describe("RunnerIpcBridge", () => {
       "host-1",
     );
 
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_default"),
-    ).resolves.toEqual({ kind: "ok", status: "approved", decidedBy: null });
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      "env-1",
-      "request-1",
-      "approve_default",
-    );
-
     // A null environment (a server that predates environments) crosses as null.
     await grants(bareEvent(), "bearer-1", null, "host-1");
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenLastCalledWith(
@@ -2123,14 +2098,6 @@ describe("RunnerIpcBridge", () => {
       "bearer-1",
       null,
       "host-1",
-    );
-    await decide(bareEvent(), "bearer-2", null, "request-1", "approve");
-    expect(decideSecretRequestViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      null,
-      "request-1",
-      "approve",
     );
 
     for (const bad of [null, undefined, 7, {}]) {
@@ -2140,12 +2107,6 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", "env-1", bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), bad, "env-1", "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", "env-1", bad, "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // An environment that is neither a string nor null is refused in the
     // main process, before any request.
@@ -2153,16 +2114,8 @@ describe("RunnerIpcBridge", () => {
       await expect(
         grants(bareEvent(), "bearer-1", bad, "host-1"),
       ).resolves.toMatchObject(INVOKE_FAILURE);
-      await expect(
-        decide(bareEvent(), "bearer-2", bad, "request-1", "approve"),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    // A decision outside the three is refused in the main process.
-    await expect(
-      decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_once"),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenCalledTimes(2);
-    expect(decideSecretRequestViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 
@@ -5011,7 +4964,6 @@ exit 1
           revision: expect.any(Number),
           change: {
             cause: "fleet-shift",
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             previousEffectiveHostId: null,

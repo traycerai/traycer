@@ -29,9 +29,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   },
 }));
 
+import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthRevokeAllSessions } from "@/hooks/auth/use-revoke-all-sessions-mutation";
-import { useSecretRequestDecide } from "@/hooks/sandboxes/use-secret-request-decide-mutation";
 
 let signIn: RealSignInBinding | null = null;
 let queryClient: QueryClient | null = null;
@@ -99,61 +99,18 @@ function realSignIn(): RealSignInBinding {
   return signIn;
 }
 
-describe("a secret request decision held before it is sent", () => {
-  function pressDecide() {
-    const decide = vi.spyOn(realSignIn().auth, "decideSecretRequest");
-    const { result } = renderHook(
-      () => useSecretRequestDecide("env-1", "req-1"),
-      {
-        wrapper,
-      },
-    );
-    return {
-      decide,
-      press: () => pressHeld(() => result.current.mutate("decline")),
-    };
-  }
-
-  it("sends nothing and says nothing once another account signed in", async () => {
-    const { decide, press } = pressDecide();
-    await press();
-
-    await realSignIn().switchTo("user-b");
-    await release();
-
-    expect(decide).not.toHaveBeenCalled();
-    expect(storedToastTitles()).toEqual([]);
-  });
-
-  it("sends nothing and says it was not recorded once the same account signed in again", async () => {
-    const { decide, press } = pressDecide();
-    await press();
-
-    await realSignIn().reenter();
-    await release();
-
-    expect(decide).not.toHaveBeenCalled();
-    expect(storedToastTitles()).toContain("Couldn't record your decision.");
-  });
-});
-
 describe("a service write pressed signed out", () => {
   it("sends nothing, and says so to the account that signed in before the release", async () => {
     await realSignIn().auth.signOut();
-    const decide = vi.spyOn(realSignIn().auth, "decideSecretRequest");
-    const { result } = renderHook(
-      () => useSecretRequestDecide("env-1", "req-1"),
-      {
-        wrapper,
-      },
-    );
-    await pressHeld(() => result.current.mutate("decline"));
+    const claim = vi.spyOn(realSignIn().auth, "claimCreditOffer");
+    const { result } = renderHook(() => useAuthClaimCreditOffer(), { wrapper });
+    await pressHeld(() => result.current.mutate("campaign-1"));
 
     await realSignIn().reenter();
     await release();
 
-    expect(decide).not.toHaveBeenCalled();
-    expect(storedToastTitles()).toEqual(["Couldn't record your decision."]);
+    expect(claim).not.toHaveBeenCalled();
+    expect(storedToastTitles()).toEqual([CREDITS_PAGE.claimFailed]);
   });
 });
 

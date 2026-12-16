@@ -409,6 +409,7 @@ function Conversation(): ReactNode {
           className="flex min-h-0 flex-1 flex-col"
           data-chat-keyboard-scroll-scope=""
           data-active="true"
+          data-testid="chat-tile"
         >
           <TileMinimapScope tileInstanceId={INSTANCE_ID}>
             <CourierConversationScope

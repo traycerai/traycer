@@ -6,6 +6,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -136,6 +138,20 @@ export function queuedPromptMessageIds(
     if (item.kind === "prompt") ids.add(item.messageId);
   }
   return ids;
+}
+
+/**
+ * Prompt ids whose local copy of a send is not drawn: every prompt the host's
+ * queue lists, one a pending cancel hides from the panel included, and every
+ * copy of one the host has taken out to start (`drainingQueueItems`), which
+ * is drawn until its stored row replaces it. Without the draining copies, a
+ * send whose queue item drains while this device still holds its copy would
+ * be drawn twice.
+ */
+export function localSendHiddenPromptIds(
+  state: Pick<ChatSessionState, "queue" | "drainingQueueItems">,
+): ReadonlySet<string> {
+  return queuedPromptMessageIds(queueWithDrainingPrompts(state).items);
 }
 
 /**

@@ -1,5 +1,5 @@
 /** Restores the contexts lost when a chat moves into the stable surface host. */
-import type { ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
@@ -30,6 +30,13 @@ export function HostedChatSurfaceContextBridge(props: {
   readonly environment: ReadyTileSurfaceEnvironment;
 }): ReactNode {
   const { environment } = props;
+  const { topLevelVisible, topLevelFocused } = environment.presentation;
+  const activity = useMemo(
+    () => ({ visible: topLevelVisible, focused: topLevelFocused }),
+    [topLevelVisible, topLevelFocused],
+  );
+  const { tabSelected, canvasPaneActive } = environment.canvasActivity;
+  const active = tabSelected && canvasPaneActive;
   const hostId = getEpicSessionHandleHostId(
     environment.services.openEpicHandle,
   );
@@ -41,15 +48,8 @@ export function HostedChatSurfaceContextBridge(props: {
         value={environment.services.hostClient}
       >
         <EpicViewTabContext.Provider value={environment.placement.viewTabId}>
-          <PaneSurfaceActivityContext.Provider
-            value={{
-              visible: environment.presentation.topLevelVisible,
-              focused: environment.presentation.topLevelFocused,
-            }}
-          >
-            <PaneVisibilityContext.Provider
-              value={environment.presentation.topLevelVisible}
-            >
+          <PaneSurfaceActivityContext.Provider value={activity}>
+            <PaneVisibilityContext.Provider value={topLevelVisible}>
               <BrowserSessionsHostProvider
                 hostId={hostId}
                 hostClient={environment.services.hostClient}
@@ -68,9 +68,7 @@ export function HostedChatSurfaceContextBridge(props: {
                       <PanePortalContainerContext.Provider
                         value={environment.services.panePortalContainer}
                       >
-                        <TabBodySelectedContext.Provider
-                          value={environment.canvasActivity.tabSelected}
-                        >
+                        <TabBodySelectedContext.Provider value={tabSelected}>
                           <MobileTileOpenTargetContext
                             value={environment.services.mobileOpenTarget}
                           >
@@ -78,7 +76,11 @@ export function HostedChatSurfaceContextBridge(props: {
                               value={environment.services.mobileHeaderChatId}
                             >
                               <HostedChatSurfaceBody
-                                environment={environment}
+                                instanceId={environment.identity.instanceId}
+                                viewTabId={environment.placement.viewTabId}
+                                tileId={environment.placement.paneId}
+                                epicId={environment.placement.epicId}
+                                active={active}
                               />
                             </MobileHeaderChatContext>
                           </MobileTileOpenTargetContext>
@@ -123,24 +125,25 @@ function useCurrentCanvasTile(
   });
 }
 
-function HostedChatSurfaceBody(props: {
-  readonly environment: ReadyTileSurfaceEnvironment;
+// A top-level switch changes the pane contexts above. Let their consumers
+// update without rebuilding the tile's host, find and session providers.
+const HostedChatSurfaceBody = memo(function HostedChatSurfaceBody(props: {
+  readonly instanceId: string;
+  readonly viewTabId: string;
+  readonly tileId: string;
+  readonly epicId: string;
+  readonly active: boolean;
 }): ReactNode {
-  const { environment } = props;
-  const node = useCurrentCanvasTile(environment.identity.instanceId);
+  const node = useCurrentCanvasTile(props.instanceId);
   const role = useEpicPermissionRole();
   if (node === undefined) return null;
   // Same rule as `ActiveTabBody`'s inline `isActive` - never a second
   // independent active boolean.
-  const isActive =
-    role !== null &&
-    environment.canvasActivity.tabSelected &&
-    environment.canvasActivity.canvasPaneActive;
   return renderTile({
     node,
-    viewTabId: environment.placement.viewTabId,
-    tileId: environment.placement.paneId,
-    epicId: environment.placement.epicId,
-    isActive,
+    viewTabId: props.viewTabId,
+    tileId: props.tileId,
+    epicId: props.epicId,
+    isActive: role !== null && props.active,
   });
-}
+});

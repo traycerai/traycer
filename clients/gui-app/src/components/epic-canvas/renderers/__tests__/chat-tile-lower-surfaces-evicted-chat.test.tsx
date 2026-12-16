@@ -26,8 +26,6 @@ import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-config
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -50,7 +48,10 @@ import {
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  newConversationSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -65,14 +66,6 @@ const composerProps = vi.hoisted(
 const poolActionHarness = vi.hoisted(() => {
   return {
     catalogue: null as SandboxCatalogue | null,
-    activate:
-      vi.fn<
-        (
-          option: HostScopeOption,
-          report: (show: () => void) => void,
-          current: () => boolean,
-        ) => Promise<ActivationOutcome>
-      >(),
     directoryEntry: null as HostDirectoryEntry | null,
     directoryListeners: new Set<() => void>(),
     auth: {
@@ -222,11 +215,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-team-bundle-balances", () => ({
   useTeamBundleBalances: () => () => 0,
-}));
-vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
-  useMakeActiveHost: () => ({
-    makeActiveWithWakeNotice: poolActionHarness.activate,
-  }),
 }));
 vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", () => ({
   useEpicAttachEnvironment: () => ({
@@ -429,6 +417,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -616,8 +605,11 @@ beforeEach(() => {
   poolActionHarness.directoryEntry = null;
   poolActionHarness.directoryListeners.clear();
   poolActionHarness.auth.createSandbox.mockReset();
-  poolActionHarness.activate.mockReset();
-  poolActionHarness.activate.mockResolvedValue("saved");
+  poolActionHarness.openTransport.mockReset();
+  poolActionHarness.openTransport.mockReturnValue({
+    close: vi.fn(),
+    closeWithReason: vi.fn(),
+  });
   poolActionHarness.catalogue = readinessCatalogue({
     warm: 0,
     coldCreateMeasuredMs: 60_000,
@@ -668,7 +660,6 @@ function mountColdChatOwner(kind: "remote" | "sandbox") {
         route: "relay" as const,
       },
     ],
-    savedPick: "owner-computer",
     readyComputers: ["owner-computer"],
   });
   authority.goCold("owner-computer");
@@ -1220,7 +1211,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     ).toContain("reload draft");
   });
 
-  it("starts Personal from a cold read-only chat, then keeps the source read-only with its draft when Personal serves", async () => {
+  it("places a Personal sandbox on the next conversation and keeps the source chat read-only with its draft", async () => {
     const authority = mountColdChatOwner("remote");
     const source = props({
       ownerHostId: "owner-computer",
@@ -1275,13 +1266,11 @@ describe("the composer of an evicted chat the pool serves", () => {
 
     publishSandbox(sandboxHostEntry(PERSONAL_SANDBOX_HOST_ID, null));
     await waitFor(() =>
-      expect(poolActionHarness.activate).toHaveBeenCalledTimes(1),
+      expect(poolActionHarness.openTransport).toHaveBeenCalledWith(
+        PERSONAL_SANDBOX_HOST_ID,
+      ),
     );
-    expect(poolActionHarness.activate.mock.calls[0]?.[0].hostId).toBe(
-      PERSONAL_SANDBOX_HOST_ID,
-    );
-
-    await act(async () => {
+    act(() => {
       authority.publishFleet(
         [
           {
@@ -1300,17 +1289,22 @@ describe("the composer of an evicted chat the pool serves", () => {
         null,
       );
       authority.connectComputer(PERSONAL_SANDBOX_HOST_ID);
-      await authority.activate(PERSONAL_SANDBOX_HOST_ID);
-      authority.finishReturnDamping();
     });
-
+    await waitFor(() =>
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newConversationSurfaceKey(source.epicId)
+        ],
+      ).toBe(PERSONAL_SANDBOX_HOST_ID),
+    );
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
     expect(
-      screen.queryByRole("button", { name: "Start a sandbox" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Host: none selected" }),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      screen.getByRole("button", { name: "Host: none selected" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[

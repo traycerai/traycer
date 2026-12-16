@@ -72,13 +72,10 @@ afterEach(() => {
 });
 
 describe("HeaderTabDragOverlay: ghost-carried identity + indicator state", () => {
-  it("threads the ghost's identity color into the chip border without any appearance/notification hook", () => {
+  it("threads the ghost's first colour into the chip border without any appearance/notification hook", () => {
     const tab = epicTab();
     const ghost = ghostWith({
-      appearance: {
-        color: "#654321",
-        icon: "🚀",
-      },
+      appearance: { colors: ["#654321", "#123456"] },
     });
     mocks.useEpicActivityStatus.mockReturnValue("turn");
     mocks.useRegisteredEpicTitleGenerating.mockReturnValue(false);
@@ -98,37 +95,13 @@ describe("HeaderTabDragOverlay: ghost-carried identity + indicator state", () =>
         .getByTestId("tab-chrome-box")
         .style.getPropertyValue("--swatch-border"),
     ).toBe("#654321");
-    // Identity icon (emoji) and the running-activity status render together.
-    expect(screen.getByText("\u{1f680}")).toBeTruthy();
     expect(screen.getByTestId("header-tab-activity-tab-1")).toBeTruthy();
-  });
-
-  it("still renders the identity icon when the epic has no live activity", () => {
-    const tab = epicTab();
-    const ghost = ghostWith({
-      appearance: {
-        color: "#0a0a0a",
-        icon: "🚀",
-      },
-    });
-    mocks.useEpicActivityStatus.mockReturnValue("idle");
-    mocks.useRegisteredEpicTitleGenerating.mockReturnValue(false);
-
-    render(
-      <HeaderTabDragOverlay tab={tab} ghost={ghost} width={200} isActive />,
-    );
-
-    expect(screen.queryByTestId("header-tab-activity-tab-1")).toBeNull();
-    expect(screen.getByText("\u{1f680}")).toBeTruthy();
   });
 
   it("surfaces the ghost's notification badge alongside the identity tint", () => {
     const tab = epicTab();
     const ghost = ghostWith({
-      appearance: {
-        color: "#334455",
-        icon: "🚀",
-      },
+      appearance: { colors: ["#334455"] },
       indicatorState: { ...idleIndicatorState(), pendingApproval: true },
     });
     mocks.useEpicActivityStatus.mockReturnValue("idle");
@@ -146,7 +119,7 @@ describe("HeaderTabDragOverlay: ghost-carried identity + indicator state", () =>
     ).toBe("#334455");
   });
 
-  it("falls back to no identity and an empty badge when the ghost is null", () => {
+  it("falls back to no colour and an empty badge when the ghost is null", () => {
     const tab = epicTab();
     mocks.useEpicActivityStatus.mockReturnValue("idle");
     mocks.useRegisteredEpicTitleGenerating.mockReturnValue(false);

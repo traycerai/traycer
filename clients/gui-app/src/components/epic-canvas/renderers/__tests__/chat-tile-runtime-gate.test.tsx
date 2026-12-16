@@ -97,7 +97,6 @@ const READY: HostLeaseSnapshot = {
 function publishLease(lease: HostLeaseSnapshot | null): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: HOST_ID,
     targetHostId: HOST_ID,
     effectiveHostId: HOST_ID,
     servingPeer: { kind: "computer", hostId: HOST_ID },

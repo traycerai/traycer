@@ -15,6 +15,7 @@ import { HoverCard } from "@/components/ui/hover-card";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
+import { NO_TAB_COLORS } from "@/stores/tabs/types";
 import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import { MonogramChip } from "../monogram-chip";
 import type { SideTabTile } from "../tab-identity";
@@ -23,6 +24,9 @@ import { SideTabRailBadge } from "./side-tab-rail-badge";
 import type { RailBadgeKind } from "./rail-badge-kind";
 import {
   SIDE_TAB_ACCENT_BAR_CLASS,
+  SIDE_TAB_ACCENT_MORE_CLASS,
+  SIDE_TAB_ACCENT_MORE_DOT_CLASS,
+  SIDE_TAB_ACCENT_PIECE_CLASS,
   SIDE_SPLIT_HALF_CLASS,
   SIDE_SPLIT_HALF_FOCUSED_CLASS,
   SIDE_SPLIT_HALF_REST_CLASS,
@@ -119,8 +123,8 @@ export interface SideTabRowProps {
   readonly active: boolean;
   /** Set only on the sample-workspace tab: its session state (L-163). */
   readonly session: "active" | "rest" | null;
-  /** The tab colour as it draws (`effectiveTabColor`), `#rrggbb`. */
-  readonly tint: string | null;
+  /** The tab's colours as they draw (`effectiveTabColors`), in order. */
+  readonly colors: readonly string[];
   /**
    * The row sits inside its group's block or column, which carries the group's
    * colour, so it draws no colour bar or ring of its own.
@@ -128,8 +132,7 @@ export interface SideTabRowProps {
   readonly inBlock: boolean;
   /**
    * Expanded: what draws before the title, inline, with its own space after it
-   * (a custom icon's characters, or a component icon); the title starts on the
-   * row's padding otherwise.
+   * (a component icon); the title starts on the row's padding otherwise.
    */
   readonly titleIcon: ReactNode | null;
   /** The tab's tile: the collapsed row's content. */
@@ -197,13 +200,15 @@ export const JOIN_ON_REVEAL_CLASS =
   "w-0 min-w-0 group-hover/side-tab:w-5 group-focus-visible/side-tab:w-5 group-has-[:focus-visible]/side-tab:w-5";
 
 /**
- * The row's per-tab accent colour: the tab's own colour, ignored while the
- * title is still generating (the tile stays neutral then) and never a
- * stand-in for the auto-tint hash - that no longer reaches this row at
- * all. `null` means no colour: `SideTabAccent` renders it transparent.
+ * The row's accent colours: the tab's own, ignored while the title is still
+ * generating (the tile stays neutral then) and never a stand-in for the
+ * auto-tint hash - that no longer reaches this row at all.
  */
-function tabAccentOf(tint: string | null, tile: SideTabTile): string | null {
-  return tile.kind === "generating" ? null : tint;
+function tabAccentOf(
+  colors: readonly string[],
+  tile: SideTabTile,
+): readonly string[] {
+  return tile.kind === "generating" ? NO_TAB_COLORS : colors;
 }
 
 /**
@@ -239,7 +244,7 @@ export function SideTabRow(props: SideTabRowProps) {
   const { frame } = props;
   const collapsed = props.variant === "collapsed";
   const sessionActive = props.session === "active";
-  const accent = tabAccentOf(props.tint, props.tile);
+  const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
@@ -286,10 +291,13 @@ export function SideTabRow(props: SideTabRowProps) {
         )}
       >
         {props.session === null ? null : (
-          <SideSessionMark session={props.session} tint={props.tint} />
+          <SideSessionMark
+            session={props.session}
+            tint={props.colors.at(0) ?? null}
+          />
         )}
         {props.session === null && !props.inBlock ? (
-          <SideTabAccent variant={props.variant} color={accent} />
+          <SideTabAccent variant={props.variant} colors={accent} />
         ) : null}
         {collapsed ? (
           <>
@@ -448,29 +456,59 @@ export function SideSessionMark(props: {
 
 /**
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
- * always mounted so toggling a tab's colour never shifts the row. `color` is
- * `null` for a colourless tab, rendered transparent rather than a
- * hash-derived stand-in (`tabAutoTint` no longer feeds this mark).
- * Skipped on the session tab, which already carries its own edge mark
- * (`SideSessionMark`, L-163).
+ * always mounted so a change of colours never shifts the row, and empty for a
+ * colourless tab rather than a hash-derived stand-in (`tabAutoTint` no longer
+ * feeds this mark). Expanded, a bar split into one piece per colour, up to
+ * three; with more, the first two and three dots. Collapsed, a ring in the
+ * first colour, since the tile has no edge to split. Skipped on the session
+ * tab, which already carries its own edge mark (`SideSessionMark`, L-163).
  */
 export function SideTabAccent(props: {
   readonly variant: SideTabRowVariant;
-  readonly color: string | null;
+  readonly colors: readonly string[];
 }) {
+  const first = props.colors.at(0);
+  if (props.variant === "collapsed") {
+    return (
+      <span
+        aria-hidden
+        data-testid="side-tab-accent"
+        data-accent={first !== undefined}
+        className={SIDE_TAB_TILE_ACCENT_RING_CLASS}
+        style={{ "--side-tab-accent": first ?? "transparent" } as CSSProperties}
+      />
+    );
+  }
   return (
     <span
       aria-hidden
       data-testid="side-tab-accent"
-      data-accent={props.color !== null}
-      className={
-        props.variant === "collapsed"
-          ? SIDE_TAB_TILE_ACCENT_RING_CLASS
-          : SIDE_TAB_ACCENT_BAR_CLASS
-      }
-      style={
-        { "--side-tab-accent": props.color ?? "transparent" } as CSSProperties
-      }
+      data-accent={first !== undefined}
+      className={SIDE_TAB_ACCENT_BAR_CLASS}
+    >
+      <AccentPiece color={first} />
+      <AccentPiece color={props.colors.at(1)} />
+      {props.colors.length > 3 ? (
+        <span data-accent-more="" className={SIDE_TAB_ACCENT_MORE_CLASS}>
+          <span className={SIDE_TAB_ACCENT_MORE_DOT_CLASS} />
+          <span className={SIDE_TAB_ACCENT_MORE_DOT_CLASS} />
+          <span className={SIDE_TAB_ACCENT_MORE_DOT_CLASS} />
+        </span>
+      ) : (
+        <AccentPiece color={props.colors.at(2)} />
+      )}
+    </span>
+  );
+}
+
+/** One colour's piece of the bar; nothing where the tab has no colour for it. */
+function AccentPiece(props: { readonly color: string | undefined }) {
+  if (props.color === undefined) return null;
+  return (
+    <span
+      data-accent-piece=""
+      className={SIDE_TAB_ACCENT_PIECE_CLASS}
+      style={{ "--side-tab-accent": props.color } as CSSProperties}
     />
   );
 }
@@ -562,7 +600,7 @@ function ExpandedContent(
           )}
           <span className="block min-w-0 flex-1">
             <span
-              ref={titleRef}
+              ref={props.hoverCardOnOverflow ? titleRef : null}
               className={cn(
                 // A half fades at its edge as a row does: the strip cuts
                 // every title one way.

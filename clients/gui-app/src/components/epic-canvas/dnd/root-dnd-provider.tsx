@@ -1685,7 +1685,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       if (source !== null) {
         // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
         // falls back to it when dnd-kit loses the row's data.
-        if (source.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly) {
+        if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
           keepMentionOnlyDragSource(String(event.active.id), source);
         }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));

@@ -5,9 +5,12 @@ import {
   computeStableTranscriptListRows,
   didTranscriptListKeySequenceChange,
   EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
-  transcriptListKeySequence,
+  isTranscriptListRowUnchanged,
+  indexTranscriptRows,
+  type IndexedTranscriptRows,
 } from "@/components/chat/chat-stable-rows";
 import {
+  OLD_HISTORY_FOLD_KEY,
   transcriptListRows,
   unplacedRowKey,
   type TranscriptListRow,
@@ -71,6 +74,18 @@ describe("stable transcript list rows", () => {
     );
 
     expect(computeStableTranscriptListRows(rows, previous)).toBe(previous);
+  });
+
+  it("removes a duplicate even when both slots held the same row object", () => {
+    const row = placeholder("a", 0, null);
+    const previous = computeStableTranscriptListRows(
+      [row, row],
+      EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
+    );
+    const next = computeStableTranscriptListRows([row], previous);
+    expect(next.result).toHaveLength(1);
+    expect(next.result[0]).toBe(row);
+    expect(next.byKey.get(row.key)).toBe(0);
   });
 
   it("reuses a placeholder row when its entry reference is unchanged", () => {
@@ -214,27 +229,95 @@ describe("stable transcript list rows", () => {
   });
 });
 
+it("matches a fresh key lookup and row-by-row sharing across moves, splits, folds and eviction", () => {
+  const turn = model("turn", "reply");
+  const header = {
+    kind: "fold",
+    key: OLD_HISTORY_FOLD_KEY,
+    open: false,
+    ordinal: null,
+    ordinalEnd: 2,
+    messageCount: 2,
+  } as const;
+  const first = hydrated("turn", 2, turn);
+  const second = {
+    ...hydrated("turn#part", 2, turn),
+    part: { index: 1, count: 2 },
+  };
+  const split = { ...first, part: { index: 0, count: 2 } };
+  const older = placeholder("older", 0, null);
+  const body = hydrated("older", 0, model("older", "loaded"));
+  const newer = placeholder("newer", 1, null);
+  const steps: readonly (readonly TranscriptListRow[])[] = [
+    [older, newer, first],
+    [{ ...older }, { ...newer }, { ...first }],
+    [body, { ...newer }, first],
+    [{ ...newer }, { ...body }, first],
+    [newer, body, split, second],
+    [header, split, second],
+    [{ ...header, open: true }, newer, body, split, { ...second }],
+    [newer, body, first],
+    [newer, body],
+    [],
+    [{ ...body }],
+    // Distinct but equivalent candidates. The fresh lookup selects the
+    // second object even for a hit at the first position.
+    [newer, { ...newer }],
+    [{ ...newer }],
+  ];
+  let previous = EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE;
+  let indexed: IndexedTranscriptRows | undefined;
+  for (const input of steps) {
+    const byKey = new Map(previous.result.map((row) => [row.key, row]));
+    const expected = input.map((row) => {
+      const old = byKey.get(row.key);
+      return old !== undefined && isTranscriptListRowUnchanged(old, row)
+        ? old
+        : row;
+    });
+    const positions = new Map(input.map((row, i) => [row.key, i]));
+    indexed = indexTranscriptRows(input, indexed);
+    const next = computeStableTranscriptListRows(indexed, previous);
+    expect(next.byKey).toBe(indexed.byKey);
+    expect(next.byKey).toEqual(positions);
+    const sameKeys =
+      previous.result.length === input.length &&
+      input.every((row, i) => previous.result[i].key === row.key);
+    expect(next.byKey === previous.byKey).toBe(sameKeys);
+    const sameRows =
+      sameKeys && expected.every((row, i) => previous.result[i] === row);
+    expect(next.result === previous.result).toBe(sameRows);
+    expect(next.result).toHaveLength(expected.length);
+    expected.forEach((row, i) => expect(next.result[i]).toBe(row));
+    const changed =
+      previous.result.length > 0 &&
+      (!sameKeys ||
+        input.some((row, i) => row.kind !== previous.result[i].kind));
+    expect(
+      didTranscriptListKeySequenceChange(previous.result, next.result),
+    ).toBe(changed);
+    previous = next;
+  }
+});
+
 describe("transcript list key sequence", () => {
   const rows: readonly TranscriptListRow[] = [
     hydrated("a", 0, model("a", "old")),
     hydrated("b", 1, model("b", "same")),
   ];
 
-  it("returns each row's key and kind in list order", () => {
-    expect(transcriptListKeySequence(rows)).toEqual([
-      "a:hydrated",
-      "b:hydrated",
-    ]);
-  });
-
-  it("detects reorder but not in-place content changes", () => {
-    const committed = ["a:hydrated", "b:hydrated"];
-    expect(didTranscriptListKeySequenceChange(committed, rows)).toBe(false);
+  it("detects a same-key hydration and a reorder but ignores content changes", () => {
     expect(
-      didTranscriptListKeySequenceChange(["b:hydrated", "a:hydrated"], rows),
+      didTranscriptListKeySequenceChange(rows, [
+        placeholder("a", 0, null),
+        rows[1],
+      ]),
     ).toBe(true);
+    expect(didTranscriptListKeySequenceChange(rows, [rows[1], rows[0]])).toBe(
+      true,
+    );
     expect(
-      didTranscriptListKeySequenceChange(committed, [
+      didTranscriptListKeySequenceChange(rows, [
         hydrated("a", 0, model("a", "new")),
         rows[1],
       ]),
@@ -295,7 +378,7 @@ describe("stable rows across a send's void", () => {
       }),
       EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
     );
-    const committed = transcriptListKeySequence(held.result);
+    const committed = held.result.map(({ key, kind }) => ({ key, kind }));
 
     const voided = applyIndexChange(before, {
       activeTurnId: null,
@@ -313,9 +396,9 @@ describe("stable rows across a send's void", () => {
       }),
       held,
     );
-    expect(transcriptListKeySequence(throughVoid.result)).toEqual([
+    expect(throughVoid.result.map(({ key, kind }) => ({ key, kind }))).toEqual([
       ...committed,
-      `${unplacedRowKey(3)}:placeholder`,
+      { key: unplacedRowKey(3), kind: "placeholder" },
     ]);
     // The same descriptor under the same key, now marked as the carry's.
     throughVoid.result.slice(0, 3).forEach((row, ordinal) => {
@@ -335,9 +418,9 @@ describe("stable rows across a send's void", () => {
       }),
       throughVoid,
     );
-    expect(transcriptListKeySequence(replaced.result)).toEqual([
+    expect(replaced.result.map(({ key, kind }) => ({ key, kind }))).toEqual([
       ...committed,
-      "d:placeholder",
+      { key: "d", kind: "placeholder" },
     ]);
     // Authority replaced the carried entry under the same key and position,
     // so the row re-renders in place rather than remounting elsewhere.

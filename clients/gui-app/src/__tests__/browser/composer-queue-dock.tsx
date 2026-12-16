@@ -260,6 +260,7 @@ export function ComposerQueueDockFixture(): ReactElement {
               onQueueCancel={cancel}
               onQueueAbortSteer={sampleNoop}
               onQueueReorder={sampleNoop}
+              onQueueLegacyResume={null}
               onQueueSteerNow={sampleNoop}
               onBackgroundItemClick={sampleNoop}
               onBackgroundItemStop={sampleNoopAction}

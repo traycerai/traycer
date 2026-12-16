@@ -4,6 +4,7 @@
  * tests drive real windows on one main process and end on what a reopened
  * window, or a fresh main process, reads.
  */
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { describe, expect, it, vi } from "vitest";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import * as shared from "./main-owns-retirement.fixture";
@@ -182,9 +183,8 @@ describe("worktree staging across windows on main's record", () => {
         const oldHost = draft.slot.hostId;
         if (oldHost === null) throw new Error("the slot names its host");
         draft.pair.main.setLandingSelection({
-          contractVersion: 1,
+          contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
           revision: 1,
-          preferredHostId: oldHost,
           targetHostId: oldHost,
           effectiveHostId: oldHost,
           servingPeer: { kind: "computer", hostId: oldHost },
@@ -194,9 +194,8 @@ describe("worktree staging across windows on main's record", () => {
         await draft.pair.main.service.flush();
         expect(await onDisk(draft.pair)).toContain("/pinned-pick");
         draft.pair.main.setLandingSelection({
-          contractVersion: 1,
+          contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
           revision: 2,
-          preferredHostId: "following-host",
           targetHostId: "following-host",
           effectiveHostId: "following-host",
           // A repoint: the computer the app moved to serves it. With no peer
@@ -238,9 +237,8 @@ describe("worktree staging across windows on main's record", () => {
         const pinnedHost = draft.slot.hostId;
         if (pinnedHost === null) throw new Error("the slot names its host");
         draft.pair.main.setLandingSelection({
-          contractVersion: 1,
+          contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
           revision: 1,
-          preferredHostId: "host-following",
           targetHostId: "host-following",
           effectiveHostId: "host-following",
           servingPeer: null,

@@ -5,10 +5,8 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
-  appWideHostOptions,
   groupComposerHostOptions,
   groupHostOptions,
-  hostOptionCanActivate,
   hostOptionPickerGroup,
   hostOptionTeamOwner,
   pickableHostOptions,
@@ -123,8 +121,6 @@ describe("groupHostOptions teams", () => {
       teamName: "Alpha",
     });
     expect(hostOptionPickerGroup(machine, false, null)).toBe("team-computer");
-    expect(hostOptionCanActivate(machine)).toBe(true);
-    expect(appWideHostOptions([machine], null)).toEqual([]);
     expect(groups.personal).toEqual([]);
     expect(
       groups.teams.map(({ teamId, teamName }) => [teamId, teamName]),
@@ -142,14 +138,6 @@ describe("groupHostOptions teams", () => {
       composer.teams.map(({ teamId, teamName }) => [teamId, teamName]),
     ).toEqual([["team-a", "Alpha"]]);
     expect(ids(composer.teams[0].computers)).toEqual(["team-machine"]);
-  });
-
-  it("keeps the current team computer in the app-wide menu when it is remote", () => {
-    const teamElsewhere = physicalTeamRow("team-elsewhere", TEAM_A);
-
-    expect(appWideHostOptions([teamElsewhere], teamElsewhere.hostId)).toEqual([
-      teamElsewhere,
-    ]);
   });
 
   it("is an empty list when no row is team-owned", () => {
@@ -363,7 +351,6 @@ describe("groupHostOptions teams", () => {
     );
     expect(ids(groups.personal)).toEqual(["p-me"]);
     expect(ids(groups.teams[0].computers)).toEqual(["p-team"]);
-    expect(hostOptionCanActivate(teamComputer)).toBe(true);
   });
 
   it("lists a team row that has not answered (summary null) on the host list, and hides it from a picker", () => {

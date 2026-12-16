@@ -25,7 +25,7 @@ import { useProvidersEnsurePack } from "@/hooks/providers/use-providers-ensure-p
 import { useProvidersSubmitLoginCode } from "@/hooks/providers/use-providers-submit-login-code-mutation";
 import { useProvidersTouchLogin } from "@/hooks/providers/use-providers-touch-login-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,

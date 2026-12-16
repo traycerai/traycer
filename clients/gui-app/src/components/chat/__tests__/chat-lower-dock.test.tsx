@@ -902,6 +902,7 @@ function dockElement(input: DockInput) {
             onQueueCancel={vi.fn()}
             onQueueAbortSteer={vi.fn()}
             onQueueReorder={vi.fn()}
+            onQueueLegacyResume={null}
             onQueueSteerNow={vi.fn()}
             onBackgroundItemClick={input.onBackgroundItemClick}
             onBackgroundItemStop={input.onBackgroundItemStop}

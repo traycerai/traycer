@@ -1580,9 +1580,10 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.readCloudChatPart": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCloudChatPayloads": { ...LATEST_SCHEDULING, poll: null },
   "epic.readCloudChatPayload": { ...LATEST_SCHEDULING, poll: null },
-  // Whether threads' starting messages are still in their bots' chats. Not
-  // polled: the thread's view asks again when it opens, regains focus or
-  // reconnects, and when it sees the bot's chat change.
+  // Whether a thread's starting message is still in its bot's chat. Not
+  // polled: a view reads again whenever its bot record's head changes (a new
+  // entry), on focus, and, while that record is hidden, a bounded few times
+  // of its own (`use-thread-start.ts`).
   "epic.readThreadStarts": { ...LATEST_SCHEDULING, poll: null },
   // One chat image attachment's bytes. Not polled, and it must not be: the
   // answer is content-addressed, so a hash that resolved once resolves to the
@@ -1591,8 +1592,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // interval here would re-fetch megabytes to re-learn a constant.
   "epic.readChatAttachment": { ...LATEST_SCHEDULING, poll: null },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
-  // like the image read, so nothing polls it. Up to 16 MiB in one response, so
-  // it declares the same two-minute budget `drafts.putBlob` does.
+  // like the image read, so nothing polls it. Its 64 MiB cap needs the same
+  // response budget as `drafts.putBlob`.
   "epic.readChatFile": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
@@ -2844,11 +2845,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // The tab refetches on mount and on its own refresh; a cadence here would
   // wake the host for a log that grows only while an Auto mode turn runs.
   "autoJudge.listRecent": { ...LATEST_SCHEDULING, poll: null },
-  // The host's live "Allow in this chat" passes (Permissions ▸ Allowed). Not
-  // polled here: the tab re-reads on its own only while the host is still
-  // filling the list.
+  // The host's live allows (Permissions ▸ Allowed). Not polled here: the tab
+  // re-reads on its own only while the host is still filling the list.
   "permissionAllows.list": { ...LATEST_SCHEDULING, poll: null },
   "permissionAllows.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "permissionAllows.removeRule": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

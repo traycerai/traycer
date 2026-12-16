@@ -67,7 +67,7 @@ const DISPATCHABLE = [
 const LAST_GREEN = "scripts/ci-last-green-sha.sh";
 const PUSH_SCOPE = "scripts/ci-push-scope.sh";
 
-describe("Windows credential change filter", () => {
+describe("Windows credential and identity change filter", () => {
   const job = parse(readFileSync(join(WORKFLOWS_DIR, "test.yml"), "utf8")).jobs[
     "windows-credentials-changes"
   ];
@@ -100,7 +100,7 @@ describe("Windows credential change filter", () => {
       cwd: directory,
       encoding: "utf8",
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
         EVENT: event,
         PR_BASE: event === "pull_request" ? base : "",
         PUSH_BASE: event === "push" ? base : "",
@@ -130,33 +130,49 @@ describe("Windows credential change filter", () => {
     "clients/gui-app/src/components/home/host-workspace-selector/worktree-intent-merge.ts",
   ];
 
-  it.each(relevantPushPaths)("runs push filter for %s", (path) => {
-    withRepo(({ directory, git, base }) => {
-      const file = join(directory, path);
-      mkdirSync(join(file, ".."), { recursive: true });
-      writeFileSync(file, "change\n");
-      git("add", "--", path);
-      git("commit", "-qm", `change ${path}`);
-      const output = join(directory, "github-output");
-      writeFileSync(output, "");
-      const result = runFilter(directory, output, "push", base);
-      expect(result.status, `${path}: ${result.stderr}`).toBe(0);
-      expect(readFileSync(output, "utf8"), path).toContain("run=true");
-    });
-  });
+  const identityInputs = [
+    "clients/desktop/src/electron-main/browser-view/storage/browser-desktop-identity.ts",
+    "clients/desktop/src/electron-main/browser-view/storage/browser-saved-logins.ts",
+    "clients/desktop/src/electron-main/app/durable-file-write.ts",
+    "clients/desktop/src/electron-main/app/json-file-store.ts",
+    "clients/desktop/src/electron-main/app/logger.ts",
+    "protocol/src/crypto/ml-dsa65.ts",
+    "protocol/src/host/browser/contracts.ts",
+    ".github/workflows/test.yml",
+    "bun.lock",
+    "tsconfig.base.json",
+  ];
 
-  it("skips unrelated push changes", () => {
-    withRepo(({ directory, git, base }) => {
-      writeFileSync(join(directory, "unrelated.ts"), "change\n");
-      git("add", "unrelated.ts");
-      git("commit", "-qm", "unrelated");
-      const output = join(directory, "github-output");
-      writeFileSync(output, "");
-      const result = runFilter(directory, output, "push", base);
-      expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("run=false");
-    });
-  });
+  it.each([
+    ...relevantPushPaths.map((path) => [path, true, false]),
+    ...identityInputs.map((path) => [path, true, true]),
+    ["clients/desktop/tsconfig.json", false, true],
+    ["clients/desktop/tsconfig.main.json", false, true],
+    ["clients/desktop/scripts/windows-identity/run.cjs", false, true],
+    ["clients/desktop/scripts/windows-identity/electron-main.cjs", false, true],
+    ["clients/desktop/scripts/other/run.cjs", false, false],
+  ])(
+    "selects the right Windows checks for %s",
+    (path, credentials, identity) => {
+      withRepo(({ directory, git, base }) => {
+        const file = join(directory, path);
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, "change\n");
+        git("add", "--", path);
+        git("commit", "-qm", `change ${path}`);
+        const output = join(directory, "github-output");
+        for (const event of ["push", "pull_request"]) {
+          writeFileSync(output, "");
+          const result = runFilter(directory, output, event, base);
+          expect(result.status, `${event}: ${result.stderr}`).toBe(0);
+          expect(readFileSync(output, "utf8").trim().split("\n")).toEqual([
+            `run=${credentials}`,
+            `identity=${identity}`,
+          ]);
+        }
+      });
+    },
+  );
 
   it("uses the merge base for a diverged pull request", () => {
     withRepo(({ directory, git, base }) => {
@@ -177,31 +193,25 @@ describe("Windows credential change filter", () => {
       writeFileSync(output, "");
       const result = runFilter(directory, output, "pull_request", target);
       expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("run=false");
+      expect(readFileSync(output, "utf8")).toBe("run=false\nidentity=false\n");
     });
   });
 
-  it("runs when a pull request has a missing or invalid base", () => {
-    withRepo(({ directory, git, base }) => {
+  it("runs both suites without a usable base", () => {
+    withRepo(({ directory }) => {
       const output = join(directory, "github-output");
-      writeFileSync(join(directory, "unrelated.ts"), "change\n");
-      git("add", "unrelated.ts");
-      git("commit", "-qm", "unrelated");
-
-      writeFileSync(output, "");
-      const missingBase = runFilter(directory, output, "pull_request", "");
-      expect(missingBase.status).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("run=true");
-
-      writeFileSync(output, "");
-      const invalidBase = runFilter(
-        directory,
-        output,
-        "pull_request",
-        "missing-base",
-      );
-      expect(invalidBase.status, invalidBase.stderr).toBe(0);
-      expect(readFileSync(output, "utf8")).toContain("run=true");
+      for (const [event, base] of [
+        ["pull_request", ""],
+        ["pull_request", "missing-base"],
+        ["push", ""],
+        ["push", "missing-base"],
+        ["workflow_dispatch", ""],
+      ]) {
+        writeFileSync(output, "");
+        const result = runFilter(directory, output, event, base);
+        expect(result.status, `${event}: ${result.stderr}`).toBe(0);
+        expect(readFileSync(output, "utf8")).toBe("run=true\nidentity=true\n");
+      }
     });
   });
 });

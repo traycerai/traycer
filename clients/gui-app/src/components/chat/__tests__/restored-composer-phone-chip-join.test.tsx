@@ -149,6 +149,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {

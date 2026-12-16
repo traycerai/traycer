@@ -318,6 +318,10 @@ export class RelaySocket {
     });
   }
 
+  get dialTiming(): StreamWebSocketLike["dialTiming"] {
+    return this.socket?.dialTiming;
+  }
+
   setQueuedPriority(priority: DialPriority): void {
     this.socket?.setDialPriority?.(priority);
   }

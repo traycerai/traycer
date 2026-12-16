@@ -1,42 +1,56 @@
 /**
- * The strip of a bubble's actions beside it, off a touch screen: 8px from the
- * bubble, 28px per button and, between its conversation actions (Reply,
- * React, the thread) and its utility ones (details, copy, Edit), a 1px rule
- * with 4px clear on each side. Sizes in rem, so they follow the app's text
- * size, except the rule.
+ * The capsule of a bubble's actions beside it, off a touch screen: 8px from
+ * the bubble, a 4px shell around 28px keys with no gap between them. Sizes in
+ * rem, so they follow the app's text size.
  */
 const GAP_REM = 0.5;
-const BUTTON_REM = 1.75;
-const DIVIDER_CLEAR_REM = 0.5;
-const DIVIDER_RULE_PX = 1;
+const SHELL_REM = 0.25;
+const KEY_REM = 1.75;
+
+/** The folded capsule's columns: Reply over two of them, then the rest. */
+const FOLD_COLUMNS = 3;
 
 /**
- * The most buttons a strip beside a bubble holds: a bot's Reply, React, the
- * thread, details and copy; a person's Reply, the thread, details, copy and
- * Edit. Every bubble keeps room for this many, so a bubble that reaches its
- * widest still has its actions beside it. A strip given a button more than
- * this would no longer fit beside a bubble at its widest and would float on
- * the bubble's edge instead.
+ * The most buttons a capsule holds: a bot's Reply, React, the thread, details
+ * and copy; a person's Reply, Edit, the thread, details and copy. Every bubble
+ * keeps room for this many in one row, so a bubble that reaches its widest
+ * still has its actions in one row beside it. A capsule given a button more
+ * than this would no longer fit beside a bubble at its widest.
  */
 export const COURIER_STRIP_MOST_BUTTONS = 5;
 
-/** The width in px a strip of `buttons` needs, at the app's rem `rem`. */
-export function courierStripWidthPx(
-  rem: number,
-  buttons: number,
-  divider: boolean,
-): number {
-  return (
-    rem * (GAP_REM + BUTTON_REM * buttons) +
-    (divider ? rem * DIVIDER_CLEAR_REM + DIVIDER_RULE_PX : 0)
-  );
+/** The room in px a one-row capsule of `buttons` needs beside its bubble. */
+export function courierCapsuleRowRoomPx(rem: number, buttons: number): number {
+  return rem * (GAP_REM + 2 * SHELL_REM + KEY_REM * buttons);
 }
 
 /**
- * The room a bubble keeps free in its column for the widest strip, as CSS:
+ * The room in px the folded capsule needs beside its bubble (`width`), and
+ * its height (`height`): two rows of three keys.
+ */
+export function courierCapsuleFoldPx(rem: number): {
+  readonly width: number;
+  readonly height: number;
+} {
+  return {
+    width: rem * (GAP_REM + 2 * SHELL_REM + KEY_REM * FOLD_COLUMNS),
+    height: rem * (2 * SHELL_REM + 2 * KEY_REM),
+  };
+}
+
+/** The gap in px between a bubble and the capsule beside it. */
+export function courierCapsuleGapPx(rem: number): number {
+  return rem * GAP_REM;
+}
+
+/**
+ * The room a bubble keeps free in its column for the widest capsule, as CSS:
  * the bubble sets it as `--courier-strip-room`, which its width cap subtracts
- * (`COURIER_BOT_BUBBLE_WIDTH`, `COURIER_PERSON_BUBBLE_WIDTH`).
+ * (`COURIER_BOT_BUBBLE_WIDTH`, `COURIER_PERSON_BUBBLE_WIDTH`). It is a pixel
+ * more than the one-row capsule needs ({@link courierCapsuleRowRoomPx}): the
+ * width bubbles have always kept, so no message rewraps when the actions
+ * change form.
  */
 export const COURIER_STRIP_ROOM = `calc(${String(
-  GAP_REM + BUTTON_REM * COURIER_STRIP_MOST_BUTTONS + DIVIDER_CLEAR_REM,
-)}rem + ${String(DIVIDER_RULE_PX)}px)`;
+  GAP_REM + 2 * SHELL_REM + KEY_REM * COURIER_STRIP_MOST_BUTTONS,
+)}rem + 1px)`;

@@ -419,6 +419,7 @@ function renderAttached(section: ChatDockSection) {
               onQueueCancel={() => undefined}
               onQueueAbortSteer={() => undefined}
               onQueueReorder={() => undefined}
+              onQueueLegacyResume={null}
               onQueueSteerNow={() => undefined}
               onBackgroundItemClick={() => undefined}
               onBackgroundItemStop={() => null}

@@ -9,11 +9,9 @@ import { invokeRunnerHost } from "./runner-host-invoke";
  * shared code (`RotatingSelectionAuthorityClient`) so the desktop and
  * browser/dev bindings cannot drift; this module only supplies the transport.
  *
- * PARSER BOUNDARY: every raw value crossing INTO the renderer goes through
- * the contract's parsers here - the three event envelopes, the attach result
- * (including its nested snapshot) and the activate result. Domain code in the
- * renderer never sees unparsed input, so same-major skew safety is
- * structural. Main runs the matching parsers on the inbound direction.
+ * The contract parsers validate all three event envelopes and the attach
+ * result (including its nested snapshot) before they reach renderer code.
+ * Main validates inbound requests and reports.
  *
  * The `contextBridge` surface is a plain object of arrow functions: a class
  * instance's prototype methods do not cross the bridge, so the client is
@@ -21,12 +19,10 @@ import { invokeRunnerHost } from "./runner-host-invoke";
  */
 import { ipcRenderer } from "electron";
 import {
-  parseActivateResult,
   parseReattachRequired,
   parseRevisionedLeaseSnapshots,
   parseRevisionedSelectionChange,
   parseSelectionAttachResult,
-  type ActivateResult,
   type LiveSessionAnnouncement,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
@@ -81,11 +77,8 @@ function subscribeParsed<T>(
 }
 
 /**
- * The membership edge (F6), exposed BESIDE the authority client rather than on
- * it: the settled client contract is the window's attach/evidence/activate
- * surface, and "the registry changed" is neither - it is a shell capability
- * that only exists where the authority runs in another process. A shell whose
- * authority is in-window refreshes its own directory and needs no channel.
+ * Only the desktop shell needs a separate channel to refresh the fleet.
+ * An in-window authority can refresh its own directory.
  */
 export function buildSelectionFleetRefresh(): () => Promise<FleetRefreshOutcome> {
   // Never rejects, per the shell contract: a failed invoke (main gone, the
@@ -130,12 +123,6 @@ function createIpcTransport(): SelectionAuthorityClientTransport {
         incarnationId,
         report,
       ) as Promise<void>,
-    activate: (incarnationId, hostId) =>
-      invokeRunnerHost(
-        SelectionAuthorityChannels.invoke.activate,
-        incarnationId,
-        hostId,
-      ).then((raw: unknown) => parseActivateResult(raw)),
     onSelectionChanged: (listener) =>
       subscribeParsed(
         SelectionAuthorityChannels.event.selectionChanged,
@@ -177,8 +164,6 @@ export function buildSelectionAuthorityBridge(): SelectionAuthorityClient {
       client.attach(callerContractVersion, liveSessions),
     reportEvidence: (report: SelectionEvidenceReport): Promise<void> =>
       client.reportEvidence(report),
-    activate: (hostId: string): Promise<ActivateResult> =>
-      client.activate(hostId),
     onSelectionChanged: (listener) => client.onSelectionChanged(listener),
     onLeasesChanged: (listener) => client.onLeasesChanged(listener),
     onReattachRequired: (listener) => client.onReattachRequired(listener),

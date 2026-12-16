@@ -1,10 +1,11 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
 import type { HostRpcRegistry } from "@/lib/host";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import { DEFAULT_PULL_REQUEST_MENTION_FILTER } from "@/lib/composer/mentions/github-mention-rows";
+import { ROOT_MENTION_STEP } from "@/lib/composer/mentions/providers";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 
 /**
@@ -59,8 +60,6 @@ vi.mock("@/hooks/composer/use-github-mention-search", () => ({
   },
 }));
 
-vi.mock("@/lib/relative-time", () => ({ useSampledNow: () => 0 }));
-
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
@@ -90,18 +89,20 @@ const SELECTED_REPO = {
   repo: "traycer",
 } as const;
 
-function renderSections() {
-  return renderHook(() =>
-    useGithubMentionSections({
-      client: {} as HostClient<HostRpcRegistry>,
-      active: true,
-      step: PR_STEP,
-      currentEpicId: "epic-1",
-      mentionRoots: ["/repo"],
-      query: "",
-      debouncedQuery: "",
-      limit: 20,
-    }),
+function renderSections(step: MentionFlowStep, initiallyActive: boolean) {
+  return renderHook(
+    (active: boolean) =>
+      useGithubMentionSections({
+        client: {} as HostClient<HostRpcRegistry>,
+        active,
+        step,
+        currentEpicId: "epic-1",
+        mentionRoots: ["/repo"],
+        query: "",
+        debouncedQuery: "",
+        limit: 20,
+      }),
+    { initialProps: initiallyActive },
   );
 }
 
@@ -123,6 +124,55 @@ afterEach(() => {
   cleanup();
 });
 
+it("keeps closed pickers idle while an open picker tracks the shared clock", () => {
+  vi.useFakeTimers();
+  try {
+    const closed = renderSections(ROOT_MENTION_STEP, false);
+    const before = closed.result.current;
+    const open = renderSections(ROOT_MENTION_STEP, true);
+    const start = open.result.current.context.now;
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(open.result.current.context.now).toBe(start + 60_000);
+    expect(closed.result.current).toBe(before);
+
+    closed.rerender(true);
+    expect(closed.result.current.context.now).toBe(
+      open.result.current.context.now,
+    );
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes sibling ages on composer mount only, even if the picker opens later", async () => {
+  vi.useFakeTimers();
+  try {
+    const sibling = renderSections(ROOT_MENTION_STEP, true);
+    const start = sibling.result.current.context.now;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    const picker = renderSections(ROOT_MENTION_STEP, false);
+    expect(sibling.result.current.context.now).toBe(start + 1_000);
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    picker.rerender(true);
+    expect(picker.result.current.context.now).toBe(start + 1_000);
+    expect(sibling.result.current.context.now).toBe(start + 1_000);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
 describe("useGithubMentionSections search gate", () => {
   it("withholds the search while a stored repository is unreconciled", () => {
     useGithubMentionFilterStore.getState().setFilter({
@@ -134,7 +184,7 @@ describe("useGithubMentionSections search gate", () => {
       },
     });
 
-    renderSections();
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(false);
   });
@@ -152,7 +202,7 @@ describe("useGithubMentionSections search gate", () => {
     });
     catalog.scopeResolved = true;
 
-    renderSections();
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(true);
   });
@@ -161,7 +211,7 @@ describe("useGithubMentionSections search gate", () => {
     // The other control, and the reason the gate is not simply `scopeResolved`:
     // with nothing selected there is no unvalidated qualifier to leak, so the
     // common cold open must still search the moment the user types.
-    renderSections();
+    renderSections(PR_STEP, true);
 
     expect(searchWasEnabled()).toBe(true);
   });

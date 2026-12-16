@@ -122,14 +122,19 @@ describe("History routes its loader, hook, and retained pages through one answer
     const confirmation = screen.getByTestId("delete-tasks-confirm");
 
     const scopeMatches = vi.spyOn(rowPeer, "historyActionScopeMatches");
-    await act(async () => {
+    act(() => {
       authority.connectComputer(PERSONAL_HOST_ID);
-      const activation = authority.activate(PERSONAL_HOST_ID);
+      const remaining = authority
+        .fleetComputers()
+        .filter((host) => host.hostId !== TEAM_HOST_ID);
+      expect(authority.publishFleet(remaining, null).servingPeer).toEqual({
+        kind: "computer",
+        hostId: PERSONAL_HOST_ID,
+      });
       expect(confirmation.isConnected).toBe(true);
       scopeMatches.mockClear();
       fireEvent.click(confirmation);
       expect(scopeMatches).toHaveReturnedWith(false);
-      expect(await activation).toEqual({ ok: true });
     });
 
     await waitFor(() =>

@@ -9,10 +9,6 @@ import type { ReactElement } from "react";
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";

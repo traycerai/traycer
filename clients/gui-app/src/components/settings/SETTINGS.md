@@ -903,8 +903,7 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Picking it does
-not activate or wake it. The guide reads the team's room through its serving
+relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
 tier without requiring a viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
@@ -1043,7 +1042,7 @@ Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
 folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
-staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
+staged, no folder control is shown. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
 the host and folder pick. A fork onto another computer
 shows, at rest under the chooser: **Folder paths don't travel between
@@ -1198,12 +1197,13 @@ that cannot load reads "Couldn't load details." with Retry. **Add a secret**
 offers API key and database login, with "Provider keys are set on each
 provider's page, under Providers." where Providers opens that page
 (`lib/sandboxes/secret-intake-form.ts`: server address, port, login, database,
-variables, mode, "Every sandbox gets it", the database's plaintext lines and
-their disclosure version). The server address's hint is "Where this key is sent,
-e.g. api.stripe.com. Separate several with commas."; the mode is "Agents use it
-without seeing it (recommended)" or "Agents can read it", the second with its
-warning. A kind none of whose protocols is brokered is greyed with the
-catalogue's own line. The form and Save's confirmation carry "Stored encrypted
+variables, mode, the database's plaintext lines and their disclosure
+version; a create always sends `sandboxesByDefault: true`). The server
+address's hint is "Where this key is sent, e.g. api.stripe.com. Separate
+several with commas."; the mode is "Agents use it without seeing it
+(recommended)" or "Agents can read it", the second with its warning. A kind
+none of whose protocols is brokered is greyed with the catalogue's own line.
+The form and Save's confirmation carry "Stored encrypted
 in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
@@ -1361,9 +1361,8 @@ window. A default, a recovery fallback and a cancelled choice contribute
 nothing to history. The tour keeps its history for the current visit and
 shows the selected host's name alone when it is the sole known choice.
 
-The account menu's Host list scrolls within the available menu height,
-keeping account actions visible. Its row tooltip explains the activation
-consequence and reveals a truncated name.
+Where Settings is available, **Manage hosts…** in the account menu opens
+Host Overview on Updates. Opening the menu requests no host lists.
 
 Environment picker names wrap in full. An outdated computer's row reads
 “Update to view these settings.” Its disabled state and Move sheet are unchanged.
@@ -1433,21 +1432,10 @@ are deleted; `useHostScope` is the only host scope in Settings.
 The composer uses the shared `HostSwitcher`; it does not keep a parallel
 Settings label formatter.
 
-**Two host relationships, kept apart by grammar.** Merging them is the defect
-the whole surface guards against:
-
-- **Viewing** (`stores/settings/settings-host-scope-store.ts`) - which host
-  Settings is administering. Free, reversible, no effect outside Settings.
-  Renders as neutral chrome; never accent-coloured.
-- **Active for this window** (`HostDirectoryService.selectById`, read through
-  `useAddressableHostId`) - which host this window talks to for ambient
-  work, including notification indicators and the bell. Usage and Resources
-  follow that host until a host is chosen to monitor. Changed ONLY by a labelled verb that
-  states its consequence ("Use in this window", in the Overview card's action
-  bar, with the tabs-stay-put asymmetry on its tooltip), never as a dropdown
-  side effect. Always wears the accent - on the Overview that is the `Active`
-  tag beside the host name, which replaced a full-width row asserting the same
-  boolean.
+**Viewing a host** scopes inspection, repair and configuration to the
+chosen computer. The selection authority independently determines which
+computer serves the app. The list puts this computer first, then sorts by
+name so failover leaves the order unchanged.
 
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
@@ -1468,7 +1456,7 @@ selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
-the environment pick and its host selection. This never activates a host.
+the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
@@ -1568,13 +1556,13 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
-it the active computer (owner: "Personal only in Settings"). A team's sandbox
-is started only from a message box, the one surface it can be placed on.
-"Back to {name}" is drawn only while there is an active computer. With none,
+Here "Start a sandbox" starts a Personal sandbox and opens its Details
+drawer when ready. In a message box, a Personal or team sandbox is placed
+on the requesting surface instead.
+"Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
-monitor's "Show the active host" follow the same rule.
+monitor's "Show the connected computer" follow the same rule.
 
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
@@ -3608,9 +3596,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       classifier. It is written through `providers.setAutoJudge` and persisted
       as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
       only (a judge choice cannot change availability).
-      Under it, whatever is selected, one line says what the classifier costs:
-      "Faster and free, but your rules don't apply to it, and it replaces
-      Traycer's judge for this provider's conversations." Only this rendering
+      Under it, one line describes the selected reviewer: "Checks each command
+      against your rules." for Traycer's judge, and "Faster and free, but your
+      rules don't apply to it, and it replaces Traycer's judge for this
+      provider's conversations." for the classifier. Only this rendering
       has it, and only a `nativeAutoJudge` provider reaches this rendering.
       Nothing renders until the catalog and the setter's handshake have
       answered, so a read-only line never flashes at a provider about to get the
@@ -4481,7 +4470,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
+  environment, and so do Allowed and Activity (the host lists a team member
+  only their own chats' decisions, and Activity offers no "Allow from now
+  on…" there: a team has no account rules to draft into). Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -5120,8 +5111,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
   - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
-    on the picked host, newest first as the host returns them, from
-    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    on the picked host, once each on the chat that minted it, and (at
+    `permissionAllows.list@1.1`) every "Always allow" rule the viewer saved
+    there, newest first as the host returns them. Hooks:
     `hooks/auto-mode/use-permission-allows.ts`.
     - **Reads:** on every mount, on window focus, and every few seconds only
       while the response says `complete: false` (the host is still reading
@@ -5136,19 +5128,29 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       Remove.
     - **Action** names the kind (Command, Edit, or the tool's name) over the
       command, the edited paths ("a, b and c", as the card words them), or the
-      tool's input. An `always` row carries the "Always allowed" badge and
-      "Removing it here doesn't change your saved rules."
+      tool's input. Under it, where the host names a place for a command:
+      "In {folder}" (relative to the worktree root, "In the repo root" for
+      the root), "In {path}" outside every worktree, and for an agent that
+      names no folder "Anywhere in this repo" on a rule or "In this
+      conversation only" on a chat row. A rule row, and an `always` chat row from a host
+      that predates rules, carry the "Always allowed" badge; the `always`
+      chat row also says "Removing it here doesn't change your saved rules."
     - **Conversation** is the chat's title ("Untitled conversation" when it
       has none), a link that closes Settings and opens the chat through
       `openChatSearchResult`, with the task's name under it from
       `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
       `taskId` is a bot id) is plain text with no task line. When the allow
-      also covers other chats of its family: "Also covers the agent it
-      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
-      started this agent and its other agents."
-    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      also covers other chats of its family (`alsoCovers` > 0): "Also covers
+      the agents working with it, now and later." or, from an agent's chat, "Also
+      covers the conversation that started this agent and all its agents,
+      now and later." No count: the family takes in agents started after the
+      allow too. A rule row says "Every conversation in {repo}" (the
+      checkout's folder name), with no link.
+    - **Remove** (`permissionAllows.remove`, or `permissionAllows.removeRule`
+      on a rule row) has no confirm. A host without `removeRule` lists no
+      rules; a rule row there has no Remove. It is disabled
       with a spinner until the list has been re-read, then the line above the
-      table (`role="status"`) says "Removed. The agent asks you next time.",
+      table (`role="status"`) says "Removed. The agent may ask you next time.",
       or for an `always` row "Removed from this conversation. A rule you saved
       may still allow it." The line is for the last removal and goes when the
       tab is left. A failed remove keeps the row and toasts through
@@ -6747,8 +6749,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers Update now when due and Active or Activate where the host
-  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
   CLI-floor remedies stay on Updates.
@@ -6821,10 +6822,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
     shape (`HostScopeConnecting`) with no answer card above it: the answer
-    needs the host, and a retained update is the strip's to describe. The
-    header's own states
-    are unchanged: this computer's host down gets Run doctor (and Reinstall
-    Traycer after a removal), an unreachable host gets no Activate or `⋯`.
+    needs the host, and a retained update is the strip's to describe. When
+    this computer's host is down, the header offers Run doctor and, after
+    removal, Reinstall Traycer. An unreachable host has no `⋯` menu.
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
@@ -6875,8 +6875,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
        nothing when the account has no stamp). The auto-update half drops
        for a host the account does not know: the tail is then "Everything
        here needs a connection." It is the strip's ONLY unreachable wording,
-       so the update card is withheld under it. While Settings shows the host
-       from its account row after its read was refused or failed
+       so the update card is withheld under it. A team membership refusal
+       on this computer shows the reason and **Switch account** even when
+       the computer is online. The action requires the same
+       signed-in account's refusal to still be present. Token errors show
+       their specific access message and keep retry available.
+       While Settings shows the host from its account row after another read
+       refusal or failure
        (`useHostScope`'s `shownFromRow`), a "Try again" button sits beside it
        and re-reads that host's `environment.status` (`offlineRetry`); a
        successful read lets the entry place the host as usual. While that
@@ -7240,13 +7245,6 @@ set-state-in-effect` forbids the effect form, and an effect would also
       is correspondingly stricter - `endpointText` is no longer a named
       exception, so the two variants now differ on the "This computer" tag and
       the danger zone's removal plane and nothing else.
-    - **"Active for this window" is no longer a row.** A full-width bar with its
-      own background asserted one boolean about the WINDOW on the page about a
-      HOST. The binding is an `Active` tag beside the name; when this window is
-      pointed elsewhere, `Use in this window` joins the verb bar and carries the
-      asymmetry sentence ("Tabs you already have open stay on the host they
-      started on") as its tooltip, where it is read at the moment of deciding.
-      `ThisWindowCard` survives for the recovery console, which has no verb bar.
   - **Name precedence, in two layers.** Reachable → `host.identity.get`'s
     `effectiveName`; unreachable → the registry `displayName` the scope row
     already carries (`resolveHostName`, whose local-machine special case was

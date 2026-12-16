@@ -152,6 +152,7 @@ const handle = createChatSessionStore({
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   },
@@ -668,6 +669,7 @@ export function Fixture(): ReactElement {
               onQueueCancel={sampleNoop}
               onQueueAbortSteer={sampleNoop}
               onQueueReorder={sampleNoop}
+              onQueueLegacyResume={null}
               onQueueSteerNow={sampleNoop}
               onBackgroundItemClick={sampleNoop}
               onBackgroundItemStop={sampleNoopAction}

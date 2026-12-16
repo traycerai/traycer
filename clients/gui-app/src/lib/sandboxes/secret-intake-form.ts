@@ -45,8 +45,6 @@ export interface SecretFormState {
   readonly kind: DesktopSecretKind;
   readonly name: string;
   readonly protocol: SandboxRouteProtocol;
-  /** "Sandboxes get it": granted to every live and future sandbox. */
-  readonly sandboxesByDefault: boolean;
   /** One or more hosts, separated by commas, spaces or new lines. */
   readonly hosts: string;
   /** Empty for the protocol's default port. */
@@ -85,7 +83,7 @@ function defaultPort(protocol: SandboxRouteProtocol): string {
     : "";
 }
 
-/** A fresh form for a kind: its first protocol, brokered, granted by default. */
+/** A fresh form for a kind: its first protocol, brokered. */
 export function initialSecretForm(kind: DesktopSecretKind): SecretFormState {
   const protocol =
     secretKindProtocols(kind)[0] ?? SANDBOX_SECRET_KIND_PROTOCOLS[kind][0];
@@ -93,7 +91,6 @@ export function initialSecretForm(kind: DesktopSecretKind): SecretFormState {
     kind,
     name: "",
     protocol,
-    sandboxesByDefault: true,
     hosts: "",
     port: defaultPort(protocol),
     identity: "",
@@ -288,7 +285,7 @@ export function secretCreateRequest(
       name: variable.name,
       dialect: variable.dialect,
     })),
-    sandboxesByDefault: state.sandboxesByDefault,
+    sandboxesByDefault: true,
     plaintextConsent:
       secretFormNeedsConsent(state) && state.plaintextConsent
         ? { disclosureVersion: SANDBOX_PLAINTEXT_DISCLOSURE_VERSION }

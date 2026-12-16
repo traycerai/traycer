@@ -7,9 +7,8 @@
  *   epics/c6042be5-cbd3-4923-8cbe-d2bc00ae7ade/artifacts/host-lifecycle-redesign
  *
  * Wire from gui-app `eslint.config.mjs`:
- *   - spread `selectByIdRestrictions` into `generalCustomSyntaxRestrictions`
- *     (write path); per-file overrides for the two legitimate writers filter
- *     this array out, same recomposition style as nested-focus / tab-nav
+ *   - restrict `selectById` everywhere and allow access to the selection
+ *     authority only in the composition root
  *   - apply `hostSelectionReadImportRestrictions` via a
  *     `@typescript-eslint/no-restricted-imports` block whose `ignores` are
  *     `hostSelectionReadAllowlist` (read path)
@@ -19,7 +18,7 @@ export const HOST_SELECTION_REDESIGN_PLAN =
   "epics/c6042be5-cbd3-4923-8cbe-d2bc00ae7ade/artifacts/host-lifecycle-redesign";
 
 const SELECT_BY_ID_MESSAGE =
-  "`selectById` is the selection authority bridge's alone (P1.2): it is a pure setter for the derived effective host, not a picker. A UI gesture that should move the app-wide selection calls `SelectionAuthorityClient.activate(...)` from the Settings activate module. See " +
+  "Do not call `selectById`. The selection authority chooses the serving host automatically. Read it from `useSelectionAuthorityStore` and keep picker choices scoped to their surface. See " +
   HOST_SELECTION_REDESIGN_PLAN +
   " (selection model §5).";
 
@@ -28,8 +27,6 @@ const ACTIVE_HOST_READ_MESSAGE =
   HOST_SELECTION_REDESIGN_PLAN +
   " (selection model §5; D15 - the task tab has three host roles).";
 
-// Named individually so write-path allowlist overrides can recompose
-// `generalCustomSyntaxRestrictions` minus this set (`.includes` by reference).
 const selectByIdImport = {
   selector:
     "ImportSpecifier[imported.type='Identifier'][imported.name='selectById']",
@@ -98,7 +95,7 @@ export const selectByIdRestrictions = [
  */
 
 const SELECTION_AUTHORITY_MESSAGE =
-  "The selection authority client (`runnerHost.selectionAuthority`) is the preferred-host WRITE API. Only the Settings activate module may reach it, plus the one renderer bridge that mounts the evidence kernel. See " +
+  "Only `src/providers/host-runtime-provider.tsx` may access `runnerHost.selectionAuthority` to bind the window's evidence kernel and selection bridge. See " +
   HOST_SELECTION_REDESIGN_PLAN +
   " (selection model §5).";
 
@@ -138,7 +135,7 @@ const selectionAuthorityDestructureTemplate = {
   message: SELECTION_AUTHORITY_MESSAGE,
 };
 
-/** D12 write path, upper half: who may reach the preferred-write API. */
+/** Only the composition root binds the renderer to the authority. */
 export const selectionAuthorityRestrictions = [
   selectionAuthorityMember,
   selectionAuthorityComputedLiteral,
@@ -152,12 +149,7 @@ export const selectionAuthorityRestrictions = [
  * Files that may touch `runnerHost.selectionAuthority`.
  */
 export const selectionAuthorityWriteAllowlist = [
-  // Settings ▸ Activate: the one UI writer of `preferredHostId`.
-  "src/components/settings/host-scope/use-host-scope.ts",
-  // Composition root: hands the client to the bridge it mounts. Deliberately
-  // NOT the bridge itself - the bridge takes the client as an option and can
-  // therefore keep the ban, which is what makes this list read as "who may
-  // reach for the write API", not "who is in the selection layer".
+  // The bridge receives the client as an option and keeps the restriction.
   "src/providers/host-runtime-provider.tsx",
 ];
 

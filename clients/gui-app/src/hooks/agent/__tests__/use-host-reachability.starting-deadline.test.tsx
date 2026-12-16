@@ -190,7 +190,6 @@ function publishLease(status: "restarting-expected" | "connecting"): void {
   const lease: HostLeaseSnapshot = { hostId: "host-a", status, dead: null };
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: "host-a",
     targetHostId: "host-a",
     effectiveHostId: "host-a",
     servingPeer: { kind: "computer", hostId: "host-a" },
@@ -268,7 +267,6 @@ describe("useHostReachability - an expected restart holds the wait", () => {
     };
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: "host-a",
       targetHostId: "host-a",
       effectiveHostId: "host-a",
       servingPeer: { kind: "pool" },

@@ -2109,6 +2109,56 @@ describe("useBrowserViewport", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it("asks a non-holder to Take over only while the agent is acting on the tab", () => {
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const queryClient = new QueryClient();
+    const tree = (agentDriven: boolean): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider
+          value={{
+            ...sessionsState(
+              vi.fn<BrowserSessionsState["setViewport"]>(() =>
+                Promise.resolve(),
+              ),
+              {
+                ...viewportState(),
+                applied: { width: 800, height: 600, dpr: 1 },
+              },
+              vi.fn<BrowserSessionsState["reportViewport"]>(),
+              true,
+            ),
+            items: [
+              sessionInfo({
+                sessionId: "session-1",
+                hostId: "host-1",
+                tabs: [tabInfo({ tabId: "tab-1", agentDriven })],
+              }),
+            ],
+          }}
+        >
+          <NativeFrameProbe focusRect={null} />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    // A required takeover blocks the page behind it; an idle tab only offers a
+    // claim that stays invisible until focused.
+    const takeOverShownAsBlocking = (): boolean =>
+      screen
+        .getByRole("button", { name: "Take over" })
+        .parentElement?.classList.contains("pointer-events-auto") === true;
+
+    const view = render(tree(true));
+    expect(takeOverShownAsBlocking()).toBe(true);
+
+    view.rerender(tree(false));
+    expect(takeOverShownAsBlocking()).toBe(false);
+
+    view.rerender(tree(true));
+    expect(takeOverShownAsBlocking()).toBe(true);
+  });
+
   it.each([1, 2])(
     "does not claim the native viewport on mouse button %i",
     (button) => {

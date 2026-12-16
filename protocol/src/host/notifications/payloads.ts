@@ -232,6 +232,10 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
         .object({
           preview: z.string(),
           burstAt: z.number().int().optional(),
+          /** Grouped replies retain the first unread IDs above and the preview target here. */
+          latest: z
+            .object({ messageId: idSchema, blockId: idSchema.optional() })
+            .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
         })
@@ -810,24 +814,8 @@ export type HostNotificationBrowserHumanNeededPayload = z.infer<
 >;
 
 /**
- * `secret.grant.requested` payload: what an agent on a sandbox asked for.
- *
- * `requestId` is the broker's id for the request and the only thing a decision
- * is posted against; `hostId` is the sandbox the grant would be for, which is
- * not necessarily the host that relays the row. The request names a secret, a
- * destination, or both, so each is nullable on its own and the card shows what
- * it has. `secretName` is the secret's NAME - no value is ever in a
- * notification. `reason` is model-authored prose: rendered as body text, never
- * as a title or an identifier.
- *
- * `epicId`/`chatId` address the asking agent's chat when it has one, for the
- * deep link; an agent outside a chat leaves them out.
- *
- * `environmentId` is the environment the request is decided in: null (or left
- * out by a host that predates it) resolves Personal. `teamName` names a team
- * environment's team (null or absent for Personal). Once the row resolves,
- * `decision` carries the request's final status (known: approved,
- * approved_default, declined, expired).
+ * `secret.grant.requested`: The server no longer writes this kind; readers drop
+ * it.
  */
 export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
   z

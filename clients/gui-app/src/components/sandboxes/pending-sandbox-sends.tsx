@@ -724,7 +724,12 @@ function UnconfirmedMarkedSendReturn(props: {
       });
       return cleanup;
     }
-    if (!canCancelMarkedPendingSandboxSend(send.id)) return cleanup;
+    // Main can refuse while its window file settles a write: the same gate
+    // is asked again, and the timer ends with this record, stage or binding.
+    if (!canCancelMarkedPendingSandboxSend(send.id)) {
+      retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+      return cleanup;
+    }
     settleLeftMarkedSend({
       send,
       stage,

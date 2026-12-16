@@ -170,7 +170,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
                   }),
                 ]
               : [],
-            activeHostId: HOST_ID,
           }),
         [connectable, listed, listedOffline],
       );

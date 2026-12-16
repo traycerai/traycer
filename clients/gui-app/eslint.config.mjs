@@ -2315,8 +2315,7 @@ export default tseslint.config(
     },
   },
   {
-    // D12 write path, upper half: only Settings ▸ Activate and the bridge's
-    // composition root may reach the preferred-write API.
+    // Only the runtime provider binds the window's kernel and selection bridge.
     files: selectionAuthorityWriteAllowlist,
     rules: {
       "no-restricted-syntax": syntaxRestrictions({
@@ -3271,6 +3270,17 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The bots view's jump-back arrow is a REAL 44px circle under a finger:
+    // at the default 15px root a rem-based `size-11` measures 41.25px.
+    files: ["src/components/chat/scroll-to-end-pill.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
       ],
     },
   },

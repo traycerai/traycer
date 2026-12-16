@@ -450,7 +450,6 @@ const PROMPT_NOTIFICATION: MergedNotificationRow = {
     sessionId: undefined,
     artifactId: undefined,
   },
-  secrets: null,
   hostKind: "approval.requested",
   appLocalKind: null,
   globalEntry: null,
@@ -737,6 +736,7 @@ function ReceivedChip(props: {
         onCancel={() => undefined}
         onAbortSteer={() => undefined}
         onReorder={() => undefined}
+        onLegacyResume={null}
         onSteerNow={() => undefined}
       />
     </div>

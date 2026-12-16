@@ -19,6 +19,7 @@ import {
   Inbox,
   ListOrdered,
   Pencil,
+  Play,
   SendHorizontal,
   Trash2,
   TriangleAlert,
@@ -177,6 +178,7 @@ export interface QueuedMessagePanelProps {
     item: OpenChatQueuedItem,
     beforeQueueItemId: string | null,
   ) => void;
+  readonly onLegacyResume: (() => string | null) | null;
   readonly onSteerNow: (item: OpenChatQueuedPromptItem) => void;
 }
 
@@ -341,6 +343,27 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
       variant="panel"
     >
       <QueuedMessageHeader
+        onLegacyResume={
+          props.canAct &&
+          !props.readOnly &&
+          props.editingQueueItemId === null &&
+          props.queue.status === "paused" &&
+          props.queue.pausedReason === "user" &&
+          items.length > 0 &&
+          items.every(
+            (item) =>
+              item.kind === "prompt" &&
+              item.sender.type === "user" &&
+              item.message.kind === "user" &&
+              item.status === "paused" &&
+              item.delivery === "next_turn" &&
+              item.targetTurnId === null &&
+              item.steerRequest === null &&
+              item.fallbackReason === null,
+          )
+            ? props.onLegacyResume
+            : null
+        }
         open={props.open}
         count={items.length}
         agentCount={agentCount}
@@ -414,6 +437,7 @@ function queueHeaderSummary(input: {
 }
 
 function QueuedMessageHeader(props: {
+  readonly onLegacyResume: (() => string | null) | null;
   readonly open: boolean;
   readonly count: number;
   /** How many of `count` are received agent messages. */
@@ -482,6 +506,17 @@ function QueuedMessageHeader(props: {
           </span>
         </CollapsibleTrigger>
       </TooltipWrapper>
+      {props.onLegacyResume !== null ? (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Resume queue"
+          onClick={props.onLegacyResume}
+        >
+          <Play aria-hidden className="size-3.5" />
+        </Button>
+      ) : null}
       {readOnly ? (
         <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
           Owner manages queue

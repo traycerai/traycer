@@ -14,7 +14,6 @@ function selectHost(hostId: string): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: hostId,
       targetHostId: hostId,
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },

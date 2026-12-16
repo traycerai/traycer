@@ -159,8 +159,8 @@ describe("the shipped rail (L-155, L-166)", () => {
       "stack:railBots+railArtifacts",
       "railArtifacts",
       "railTerminals",
-      "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
+      "stack:railBrowsers+railSimulators",
       "railSimulators",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",
@@ -176,7 +176,7 @@ describe("the shipped rail (L-155, L-166)", () => {
       SHIPPED_DEFAULT_RAIL.filter((entry) => entry.kind === "stack"),
     ).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
-      { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+      { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
   });
@@ -2075,7 +2075,7 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
     });
   });
 
-  it("draws the terminal stack without unavailable members", () => {
+  it("draws the Browsers stack without unavailable members", () => {
     const allVisible = railDisplayEntries(
       SHIPPED_DEFAULT_RAIL,
       () => true,
@@ -2084,12 +2084,12 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
     expect(
       allVisible.find(
         (entry) =>
-          entry.kind === "stack" && entry.members.includes("railTerminals"),
+          entry.kind === "stack" && entry.members.includes("railBrowsers"),
       ),
     ).toEqual({
       kind: "stack",
-      id: "stack:railTerminals+railBrowsers+railSimulators",
-      members: ["railTerminals", "railBrowsers", "railSimulators"],
+      id: "stack:railBrowsers+railSimulators",
+      members: ["railBrowsers", "railSimulators"],
     });
 
     const withoutSimulators = railDisplayEntries(
@@ -2098,15 +2098,8 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
       "spacing",
     );
     expect(
-      withoutSimulators.find(
-        (entry) =>
-          entry.kind === "stack" && entry.members.includes("railTerminals"),
-      ),
-    ).toEqual({
-      kind: "stack",
-      id: "stack:railTerminals+railBrowsers+railSimulators",
-      members: ["railTerminals", "railBrowsers"],
-    });
+      withoutSimulators.find((entry) => entry.id === "railBrowsers"),
+    ).toEqual({ kind: "panel", id: "railBrowsers" });
 
     const withoutBrowsersOrSimulators = railDisplayEntries(
       SHIPPED_DEFAULT_RAIL,

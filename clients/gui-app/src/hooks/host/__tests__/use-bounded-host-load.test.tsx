@@ -10,7 +10,6 @@ function seedLease(
 ): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: "host-1",
     targetHostId: "host-1",
     effectiveHostId: "host-1",
     servingPeer: { kind: "computer", hostId: "host-1" },
@@ -23,7 +22,6 @@ function seedLease(
 function seedDeadLease(): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: "host-1",
     targetHostId: "host-1",
     effectiveHostId: "host-1",
     servingPeer: { kind: "computer", hostId: "host-1" },
@@ -194,7 +192,6 @@ describe("useBoundedHostLoad", () => {
   it("reads THIS host's lease, not merely the first one published", () => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: "host-other",
       targetHostId: "host-other",
       effectiveHostId: "host-other",
       servingPeer: { kind: "computer", hostId: "host-other" },

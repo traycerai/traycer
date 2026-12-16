@@ -268,6 +268,7 @@ function UnifiedChipDockHarness(props: {
                     onQueueCancel={() => undefined}
                     onQueueAbortSteer={() => undefined}
                     onQueueReorder={() => undefined}
+                    onQueueLegacyResume={null}
                     onQueueSteerNow={() => undefined}
                     onBackgroundItemClick={() => undefined}
                     onBackgroundItemStop={() => null}
@@ -350,6 +351,7 @@ function DetailedActiveAgentsDock(props: {
                   onQueueCancel={() => undefined}
                   onQueueAbortSteer={() => undefined}
                   onQueueReorder={() => undefined}
+                  onQueueLegacyResume={null}
                   onQueueSteerNow={() => undefined}
                   onBackgroundItemClick={() => undefined}
                   onBackgroundItemStop={() => null}

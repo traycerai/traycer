@@ -151,9 +151,11 @@ async function load(cli: { readonly noProxy: string } | null) {
     await import("@traycer-clients/shared/environment/environment-cloud");
   const { listEnvironmentsViaHttp } =
     await import("@traycer-clients/shared/host-client/environment-directory");
-  const { listSandboxesViaHttp } =
+  const { destroySandboxViaHttp, listSandboxesViaHttp, patchSandboxViaHttp } =
     await import("@traycer-clients/shared/host-client/sandbox-control");
   return {
+    destroySandboxViaHttp,
+    patchSandboxViaHttp,
     installEnvProxyDispatcher,
     fetchEnvironmentTransport,
     listEnvironmentsViaHttp,
@@ -388,4 +390,109 @@ it("does not follow a stalled redirect and closes the tunnel", async () => {
   expect(originRequests).toHaveLength(1);
   expect(tunnelsClosed).toHaveLength(1);
   await Promise.all(tunnelsClosed);
+});
+
+interface OriginRequest {
+  readonly method: string | undefined;
+  readonly headers: IncomingHttpHeaders;
+  readonly body: Buffer;
+}
+
+// A Fastify-style origin: a JSON content type with zero body bytes is a 400.
+function recordAndRefuseEmptyJson(received: OriginRequest[]): void {
+  handle = (req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      received.push({ method: req.method, headers: req.headers, body });
+      const json = req.headers["content-type"]?.startsWith("application/json");
+      if (json === true && body.length === 0) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            code: "FST_ERR_CTP_EMPTY_JSON_BODY",
+            message:
+              "Body cannot be empty when content-type is set to 'application/json'",
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ sandboxes: [] }));
+    });
+  };
+}
+
+it("destroys through the desktop env-proxy path with a {} body", async () => {
+  vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+  setGlobalDispatcher(new EnvHttpProxyAgent());
+  const received: OriginRequest[] = [];
+  recordAndRefuseEmptyJson(received);
+  const { destroySandboxViaHttp } = await load(null);
+
+  const result = await destroySandboxViaHttp(
+    originUrl,
+    "application",
+    "iap",
+    "sbx-1",
+    false,
+  );
+
+  expect(received.map(({ method, body }) => [method, body.toString()])).toEqual(
+    [["DELETE", "{}"]],
+  );
+  expect(result).toEqual({ kind: "ok", settled: true });
+  expect(connectRequests).toHaveLength(1);
+});
+
+it("round-trips a non-ASCII PATCH body as UTF-8 with a matching length", async () => {
+  const received: OriginRequest[] = [];
+  recordAndRefuseEmptyJson(received);
+  const { patchSandboxViaHttp } = await load({ noProxy: "" });
+  const request = {
+    displayName: "café ☃ 日本語",
+    idleMinutes: null,
+    destroyAfterRestingMinutes: null,
+  };
+
+  await patchSandboxViaHttp(originUrl, "application", "iap", "sbx-1", request);
+
+  const [sent] = received;
+  expect(JSON.parse(sent.body.toString("utf8"))).toEqual(request);
+  expect(sent.headers["content-length"]).toBe(String(sent.body.length));
+});
+
+it("sends a proxied GET with no body and no content type", async () => {
+  const received: OriginRequest[] = [];
+  recordAndRefuseEmptyJson(received);
+  const { listSandboxesViaHttp } = await load({ noProxy: "" });
+
+  const result = await listSandboxesViaHttp(originUrl, "application", "iap");
+
+  expect(result.kind).toBe("ok");
+  expect(received[0].body.length).toBe(0);
+  expect(received[0].headers).not.toHaveProperty("content-type");
+});
+
+it("drops a stale JSON content type when the proxied request has no body", async () => {
+  const received: OriginRequest[] = [];
+  recordAndRefuseEmptyJson(received);
+  await load({ noProxy: "" });
+  const { fetchServer } =
+    await import("@traycer-clients/shared/environment/node-server-fetch");
+
+  const response = await fetchServer(`${originUrl}/api/sandboxes/sbx-1`, {
+    method: "DELETE",
+    headers: {
+      "Proxy-Authorization": "Bearer iap",
+      "Content-Type": "application/json",
+    },
+    body: null,
+    signal: new AbortController().signal,
+    redirect: "manual",
+  });
+
+  expect(received[0].headers).not.toHaveProperty("content-type");
+  expect(response.status).toBe(200);
 });

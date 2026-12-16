@@ -5,8 +5,7 @@
  * inflated it, in ONE request, and the transport's response clock starts as
  * the request is dispatched. The default 30 s unary budget is sized for KB of
  * JSON, so a large image over a slow uplink timed out mid-upload on every
- * try. Four minutes is the chat file read's rate (22 MB in two minutes)
- * applied to the larger body.
+ * try. Four minutes allows time for relay transfer.
  *
  * Must equal the `joinResponseTimeoutMs` declared for
  * `epic.prepareArtifactImage` in `host-method-policy-table.ts`; the host

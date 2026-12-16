@@ -14,7 +14,6 @@
  *   sync    runnerHost:sync:selectionAttachSeq
  *   invoke  runnerHost:selection:attach
  *   invoke  runnerHost:selection:reportEvidence
- *   invoke  runnerHost:selection:activate
  *   invoke  runnerHost:selection:refreshFleet
  *   event   runnerHost:event:selection:selectionChanged
  *   event   runnerHost:event:selection:leasesChanged
@@ -38,8 +37,8 @@
  * - INCARNATION SCOPING is client-instance scoped (core module header): the
  *   preload constructs ONE `SelectionAuthorityClient` instance per renderer
  *   load carrying that seq, and the instance holds the incarnation its own
- *   attach returned, stamping it into every `reportEvidence` / `activate`
- *   forward. A stale renderer generation holds a stale instance (stale
+ *   attach returned, stamping it into every `reportEvidence` forward.
+ *   A stale renderer generation holds a stale instance (stale
  *   seq, stale incarnation): its attach returns `superseded` and its late
  *   callbacks are dropped - the preload never stamps "the latest"
  *   incarnation on behalf of whoever calls.
@@ -84,16 +83,13 @@
  *   above) and `parseSelectionEvidenceReport` on every inbound report
  *   (drop on null); the preload runs `parseRevisionedSelectionChange` /
  *   `parseRevisionedLeaseSnapshots` / `parseReattachRequired` on every
- *   event envelope and `parseSelectionAttachResult` /
- *   `parseActivateResult` on invoke results. Domain code on either side
- *   never sees unparsed input, so same-major skew safety is structural.
+ *   event envelope and `parseSelectionAttachResult` on the attach result.
  * - `reportEvidence` rides invoke and resolves void; the preload contains
  *   rejections (catch + log) so a teardown-window race never surfaces as an
  *   unhandled rejection in the renderer.
  * - All payloads are structured-clone-safe plain data.
  */
 import type {
-  ActivateResult,
   HostLeaseSnapshot,
   SelectionAttachRequest,
   SelectionAttachResult,
@@ -122,8 +118,8 @@ export interface SelectionAuthoritySyncMap {
 /**
  * Invoke-channel signatures (renderer → main), keyed by channel suffix.
  * `args` are the `ipcRenderer.invoke` arguments after the channel name;
- * `result` is what the main handler resolves. The `incarnationId` stamped by
- * the client instance travels as a leading argument on the two scoped calls.
+ * `result` is what the main handler resolves. Each evidence report carries
+ * the incarnation of the client instance that observed it.
  */
 export interface SelectionAuthorityInvokeMap {
   attach: {
@@ -135,26 +131,10 @@ export interface SelectionAuthorityInvokeMap {
     args: [incarnationId: string, report: SelectionEvidenceReport];
     result: void;
   };
-  activate: {
-    args: [incarnationId: string, hostId: string];
-    result: ActivateResult;
-  };
   /**
-   * "The registry changed - re-read it" (P1.2 cold review F6).
-   *
-   * Main's fleet is refreshed on identity change, local-host change and
-   * startup only, and the no-poller ruling stands: polling the registry from
-   * main is what the audit's duplicated 60s pollers were. But a REMOTE
-   * membership mutation happens in the renderer (a deregistration, a fresh
-   * registration) and main has no way to hear about it, so deregistering the
-   * preferred remote left main holding it as a live candidate, and a host
-   * registered a moment ago was refused `unknown-host` by Activate's
-   * directory validation.
-   *
-   * So the edge is EXPLICIT rather than periodic: the mutation that changed
-   * membership says so. Unscoped and idempotent - it carries no membership of
-   * its own, it only asks main to go and read, so a duplicate call costs one
-   * fetch and a stale caller cannot assert anything false.
+   * A registration or deregistration in the renderer prompts main to refresh
+   * immediately. Main reads membership itself so a stale caller cannot supply
+   * an outdated fleet.
    */
   refreshFleet: {
     args: [];

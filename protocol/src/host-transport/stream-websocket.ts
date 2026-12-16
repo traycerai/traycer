@@ -34,6 +34,13 @@ export type StreamWebSocketMessageEvent =
   | StreamWebSocketTextMessageEvent
   | StreamWebSocketBinaryMessageEvent;
 
+/** Renderer monotonic timestamps owned by this physical socket, never sent. */
+export interface StreamDialTiming {
+  readonly enqueuedAt: number;
+  readonly grantedAt: number | null;
+  readonly openedAt: number | null;
+}
+
 /**
  * Subset of the native WebSocket surface required by `WsStreamClient`. The
  * only shape difference from `WebSocketLike` is the widened `send(...)` and
@@ -41,6 +48,7 @@ export type StreamWebSocketMessageEvent =
  * binary frames, so the text-only abstraction would not fit.
  */
 export interface StreamWebSocketLike extends DialStartSignal {
+  readonly dialTiming?: StreamDialTiming | undefined;
   /** Reclassify a queued dial when a user operation joins or leaves. */
   setDialPriority?(priority: DialPriority): void;
   onopen: ((event: WebSocketOpenEvent) => void) | null;

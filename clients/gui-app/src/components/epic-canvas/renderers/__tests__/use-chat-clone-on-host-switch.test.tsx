@@ -81,7 +81,7 @@ afterEach(cleanup);
 
 /**
  * S6 - the refusal at `use-chat-clone-on-host-switch.ts:73-81`: when the
- * active host the Clone button would target IS the agent's own bound host,
+ * connected computer the Clone button would target IS the agent's own bound host,
  * there is nowhere to clone to. Before this refusal existed, clicking Clone
  * in that state silently did nothing - which reads as a broken button, not a
  * deliberate no-op. Already closed; this is a PIN, not a fix, and the assert
@@ -90,7 +90,7 @@ afterEach(cleanup);
  * it would not tell the two states apart.
  */
 describe("useChatCloneOnHostSwitch - S6 same-host refusal", () => {
-  it("toasts a refusal and never starts a clone when the active host equals the agent's own bound host", () => {
+  it("toasts a refusal and never starts a clone when the connected computer equals the agent's own bound host", () => {
     cloneTargetState.hostId = "host-A"; // same as ARGS.sourceHostId
     const { result } = renderHook(() => useChatCloneOnHostSwitch(ARGS));
 
@@ -99,13 +99,13 @@ describe("useChatCloneOnHostSwitch - S6 same-host refusal", () => {
     });
 
     expect(toast).toHaveBeenCalledWith(
-      "The active host is this agent's own bound host - switch to a different host before cloning.",
+      "This agent already runs on the connected computer.",
     );
     expect(cloneOnHostSwitchMock).not.toHaveBeenCalled();
     expect(result.current.cloning).toBe(false);
   });
 
-  it("starts a clone when the active host differs from the agent's bound host - the refusal is scoped, not a general block", () => {
+  it("starts a clone when the connected computer differs from the agent's bound host - the refusal is scoped, not a general block", () => {
     cloneTargetState.hostId = "host-B"; // differs from ARGS.sourceHostId
     const { result } = renderHook(() => useChatCloneOnHostSwitch(ARGS));
 
@@ -115,7 +115,7 @@ describe("useChatCloneOnHostSwitch - S6 same-host refusal", () => {
 
     expect(cloneOnHostSwitchMock).toHaveBeenCalledTimes(1);
     expect(toast).not.toHaveBeenCalledWith(
-      "The active host is this agent's own bound host - switch to a different host before cloning.",
+      "This agent already runs on the connected computer.",
     );
     expect(result.current.cloning).toBe(true);
   });

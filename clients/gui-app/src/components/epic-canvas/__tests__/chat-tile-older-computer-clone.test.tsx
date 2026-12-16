@@ -342,7 +342,7 @@ describe("a notice that is not the older-computer one", () => {
 });
 
 describe("the Clone button", () => {
-  it("does not clone when the active computer is unavailable on the pool at the click", async () => {
+  it("does not clone when no computer is connected at click time and the pool serves", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
     cloneOffer.readUnavailableOnPool = true;
 
@@ -361,7 +361,7 @@ describe("the Clone button", () => {
     expect(cloneOffer.calls).toEqual([]);
   });
 
-  it("is disabled while the active computer is unavailable on the pool", async () => {
+  it("is disabled while the pool serves without a connected computer", async () => {
     cloneOffer.unavailableOnPool = true;
     await openChat(OLDER_BY_HANDSHAKE);
 

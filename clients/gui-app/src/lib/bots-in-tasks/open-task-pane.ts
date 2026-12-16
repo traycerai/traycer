@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
   commitWithoutNavigation,
@@ -155,32 +156,82 @@ export function taskChatOpensPublishedCopy(
   });
 }
 
+/**
+ * The tile a task panel bot or thread row dropped in the view tab
+ * `viewTabId` opens, as an artifact row's drop does: the chat's tab already
+ * open in THAT view, as a fresh instance the drop resolves to a move of the
+ * open tab (`placeResolvedCanvasTile` finds it by content) or, on the header
+ * strip, places as a copy of its own; otherwise the tile a click opens. Never
+ * a tab of another view, and never an instance some canvas already holds.
+ */
+export function taskChatDropTileRef(
+  input: TaskChatOpen & { readonly viewTabId: string },
+): EpicCanvasTileRef {
+  const open = openTabOfChatInView(input.viewTabId, input);
+  if (open !== null) return { ...open, instanceId: uuidv4() };
+  return makeChatOpenTileRef({
+    ...input,
+    ownerIsUnreachable: false,
+    ownerRefusesStore: readHostRefusesEpicStore(
+      input.ownerHostId,
+      input.taskId,
+    ),
+  });
+}
+
 function openTabOfChat(
   input: Omit<TaskChatOpen, "name">,
 ): EpicCanvasTileRef | null {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(input.taskId);
-  if (tabId === null) return null;
-  const canvas = store.canvasByTabId[tabId];
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(input.taskId);
+  return tabId === null ? null : openTabOfChatInView(tabId, input);
+}
+
+function openTabOfChatInView(
+  viewTabId: string,
+  input: Omit<TaskChatOpen, "name">,
+): EpicCanvasTileRef | null {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
   if (canvas === undefined) return null;
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref !== undefined && isTabOfChat(ref, input.chatId, ownerHostId)) {
+    if (
+      ref !== undefined &&
+      isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
+    ) {
       return ref;
     }
   }
   return null;
 }
 
+/**
+ * Whether `ref` is a tab of the chat `chatId` on `ownerHostId`. A tab whose
+ * owner is known and differs from a known `ownerUserId` is another person's
+ * chat under the same id, never this one.
+ */
 function isTabOfChat(
   ref: EpicCanvasTileRef,
   chatId: string,
   ownerHostId: string,
+  ownerUserId: string | null,
 ): boolean {
   if (isPublishedChatTileRef(ref)) {
-    return ref.chatId === chatId && ref.ownerHostId === ownerHostId;
+    return (
+      ref.chatId === chatId &&
+      ref.ownerHostId === ownerHostId &&
+      knownOwnersAgree(ref.ownerUserId, ownerUserId)
+    );
   }
-  return ref.type === "chat" && ref.id === chatId && ref.hostId === ownerHostId;
+  return (
+    ref.type === "chat" &&
+    ref.id === chatId &&
+    ref.hostId === ownerHostId &&
+    knownOwnersAgree(ref.ownerUserId ?? null, ownerUserId)
+  );
+}
+
+function knownOwnersAgree(left: string | null, right: string | null): boolean {
+  return left === null || right === null || left === right;
 }
 
 /**

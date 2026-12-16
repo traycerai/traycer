@@ -11,6 +11,13 @@
     -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Traycer</title>
+    <!--
+      Chromium shows the page's icon beside its address in a video's
+      picture-in-picture window; without one it draws a globe. The file sits
+      beside this page so one relative link resolves both in the dev server and
+      in the build, which emits it under assets/.
+    -->
+    <link rel="icon" type="image/png" href="./traycer-icon.png" />
   </head>
   <body>
     <div id="root"></div>

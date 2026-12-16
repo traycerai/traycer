@@ -143,6 +143,7 @@ function renderPanelWithQueue(
         onCancel={vi.fn()}
         onAbortSteer={vi.fn()}
         onReorder={vi.fn()}
+        onLegacyResume={null}
         onSteerNow={vi.fn()}
       />
     </TooltipProvider>

@@ -33,6 +33,7 @@ import type {
   PermissionAllowsListResponse,
   PermissionAllowsRemoveRequest,
   PermissionAllowsRemoveResponse,
+  PermissionAllowsRemoveRuleRequest,
 } from "@traycer/protocol/host/permission-allows/contracts";
 import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { AllowedTab } from "@/components/settings/panels/permissions/allowed-tab";
@@ -104,12 +105,30 @@ vi.mock("@/lib/host-error-toast", async (importOriginal) => ({
   toastFromHostError,
 }));
 
-const BOTH_METHODS = ["permissionAllows.list", "permissionAllows.remove"];
-const REMOVED_LINE = "Removed. The agent asks you next time.";
+const BOTH_METHODS = [
+  "permissionAllows.list",
+  "permissionAllows.remove",
+  "permissionAllows.removeRule",
+];
+const REMOVED_LINE = "Removed. The agent may ask you next time.";
 const ROOT_TASK = "task-1";
 const BOT_TASK = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-function allow(overrides: Partial<PermissionAllow>): PermissionAllow {
+type ChatAllow = Extract<PermissionAllow, { kind: "chat" }>;
+type RuleAllow = Extract<PermissionAllow, { kind: "rule" }>;
+
+function rule(overrides: Partial<RuleAllow>): RuleAllow {
+  return {
+    kind: "rule",
+    ruleId: "rule-1",
+    repo: "/Users/me/code/traycer",
+    subject: { kind: "command", command: "bun run lint" },
+    allowedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function allow(overrides: Partial<ChatAllow>): ChatAllow {
   return {
     kind: "chat",
     requestId: "req-1",
@@ -161,6 +180,7 @@ function failure(method: string): HostRpcError {
 interface Page {
   readonly lists: { count: number };
   readonly removes: Array<PermissionAllowsRemoveRequest>;
+  readonly ruleRemoves: Array<PermissionAllowsRemoveRuleRequest>;
   readonly rerender: () => void;
 }
 
@@ -181,6 +201,7 @@ function renderPage(options: PageOptions): Page {
   const page: Page = {
     lists: { count: 0 },
     removes: [],
+    ruleRemoves: [],
     rerender: () => undefined,
   };
   const queryClient = new QueryClient({
@@ -196,6 +217,10 @@ function renderPage(options: PageOptions): Page {
       },
       "permissionAllows.remove": (request) => {
         page.removes.push(request);
+        return options.remove();
+      },
+      "permissionAllows.removeRule": (request) => {
+        page.ruleRemoves.push(request);
         return options.remove();
       },
     },
@@ -477,24 +502,18 @@ describe("<AllowedTab />", () => {
         absent: [],
       },
       {
-        name: "one started agent",
-        allow: allow({ alsoCovers: 1 }),
-        present: ["Also covers the agent it started."],
-        absent: [],
-      },
-      {
-        name: "several started agents",
+        name: "a conversation with started agents",
         allow: allow({ alsoCovers: 3 }),
-        present: ["Also covers the 3 agents it started."],
+        present: ["Also covers the agents working with it, now and later."],
         absent: [],
       },
       {
         name: "an agent's own conversation",
         allow: allow({ alsoCovers: 2, fromAgentChat: true }),
         present: [
-          "Also covers the conversation that started this agent and its other agents.",
+          "Also covers the conversation that started this agent and all its agents, now and later.",
         ],
-        absent: ["agents it started"],
+        absent: ["agents working with it"],
       },
       {
         name: "an empty title",
@@ -513,6 +532,41 @@ describe("<AllowedTab />", () => {
         allow: allow({ taskId: "task-unknown" }),
         present: ["Fix the build"],
         absent: ["Release train"],
+      },
+      {
+        name: "a chat allow in a folder",
+        allow: allow({ place: { kind: "folder", rel: "src/api" } }),
+        present: ["In src/api"],
+        absent: [],
+      },
+      {
+        name: "a chat allow whose agent names no folder",
+        allow: allow({ place: { kind: "anywhere" } }),
+        present: ["In this conversation only"],
+        absent: ["Anywhere"],
+      },
+      {
+        name: "a rule at the repo root",
+        allow: rule({ place: { kind: "folder", rel: "" } }),
+        present: [
+          "Always allowed",
+          "bun run lint",
+          "In the repo root",
+          "Every conversation in traycer",
+        ],
+        absent: ["/Users/me", "saved rules"],
+      },
+      {
+        name: "a rule whose agent names no folder",
+        allow: rule({ place: { kind: "anywhere" } }),
+        present: ["Anywhere in this repo"],
+        absent: ["this conversation only"],
+      },
+      {
+        name: "a rule outside every worktree",
+        allow: rule({ place: { kind: "path", path: "/tmp/scratch" } }),
+        present: ["In /tmp/scratch"],
+        absent: [],
       },
     ])("renders $name", async ({ allow: row, present, absent }) => {
       taskTitles.current = new Map([["task-known", "Release train"]]);
@@ -682,6 +736,46 @@ describe("<AllowedTab />", () => {
       ).toBeTruthy();
       fireEvent.click(button);
       expect(page.removes).toEqual([]);
+    });
+
+    it("removes a rule by its id, drops the row and says the agent may ask again", async () => {
+      let remaining: ReadonlyArray<PermissionAllow> = [rule({}), allow({})];
+      const page = renderPage({
+        negotiated: BOTH_METHODS,
+        list: () => Promise.resolve(answer(remaining, true)),
+        remove: () => {
+          remaining = [allow({})];
+          return Promise.resolve({ removed: true });
+        },
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove: bun run lint" }),
+      );
+
+      expect(await screen.findByText(REMOVED_LINE)).toBeTruthy();
+      expect(page.ruleRemoves).toEqual([{ ruleId: "rule-1" }]);
+      expect(page.removes).toEqual([]);
+      expect(screen.queryByText("bun run lint")).toBeNull();
+      expect(screen.getByText("git push origin main")).toBeTruthy();
+    });
+
+    it("hides Remove on a rule row when the host cannot remove rules", async () => {
+      renderPage({
+        negotiated: ["permissionAllows.list", "permissionAllows.remove"],
+        list: () => Promise.resolve(answer([rule({}), allow({})], true)),
+        remove: neverRemoved,
+      });
+
+      expect(
+        await screen.findByRole("button", {
+          name: "Remove: git push origin main",
+        }),
+      ).toBeTruthy();
+      expect(screen.getByText("bun run lint")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Remove: bun run lint" }),
+      ).toBeNull();
     });
 
     it("keeps the row, reports the failure and shows no removed note when the host refuses", async () => {

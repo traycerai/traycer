@@ -187,6 +187,7 @@ const SETTINGS: ChatRunSettings = {
 
 const onAbortSteerSpy = vi.fn();
 const onCancelSpy = vi.fn();
+const legacyResumeSpy = vi.fn(() => "legacy-resume");
 const onSteerNowSpy = vi.fn();
 
 describe("<QueuedMessagePanel />", () => {
@@ -378,6 +379,33 @@ describe("<QueuedMessagePanel />", () => {
       expect(header.querySelector(".status-ping") !== null).toBe(rings);
     },
   );
+
+  it("offers Play only for a manually paused human backlog", () => {
+    const held = queuedItem("old", "Waiting", "paused");
+    renderPanel({
+      queue: { status: "paused", pausedReason: "user", items: [held] },
+      readOnly: false,
+      canAct: true,
+      onReorder: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Resume queue" }));
+    expect(legacyResumeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Play hidden when a profile refusal also has the user pause label", () => {
+    const held = queuedItem("blocked", "Waiting", "paused");
+    renderPanel({
+      queue: {
+        status: "paused",
+        pausedReason: "user",
+        items: [{ ...held, fallbackReason: "Account unavailable" }],
+      },
+      readOnly: false,
+      canAct: true,
+      onReorder: null,
+    });
+    expect(screen.queryByRole("button", { name: "Resume queue" })).toBeNull();
+  });
 
   it.each(["paused", "pending"] as const)(
     "keeps the %s queue collapsible without manual playback controls",
@@ -2302,6 +2330,7 @@ function StatefulQueuePanel(props: { readonly input: PanelInput }) {
       onCancel={onCancelSpy}
       onAbortSteer={onAbortSteerSpy}
       onReorder={input.onReorder ?? vi.fn()}
+      onLegacyResume={legacyResumeSpy}
       onSteerNow={onSteerNowSpy}
     />
   );
@@ -2640,6 +2669,7 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
           draftBlobBridgeSupported: () => false,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },

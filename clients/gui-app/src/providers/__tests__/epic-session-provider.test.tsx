@@ -3994,12 +3994,7 @@ describe("<TestEpicSessionTab />", () => {
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
-    /**
-     * The failover shape. A transport-death failover reaches this provider
-     * with input BYTE-IDENTICAL to a manual Activate, so the ∅ transit is not
-     * a mitigation - and it is the worse case, because the host that would
-     * have acknowledged the pending edits is the one that died.
-     */
+    // The failed computer cannot acknowledge the pending edits.
     it("keeps the merged document across an A -> null -> B transit", async () => {
       const streams: ControlledEpicStream[] = [];
       installControlledFactory(streams);

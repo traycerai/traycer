@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   groupHostOptions,
-  hostOptionCanActivate,
   hostOptionPickerGroup,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
@@ -17,8 +16,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 /**
  * A sandbox with no host row is listed: a sandbox row with neither a directory
  * entry nor a registry row is management-only. The host list shows it, so the
- * person can destroy it; no picker offers it and Activate is never offered for
- * it, because there is no host to start work on.
+ * person can destroy it; no picker offers it because there is no host to start
+ * work on.
  */
 
 const UNENROLLED_HOST_ID = "sbx-never-enrolled";
@@ -109,11 +108,6 @@ describe("hostOptionPickerGroup for a sandbox no host row stands for", () => {
       expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
       expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
     }
-  });
-
-  it("never offers Activate for it", () => {
-    expect(hostOptionCanActivate(unenrolledRow("failed"))).toBe(false);
-    expect(hostOptionCanActivate(unenrolledRow("creating"))).toBe(false);
   });
 
   it("hides a literal row with no entry, no registry row and an unanswered control-plane row, from a picker", () => {
@@ -207,7 +201,6 @@ describe("a burst sandbox no host row stands for", () => {
     const row = unenrolledBurstRow();
     expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
     expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
-    expect(hostOptionCanActivate(row)).toBe(false);
     expect(pickableHostOptions([row], null)).toEqual([]);
   });
 });

@@ -113,7 +113,6 @@ function deadLease(hostId: string): HostLeaseSnapshot {
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
   const snapshot: SelectionKernelSnapshot = {
     attached: true,
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,

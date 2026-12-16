@@ -226,6 +226,7 @@ function DockHarnessWithBackground(props: {
             onQueueCancel={() => undefined}
             onQueueAbortSteer={() => undefined}
             onQueueReorder={() => undefined}
+            onQueueLegacyResume={null}
             onQueueSteerNow={() => undefined}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}
