@@ -261,6 +261,29 @@ describe("sandboxStateLine", () => {
     );
   });
 
+  it("says the image failed verification, with no retry promise, for a create and a refused start", () => {
+    expect(
+      sandboxStateLine(
+        "failed",
+        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+      ),
+    ).toBe(
+      "The sandbox image failed verification. It couldn't start. · SBX-0512.",
+    );
+    expect(
+      sandboxStateLine(
+        "stopped",
+        summaryOf({ failureCode: "start:firecracker-node-template-mismatch" }),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+    expect(
+      sandboxStateLine(
+        "stopped",
+        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+  });
+
   it("keeps the plain stopped line for a stopped row with no failure code", () => {
     const plain = sandboxStateLine("stopped", null);
     expect(plain).toBe(

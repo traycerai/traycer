@@ -1,6 +1,6 @@
 import {
   SANDBOX_OUT_OF_CREDITS,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   type SandboxControlFailure,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -141,7 +141,7 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   switch (failure.code) {
     case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
       return (
-        sandboxWakeCapacityRefusalMessage(failure.failureCode) ??
+        sandboxWakeRefusalMessage(failure.failureCode) ??
         sandboxCapacityFailureMessage(failure.failureCode) ??
         "Couldn't complete the sandbox action."
       );

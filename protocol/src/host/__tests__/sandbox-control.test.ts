@@ -816,6 +816,9 @@ describe("sandboxSupportReference", () => {
     ["destroy:provider-delete", "SBX-0801"],
     ["wake-timeout:attaching", "SBX-0511"],
     ["envelope-delivery:x", "SBX-0520"],
+    ["firecracker-node-template-mismatch", "SBX-0512"],
+    ["start:firecracker-node-template-mismatch", "SBX-0512"],
+    ["resume:firecracker-node-template-mismatch", "SBX-0512"],
   ])("maps %s to %s by its class", (code, reference) => {
     expect(sandboxSupportReference(code)).toBe(reference);
   });
