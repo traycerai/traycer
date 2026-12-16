@@ -277,7 +277,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     const rendered = renderHook(
       () => {
         return {
-          servingDecision: useAppServingDecision(),
+          servingDecision: useAppServingDecision(null),
           autoPolicy: useAutoPolicyQuery(),
           guide: useConfigurationGuideQuery(),
           title: useHostQuery({

@@ -288,7 +288,7 @@ function useHostQueryEntry<
 } {
   const readiness = useReactiveHostReadiness(args.client);
   const effectiveHostId = useEffectiveHostId();
-  const serving = useAppServingDecision();
+  const serving = useAppServingDecision(args.method);
   const computerNeeded = useComputerNeededFor(readiness.hostId, args.method);
   return {
     ...hostQueryEntry<Registry, Method>({

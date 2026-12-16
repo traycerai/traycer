@@ -166,7 +166,7 @@ export function useHostEnvironmentBindings(
     (hostId: string) => binding?.hostClient.resolveHostById(hostId) ?? null,
     [binding],
   );
-  const serving = useHostServingDecision(resolveHost);
+  const serving = useHostServingDecision(resolveHost, null);
   const accountAnswerer = fromPool ? bindingReadAnswerer(serving) : null;
   const connectable = useConnectableHostIds();
   const idsKey = hostIds.join("\n");
