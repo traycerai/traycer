@@ -1,0 +1,536 @@
+import "../../../../../__tests__/test-browser-apis";
+import { useRef, type ReactNode } from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
+import { Toaster } from "sonner";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import type {
+  EnvironmentDescriptor,
+  EnvironmentListResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
+import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
+import { NotificationsPopover } from "@/components/notifications/notifications-popover";
+import {
+  mountTeamPage,
+  poolSource,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
+import { BellReader } from "./bell-reader";
+import {
+  TEAM_OWNER,
+  TEAM_PICK,
+  skillOn,
+  withWaiting,
+} from "./skill-list-world";
+import {
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
+  SIGNED_IN_USER,
+  SkillStoreShell,
+  WHOLE_ENVIRONMENT,
+  activityChange,
+  activitySkill,
+  byPerson,
+  signInAsPerson,
+  unmountSkillsPage,
+  type ShellCall,
+} from "./skill-store-test-support";
+
+/**
+ * The account's directory, which names the line. The host's own environment
+ * list stays Acme: the line uses this label, and the page's pick is the same
+ * environment by id.
+ */
+const PERSONAL = environmentNamed(PERSONAL_ENVIRONMENT_ID, "Personal", true);
+const TRAYCERAI = environmentNamed(ENVIRONMENT_ID, "traycerai", false);
+
+let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
+
+beforeEach(() => {
+  hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  hasFocus?.mockRestore();
+  hasFocus = null;
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
+  useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
+});
+
+function environmentNamed(
+  environmentId: string,
+  label: string,
+  personal: boolean,
+): EnvironmentDescriptor {
+  return {
+    environmentId,
+    ownerKind: personal ? "user" : "organization",
+    ownerId: personal ? SIGNED_IN_USER : `team-${environmentId}`,
+    roomId: `room-${environmentId}`,
+    label,
+  };
+}
+
+/** The computers Settings lists. The bell does not read this; the page's frame does. */
+function hostEnvironments(): EnvironmentListResponseV11 {
+  return {
+    environments: [
+      {
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+        ownerKind: "user",
+        ownerId: SIGNED_IN_USER,
+        roomId: "room-personal",
+        label: "Personal",
+        effectiveRole: "owner",
+        kind: "personal",
+        hostCount: 1,
+        providerHandle: null,
+      },
+      {
+        environmentId: ENVIRONMENT_ID,
+        ownerKind: "organization",
+        ownerId: "team-a",
+        roomId: "room-a",
+        label: "Acme",
+        effectiveRole: "admin",
+        kind: "team",
+        hostCount: 1,
+        providerHandle: "handle-a",
+      },
+    ],
+  };
+}
+
+function environmentOf(call: ShellCall): string {
+  const caller = call.body.caller;
+  if (typeof caller !== "object" || caller === null) return "";
+  if (!("environmentId" in caller)) return "";
+  return typeof caller.environmentId === "string" ? caller.environmentId : "";
+}
+
+function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
+  return shell
+    .callsTo("seen")
+    .some((call) => environmentOf(call) === environmentId);
+}
+
+function clock(): {
+  readonly readAt: number;
+  readonly at: (minutes: number) => number;
+} {
+  const readAt = Date.now();
+  return { readAt, at: (minutes) => readAt - minutes * 60_000 };
+}
+
+/**
+ * One answer for every read until this environment's seen moment moves, and
+ * none after it for the bell. The tab's period keeps the rows, now seen.
+ */
+function showChanges(
+  shell: SkillStoreShell,
+  readAt: number,
+  byEnvironment: ReadonlyMap<string, readonly unknown[]>,
+): void {
+  shell.activityAnswer = (environmentId, since) => {
+    const skills = byEnvironment.get(environmentId) ?? [];
+    const seen = postedSeen(shell, environmentId);
+    if (since.kind === "seen" && seen) {
+      return { readAt, seenUpTo: readAt, skills: [] };
+    }
+    return { readAt, seenUpTo: seen ? readAt : null, skills };
+  };
+}
+
+/** The bell, its panel and the Skills page, as one window has them. */
+function BellSurface(): ReactNode {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <BellReader />
+      <NotificationsPopover
+        variant="center"
+        onNavigate={() => undefined}
+        headingRef={headingRef}
+        shellRef={shellRef}
+        shellStyle={{}}
+        onFilterMenuOpenChange={() => undefined}
+      />
+      <SkillsSettingsPage />
+      <MobileNotificationsButton />
+      <Toaster />
+    </>
+  );
+}
+
+function mountBell(
+  shell: SkillStoreShell,
+  environments: readonly EnvironmentDescriptor[],
+): void {
+  const harness = mountTeamPage(poolSource("admin"), {
+    "environment.list": () => hostEnvironments(),
+  });
+  harness.auth.listEnvironments = () =>
+    Promise.resolve({
+      kind: "ok",
+      list: { environments: [...environments] },
+    });
+  signInAsPerson(harness, shell);
+  useSkillsPickStore.setState({ pick: TEAM_PICK });
+  const rootRoute = createRootRoute({ component: BellSurface });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <RouterProvider router={router} />
+      </RunnerHostProvider>
+    </harness.Wrapper>,
+  );
+}
+
+function activityList(): HTMLElement {
+  const list = document.querySelector('[aria-label="Activity"]');
+  if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
+  return list;
+}
+
+describe("the bell's Changed without approval line", () => {
+  it("names one skill, counts the line once, opens Activity, and then the line is gone", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              changes: [activityChange({ at: at(2) })],
+            }),
+          ],
+        ],
+      ]),
+    );
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+
+    const line = await screen.findByRole("button", {
+      name: "Integration head updated migrations",
+    });
+    expect(line).toBeTruthy();
+    expect(screen.getByText("Changed without approval")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+
+    await user.click(line);
+
+    expect(
+      await screen.findByRole("tab", { name: /^Activity/, selected: true }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", {
+          name: "Integration head updated migrations",
+        }),
+      ).toBeNull();
+      expect(activityList().textContent).toContain(
+        "Edited · Integration head · 2m",
+      );
+    });
+    expect(
+      shell.callsTo("seen").some((call) => {
+        return (
+          environmentOf(call) === ENVIRONMENT_ID && call.body.upTo === readAt
+        );
+      }),
+    ).toBe(true);
+    // With nothing else in the feed, the panel says the person is caught up.
+    // "Nothing new." is the empty group's own words, and needs the feed to be showing.
+    expect(await screen.findByText("You're all caught up")).toBeTruthy();
+    expect(screen.queryByText("Nothing new.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /needs you/ })).toBeNull();
+  });
+
+  it("counts two skills as one line, and leaves out a change that does not count", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              changes: [
+                activityChange({ at: at(2) }),
+                activityChange({ at: at(10), by: byPerson("Scribe") }),
+                activityChange({ at: at(20), by: byPerson("Scribe") }),
+              ],
+            }),
+            activitySkill({
+              skillId: "checks",
+              changes: [
+                activityChange({ at: at(4), kind: "created", before: null }),
+              ],
+            }),
+            activitySkill({
+              skillId: "handbook",
+              changes: [
+                activityChange({
+                  at: at(6),
+                  mine: true,
+                  told: false,
+                  by: byPerson("Dana"),
+                }),
+              ],
+            }),
+            activitySkill({
+              skillId: "notes",
+              changes: [activityChange({ at: at(8), told: false })],
+            }),
+          ],
+        ],
+      ]),
+    );
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "2 skills changed in traycerai",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /updated migrations/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: /1 needs you/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /2 need you/ })).toBeNull();
+  });
+
+  it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const restored = environmentNamed("env-restored", "Restored", false);
+    const places = environmentNamed("env-places", "Places", false);
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          PERSONAL_ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "notes",
+              changes: [
+                activityChange({ at: at(2), kind: "created", before: null }),
+              ],
+            }),
+          ],
+        ],
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              now: null,
+              changes: [
+                activityChange({ at: at(3), kind: "removed", before: "lived" }),
+              ],
+            }),
+          ],
+        ],
+        [
+          restored.environmentId,
+          [
+            activitySkill({
+              skillId: "checks",
+              changes: [
+                activityChange({
+                  at: at(4),
+                  kind: "restored",
+                  before: "gone",
+                }),
+              ],
+            }),
+          ],
+        ],
+        [
+          places.environmentId,
+          [
+            activitySkill({
+              skillId: "deploys",
+              changes: [
+                activityChange({
+                  at: at(5),
+                  kind: "changed",
+                  text: false,
+                  places: true,
+                }),
+              ],
+            }),
+          ],
+        ],
+      ]),
+    );
+    mountBell(shell, [PERSONAL, TRAYCERAI, restored, places]);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Integration head created notes",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Integration head removed migrations",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Integration head restored checks",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Integration head changed where deploys applies",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /4 need you/ })).toBeTruthy();
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("says Nothing new when a decision is waiting and no change counts", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      withWaiting(
+        skillOn(TEAM_OWNER, "pending", [WHOLE_ENVIRONMENT]),
+        "pending-w",
+        4,
+      ),
+    ]);
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              changes: [activityChange({ at: at(5), told: false })],
+            }),
+          ],
+        ],
+      ]),
+    );
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    expect(await screen.findByText(/Needs you/)).toBeTruthy();
+    // The waiting skill is also on the Skills page, so the name is read from the bell.
+    expect(screen.getByTestId("notifications-popover").textContent).toContain(
+      "pending",
+    );
+    expect(screen.getByText("Changed without approval")).toBeTruthy();
+    expect(screen.getByText("Nothing new.")).toBeTruthy();
+    expect(screen.queryByTestId("skill-change-line")).toBeNull();
+  });
+
+  it("reads Activity again when its line is pressed while Activity is open, and closes the skill open over it", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const migrations = activitySkill({
+      skillId: "migrations",
+      changes: [activityChange({ at: at(2) })],
+    });
+    const checks = activitySkill({
+      skillId: "checks",
+      changes: [activityChange({ at: at(1), kind: "created", before: null })],
+    });
+    // The open tab keeps its first period answer until a press mounts it again.
+    let revealChecks = false;
+    shell.activityAnswer = (environmentId, since) => {
+      if (environmentId !== ENVIRONMENT_ID) {
+        return { readAt, seenUpTo: null, skills: [] };
+      }
+      const seen = postedSeen(shell, environmentId);
+      if (since.kind === "seen") {
+        return {
+          readAt,
+          seenUpTo: seen ? readAt : null,
+          skills: seen ? [checks] : [migrations],
+        };
+      }
+      return {
+        readAt,
+        seenUpTo: seen ? readAt : null,
+        skills: revealChecks ? [checks] : [migrations],
+      };
+    };
+    shell.skills = [
+      skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT]),
+    ];
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Integration head updated migrations",
+      }),
+    );
+    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+    await screen.findByRole("button", { name: "migrations" });
+    await screen.findByRole("button", {
+      name: "Integration head created checks",
+    });
+    expect(activityList().textContent).toContain("migrations");
+    expect(activityList().textContent).not.toContain("checks");
+
+    await user.click(screen.getByRole("button", { name: "migrations" }));
+    expect(await screen.findByRole("tab", { name: "History" })).toBeTruthy();
+
+    revealChecks = true;
+    await user.click(
+      screen.getByRole("button", {
+        name: "Integration head created checks",
+        hidden: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
+      expect(activityList().textContent).toContain("checks");
+    });
+  });
+});
