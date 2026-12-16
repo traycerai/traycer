@@ -37,6 +37,8 @@ export interface ScrollRestorationAdapter {
    * surface is concealed and reads a zero-size box).
    */
   readonly captureAnchor: () => TileScrollAnchor | null;
+  /** Forget the local measurement after saving it for the next show. */
+  readonly resetCapture: () => void;
   /**
    * Apply a previously saved anchor. `"retry"` means the content is not laid
    * out yet (async load still pending) and the caller should re-attempt on a

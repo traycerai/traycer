@@ -297,8 +297,8 @@ describe("focus in a collaborative document tile", () => {
       return anchor?.kind === "native" ? anchor.scrollTop : undefined;
     }
 
-    function chatInput(): HTMLElement {
-      return screen.getByLabelText("Chat input");
+    function chatInput(): HTMLInputElement {
+      return screen.getByLabelText<HTMLInputElement>("Chat input");
     }
 
     async function mountScrolled(focus: "document" | "chat") {
@@ -409,12 +409,14 @@ describe("focus in a collaborative document tile", () => {
       expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
     });
 
-    it("restores the saved position and caret after Space is sent elsewhere while the tile is away", async () => {
+    it("restores the position and keeps focus in chat after typing a space during fallback", async () => {
       const tile = await mountScrolled("document");
       tile.fallBack();
-      fireEvent.keyDown(chatInput(), { key: " " });
+      act(() => chatInput().focus());
+      await userEvent.keyboard(" ");
+      expect(chatInput().value).toBe(" ");
       const replacement = await tile.resume();
-      expectCaret();
+      expect(document.activeElement).toBe(chatInput());
       expect(replacement.scrollTop).toBe(SAVED_SCROLL_TOP);
     });
 

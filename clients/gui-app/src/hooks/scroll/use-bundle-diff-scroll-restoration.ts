@@ -64,6 +64,9 @@ export function useBundleDiffScrollRestoration(
         if (state === null) return null;
         return { kind: "bundle-diff", virtuosoState: state };
       },
+      resetCapture: () => {
+        lastStateRef.current = null;
+      },
       applyAnchor: (anchor) => {
         if (anchor.kind !== "bundle-diff") return "gave-up";
         const handle = virtuosoRef.current;

@@ -1,5 +1,7 @@
-import { renderHook } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { useScrollRestoration } from "@/hooks/scroll/use-scroll-restoration";
 import type {
   ApplyAnchorResult,
@@ -69,7 +71,7 @@ interface MockAdapter {
 }
 
 function makeMockAdapter(): MockAdapter {
-  let captureValue: TileScrollAnchor | null = ANCHOR;
+  let captureValue: TileScrollAnchor | null = null;
   const applyResults: ApplyAnchorResult[] = [];
   const state: MockAdapter = {
     applied: [],
@@ -84,6 +86,9 @@ function makeMockAdapter(): MockAdapter {
         state.captureCalls += 1;
         return captureValue;
       },
+      resetCapture: () => {
+        captureValue = null;
+      },
       applyAnchor: (anchor) => {
         state.applied.push(anchor);
         return applyResults.shift() ?? "applied";
@@ -91,6 +96,18 @@ function makeMockAdapter(): MockAdapter {
     },
   };
   return state;
+}
+
+function exactViewStorageEvent(target: ReadingPositionIdentity): StorageEvent {
+  const exactKey = Object.keys(window.localStorage).find((key) =>
+    key.includes(encodeURIComponent(target.viewKey)),
+  );
+  if (exactKey === undefined) throw new Error("Expected exact-view key");
+  return new StorageEvent("storage", {
+    key: exactKey,
+    newValue: window.localStorage.getItem(exactKey),
+    storageArea: window.localStorage,
+  });
 }
 
 interface QueuedRaf {
@@ -135,6 +152,7 @@ describe("useScrollRestoration", () => {
 
   it("commits the anchor when the tile becomes hidden", () => {
     const mock = makeMockAdapter();
+    mock.setCaptureValue(ANCHOR);
     const { rerender } = renderHook(
       ({ visible }) => useScrollRestoration("t1", mock.adapter, visible, true),
       { initialProps: { visible: true } },
@@ -185,6 +203,7 @@ describe("useScrollRestoration", () => {
 
   it("commits the anchor on unmount", () => {
     const mock = makeMockAdapter();
+    mock.setCaptureValue(ANCHOR);
     const { unmount } = renderHook(() =>
       useScrollRestoration("t2", mock.adapter, true, true),
     );
@@ -202,13 +221,14 @@ describe("useScrollRestoration", () => {
       useScrollRestoration("t2", mock.adapter, true, true),
     );
 
+    const capturesBeforeUnmount = mock.captureCalls;
     unmount();
 
     // The store's anchor sweep owns clearing on a permanent close; the hook
     // must not re-commit a dead tile (would resurrect a swept anchor) and must
     // not clear (would duplicate the sweep). So the pre-set anchor is left
-    // untouched here, and capture is never called.
-    expect(mock.captureCalls).toBe(0);
+    // untouched here, and cleanup never calls capture.
+    expect(mock.captureCalls).toBe(capturesBeforeUnmount);
     expect(read("t2")).toEqual(ANCHOR);
   });
 
@@ -272,32 +292,15 @@ describe("useScrollRestoration", () => {
     activateReadingPositionAccount("account-1");
     const target = durableIdentity("late-view");
     const mock = makeMockAdapter();
-    mock.setCaptureValue(null);
     renderHook(() => useScrollRestoration(target, mock.adapter, true, true));
 
     saveReadingPosition(target, "native", ANCHOR);
     flushPendingReadingPositionWrites();
-    const exactKey = Object.keys(window.localStorage).find((key) =>
-      key.includes(encodeURIComponent(target.viewKey)),
-    );
-    expect(exactKey).toBeDefined();
-    if (exactKey === undefined) throw new Error("Expected exact-view key");
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    const arrived = exactViewStorageEvent(target);
+    window.dispatchEvent(arrived);
 
     expect(mock.applied).toEqual([ANCHOR]);
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    window.dispatchEvent(arrived);
     expect(mock.applied).toEqual([ANCHOR]);
   });
 
@@ -305,23 +308,95 @@ describe("useScrollRestoration", () => {
     activateReadingPositionAccount("account-1");
     const target = durableIdentity("locally-moved-view");
     const mock = makeMockAdapter();
+    mock.setCaptureValue(ANCHOR);
     renderHook(() => useScrollRestoration(target, mock.adapter, true, true));
 
     saveReadingPosition(target, "native", ANCHOR);
     flushPendingReadingPositionWrites();
-    const exactKey = Object.keys(window.localStorage).find((key) =>
-      key.includes(encodeURIComponent(target.viewKey)),
-    );
-    expect(exactKey).toBeDefined();
-    if (exactKey === undefined) throw new Error("Expected exact-view key");
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: exactKey,
-        newValue: window.localStorage.getItem(exactKey),
-        storageArea: window.localStorage,
-      }),
-    );
+    window.dispatchEvent(exactViewStorageEvent(target));
 
     expect(mock.applied).toHaveLength(0);
+  });
+
+  it("restores a real local scroll when a kept-alive native tile is hidden and shown again", () => {
+    function Scroller() {
+      const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
+        "kept-alive-tile",
+        true,
+      );
+      return (
+        <div
+          data-testid="scroller"
+          ref={scrollContainerRef}
+          onScroll={onScroll}
+        />
+      );
+    }
+    const tile = (visible: boolean) => (
+      <PaneVisibilityContext.Provider value={visible}>
+        <Scroller />
+      </PaneVisibilityContext.Provider>
+    );
+    const { rerender } = render(tile(true));
+    const scroller = screen.getByTestId("scroller");
+    Object.defineProperty(scroller, "clientHeight", { value: 320 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1000 });
+    scroller.scrollTop = 40;
+    fireEvent.scroll(scroller);
+
+    rerender(tile(false));
+    // A concealed container reads 0 and fires no scroll the tile acts on.
+    scroller.scrollTop = 0;
+    rerender(tile(true));
+
+    expect(scroller.scrollTop).toBe(40);
+  });
+
+  describe("with a restore frame pending", () => {
+    const STALE = { ...ANCHOR, scrollTop: 160 };
+    const LOCAL = { ...ANCHOR, scrollTop: 40 };
+
+    function mountWithPendingRetry(viewKey: string) {
+      activateReadingPositionAccount("account-1");
+      const target = durableIdentity(viewKey);
+      saveReadingPosition(target, "native", STALE);
+      flushPendingReadingPositionWrites();
+      const arrived = exactViewStorageEvent(target);
+      const mock = makeMockAdapter();
+      mock.queueApplyResults("retry");
+      const { result } = renderHook(() =>
+        useScrollRestoration(target, mock.adapter, true, true),
+      );
+      expect(mock.applied).toEqual([STALE]);
+      return { target, arrived, mock, hook: result };
+    }
+
+    it("keeps a local scroll over a stale source storage event", () => {
+      const { target, arrived, mock, hook } = mountWithPendingRetry("pending");
+      mock.setCaptureValue(LOCAL);
+      hook.current.commit();
+      expect(readReadingPosition(target, "native", isTileScrollAnchor)).toEqual(
+        LOCAL,
+      );
+
+      window.dispatchEvent(arrived);
+      expect(readReadingPosition(target, "native", isTileScrollAnchor)).toEqual(
+        STALE,
+      );
+      flushRaf();
+
+      expect(mock.applied).toEqual([STALE]);
+    });
+
+    it("uses a position that arrives before the retry when nothing moved locally", () => {
+      const { target, mock } = mountWithPendingRetry("pending-unmoved");
+      const arrivedLater = { ...ANCHOR, scrollTop: 80 };
+      saveReadingPosition(target, "native", arrivedLater);
+      flushPendingReadingPositionWrites();
+      window.dispatchEvent(exactViewStorageEvent(target));
+      flushRaf();
+
+      expect(mock.applied).toEqual([STALE, arrivedLater]);
+    });
   });
 });

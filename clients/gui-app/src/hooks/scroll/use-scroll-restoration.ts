@@ -86,7 +86,12 @@ export function useScrollRestoration(
     if (restoredRef.current || pendingFrameRef.current !== null) return;
 
     function attempt(frame: number): void {
-      // A scroll can save a newer position while the surface waits for layout.
+      // The source window can overwrite the shared record after a local
+      // scroll. Check the destination on every attempt, including queued frames.
+      if (adapterRef.current.captureAnchor() !== null) {
+        restoredRef.current = true;
+        return;
+      }
       const anchor = readReadingPosition(
         identity,
         surfaceKind,
@@ -127,9 +132,6 @@ export function useScrollRestoration(
   useLayoutEffect(() => {
     const reconcile = (): void => {
       if (reconciledExternalRef.current || !visible || !contentReady) return;
-      // A real local scroll populates the adapter's coherent mirror. Never let
-      // a late cross-window storage event jump over that newer interaction.
-      if (adapterRef.current.captureAnchor() !== null) return;
       reconciledExternalRef.current = true;
       restoredRef.current = false;
       runRestore();
@@ -146,7 +148,10 @@ export function useScrollRestoration(
     if (!visible) {
       // Became hidden: snapshot the last-known position so a later show or
       // remount can restore it, and re-arm the restore latch.
-      if (!firstRun && wasVisible) commit();
+      if (!firstRun && wasVisible) {
+        commit();
+        adapterRef.current.resetCapture();
+      }
       restoredRef.current = false;
       cancelRetry();
       return;

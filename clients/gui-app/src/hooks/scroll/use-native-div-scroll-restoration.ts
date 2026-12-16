@@ -58,6 +58,9 @@ export function useNativeDivScrollRestoration(
         if (metrics === null) return null;
         return { kind: "native", ...metrics };
       },
+      resetCapture: () => {
+        liveMetricsRef.current = null;
+      },
       applyAnchor: (anchor: TileScrollAnchor) => {
         if (anchor.kind !== "native") return "gave-up";
         const el = elementRef.current;
