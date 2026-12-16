@@ -14,6 +14,7 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
+  sandboxWakeRenewal,
   sandboxWakeRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
@@ -22,6 +23,7 @@ import {
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
@@ -126,7 +128,9 @@ export interface StagedSandboxRunDeps {
     | "listSandboxes"
     | "runSandboxVerb"
   > &
-    Partial<Pick<AuthService, "getStagedCreateCleanupOwner">>;
+    Partial<
+      Pick<AuthService, "getStagedCreateCleanupOwner" | "supportsCapacityWait">
+    >;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -171,6 +175,8 @@ export function wakeRefusalMessage(
   attemptFailureCode: string | undefined,
   row: SandboxSummary | null | undefined,
 ): string | null {
+  if (attemptFailureCode === SANDBOX_CAPACITY_WAIT_CANCELLED)
+    return "Wake cancelled";
   if (
     attemptFailureCode === undefined ||
     (row?.state !== "stopped" && row?.state !== "suspended") ||
@@ -495,6 +501,46 @@ function beginStageWake(
   return stillCurrent(surfaceKey, clientRequestId) ? { stage, boundary } : null;
 }
 
+/** Retain the first active operation even if the renderer reloads during the POST. */
+function observeStageWake(
+  run: StageWakeRun,
+  hostId: string,
+  deps: StagedSandboxRunDeps,
+  listBoundary: number,
+): () => void {
+  const { queryClient, auth, userId } = deps;
+  const { queryKey } = sandboxListQueryOptions(auth, userId, true);
+  const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.query.queryHash !== queryHash ||
+      event.type !== "updated" ||
+      event.action.type !== "success"
+    )
+      return;
+    const response = queryClient.getQueryData(queryKey);
+    if (
+      response === undefined ||
+      response === null ||
+      (sandboxListReadSequence(response) ?? 0) <= listBoundary
+    )
+      return;
+    const stage = readStagedSandbox(run.surfaceKey);
+    if (stage === null || typeof stage.wakeOperationId === "string") return;
+    const row = response.sandboxes.find(
+      (item) => item.id === stage.createdSandboxId && item.hostId === hostId,
+    );
+    if (
+      row?.wakeOperationId !== undefined &&
+      (row.state === "starting" || row.state === "resuming") &&
+      stillCurrent(run.surfaceKey, run.clientRequestId)
+    )
+      useStagedSandboxStore.getState().report(run.surfaceKey, {
+        wakeOperationId: row.wakeOperationId,
+      });
+  });
+}
+
 /** Reports a wake only for the current run, preserving its original action. */
 async function wakeCurrentStage(
   run: StageWakeRun,
@@ -507,7 +553,10 @@ async function wakeCurrentStage(
   const { surfaceKey, clientRequestId } = run;
   const { stage, boundary } = begun;
   const listBoundary = sandboxListReadBoundary();
-  const answered = await deps.wake(hostId, stagedWakeGesture(stage));
+  const unsubscribe = observeStageWake(run, hostId, deps, listBoundary);
+  const answered = await deps
+    .wake(hostId, stagedWakeGesture(stage))
+    .finally(unsubscribe);
   if (!stillCurrent(surfaceKey, clientRequestId)) return false;
   const awake =
     answered === true ||
@@ -546,6 +595,16 @@ function stagedWakeFailure(
   answered: boolean | SandboxWakeOutcome | null,
 ): StagedSandboxFailure {
   if (typeof answered === "object" && answered !== null) {
+    if (
+      answered.kind === "stopped" &&
+      answered.detail === SANDBOX_CAPACITY_WAIT_CANCELLED
+    )
+      return {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: answered.detail,
+      };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",
@@ -1008,12 +1067,21 @@ async function settle(
   budgetMs: number,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  const deadline = budgetFrom + budgetMs;
+  const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
+  const renew = deps.auth.supportsCapacityWait?.()
+    ? sandboxWakeRenewal()
+    : null;
+  // A reloaded wake may have already outlasted the original Create deadline.
+  const resumingWake = typeof savedWake === "string" && renew !== null;
+  let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    if ((await settleRow(input, row)) === "finished") return;
+    if (renew?.(row)) {
+      deadline = deps.now() + budgetMs;
+    }
+    if ((await settleRow(input, row, savedWake)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1023,17 +1091,50 @@ async function settle(
   });
 }
 
+/** A retained sandbox can be in a wake even when its original pick was New. */
+function recordWakeObservation(
+  surfaceKey: string,
+  row: SandboxSummary | null,
+  deps: StagedSandboxRunDeps,
+): boolean {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) return false;
+  if (
+    row?.wakeOperationId !== undefined &&
+    typeof stage.wakeOperationId === "string" &&
+    stage.wakeOperationId !== row.wakeOperationId
+  ) {
+    fail(surfaceKey, { kind: "failed", code: "wake", step: "booting" });
+    return false;
+  }
+  const active = row?.state === "starting" || row?.state === "resuming";
+  const wakeOperationId = active ? row.wakeOperationId : undefined;
+  useStagedSandboxStore.getState().report(surfaceKey, {
+    rateLimit: row?.rateLimit ?? null,
+    ...(wakeOperationId === undefined ? {} : { wakeOperationId }),
+    ...(wakeOperationId !== undefined && stage.step === "creating"
+      ? { step: "booting", stepAt: deps.now() }
+      : {}),
+  });
+  return true;
+}
+
+function stageCanWake(surfaceKey: string): boolean {
+  const stage = readStagedSandbox(surfaceKey);
+  return (
+    stage?.step === "creating" && typeof stage.wakeOperationId !== "string"
+  );
+}
+
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */
 async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
+  savedWake: string | null | undefined,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, started, deps } = input;
-  if (row !== undefined) {
-    useStagedSandboxStore
-      .getState()
-      .report(surfaceKey, { rateLimit: row?.rateLimit ?? null });
-  }
+  if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
+    return "finished";
   if (row?.state === "suspended" || row?.state === "stopped") {
     // A run wakes once, for the person's action that started it: only at
     // `creating` has it not woken anything yet, which is how Cancel retains
@@ -1041,8 +1142,19 @@ async function settleRow(
     // sandbox's, or someone's Suspend, and a reload keeps the step it found
     // and is nobody's gesture: the stage records the rest, its send goes
     // back, and a composer stages it to wake on the next one.
-    if (readStagedSandbox(surfaceKey)?.step !== "creating") {
-      fail(surfaceKey, { kind: "rested" });
+    if (!stageCanWake(surfaceKey)) {
+      // A wake first observed during this run cannot explain a prior cancellation.
+      const detail = row.failureCode;
+      const cancelled =
+        typeof savedWake === "string" &&
+        row.wakeOperationId === savedWake &&
+        detail === SANDBOX_CAPACITY_WAIT_CANCELLED;
+      fail(
+        surfaceKey,
+        cancelled
+          ? stagedWakeFailure({ kind: "stopped", detail })
+          : { kind: "rested" },
+      );
       return "finished";
     }
     const awake = await wakeCurrentStage(input, started.hostId, deps, null);

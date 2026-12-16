@@ -72,6 +72,7 @@ export function McpServerDialog(props: {
   readonly displayName?: string;
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
+  readonly notice?: string | null;
   /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
   readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
@@ -155,13 +156,14 @@ export function McpServerDialog(props: {
       }}
     >
       <DialogContent className="flex flex-col" aria-describedby={undefined}>
-        <DialogHeader>
-          <DialogTitle>
-            {server === null
+        <ServerDialogHeader
+          title={
+            server === null
               ? "Add custom connector"
-              : editServerTitle(props.displayName ?? server.name)}
-          </DialogTitle>
-        </DialogHeader>
+              : editServerTitle(props.displayName ?? server.name)
+          }
+          notice={props.notice}
+        />
         <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto p-1">
           <Label htmlFor="mcp-server-name">Name</Label>
           <Input
@@ -215,6 +217,20 @@ export function McpServerDialog(props: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ServerDialogHeader(props: {
+  readonly title: string;
+  readonly notice: string | null | undefined;
+}): ReactNode {
+  return (
+    <DialogHeader>
+      <DialogTitle>{props.title}</DialogTitle>
+      {props.notice ? (
+        <p className="text-ui-sm text-muted-foreground">{props.notice}</p>
+      ) : null}
+    </DialogHeader>
   );
 }
 

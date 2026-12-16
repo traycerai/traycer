@@ -246,6 +246,34 @@ afterEach(() => {
 });
 
 describe("wakeSandboxOnPick", () => {
+  it.each([true, false])(
+    "checks transport support (%s) before opting in on a supported row",
+    async (supported) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      binding.auth.supportsCapacityWait.mockReturnValue(supported);
+      binding.auth.listSandboxes
+        .mockImplementationOnce(
+          listOf({ state: "suspended", capacityWaitSupported: true }),
+        )
+        .mockImplementation(listOf({ state: "awake" }));
+
+      const wake = wakeSandboxOnPickWithOutcome(
+        sandboxOption("suspended", false),
+        "send",
+      );
+      await settleWake();
+
+      expect(await wake).toEqual({ kind: "awake" });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        "resume",
+        supported ? { gesture: "send", waitForCapacity: true } : "send",
+        WAKE_BUDGET_MS,
+      );
+    },
+  );
+
   it("reads the list, then resumes a suspended sandbox and starts a stopped or released one", async () => {
     for (const [state, verb] of [
       ["suspended", "resume"],

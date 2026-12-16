@@ -36,6 +36,7 @@ import {
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
   tasksIncludeTeamTask,
@@ -447,6 +448,10 @@ export function updateEpicTitleInTaskContextsCaches(
       normalizedTitle,
     );
     if (next === response) continue;
+    // A live session reapplies its title on every older host answer. Without
+    // the original request the task list would ask again after each patch.
+    const request = taskListRequestByAnswer.get(response);
+    if (request !== undefined) taskListRequestByAnswer.set(next, request);
     queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
   }
 }

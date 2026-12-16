@@ -18,6 +18,7 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
+  ToolCallSkillChange,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -73,6 +74,7 @@ import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SandboxCreatedSegment } from "./sandbox-created-segment";
+import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
@@ -137,6 +139,9 @@ interface ToolSegmentProps {
   // The sandbox of a block the host wrote for one (null otherwise). Routes
   // the block to the sandbox card.
   sandbox: ToolCallSandboxCreated | null;
+  // The skill change of a block the host wrote for one (null otherwise).
+  // Routes the block to the skill card.
+  skillChange: ToolCallSkillChange | null;
   // The next steps a message to the person offers, drawn under its text in
   // the Detailed view. Absent for every other call.
   personNextSteps?: ReactNode;
@@ -374,6 +379,16 @@ export function ToolSegment(props: ToolSegmentProps) {
       <SandboxCreatedSegment
         sandbox={props.sandbox}
         startedAt={props.startedAt}
+      />
+    );
+  }
+  // Keyed off the stamp, which only the host's own block for a changed skill
+  // carries: the agent's own call of the tool is not drawn at all.
+  if (props.skillChange !== null) {
+    return (
+      <SkillChangeCard
+        change={props.skillChange}
+        findUnitId={props.headerFindUnitId}
       />
     );
   }

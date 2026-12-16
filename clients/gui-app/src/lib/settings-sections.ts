@@ -305,6 +305,15 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Coins,
     group: "account",
   },
+  // Account, not Environment: the page has its own picker, which reaches
+  // every environment, task and bot the person can open, so it is not one
+  // configuration's page. The Environment picker follows it.
+  {
+    id: "skills",
+    label: "Skills",
+    icon: Sparkles,
+    group: "account",
+  },
   // Retired with notification hooks, the last thing it held
   // (`RETIRED_SETTINGS_SECTION_IDS`). The id stays so a remembered section, a
   // link and a host-surface row resolve, and all of them open Alerts.
@@ -336,19 +345,13 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Boxes,
     group: "personal",
   },
-  // MCP servers and Skills were tabs inside each provider. They are pages of
-  // their own because each entry is one of the person's settings: managed
-  // entries follow them to every host, and a local one is added on a click.
+  // MCP servers was a tab inside each provider. It is a page of its own
+  // because each entry is one of the person's settings: managed entries follow
+  // them to every host, and a local one is added on a click.
   {
     id: "mcp-servers",
     label: "Connectors",
     icon: Plug,
-    group: "personal",
-  },
-  {
-    id: "skills",
-    label: "Skills",
-    icon: Sparkles,
     group: "personal",
   },
   // What an agent may do on its own: the mode a conversation starts in, the

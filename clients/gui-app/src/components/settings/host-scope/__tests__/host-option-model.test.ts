@@ -469,11 +469,9 @@ describe("hostOptionPickerGroup by directory kind", () => {
       entry: entryOf(kind),
     });
     for (const listsAgentSandboxes of [false, true]) {
-      for (const composerViewer of [null, { userId: "u" }]) {
-        expect(
-          hostOptionPickerGroup(option, listsAgentSandboxes, composerViewer),
-        ).toBe(GROUP_BY_KIND[kind]);
-      }
+      expect(hostOptionPickerGroup(option, listsAgentSandboxes)).toBe(
+        GROUP_BY_KIND[kind],
+      );
     }
   });
 });

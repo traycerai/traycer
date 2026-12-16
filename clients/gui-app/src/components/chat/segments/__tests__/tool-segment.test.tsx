@@ -78,6 +78,7 @@ function inputProps(toolName: string, input: unknown) {
     mcpApp: null,
     feedbackDraft: null,
     sandbox: null,
+    skillChange: null,
   };
 }
 

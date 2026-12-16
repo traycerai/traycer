@@ -74,13 +74,11 @@ function Editor(): ReactNode {
   return <button>Edit configuration</button>;
 }
 
-function Settings(props: {
-  readonly section: "skills" | "mcp-servers";
-}): ReactNode {
+function Settings(): ReactNode {
   return (
     <>
       <EnvironmentPickUpkeep />
-      <PersonalPageFrame section={props.section}>
+      <PersonalPageFrame section="mcp-servers">
         <Editor />
       </PersonalPageFrame>
     </>
@@ -101,49 +99,46 @@ afterEach(() => {
   });
 });
 
-it.each<"skills" | "mcp-servers">(["skills", "mcp-servers"])(
-  "never mounts %s editors for an unanswered new window host",
-  (section) => {
-    facts.statuses = new Map([["a", environmentStatusFixture({})]]);
+it("never mounts MCP servers editors for an unanswered new window host", () => {
+  facts.statuses = new Map([["a", environmentStatusFixture({})]]);
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: "a",
+    servingPeer: { kind: "computer", hostId: "a" },
+  });
+  const queryClient = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Settings />
+    </QueryClientProvider>,
+  );
+  expect(facts.mounts).toEqual(["a"]);
+  act(() =>
     useSelectionAuthorityStore.setState({
-      effectiveHostId: "a",
-      servingPeer: { kind: "computer", hostId: "a" },
-    });
-    const queryClient = new QueryClient();
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <Settings section={section} />
-      </QueryClientProvider>,
-    );
-    expect(facts.mounts).toEqual(["a"]);
-    act(() =>
-      useSelectionAuthorityStore.setState({
-        effectiveHostId: "b",
-        servingPeer: { kind: "computer", hostId: "b" },
-      }),
-    );
-    expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
-    expect(facts.mounts).toEqual(["a"]);
-    view.unmount();
-    // A closed Settings surface must not reuse A's last default on reopening.
-    useSettingsEnvironmentPickStore
-      .getState()
-      .setDefaultPick({ kind: "personal" }, "a");
-    const reopened = render(
-      <QueryClientProvider client={queryClient}>
-        <Settings section={section} />
-      </QueryClientProvider>,
-    );
-    expect(facts.mounts).toEqual(["a"]);
-    facts.statuses = new Map([["b", environmentStatusFixture({})]]);
-    reopened.rerender(
-      <QueryClientProvider client={queryClient}>
-        <Settings section={section} />
-      </QueryClientProvider>,
-    );
-    expect(facts.mounts).toEqual(["a", "b"]);
-  },
-);
+      effectiveHostId: "b",
+      servingPeer: { kind: "computer", hostId: "b" },
+    }),
+  );
+  expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
+  expect(facts.mounts).toEqual(["a"]);
+  view.unmount();
+  // A closed Settings surface must not reuse A's last default on reopening.
+  useSettingsEnvironmentPickStore
+    .getState()
+    .setDefaultPick({ kind: "personal" }, "a");
+  const reopened = render(
+    <QueryClientProvider client={queryClient}>
+      <Settings />
+    </QueryClientProvider>,
+  );
+  expect(facts.mounts).toEqual(["a"]);
+  facts.statuses = new Map([["b", environmentStatusFixture({})]]);
+  reopened.rerender(
+    <QueryClientProvider client={queryClient}>
+      <Settings />
+    </QueryClientProvider>,
+  );
+  expect(facts.mounts).toEqual(["a", "b"]);
+});
 
 it("waits for a remote computer's registry row and status before mounting editors", () => {
   facts.remote = true;
@@ -155,7 +150,7 @@ it("waits for a remote computer's registry row and status before mounting editor
   const queryClient = new QueryClient();
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <Settings section="skills" />
+      <Settings />
     </QueryClientProvider>,
   );
   expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
@@ -165,14 +160,14 @@ it("waits for a remote computer's registry row and status before mounting editor
   facts.registered = true;
   view.rerender(
     <QueryClientProvider client={queryClient}>
-      <Settings section="skills" />
+      <Settings />
     </QueryClientProvider>,
   );
   expect(facts.mounts).toEqual([]);
   facts.statuses = new Map([["a", environmentStatusFixture({})]]);
   view.rerender(
     <QueryClientProvider client={queryClient}>
-      <Settings section="skills" />
+      <Settings />
     </QueryClientProvider>,
   );
   expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
