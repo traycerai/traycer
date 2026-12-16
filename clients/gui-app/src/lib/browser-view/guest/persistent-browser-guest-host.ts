@@ -283,6 +283,7 @@ interface GuestRecord {
     readonly resolve: (applied: boolean) => void;
     observer: ResizeObserver | null;
   } | null;
+  displayScale: number;
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
@@ -341,6 +342,11 @@ export function subscribeBrowserGuestViewport(
 ): () => void {
   viewportListeners.add(listener);
   return () => viewportListeners.delete(listener);
+}
+
+/** The transform actually applied, even while a new placement awaits layout. */
+export function browserGuestScale(registrationId: string): number {
+  return guests.get(registrationId)?.displayScale ?? 1;
 }
 
 export function readBrowserGuestViewport(
@@ -572,6 +578,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     viewportRequest: null,
     viewportAcknowledged: false,
     pendingViewport: null,
+    displayScale: 1,
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
@@ -1096,6 +1103,10 @@ function applyGuestViewport(
     request ??
     placement?.viewport ??
     (placement === null ? guest.retainedSize : null);
+  // A remote size can arrive while a hidden tile still has its old placement.
+  guest.displayScale = placement?.presented
+    ? (placement.viewport?.scale ?? 1)
+    : 1;
   if (dimensions === null) {
     guest.webview.style.width = "100%";
     guest.webview.style.height = "100%";
@@ -1110,8 +1121,7 @@ function applyGuestViewport(
   guest.webview.style.width = `${dimensions.width}px`;
   guest.webview.style.height = `${dimensions.height}px`;
   guest.webview.style.transformOrigin = "top left";
-  const scale = placement?.viewport?.scale ?? 1;
-  guest.webview.style.transform = `scale(${scale})`;
+  guest.webview.style.transform = `scale(${guest.displayScale})`;
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {

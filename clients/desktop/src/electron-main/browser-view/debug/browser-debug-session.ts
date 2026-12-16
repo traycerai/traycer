@@ -458,7 +458,7 @@ export class BrowserDebugSession {
       target,
       command,
       this.inputResets,
-      (send) => send(),
+      (send) => send(1),
       () => null,
     );
   }
@@ -479,7 +479,7 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
-    around: BrowserInputDispatch,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
@@ -543,7 +543,7 @@ export class BrowserDebugSession {
       }
       const result = await dispatchCuratedCdp(
         (method, params) =>
-          around(async () => {
+          around(async (guestScale) => {
             // `around` may wait first, and the route can change meanwhile.
             this.frameRoutes.requireCurrentTargetRoute(route, false);
             if (issuedAt !== this.inputResets) {
@@ -563,6 +563,20 @@ export class BrowserDebugSession {
               method === SET_DEVICE_METRICS && route.sessionId === null
                 ? (this.deviceMetricsSetsIssued += 1)
                 : null;
+            // Chromium divides scroll travel by the webview's display scale.
+            // A remote wheel is already measured in the guest's coordinates.
+            if (
+              command.kind === "cdpDispatchPointerEvent" &&
+              command.type === "mouseWheel" &&
+              Number.isFinite(guestScale) &&
+              guestScale > 0 &&
+              guestScale !== 1
+            ) {
+              if (command.deltaX !== null)
+                params.deltaX = command.deltaX * guestScale;
+              if (command.deltaY !== null)
+                params.deltaY = command.deltaY * guestScale;
+            }
             const sent = await this.webContents.debugger.sendCommand(
               method,
               params,

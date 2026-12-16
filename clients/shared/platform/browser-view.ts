@@ -262,7 +262,11 @@ export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
   | { readonly kind: "guardStopped" }
   | { readonly kind: "bracketHeld"; readonly bracketId: string }
-  | { readonly kind: "bracketOpened"; readonly bracketId: string }
+  | {
+      readonly kind: "bracketOpened";
+      readonly bracketId: string;
+      readonly guestScale?: number;
+    }
   | { readonly kind: "tileTookFocus"; readonly registrationId: string }
   | { readonly kind: "reclaimStarting"; readonly reclaimId: string }
   | {

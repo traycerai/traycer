@@ -1260,7 +1260,7 @@ export class BrowserViewManager {
           input.target,
           command,
           issuedAt,
-          (send) => send(),
+          (send) => send(1),
           input.refusal,
         );
       } finally {
