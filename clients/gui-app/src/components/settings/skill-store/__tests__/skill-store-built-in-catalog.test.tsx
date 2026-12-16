@@ -870,27 +870,145 @@ describe("an opened built-in", () => {
     expect(screen.queryByRole("dialog", { name: "ordinary-skill" })).toBeNull();
   });
 
-  it("shows Derived from without a link when the built-in it came from was removed here", async () => {
-    const shell = shellWith(ordinarySkill([]));
+  it.each([
+    {
+      why: "no computer ships it",
+      options: { catalog: { failed: false, release: RELEASE, skills: [] } },
+      removed: [],
+      source: "traycer-new",
+    },
+    {
+      why: "no computer serves built-ins",
+      options: { listNotServed: true },
+      removed: [],
+      source: "traycer-new",
+    },
+    {
+      why: "it was removed here",
+      options: {},
+      removed: [deletedBuiltIn({ skillId: "copy-new", name: "traycer-new" })],
+      source: "traycer-new",
+    },
+    {
+      why: "it was removed here under its fixed id after a rename",
+      options: {
+        catalog: {
+          failed: false,
+          release: RELEASE,
+          skills: [
+            {
+              id: "traycer-review",
+              name: "traycer-code-review",
+              description: "Review code",
+            },
+          ],
+        },
+      },
+      removed: [
+        {
+          ...deletedBuiltIn({ skillId: "copy-review", name: "traycer-review" }),
+          builtInId: "traycer-review",
+        },
+      ],
+      source: "traycer-code-review",
+    },
+  ])(
+    "shows Derived from as a plain mark, not a link, when $why",
+    async ({ options, removed, source }) => {
+      const shell = shellWith(ordinarySkill([]));
+      shell.derivations.set("ordinary-skill", {
+        kind: "built_in",
+        name: source,
+        release: RELEASE,
+      });
+      shell.deleted = removed;
+      mountBuiltInPageWithOptions(shell, true, "admin", options);
+      const user = userEvent.setup();
+      await user.click(await findListRow("ordinary-skill"));
+      const copy = await screen.findByRole("dialog", {
+        name: "ordinary-skill",
+      });
+
+      const mark = await within(copy).findByText(`Derived from ${source}`);
+      expect(
+        within(copy).queryByRole("button", { name: `Derived from ${source}` }),
+      ).toBeNull();
+      await user.click(mark);
+
+      expect(screen.getByRole("dialog", { name: "ordinary-skill" })).toBe(copy);
+    },
+  );
+
+  /** A copy of the ordinary skill, derived from the built-in traycer-new, which a change by Scribe waits on. */
+  function derivedFromWaitingBuiltIn(): SkillStoreShell {
+    const shell = shellWith(
+      ordinarySkill([]),
+      listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "marker-v1" },
+        shared: "marker-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "scribe-v1",
+            name: "traycer-new",
+            by: byBot("Scribe"),
+          }),
+        ],
+      }),
+    );
+    shell.addVersion(
+      "marker-v1",
+      { "SKILL.md": "Saved Traycer marker.\n" },
+      { name: "traycer-new" },
+    );
     shell.derivations.set("ordinary-skill", {
       kind: "built_in",
       name: "traycer-new",
       release: RELEASE,
     });
-    shell.deleted = [
-      deletedBuiltIn({ skillId: "copy-new", name: "traycer-new" }),
-    ];
-    mountBuiltInPage(shell, true, "admin");
+    return shell;
+  }
+
+  it("opens the built-in a copy was derived from with its waiting change, as its row does", async () => {
+    mountBuiltInPage(derivedFromWaitingBuiltIn(), true, "admin");
     const user = userEvent.setup();
     await user.click(await findListRow("ordinary-skill"));
     const copy = await screen.findByRole("dialog", { name: "ordinary-skill" });
 
+    await user.click(
+      await within(copy).findByRole("button", {
+        name: "Derived from traycer-new",
+      }),
+    );
+
+    const source = await screen.findByRole("dialog", { name: "traycer-new" });
     expect(
-      await within(copy).findByText("Derived from traycer-new"),
+      within(source).getByText("Scribe wants to change this."),
     ).toBeTruthy();
-    expect(
-      within(copy).queryByRole("button", { name: "Derived from traycer-new" }),
-    ).toBeNull();
+    expect(within(source).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "ordinary-skill" })).toBeNull();
+  });
+
+  it("opens the waiting change itself when no computer can show the built-in a copy was derived from", async () => {
+    mountBuiltInPageWithOptions(derivedFromWaitingBuiltIn(), true, "admin", {
+      listNotServed: true,
+    });
+    const user = userEvent.setup();
+    await user.click(await findListRow("ordinary-skill"));
+    const copy = await screen.findByRole("dialog", { name: "ordinary-skill" });
+
+    await user.click(
+      await within(copy).findByRole("button", {
+        name: "Derived from traycer-new",
+      }),
+    );
+
+    const review = await screen.findByRole("dialog", { name: "traycer-new" });
+    expect(await within(review).findByText(/Change from Scribe/)).toBeTruthy();
+    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "ordinary-skill" })).toBeNull();
   });
 
   it("shows Built-in alone while it follows the app, with its tooltip, and offers no Reset", async () => {
