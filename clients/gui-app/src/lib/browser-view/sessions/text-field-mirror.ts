@@ -251,6 +251,19 @@ function replacementRange(
   return { start: windowStart + start, text: value.text.slice(start, end) };
 }
 
+/** A later piece of a long insertion: it inserts at the caret the one before left. */
+function continuesInsertion(operation: TextFieldOperation): boolean {
+  if (operation.kind !== "textEdit") return false;
+  const selection = operation.expectedSelection;
+  return (
+    selection !== null &&
+    selection.start === selection.end &&
+    operation.deleteBefore === 0 &&
+    operation.deleteAfter === 0 &&
+    !operation.replaceComposing
+  );
+}
+
 /** Text inserted at the caret that replaces, deletes and marks nothing. */
 function insertsOnly(edit: TextFieldEdit): boolean {
   return (
@@ -767,9 +780,25 @@ export class TextFieldMirror {
         !plain ||
         (rebaseBefore !== null && operation.editSeq >= rebaseBefore)
       )
-        return index;
+        return this.insertionStart(index, lastSentSequence);
     }
     return this.pending.length;
+  }
+
+  /**
+   * Where the insertion operation `index` belongs to starts, among work not
+   * sent: a long insertion's pieces go together or not at all, since each
+   * later one names the caret the one before it left.
+   */
+  private insertionStart(index: number, lastSentSequence: number): number {
+    let start = index;
+    while (
+      start > 0 &&
+      continuesInsertion(this.pending[start]) &&
+      this.pending[start - 1].editSeq > lastSentSequence
+    )
+      start -= 1;
+    return start;
   }
 
   /** Whether the page applies `operation` where the mirror predicted it. */
@@ -835,9 +864,14 @@ export class TextFieldMirror {
       (edit) => edit.editSeq <= snapshot.appliedSeq,
     ).length;
     const holds = this.premiseHolds(confirmed, snapshot);
-    const end = holds
-      ? null
-      : this.rebaseEnd(confirmed, lastSentSequence, carry);
+    // Plain insertions go on only from a caret outside any mark: on the
+    // page's own range they would replace text the person never saw chosen.
+    const end =
+      holds ||
+      snapshot.selectionStart !== snapshot.selectionEnd ||
+      snapshot.composingStart !== null
+        ? null
+        : this.rebaseEnd(confirmed, lastSentSequence, carry);
     const checkedFrom = this.pending.at(0)?.editSeq ?? null;
     this.pending = this.pending.slice(confirmed);
     for (const seq of this.predictions.keys()) {
