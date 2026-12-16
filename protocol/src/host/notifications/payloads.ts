@@ -232,6 +232,10 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
         .object({
           preview: z.string(),
           burstAt: z.number().int().optional(),
+          /** Grouped replies retain the first unread IDs above and the preview target here. */
+          latest: z
+            .object({ messageId: idSchema, blockId: idSchema.optional() })
+            .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
         })

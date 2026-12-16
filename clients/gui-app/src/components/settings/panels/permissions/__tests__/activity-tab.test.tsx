@@ -133,7 +133,7 @@ const UNDECIDED = entry({
 const noop = (): void => undefined;
 
 function renderTab(handlers: {
-  readonly onAllowFromNowOn: (draft: SettingsRuleDraft) => void;
+  readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
   readonly onFixInJudge: () => void;
 }) {
   return render(<ActivityTab {...handlers} />);
@@ -316,6 +316,15 @@ describe("ActivityTab", () => {
 
       expect(onAllowFromNowOn).toHaveBeenCalledTimes(1);
       expect(onAllowFromNowOn.mock.calls[0][0].section).toBe("allow");
+    });
+
+    it("is not offered where there are no account rules to draft", () => {
+      renderTab({ onAllowFromNowOn: null, onFixInJudge: noop });
+
+      expect(screen.getByTestId("auto-judge-activity-row-asked")).toBeDefined();
+      expect(
+        screen.queryByTestId("auto-judge-activity-allow-from-now-on"),
+      ).toBeNull();
     });
 
     it("is not offered for a generic tool name with no input summary", () => {

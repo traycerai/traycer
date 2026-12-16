@@ -203,7 +203,9 @@ interface ChatServingReading {
   readonly serving: ChatServing | null;
 }
 
-function useChatServingReading(chat: ChatServingKey): ChatServingReading {
+export function useChatServingReading(
+  chat: ChatServingKey,
+): ChatServingReading {
   const applicable = useApplicableWitness(chat);
   const witness = applicable?.witness ?? null;
   const subscribe = useCallback(

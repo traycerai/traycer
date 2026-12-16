@@ -36,10 +36,7 @@ import type {
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import type {
-  NewStagedSandboxTarget,
-  SandboxStagingTask,
-} from "@/components/composer/use-sandbox-staging";
+import type { SandboxStagingTask } from "@/components/composer/use-sandbox-staging";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -481,8 +478,7 @@ function BoundSurfaceTree(props: {
           missingWorktreePaths: [],
           bindingResolved: props.bindingResolved,
           onBindingCommitted: props.onBindingCommitted,
-          onForkOnHost: null,
-          onForkOnNewSandbox: null,
+          onMoveToHost: null,
         }}
       />
     </TooltipProvider>
@@ -1115,7 +1111,7 @@ describe("InEpicSurface (chat owner)", () => {
   });
 });
 
-it("uses the shared host switcher for a live chat", () => {
+it("disables the shared host switcher when the viewer cannot transfer the chat", () => {
   renderBoundSurface("chat", true, null, BINDING);
 
   const switcher = screen.getByRole("button", { name: "Host: Test host" });
@@ -1125,8 +1121,9 @@ it("uses the shared host switcher for a live chat", () => {
   expect(switcher.className).toContain("w-fit");
   expect(switcher.className).toContain("max-w-full");
 
+  expect(switcher.hasAttribute("disabled")).toBe(true);
   fireEvent.click(switcher);
-  expect(screen.getByRole("option", { name: /Test host/ })).toBeTruthy();
+  expect(screen.queryByRole("listbox", { name: "Hosts" })).toBeNull();
   expect(screen.queryByTestId("composer-host-popover")).toBeNull();
 });
 
@@ -1743,8 +1740,7 @@ describe("the chat chip is the composer's picker", () => {
     ],
   };
 
-  const onForkOnHost = vi.fn<(hostId: string) => void>();
-  const onForkOnNewSandbox = vi.fn<(target: NewStagedSandboxTarget) => void>();
+  const onMoveToHost = vi.fn<(hostId: string) => void>();
 
   function openChip(): void {
     const queryClient = new QueryClient({
@@ -1771,8 +1767,7 @@ describe("the chat chip is the composer's picker", () => {
               missingWorktreePaths: [],
               bindingResolved: true,
               onBindingCommitted: null,
-              onForkOnHost,
-              onForkOnNewSandbox,
+              onMoveToHost,
             }}
           />
         </TooltipProvider>
@@ -1784,8 +1779,7 @@ describe("the chat chip is the composer's picker", () => {
   /** Reading the row's accessible facts must not pick it or wake its sandbox. */
   function readHostRowFacts(row: HTMLElement): HTMLElement {
     expect(row.querySelector("details")).toBeNull();
-    expect(onForkOnHost).not.toHaveBeenCalled();
-    expect(onForkOnNewSandbox).not.toHaveBeenCalled();
+    expect(onMoveToHost).not.toHaveBeenCalled();
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     return row;
   }
@@ -1830,12 +1824,11 @@ describe("the chat chip is the composer's picker", () => {
     chipMocks.user = null;
     chipMocks.catalogue = null;
     chipMocks.costs = null;
-    onForkOnHost.mockReset();
-    onForkOnNewSandbox.mockReset();
+    onMoveToHost.mockReset();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
-  it("shows a bounded host shortlist with New and management actions outside the results", () => {
+  it("shows a bounded host shortlist with management actions outside the results", () => {
     openChip();
 
     const list = screen.getByRole("listbox", { name: "Hosts" });
@@ -1857,7 +1850,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(
       screen.queryByTestId("settings-host-switcher-option-box-started"),
     ).toBeNull();
-    expect(screen.getByTestId("host-switcher-new-sandbox")).toBeDefined();
+    expect(screen.queryByTestId("host-switcher-new-sandbox")).toBeNull();
     expect(
       screen.getByTestId("host-switcher-manage-sandboxes").textContent,
     ).toBe("Manage sandboxes in Settings");
@@ -1897,8 +1890,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(card?.textContent).toContain("$0.12 / hour");
     expect(card?.textContent).toContain("Your credits");
     expect(card?.textContent).not.toContain("box-agent");
-    expect(onForkOnHost).not.toHaveBeenCalled();
-    expect(onForkOnNewSandbox).not.toHaveBeenCalled();
+    expect(onMoveToHost).not.toHaveBeenCalled();
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
   });
 
@@ -1923,7 +1915,7 @@ describe("the chat chip is the composer's picker", () => {
     );
   });
 
-  it("identifies this computer and shows the funded New row's price", () => {
+  it("identifies this computer", () => {
     openChip();
 
     const computer = screen.getByTestId(
@@ -1936,14 +1928,6 @@ describe("the chat chip is the composer's picker", () => {
     ).toBe(computer);
     expect(within(computer).getByText("windows-test-machine")).toBeDefined();
     expect(readHostRowFacts(computer).textContent).toContain("This computer");
-    expect(
-      screen.getByTestId("host-switcher-new-sandbox").textContent,
-    ).toContain("New Personal sandbox");
-    expect(
-      screen.getByText(
-        "Linux · 2 vCPU · 4 GB · $0.21 an hour while awake · uses your credits",
-      ),
-    ).toBeDefined();
   });
 
   it("says whose a sandbox the person started is and what it cost today", () => {
@@ -1984,41 +1968,14 @@ describe("the chat chip is the composer's picker", () => {
     expect(row.textContent).toContain("$0.03 today");
   });
 
-  it("hands a New row's pick to the fork, staging nothing", () => {
-    openChip();
-
-    fireEvent.click(screen.getByTestId("host-switcher-new-sandbox-personal"));
-
-    expect(onForkOnNewSandbox).toHaveBeenCalledTimes(1);
-    const [{ name, ...target }] = onForkOnNewSandbox.mock.calls[0];
-    expect(name).toMatch(/^sandbox-[0-9a-z]{4}$/);
-    expect(target).toEqual({
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: 20_480,
-        region: "us-east",
-        idleMinutes: 10,
-        destroyAfterRestingMinutes: 10_080,
-      },
-      wakeString: "Suspend keeps memory",
-    });
-    expect(useStagedSandboxStore.getState().bySurface).toEqual({});
-    expect(onForkOnHost).not.toHaveBeenCalled();
-  });
-
-  it("forks onto the host a host row names", () => {
+  it("requests a transfer to the picked host", () => {
     openChip();
 
     fireEvent.click(
       screen.getByTestId("settings-host-switcher-option-box-agent"),
     );
 
-    expect(onForkOnHost).toHaveBeenCalledWith("box-agent");
-    expect(onForkOnNewSandbox).not.toHaveBeenCalled();
+    expect(onMoveToHost).toHaveBeenCalledWith("box-agent");
   });
 
   it("says no host of the person's matches, and where the others are", () => {
@@ -2030,7 +1987,6 @@ describe("the chat chip is the composer's picker", () => {
 
     expect(screen.getByText("No hosts match.", { exact: true })).toBeDefined();
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
-    expect(onForkOnHost).not.toHaveBeenCalled();
-    expect(onForkOnNewSandbox).not.toHaveBeenCalled();
+    expect(onMoveToHost).not.toHaveBeenCalled();
   });
 });
