@@ -1641,6 +1641,38 @@ describe("artifact index session: a mark-all and the lane's standing", () => {
     expect(r.lane.sessions).toHaveLength(1);
   });
 
+  it("cancels a mark-all asked for in the gap of a subscription the consumer ended from a buffered standing's callback, and sends nothing under the old history", async () => {
+    const r = openWithServedRowAboveCut();
+    void r.session.markAllRead();
+    r.lane.session.hold();
+    r.lane.publishCut("9");
+    let second: Promise<unknown> | null = null;
+    const stop = r.session.store.subscribe((state) => {
+      const standing = state.standing;
+      if (
+        second !== null ||
+        standing?.state !== "issued" ||
+        standing.watermark !== "9"
+      ) {
+        return;
+      }
+      r.lane.session.drop();
+      second = r.session.markAllRead();
+      r.lane.history = "history-2";
+      r.lane.publishCut("9");
+      r.lane.session.connect();
+    });
+
+    r.lane.session.resume();
+    stop();
+
+    expect(second).not.toBeNull();
+    await expect(second).resolves.toEqual({ kind: "cancelled" });
+    expect(
+      r.lane.session.sentOfKind("markAllRead").map((frame) => frame.history),
+    ).toEqual(["history-1"]);
+  });
+
   describe("a mark-all and a newer history", () => {
     it("settles a sent mark-all unconfirmed when a mark-all under a newer history is asked, sends the second at once with a new id, and ignores the first's late answer", async () => {
       const r = openRig([entryOf("m1", { activity: "5" })]);

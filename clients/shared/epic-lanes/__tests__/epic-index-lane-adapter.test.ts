@@ -1258,13 +1258,13 @@ describe("epic index lane adapter", () => {
       adapter.markAllRead("r1");
 
       const order = sequence(events.slice(before));
-      expect(order.slice(0, 4)).toEqual([
+      expect(order).toEqual([
         "standing 9",
         "answer r1",
         "standing 12",
         "answer r2",
+        "standing 12",
       ]);
-      expect(order.slice(4)).not.toContain("answer r1");
       expect(
         events
           .filter((event) => event.kind === "mark-all-answered")
@@ -1273,6 +1273,55 @@ describe("epic index lane adapter", () => {
         ["r1", "issued"],
         ["r2", "issued"],
       ]);
+    });
+
+    it("declares a subscription only after its own first standing when the consumer ends the previous one from the callback for its buffered standing", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      let reconnectAt: string | null = null;
+      const { adapter, events } = adapterReacting(lane, (watermark) => {
+        if (watermark === null || watermark !== reconnectAt) return;
+        reconnectAt = null;
+        lane.session.drop();
+        adapter.markAllRead("r2");
+        lane.history = "history-2";
+        lane.publishCut("9");
+        lane.session.connect();
+      });
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.upsert([entryOf("m1", { activity: "9" })]);
+      lane.publishCut("5");
+      adapter.pin([{ artifactId: "m1", grade: "row" }]);
+      adapter.markAllRead("r1");
+      lane.session.hold();
+      lane.publishCut("9");
+      const before = events.length;
+      reconnectAt = "9";
+
+      lane.session.resume();
+
+      expect(
+        events
+          .slice(before)
+          .filter(
+            (event) =>
+              event.kind === "standing" ||
+              event.kind === "declared" ||
+              event.kind === "subscription-ended",
+          )
+          .map((event) =>
+            event.kind === "standing"
+              ? `standing ${event.readMarks.state}`
+              : event.kind,
+          ),
+      ).toEqual([
+        "standing issued",
+        "subscription-ended",
+        "standing issued",
+        "declared",
+      ]);
+      expect(
+        lane.session.sentOfKind("markAllRead").map((frame) => frame.requestId),
+      ).toEqual(["r1"]);
     });
 
     it("answers a client frame sent from outside any frame handler before the send returns", () => {

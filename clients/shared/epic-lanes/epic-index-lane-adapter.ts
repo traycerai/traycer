@@ -376,6 +376,12 @@ export function createEpicIndexLaneAdapter(
    */
   let standingThisCycle = false;
   let declared = false;
+  /**
+   * Bumped each time a subscription ends. A transport reconnect keeps the
+   * attachment, so this is what tells an ended subscription's callback from
+   * the next one's.
+   */
+  let cycle = 0;
   /** A held stream queues sends; a stream reconnecting otherwise drops them. */
   let connection: StreamConnectionStatus = "connecting";
   let held = false;
@@ -425,6 +431,7 @@ export function createEpicIndexLaneAdapter(
 
   /** The subscription is gone, or replaced; the next one starts with nothing. */
   function endCycle(): void {
+    cycle += 1;
     const hadStanding = standingThisCycle;
     standingThisCycle = false;
     declared = false;
@@ -625,6 +632,7 @@ export function createEpicIndexLaneAdapter(
   function handleStanding(
     frame: Extract<EpicIndexServerFrame, { kind: "standing" }>,
   ): void {
+    const ownCycle = cycle;
     standing = frame.readMarks;
     authorityEpoch = frame.authorityEpoch;
     emit({
@@ -633,7 +641,10 @@ export function createEpicIndexLaneAdapter(
       readMarks: frame.readMarks,
       indexConfirmed: frame.indexConfirmed,
     });
-    if (!live()) return;
+    // The consumer may have ended this subscription from inside the event,
+    // and the next one begun: that one is declared on its own first
+    // `standing`, never on this one's.
+    if (!live() || ownCycle !== cycle) return;
     // A `standing` re-sent within this subscription changes no coverage: the
     // server still holds what was declared, so nothing is declared again.
     standingThisCycle = true;
