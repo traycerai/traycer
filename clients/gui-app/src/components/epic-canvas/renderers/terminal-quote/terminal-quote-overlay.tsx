@@ -1,17 +1,10 @@
-import { useCallback, useMemo, useState, type RefObject } from "react";
-import { useStore } from "zustand";
+import { useCallback, useState, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
 
-import { useSidebarChatOrder } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
-import {
-  useMaybeOpenEpicHandle,
-  useOpenEpicHandle,
-} from "@/providers/use-open-epic-handle";
-import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
-import { useOpenTileContentIds } from "@/stores/epics/canvas/store";
+import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 import { TerminalQuoteControl } from "./terminal-quote-control";
-import { resolveTerminalQuoteChatTargets } from "./terminal-quote-targets";
 import type { TerminalSelectionAnchor } from "./terminal-selection-anchor";
 import {
   useTerminalQuoteActions,
@@ -79,6 +72,13 @@ function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
     terminalCwd: props.terminalCwd,
   });
 
+  // Dismissing unmounts the button before Radix reports the list closing, so
+  // clear the open flag here rather than waiting on onMenuOpenChange(false).
+  const done = useCallback(() => {
+    setMenuOpen(false);
+    dismiss();
+  }, [dismiss]);
+
   if (selection === null) return null;
 
   return (
@@ -89,9 +89,8 @@ function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
       terminalHostId={props.terminalHostId}
       selectedText={selection.text}
       anchor={selection.anchor}
-      menuOpen={menuOpen}
       onMenuOpenChange={setMenuOpen}
-      onDone={dismiss}
+      onDone={done}
     />
   );
 }
@@ -103,53 +102,36 @@ function TerminalQuoteAction(props: {
   readonly terminalHostId: string;
   readonly selectedText: string;
   readonly anchor: TerminalSelectionAnchor;
-  readonly menuOpen: boolean;
   readonly onMenuOpenChange: (open: boolean) => void;
   readonly onDone: () => void;
 }) {
-  const handle = useOpenEpicHandle();
-  const chats = useStore(handle.store, (state) => state.chats);
-  // Both borrowed rather than derived: the roster has to agree with the chats
-  // sidebar about order, and with the canvas about what is already on screen.
-  const orderedChatIds = useSidebarChatOrder(props.epicId);
-  const openChatIds = useOpenTileContentIds(props.viewTabId);
-  const lastFocusedChatId = useLastFocusedChatStore(
-    (state) => state.chatIdByEpicId[props.epicId] ?? null,
-  );
-  const { actions, onDone, onMenuOpenChange, selectedText, terminalHostId } =
-    props;
+  const { actions, onDone, selectedText } = props;
+  // The terminal is local to its tile's computer, and an agent can read only
+  // the terminals on its own.
+  const recipients = useSendToRecipients({
+    epicId: props.epicId,
+    viewTabId: props.viewTabId,
+    sourceHostId: props.terminalHostId,
+  });
   const sendToChat = useCallback(
     (chatId: string) => {
       actions.quoteToChat(chatId, selectedText);
-      onMenuOpenChange(false);
       onDone();
     },
-    [actions, onDone, onMenuOpenChange, selectedText],
+    [actions, onDone, selectedText],
   );
   const sendToNewChat = useCallback(() => {
     actions.quoteToNewChat(selectedText);
-    onMenuOpenChange(false);
     onDone();
-  }, [actions, onDone, onMenuOpenChange, selectedText]);
-  const targets = useMemo(
-    () =>
-      resolveTerminalQuoteChatTargets({
-        orderedChatIds,
-        chats,
-        openChatIds,
-        lastFocusedChatId,
-        terminalHostId,
-      }),
-    [chats, lastFocusedChatId, openChatIds, orderedChatIds, terminalHostId],
-  );
+  }, [actions, onDone, selectedText]);
 
   return (
     <TerminalQuoteControl
+      epicId={props.epicId}
       anchor={props.anchor}
-      targets={targets}
+      recipients={recipients}
       onSendToChat={sendToChat}
       onSendToNewChat={sendToNewChat}
-      menuOpen={props.menuOpen}
       onMenuOpenChange={props.onMenuOpenChange}
     />
   );

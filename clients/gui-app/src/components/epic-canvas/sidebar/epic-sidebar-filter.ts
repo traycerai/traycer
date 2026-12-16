@@ -83,11 +83,10 @@ function noStoreUnsubscribe(): void {}
  * The chat panel builds this clock once for the whole projection and publishes
  * it through {@link SidebarSortClockContext}; a surface rendered inside that
  * panel takes it verbatim, so the two can never disagree about an order. A
- * surface with no panel above it - the send-to-chat picker, reached from a
- * terminal quote, an artifact quote or a browser annotation - derives the same
- * clock from the same store inputs instead of sorting on the projection's raw
- * `updatedAt`, which for a foreign row is a metadata stamp that a publication
- * does not move.
+ * surface with no panel above it - the chat list of a browser annotation -
+ * derives the same clock from the same store inputs instead of sorting on the
+ * projection's raw `updatedAt`, which for a foreign row is a metadata stamp
+ * that a publication does not move.
  *
  * ## What the derived clock does not have, and why it does not matter
  *

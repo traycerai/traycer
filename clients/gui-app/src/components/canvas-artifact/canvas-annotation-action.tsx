@@ -1,11 +1,9 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { MessageSquareShare } from "lucide-react";
-import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
-import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
-import { useChatTargetMenuClosed } from "@/components/epic-canvas/renderers/chat-target-menu/use-chat-target-menu-closed";
+import { SendToButton } from "@/components/task-bots/send-to-button";
+import { useSendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
+import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import {
@@ -19,7 +17,6 @@ import {
   captureAndAttachCanvasAnnotation,
 } from "./canvas-annotation-send";
 import type { CanvasSelection } from "./canvas-selection-store";
-import { useCanvasAnnotationChatTargets } from "./use-canvas-annotation-chat-targets";
 import { useCanvasAnnotationNewChat } from "./use-canvas-annotation-new-chat";
 
 export interface CanvasAnnotationScope {
@@ -62,10 +59,14 @@ export function CanvasAnnotationAction(props: {
   readonly record: () => CanvasAnnotationRecord;
   readonly captureRect: () => CanvasBox | null;
 }) {
-  const targets = useCanvasAnnotationChatTargets(props.scope);
+  // An artifact is on every computer serving the task, so any bot can read it.
+  const recipients = useSendToRecipients({
+    epicId: props.scope.epicId,
+    viewTabId: props.scope.viewTabId,
+    sourceHostId: null,
+  });
   const newChat = useCanvasAnnotationNewChat(props.scope);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuClosed = useChatTargetMenuClosed(setMenuOpen);
+  const menuClosed = useSendToMenuClosed();
   const [attached, setAttached] = useState<{
     chatId: string;
     record: CanvasAnnotationRecord;
@@ -93,7 +94,6 @@ export function CanvasAnnotationAction(props: {
       return { chatId, record };
     },
     onSuccess: (result) => {
-      setMenuOpen(false);
       if (result === null) return;
       setAttached(result);
       revealChat(result.chatId);
@@ -117,7 +117,6 @@ export function CanvasAnnotationAction(props: {
             attached.record.annotationId,
           );
         setAttached({ chatId, record: attached.record });
-        setMenuOpen(false);
         revealChat(chatId);
         return;
       }
@@ -125,43 +124,24 @@ export function CanvasAnnotationAction(props: {
     mutation.mutate(chatId);
   };
   return (
-    <div className="flex max-w-full flex-col gap-1">
+    <div className="flex min-w-0 max-w-full flex-col gap-1">
       <div className="flex min-w-0 items-center gap-1">
-        <ChatTargetMenu
-          targets={targets}
-          onSelectChat={selectTarget}
-          onSelectNewChat={
-            newChat.supported ? () => mutation.mutate(null) : null
-          }
-          open={menuOpen}
-          onOpenChange={menuClosed.onOpenChange}
-          onClosed={menuClosed.onClosed}
-          trigger={
-            <ToolbarActionButton
-              label="Send to agent"
-              tooltip={null}
-              className="tc-editor-toolbar-action"
-              disabled={
-                mutation.isPending ||
-                (targets.length === 0 && !newChat.supported)
-              }
-              onMouseDown={(event) => event.preventDefault()}
-              icon={
-                mutation.isPending ? (
-                  <AgentSpinningDots
-                    className={undefined}
-                    testId={undefined}
-                    variant={undefined}
-                  />
-                ) : (
-                  <MessageSquareShare className="size-4" aria-hidden="true" />
-                )
-              }
-            />
-          }
+        <SendToButton
+          epicId={props.scope.epicId}
+          recipients={recipients.recipients}
+          sendTo={recipients.sendTo}
+          verb="Send to"
+          onSend={selectTarget}
+          onNewBot={newChat.supported ? () => mutation.mutate(null) : null}
+          variant="ghost"
+          disabled={false}
+          pending={mutation.isPending}
+          onMenuOpenChange={menuClosed.onOpenChange}
+          onMenuClosed={menuClosed.onClosed}
+          menuContainer={null}
         />
       </div>
-      {targets.length === 0 && !newChat.supported ? (
+      {recipients.sendTo === null && !newChat.supported ? (
         <span className="rounded bg-popover p-1 text-ui-xs text-popover-foreground">
           Create an agent to attach this selection.
         </span>

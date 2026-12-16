@@ -213,11 +213,10 @@ export function AnchoredDraftPopover(
     const anchor = props.anchorElement;
     if (dismiss() && anchor?.isConnected) anchor.focus({ preventScroll: true });
   });
-  // The Send to chat picker is a Radix menu portalled to the body, so a click
-  // in it lands outside the dialog element. It belongs to the box when its
-  // trigger does: dismissing on that click would both prompt to discard the
-  // draft and break Radix's pointer tracking, which then selects the item
-  // twice.
+  // The Send to list is a Radix menu portalled to the body, so a click in it
+  // lands outside the dialog element. It belongs to the box when its trigger
+  // does: dismissing on that click would both prompt to discard the draft and
+  // break Radix's pointer tracking, which then selects the item twice.
   const insideOwnMenu = (target: Node): boolean => {
     if (!(target instanceof Element)) return false;
     const triggerId = target
@@ -467,7 +466,7 @@ export function AnchoredDraftPopover(
           .updateDraft(epicId, draft.draftId, { submitting: false });
       });
   };
-  // Send to chat screenshots the app window around the element, and this box
+  // Send to screenshots the app window around the element, and this box
   // sits right beside it. Invisible rather than unmounted for that frame: the
   // send in flight lives in this box's footer.
   const capturing = useCanvasSelectionStore((state) => state.capturing);
