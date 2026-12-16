@@ -45,7 +45,8 @@ import {
   chatRecordSummaryStreamV111Schema,
   chatRecordSummaryV112Schema,
   type ChatRecordSummaryStreamV111,
-  type ChatRecordSummaryV18,
+  type ChatRecordSummaryV112,
+  type ChatRecordSummaryV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import { epicListChatRecordsV112 } from "@traycer/protocol/host/epic/contracts";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -188,15 +189,17 @@ vi.mock(
 );
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -211,6 +214,11 @@ function chatRow(
     publicId: null,
     ...overrides,
   };
+}
+
+/** What a `@1.12` host's row becomes at `@1.13`: its parent kind is unconfirmed. */
+function upgradedFromV112(row: ChatRecordSummaryV112): ChatRecordSummaryV113 {
+  return { ...row, parentKind: "unconfirmed" };
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -994,7 +1002,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: stampA,
-      chats: [h1A],
+      chats: [upgradedFromV112(h1A)],
     });
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listChatRecords": epicListChatRecordsV112.schemaVersion,
@@ -1085,7 +1093,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         kind: "snapshot",
         publicationRedirectRevision: null,
         listStamp: stampBFirst,
-        chats: [h1B5Legacy],
+        chats: [upgradedFromV112(h1B5Legacy)],
       });
       await waitForRecordEvent(() => {
         expect(store.getState().chatSnapshotIncompleteSeq).toBe(1);
@@ -1107,10 +1115,12 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         publicationRedirectRevision: null,
         listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
         chats: [
-          chatRecordSummaryV112Schema.parse({
-            ...h1B,
-            title: "B H1 r6 stream",
-          }),
+          upgradedFromV112(
+            chatRecordSummaryV112Schema.parse({
+              ...h1B,
+              title: "B H1 r6 stream",
+            }),
+          ),
         ],
       });
       repollChatRecords(fixture.queryClient);

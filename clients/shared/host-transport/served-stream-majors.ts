@@ -47,6 +47,12 @@ export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
    * indefinitely for GUIs that have not updated.
    */
   "epic.subscribe": [1],
+  /**
+   * `@1` only until the app reads the artifact index from
+   * `epic.index.subscribe`: `@2` carries no artifact rows, and the app still
+   * builds its artifact tree from `@1`'s.
+   */
+  "epic.state.subscribe": [1],
   // `satisfies` pins every key to a REGISTRY stream method name: a registry
   // rename would otherwise leave a stale key behind, `buildStreamManifest`
   // would look the renamed method up as absent, and the restriction this

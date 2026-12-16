@@ -28,3 +28,6 @@ export * from "./status-subscribe";
 export * from "./artifact-subscribe";
 export * from "./canvas-subscribe";
 export * from "./lane-unaries";
+// The artifact index by coverage, and the questions asked of it.
+export * from "./index-subscribe";
+export * from "./index-questions";

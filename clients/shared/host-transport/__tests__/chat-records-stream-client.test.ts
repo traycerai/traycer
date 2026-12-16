@@ -662,6 +662,64 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.12 chat row - what the parent is", () => {
+    const parentRow = {
+      ...row({ chatId: "chat-a", revision: 7, parentChatId: "artifact-1" }),
+      publicId: null,
+    };
+
+    function upsertOf(
+      record: Extract<ChatRecordDelta, { kind: "upsert" }>["record"],
+    ): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record,
+      };
+    }
+
+    it("delivers `parentKind` on a chat upsert at @1.12", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 12 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record.parentKind).toBe("deleted-artifact");
+      h.client.close();
+    });
+
+    it("parses at @1.11 with the field absent", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 11 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("parentKind");
+      h.client.close();
+    });
+
+    it("drops a @1.12 frame that omits the required `parentKind`", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 12 };
+      h.session.emitFrame(upsertOf(parentRow));
+
+      expect(h.deltas).toEqual([]);
+      h.client.close();
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

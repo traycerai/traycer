@@ -8,6 +8,9 @@
  * root Y.Doc replica that used to produce them client-side does not exist for a
  * lane client.
  *
+ * `@2.0` carries no artifact rows: the index rides `epic.index.subscribe`. See
+ * the `@2.0` section at the foot of this file.
+ *
  * ## Text-only, by contract
  *
  * Every frame declares `hasBinaryPayload: false`. The monolith's defining cost
@@ -134,6 +137,7 @@
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  epicLaneAuthorityEpochSchema,
   epicLaneCursorSchema,
   epicLaneEpochFrameFields,
   epicLanePositionSchema,
@@ -1224,5 +1228,162 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+// ─── `@2.0`: the records lane without the artifact index ────────────────────
+
+/**
+ * `epic.state.subscribe@2.0` - epic metadata, comment threads and trust, with
+ * no artifact rows and no tombstones. The artifact index rides
+ * `epic.index.subscribe`, which the serving computer answers from the same
+ * source and authority.
+ *
+ * A new major because dropping `artifactRecords`, `deletedArtifacts`,
+ * `artifactUpserts` and `artifactTombstones` is not additive. `@1` stays
+ * installed beside it until the app no longer reads artifact rows from it.
+ *
+ * Everything the `@1` notes above say about lead frames, transactional
+ * deltas, revisions, trust and comment threads holds here, except the cursor.
+ *
+ * ## Pairing with the index lane
+ *
+ * A client negotiates `@2` only with a peer that also serves
+ * `epic.index.subscribe` and the four `epic.index.*` questions; with any other
+ * peer it stays on `@1`, which carries the whole index. There is no mixed
+ * mode.
+ *
+ * ## Its own cursor, contiguous
+ *
+ * Positions on `@2` are a projected counter of this lane's commits alone. The
+ * serving computer's obligations:
+ *
+ * - a commit that changes epic metadata or a comment thread advances it by
+ *   exactly one; a commit that changes only artifacts does not advance it;
+ * - it resets only where `@1`'s epoch resets, with a new `authorityEpoch`;
+ * - it answers a `snapshot` whenever it holds no safe replay window from the
+ *   offered position, never a guessed resume.
+ *
+ * So a lead frame names position P, the next `delta` has `seq` P + 1, and
+ * each one after it exactly one more. A delta whose `seq` is not the held
+ * position plus one is a gap: the client opens again with the cursor it
+ * holds rather than apply it.
+ *
+ * ## Never across majors
+ *
+ * A `@1` position also counts artifact commits, so the two orders name
+ * different points. The `@2` cursor names its position `projectedPosition`,
+ * so `@1`'s cursor schema (which strips unknown keys) rejects it for want of
+ * `position`, and `@2`'s rejects a `@1` cursor for want of `major` and
+ * `projectedPosition`. The client stores a cursor per major, never offers one
+ * on the other major, and never downgrades one; a change of major opens cold.
+ * It chooses the frame schema by the negotiated major before it parses any
+ * frame (in its `epic.state.subscribe` stream client), so no frame is ever
+ * tried against both majors.
+ */
+export const epicStateLaneCursorSchemaV20 = lazySchema(() =>
+  z.object({
+    major: z.literal(2),
+    authorityEpoch: epicLaneAuthorityEpochSchema,
+    projectedPosition: epicLanePositionSchema,
+  }),
+);
+export type EpicStateLaneCursorV20 = z.infer<
+  typeof epicStateLaneCursorSchemaV20
+>;
+
+export const epicStateSubscribeOpenRequestSchemaV20 = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    /** Required and nullable, as on `@1`: `null` is a cold open. */
+    resume: epicStateLaneCursorSchemaV20.nullable(),
+  }),
+);
+export type EpicStateSubscribeOpenRequestV20 = z.infer<
+  typeof epicStateSubscribeOpenRequestSchemaV20
+>;
+
+/** A complete replacement of the client's meta and threads for this epic. */
+const epicStateSubscribeSnapshotFrameSchemaV20 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...epicLaneEpochFrameFields,
+    /** The high-water mark on `@2`'s projected counter; the cursor's `projectedPosition`. */
+    position: epicLanePositionSchema,
+    basis: epicStateSnapshotBasisSchema,
+    reconciledWithCloud: z.boolean(),
+    epicMeta: epicStateMetaProjectionSchema,
+    /** Every LIVE thread on this epic. Removed threads are simply absent. */
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+/** ONE COMMIT on this lane. Required-and-empty fields, as on `@1`. */
+const epicStateSubscribeDeltaFrameSchemaV20 = lazySchema(() =>
+  z.object({
+    kind: z.literal("delta"),
+    ...epicLaneEpochFrameFields,
+    /** Exactly the held position plus one; see the cursor note above. */
+    seq: epicLanePositionSchema,
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadRemovals: z.array(epicCommentThreadRemovalSchema),
+    epicMeta: epicStateMetaPatchSchema.nullable(),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+type EmptinessCheckedFrameV20 =
+  | {
+      readonly kind: "delta";
+      readonly commentThreadUpserts: readonly unknown[];
+      readonly commentThreadRemovals: readonly unknown[];
+      readonly epicMeta: unknown;
+    }
+  | { readonly kind: "snapshot" }
+  | { readonly kind: "resumed" }
+  | { readonly kind: "trustChanged" }
+  | { readonly kind: "pong" };
+
+/** As on `@1`: an empty envelope would consume a position for no commit. */
+function refineDeltaCarriesChangeV20(
+  frame: EmptinessCheckedFrameV20,
+  ctx: z.RefinementCtx,
+): void {
+  if (frame.kind !== "delta") return;
+  if (
+    frame.commentThreadUpserts.length > 0 ||
+    frame.commentThreadRemovals.length > 0 ||
+    frame.epicMeta !== null
+  )
+    return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["kind"],
+    message:
+      "A delta envelope must carry at least one change - an empty envelope consumes a lane position for a commit that never happened.",
+  });
+}
+
+export const epicStateSubscribeServerFrameSchemaV20 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV20,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV20,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChangeV20),
+);
+export type EpicStateSubscribeServerFrameV20 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV20
+>;
+
+export const epicStateSubscribeV20 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV20,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
