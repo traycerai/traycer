@@ -2258,7 +2258,7 @@ class DesktopPreferences implements PreferenceBackend {
     }
     this.outcomeWaiters.delete(requestId);
     waiter.copy.heldEdits.delete(requestId);
-    this.reportOutcome(waiter.key, waiter.edit, decision, waiter.listener);
+    this.reportOutcome(waiter, decision);
   }
 
   /** Apply the newest proven Clear once, even if its notice arrives late. */
@@ -2890,7 +2890,7 @@ class DesktopPreferences implements PreferenceBackend {
     write: OutcomeWaiter,
     call: (requestId: string) => Promise<PreferenceWriteResult>,
   ): void {
-    const { key, copy, edit, local, listener } = write;
+    const { key, copy, edit, local } = write;
     this.send(key, copy, (requestId) => {
       copy.sentEdits.set(requestId, local);
       this.outcomeWaiters.set(requestId, write);
@@ -2909,29 +2909,19 @@ class DesktopPreferences implements PreferenceBackend {
           }
           this.outcomeWaiters.delete(requestId);
           if (retired) {
-            this.reportOutcome(key, edit, DROPPED, listener);
+            this.reportOutcome(write, DROPPED);
           } else if (result.outcome === "held") {
-            this.reportOutcome(
-              key,
-              edit,
-              write.earlyOutcome ?? NOT_APPLIED,
-              listener,
-            );
+            this.reportOutcome(write, write.earlyOutcome ?? NOT_APPLIED);
           } else {
-            this.reportOutcome(
-              key,
-              edit,
-              {
-                outcome: result.outcome ?? "applied",
-                ...(edit?.operation?.kind === "composer-detach"
-                  ? { detachRecord: result.record }
-                  : {}),
-                ...(result.refusal === undefined
-                  ? {}
-                  : { refusal: result.refusal }),
-              },
-              listener,
-            );
+            this.reportOutcome(write, {
+              outcome: result.outcome ?? "applied",
+              ...(edit?.operation?.kind === "composer-detach"
+                ? { detachRecord: result.record }
+                : {}),
+              ...(result.refusal === undefined
+                ? {}
+                : { refusal: result.refusal }),
+            });
           }
           return result.record;
         },
@@ -2941,7 +2931,7 @@ class DesktopPreferences implements PreferenceBackend {
           this.outcomeWaiters.delete(requestId);
           copy.sentEdits.delete(requestId);
           this.rebase(key, copy);
-          this.reportOutcome(key, edit, NOT_APPLIED, listener);
+          this.reportOutcome(write, NOT_APPLIED);
           throw error;
         },
       );
@@ -2971,11 +2961,24 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   private reportOutcome(
-    key: string,
-    edit: PreferenceEdit | undefined,
+    { key, edit, copy, listener }: OutcomeWaiter,
     result: PreferenceSendResult,
-    listener: OutcomeListener | null,
   ): void {
+    // A sibling can change the source again while main's refusal is in
+    // flight. Restore the latest served record, including a queued notice.
+    // An accepted detach must keep its own receipt.
+    if (result.outcome === "unchanged" && result.detachRecord !== undefined) {
+      let record = result.detachRecord;
+      if (copy.held !== null && copy.held.revision > record.revision)
+        record = copy.held;
+      if (copy.revision > record.revision)
+        record = {
+          revision: copy.revision,
+          value: copy.served?.json() ?? null,
+        };
+      listener?.({ ...result, detachRecord: record });
+      return;
+    }
     if (result.outcome === "refused" && edit?.operation !== undefined) {
       notifyRefusal(
         DEVICE_KEYS.has(key) ? key : policyKey(key),

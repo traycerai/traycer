@@ -5039,18 +5039,31 @@ export class DesktopStateService {
         // A row with no id: a host delete's clear, or a sent draft's detach.
         const written = row ?? parseMirroredDraftRow(field.value);
         if (written === null) return [field];
-        if (row !== null && retirements.retiredState(row.draftId) === "retired")
-          return [];
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
             : unit.route.file === "composer-drafts-by-task"
               ? "chat-composer"
               : null;
-        if (kind === null) return [field];
-        const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
-        if (kind === "chat-composer" && "pendingReplacement" in written)
+        const slot =
+          kind === null
+            ? undefined
+            : this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        // A quote may still name the retired input. Only the exact admitted
+        // edit can move it to the live successor.
+        if (kind === "chat-composer" && "pendingReplacement" in written) {
+          const target = slot?.draftId ?? row?.draftId;
+          if (target === undefined) return [];
+          const status = retirements.retiredState(target);
+          if (
+            status === "retired" ||
+            (target !== row?.draftId && status !== "live")
+          )
+            return [];
           return this.resolveComposerReplacement(field, written, current, slot);
+        }
+        if (row !== null && retirements.retiredState(row.draftId) === "retired")
+          return [];
         if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot

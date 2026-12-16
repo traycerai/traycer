@@ -1435,6 +1435,18 @@ export function restoreComposerDraftIdentity(
   notifyDraftLocalEdit(original.draftId);
 }
 
+function replacementEditId(key: string, current: DraftState): string | null {
+  const source = desktopDraftTakeSource(
+    { kind: "chat-composer", key },
+    current.draftId,
+    { draftEditId: current.draftEditId },
+  );
+  if (source === undefined) return null;
+  if (source.pendingEdit !== undefined)
+    return authoredDraftEditId(source.pendingEdit);
+  return source.draftId === current.draftId ? null : source.observedEditId;
+}
+
 function touchLocalComposerDraft(
   key: string,
   patch: {
@@ -1461,20 +1473,17 @@ function touchLocalComposerDraft(
         : current.resetEpoch,
     };
     // An external replacement (e.g. a quote) does not issue authorship.
-    // After a lost reply main alone knows whether it admitted the input.
+    // Until projection the editor can still name the pre-remap ID, even
+    // when main's answer arrived. Attach the edit that produced the text.
     if (patch.bumpResetEpoch && draftHome.kind === "desktop") {
-      const pending = desktopDraftTakeSource(
-        { kind: "chat-composer", key },
-        current.draftId,
-        { draftEditId: current.draftEditId },
-      )?.pendingEdit;
-      if (pending !== undefined)
+      const editId = replacementEditId(key, current);
+      if (editId !== null)
         savedRows.set(
           next,
           JSON.stringify({
             ...persistedDraftRow(next),
             pendingReplacement: {
-              editId: authoredDraftEditId(pending),
+              editId,
               before: persistedDraftRow(current).content,
             },
           }),

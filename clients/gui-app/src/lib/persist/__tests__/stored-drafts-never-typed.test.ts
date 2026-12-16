@@ -581,6 +581,61 @@ async function expectUpsert(
   expect(host.upserts).toMatchObject([{ draftId, portable: { content } }]);
 }
 
+it.each([
+  { lost: true, intervening: false },
+  { lost: false, intervening: false },
+  { lost: true, intervening: true },
+])(
+  "checks the quote against the live successor (lost reply $lost, intervening quote $intervening)",
+  async ({ lost, intervening }) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    bindSource(renderer);
+    const id = authorSource(renderer);
+    await main.flush();
+    const release = parkComposerProjection(main, "w2");
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    await renderer.mirror.submitComposerDraft(address);
+    await main.flush();
+    expect(sibling.composer.readComposerDraftSnapshot(address).draftId).toBe(
+      id,
+    );
+    if (lost) ledger.loseNextReply("w2", "author-draft");
+    const store = sibling.composer.useComposerDraftStore.getState();
+    store.setSnapshot(address, typedDocument("typed more"), null);
+    sibling.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    const copier = await harness.openRenderer(main, ledger, "w3");
+    bindSource(copier);
+    const successor =
+      copier.composer.readComposerDraftSnapshot(address).draftId;
+    if (successor === null || successor === id)
+      throw new Error("missing successor");
+    const quoted = typedDocument("typed more with quote");
+    const expected = intervening
+      ? typedDocument("typed more with sibling quote")
+      : quoted;
+    if (intervening) {
+      copier.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, expected, null);
+      await main.flush();
+    }
+    store.replaceDraft(address, quoted, null);
+    await main.flush();
+    if (!intervening) await copier.mirror.submitComposerDraft(address);
+    release();
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w4");
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      expected,
+    );
+    expect(
+      reader.composer.composerSubmittedDraftDeleteIsPending(successor),
+    ).toBe(false);
+    await expectUpsert(reader, successor, expected);
+  },
+);
+
 it("keeps the quoting window's edit when it lost its own authorship reply", async () => {
   const { main, ledger } = await openChatWithMainAuth(harness);
   const { editor, bridge } = await openCarryEditor(main, ledger);
@@ -881,6 +936,39 @@ it("restores the sibling quote before a declined carry lets a host echo through"
   );
   expect(editor.composer.readComposerDraftSnapshot(address).content).toEqual(
     quoted,
+  );
+});
+
+it("publishes the latest sibling quote when the declined carry reply arrives late", async () => {
+  const { main, ledger } = await openSavedSource(nodeDesktopStateFs);
+  const sibling = await harness.openRenderer(main, ledger, "w1");
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  bindSource(editor);
+  const id = editor.composer.readComposerDraftSnapshot(address).draftId;
+  if (id === null) throw new Error("missing source");
+  const store = sibling.composer.useComposerDraftStore.getState();
+  store.replaceDraft(address, typedDocument("quoted"), null);
+  await main.flush();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  const submitted = editor.mirror.submitComposerDraft(address);
+  await parked;
+  const newer = typedDocument("quoted twice");
+  store.replaceDraft(address, newer, null);
+  await main.flush();
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await submitted;
+  await main.flush();
+  const host = await connectedHost(editor);
+  await act(() => host.session.flush(null));
+  await main.flush();
+  expect(host.upserts).toMatchObject([
+    { draftId: id, portable: { content: newer } },
+  ]);
+  const reader = await harness.openRenderer(main, ledger, "w3");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    newer,
   );
 });
 
