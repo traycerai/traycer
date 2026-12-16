@@ -110,6 +110,12 @@ export interface BrowserViewportPresentation {
   readonly watchOnly: boolean;
   readonly inputDisabled: boolean;
   readonly takeOver: () => void;
+  /** A streamed opening's Fit claim went out and has not landed or ended. */
+  readonly openingPending: boolean;
+  /** The layout the list reports applied for that claim, once it has one. */
+  readonly openingLayout: BrowserViewportGeometry | null;
+  /** The tile saw the opening's picture, or lost its stream. */
+  readonly endOpening: () => void;
 }
 
 interface ViewportFailure {
@@ -186,6 +192,16 @@ export function useBrowserViewport(
     state,
     watchOnly,
   });
+  const openingClaim = useOpeningClaim({
+    input,
+    sessions,
+    state,
+    viewerId,
+    watchOnly,
+    canChange,
+    connectionGeneration,
+  });
+  const noteOpeningClaim = openingClaim.note;
   const {
     expanded,
     resetsToFit,
@@ -332,6 +348,7 @@ export function useBrowserViewport(
       if (reporting && opening) {
         lastReported = geometry;
         sendGeometry(geometry, "fit");
+        noteOpeningClaim(geometry);
         return;
       }
       if ((!nativeShape && reporting) || reason === "release") {
@@ -463,6 +480,7 @@ export function useBrowserViewport(
     supported,
     canChange,
     sendGeometry,
+    noteOpeningClaim,
     connectionGeneration,
     paneFocused,
     watchOnly,
@@ -623,6 +641,9 @@ export function useBrowserViewport(
       watchOnly,
       inputDisabled: input.disabled || watchOnly,
       takeOver,
+      openingPending: openingClaim.pending,
+      openingLayout: openingClaim.layout,
+      endOpening: openingClaim.end,
     };
   const { size, scale, resizeScale, fitOwnedHere, guestViewport, paintedSize } =
     viewportLayout({
@@ -651,6 +672,9 @@ export function useBrowserViewport(
     watchOnly,
     inputDisabled: input.disabled || watchOnly,
     takeOver,
+    openingPending: openingClaim.pending,
+    openingLayout: openingClaim.layout,
+    endOpening: openingClaim.end,
     controller: {
       state:
         nativeViewport === null
@@ -782,6 +806,142 @@ function useNativeFitClaim({
         : claim !== null,
     noteReport,
   };
+}
+
+interface OpeningClaim {
+  readonly target: string;
+  readonly holder: string | null;
+  readonly revision: number;
+  /** The layout applied when the claim went out. */
+  readonly from: BrowserViewportGeometry | null;
+  /** The size the claim asked for. */
+  readonly sent: BrowserViewportGeometry;
+}
+
+interface OpeningClaimView {
+  readonly input: BrowserViewportInput;
+  readonly sessions: BrowserSessionsState | null;
+  readonly state: BrowserViewportState | null;
+  readonly viewerId: string;
+  readonly watchOnly: boolean;
+  readonly canChange: boolean;
+  readonly connectionGeneration: number | undefined;
+}
+
+/**
+ * A streamed opening's Fit claim, from its send until the tile shows the
+ * layout applied for it, or until it ends without landing.
+ */
+function useOpeningClaim(view: OpeningClaimView): {
+  readonly pending: boolean;
+  readonly layout: BrowserViewportGeometry | null;
+  readonly note: (sent: BrowserViewportGeometry) => void;
+  readonly end: () => void;
+} {
+  const [claim, setClaim] = useState<OpeningClaim | null>(null);
+  const { state, viewerId } = view;
+  const target = openingClaimTarget(view);
+  // The claim is noted from the measuring effect, whose deps must not follow
+  // every inventory revision.
+  const stateRef = useRef(state);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  const ended = claim !== null && openingClaimEnded(claim, view, target);
+  if (ended) setClaim(null);
+  const note = useCallback(
+    (sent: BrowserViewportGeometry) => {
+      const current = stateRef.current;
+      if (target === null || current === null) return;
+      setClaim({
+        target,
+        holder: current.fitOwnerId,
+        revision: current.revision,
+        from: current.applied,
+        sent,
+      });
+    },
+    [target],
+  );
+  const end = useCallback(() => {
+    setClaim(null);
+  }, []);
+  if (claim === null || ended)
+    return { pending: false, layout: null, note, end };
+  const applied = state?.fitOwnerId === viewerId ? state.applied : null;
+  return { pending: true, layout: claimedLayout(claim, applied), note, end };
+}
+
+/** The tile, viewer and connection an opening's claim is for, if any. */
+function openingClaimTarget(view: OpeningClaimView): string | null {
+  const { input } = view;
+  if (input.native || view.state === null || !input.visible || !view.canChange)
+    return null;
+  return JSON.stringify([
+    input.hostId,
+    input.sessionId,
+    input.tabId,
+    view.viewerId,
+    view.connectionGeneration,
+  ]);
+}
+
+/**
+ * Whether the claim ended without landing: the tile hidden, the list's
+ * stream gone, an agent acting, the host moving on with another holder, or a
+ * headless page's write failing.
+ */
+function openingClaimEnded(
+  claim: OpeningClaim,
+  view: OpeningClaimView,
+  target: string | null,
+): boolean {
+  const { state } = view;
+  if (claim.target !== target || view.watchOnly || state === null) return true;
+  if (state.fitOwnerId !== view.viewerId)
+    return (
+      state.fitOwnerId !== claim.holder || state.revision !== claim.revision
+    );
+  // A headless page's layout gone under this holder is a failed write. A
+  // desktop's is a Fit kept unconfirmed, which its next frame confirms.
+  const session = view.sessions?.items.find(
+    (item) => item.sessionId === view.input.sessionId,
+  );
+  return (
+    session?.runtime.kind === "headless" &&
+    claim.from !== null &&
+    state.applied === null
+  );
+}
+
+/**
+ * `applied` when it is the claim's. The host names this viewer as holder
+ * before it lays the page out, so the list first shows the old layout under
+ * the new holder: only another layout, or the size asked for (a claim that
+ * needed no relayout), is the claim's.
+ */
+function claimedLayout(
+  claim: OpeningClaim,
+  applied: BrowserViewportGeometry | null,
+): BrowserViewportGeometry | null {
+  if (
+    applied === null ||
+    (nearSize(applied, claim.from) && !nearSize(applied, claim.sent))
+  )
+    return null;
+  return applied;
+}
+
+/** Whether two sizes are the same layout, to within a pixel of rounding. */
+function nearSize(
+  left: BrowserViewportGeometry,
+  right: BrowserViewportGeometry | null,
+): boolean {
+  return (
+    right !== null &&
+    Math.abs(left.width - right.width) <= 1 &&
+    Math.abs(left.height - right.height) <= 1
+  );
 }
 
 function measuredViewportHeight(input: {

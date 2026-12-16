@@ -520,6 +520,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     onStreamStarted: props.onStreamStarted,
     onStreamStopped: props.onStreamStopped,
   });
+  const awaitingOwnSize = useOpeningLoader(viewport, session);
   const { image, navState, armedEpoch, dialog } = session;
   const noteLatest = snapshot.noteLatest;
   useLayoutEffect(() => {
@@ -796,6 +797,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               overlay={status.overlay}
               showStartPage={showStartPage}
               inputOwnerId={inputOwnerId}
+              awaitingOwnSize={awaitingOwnSize}
               videoSnapshot={retainedPicture(
                 snapshot.image,
                 snapshot.paintedJpeg,
@@ -869,6 +871,38 @@ function useVideoSnapshot(key: string, generation: number) {
     );
   }, []);
   return { noteLatest, image, paintedJpeg, capture, notePresented };
+}
+
+const OPENING_STREAM_ENDS: ReadonlySet<ScreencastLifecycle> = new Set([
+  "stale",
+  "disconnected",
+  "failed",
+  "complete",
+]);
+
+/**
+ * Whether a streamed opening still shows its loader: its claim is out, and
+ * the picture up is not of the layout the list reports applied for it. A
+ * lost stream ends the opening; the lost-stream picture rules apply from
+ * there.
+ */
+function useOpeningLoader(
+  viewport: BrowserViewportPresentation,
+  session: ScreencastSession,
+): boolean {
+  const { openingPending, openingLayout, endOpening } = viewport;
+  const shown = session.frameSize;
+  const landed =
+    session.presentation === "live" &&
+    openingLayout !== null &&
+    shown !== null &&
+    Math.abs(shown.width - openingLayout.width) <= 1 &&
+    Math.abs(shown.height - openingLayout.height) <= 1;
+  const over = landed || OPENING_STREAM_ENDS.has(session.lifecycle);
+  useEffect(() => {
+    if (openingPending && over) endOpening();
+  }, [openingPending, over, endOpening]);
+  return openingPending && !over;
 }
 
 function retainedPicture(
@@ -1077,6 +1111,8 @@ interface ScreencastPeekSurfaceProps {
   readonly showStartPage: boolean;
   /** The armed tile's owner id, `null` while unarmed. */
   readonly inputOwnerId: string | null;
+  /** The opening's claim is out and its picture is not up yet. */
+  readonly awaitingOwnSize: boolean;
   readonly videoSnapshot: string | null;
 }
 
@@ -1093,6 +1129,22 @@ function visiblePagePresentation(
   return props.session.presentation;
 }
 
+/**
+ * Whether the visible page shows the opening loader, and the held picture
+ * it shows otherwise: none until the opening's own picture is up, since a
+ * held one is of an earlier layout.
+ */
+function openingSurface(
+  props: ScreencastPeekSurfaceProps,
+  presentation: ScreencastSession["presentation"] | null,
+): { readonly loader: boolean; readonly videoSnapshot: string | null } {
+  const loader =
+    presentation !== null &&
+    (props.awaitingOwnSize ||
+      (presentation === "opening" && props.videoSnapshot === null));
+  return { loader, videoSnapshot: loader ? null : props.videoSnapshot };
+}
+
 function fieldEditStatus(session: ScreencastSession): string | null {
   if (session.fieldEditConflict)
     return "The field changed. Some typing wasn’t sent.";
@@ -1106,7 +1158,7 @@ function fieldEditStatus(session: ScreencastSession): string | null {
 function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const session = props.session;
   const presentation = visiblePagePresentation(props);
-  const opening = presentation === "opening" && props.videoSnapshot === null;
+  const opening = openingSurface(props, presentation);
   // Typing that waits for the stream stays visible through its loss.
   const fieldStatus =
     presentation === "live" || presentation === "held"
@@ -1152,8 +1204,8 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
       >
         <ScreencastSurface
           session={session}
-          showLoader={opening}
-          videoSnapshot={props.videoSnapshot}
+          showLoader={opening.loader}
+          videoSnapshot={opening.videoSnapshot}
         />
         {props.overlay === null ? null : (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
@@ -1166,7 +1218,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
           </div>
         ) : null}
       </button>
-      {opening ? (
+      {opening.loader ? (
         <span role="status" className="sr-only">
           Connecting
         </span>

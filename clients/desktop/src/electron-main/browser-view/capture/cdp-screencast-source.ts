@@ -108,6 +108,8 @@ export interface CdpScreencastSourceDeps {
   readonly drawSignal: NativeCaptureDrawSignal;
   /** Device pixels per CSS pixel the guest renders at. */
   readonly devicePixelRatio: () => number;
+  /** Forces one full repaint of the guest. */
+  readonly invalidate: () => void;
   /**
    * The guest's page zoom. Chromium reports a frame's size in compositor
    * DIPs, which a page zoom scales away from the CSS viewport the page lays
@@ -270,6 +272,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** The restart for when the clock passes {@link preStepSeconds}. */
   private preStepRestart: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
+  /** The device size frames go out at, or the wait for a new one's layout. */
+  private layout: FrameLayout | null = null;
   /** The newest frame's navigation generation. */
   private navigationGeneration = 0;
   /**
@@ -585,6 +589,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
       () => this.castOpens === open,
       (sessionId) => {
         this.cast = sessionId;
+        // A guest that has just laid out a new size can still have its old
+        // area on the surface the capture copies.
+        if (this.layout?.kind === "fresh") this.deps.invalidate();
         this.startScreencast();
       },
     );
@@ -635,6 +642,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.sessions = new CaptureSessions(this.attached, this.deps.claimSession);
     this.beginRecovery();
     this.dialog = "unknown";
+    // The old sessions took the probe with them.
+    this.endProbe();
     this.openEvents();
     this.openCast();
     this.handleDrawSignal();
@@ -672,6 +681,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.outstanding = 0;
+    // The document a held probe measured stays: it is measured again.
+    const layout = this.layout;
+    if (layout?.kind === "probing" && !this.navigationHolds(layout))
+      this.probeLayout(layout.latest);
     if (this.unstable && this.fence === null) this.restartScreencast();
   }
 
@@ -733,6 +746,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private settleFence(fence: DocumentFence): void {
     if (this.stopped || this.fence !== fence) return;
     this.liftFence();
+    // The document has painted at the guest's size, which lifts a hold the
+    // navigation kept. One begun under this fence is its probe's.
+    if (this.layout?.kind === "probing" && this.layout.priorFence !== fence)
+      this.endProbe();
     this.replaceCast();
   }
 
@@ -947,6 +964,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
       // A dialog may open or close before the fresh session can report it.
       this.dialog = "unknown";
       this.openEvents();
+      // Nothing the ended session was sent is answered, its probe included.
+      if (this.endProbe()) this.replaceCast();
       this.handleDrawSignal();
     } else if (sessionId === this.cast) {
       this.beginRecovery();
@@ -1036,6 +1055,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.lastZoom = scale;
+    const width = Math.round(metadata.deviceWidth / scale);
+    const height = Math.round(metadata.deviceHeight / scale);
+    if (width < 1 || height < 1) return;
+    if (
+      this.awaitsLayout({
+        width: Math.round(metadata.deviceWidth),
+        height: Math.round(metadata.deviceHeight),
+      })
+    )
+      return;
     if (stamp !== null) {
       this.raiseFloor(stamp);
       this.endRecovery();
@@ -1043,9 +1072,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.endPreStep();
       }
     }
-    const width = Math.round(metadata.deviceWidth / scale);
-    const height = Math.round(metadata.deviceHeight / scale);
-    if (width < 1 || height < 1) return;
     const navigationGeneration = this.stampNavigation();
     const moved = this.movedAtSeconds;
     // An unstamped frame cannot show that it was taken after the move, nor
@@ -1092,6 +1118,119 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   /**
+   * Whether a frame waits for its layout. From the capture's first frame,
+   * and from a frame of a new device size, until the guest has committed a
+   * frame at that size, none goes out: until then a capture can show the
+   * new layout cropped to the old area, or the old area painted and the
+   * rest black. Then a fresh cast session takes the picture from a repaint.
+   */
+  private awaitsLayout(device: ViewportSize): boolean {
+    const layout = this.layout;
+    if (layout?.kind === "probing") {
+      layout.latest = device;
+      return true;
+    }
+    if (
+      layout !== null &&
+      (layout.kind === "fresh" || sameViewportSize(layout.size, device))
+    ) {
+      this.layout = { kind: "shown", size: device };
+      return false;
+    }
+    this.probeLayout(device);
+    return true;
+  }
+
+  /**
+   * Two animation frames in the guest: its layout is committed after them.
+   * The hold is the probe's, and ends with it: on its answer or failure
+   * here, or wherever it can no longer answer (see {@link endProbe}).
+   */
+  private probeLayout(size: ViewportSize): void {
+    const held = this.layout;
+    const probe: LayoutProbe = {
+      kind: "probing",
+      size,
+      latest: size,
+      // A repeat probe continues the hold, and the fence it began under.
+      priorFence: held?.kind === "probing" ? held.priorFence : this.fence,
+    };
+    this.layout = probe;
+    const sessions = this.sessions;
+    const events = this.events;
+    const unanswered = (): void => {
+      this.layoutCommitted(probe, false);
+    };
+    // No events session to ask: the probe ends unanswered.
+    if (sessions === null || events === null) {
+      unanswered();
+      return;
+    }
+    const context = this.textFocusContext;
+    void sessions
+      .send(events, "Runtime.evaluate", {
+        expression: LAYOUT_COMMIT_PROBE,
+        awaitPromise: true,
+        returnByValue: true,
+        ...(context === null ? {} : { contextId: context }),
+      })
+      .then((result) => {
+        this.layoutCommitted(probe, readEvaluatedTrue(result));
+      }, unanswered);
+  }
+
+  /**
+   * The probe answered, `painted` when the document had shown its first
+   * paint, or failed; one already ended is ignored.
+   */
+  private layoutCommitted(probe: LayoutProbe, painted: boolean): void {
+    if (this.stopped || this.layout !== probe) return;
+    // The viewport moved again while the guest drew: wait for that layout.
+    if (!sameViewportSize(probe.latest, probe.size)) {
+      this.probeLayout(probe.latest);
+      return;
+    }
+    // A fence the hold began under (a capture joining a recent commit) waits
+    // for a first paint the guest can have shown before the capture could
+    // hear of it: the probe has seen it.
+    if (painted && this.fence !== null && this.fence === probe.priorFence)
+      this.liftFence();
+    if (this.endProbe()) this.replaceCast();
+  }
+
+  /**
+   * Lifts the outstanding probe's hold, if there is one: the next cast
+   * session starts from a repaint, and its first frame is a new view. The
+   * probe's answer, should one still come, finds another layout.
+   *
+   * While a navigation holds it (see {@link navigationHolds}), the hold is
+   * the navigation's: until then a frame can show the old document, or
+   * both. Its fence's settle lifts it, and a stop without a commit measures
+   * the old document again.
+   */
+  private endProbe(): boolean {
+    const layout = this.layout;
+    if (layout?.kind !== "probing" || this.navigationHolds(layout))
+      return false;
+    this.layout = { kind: "fresh" };
+    if (this.view !== null) this.view = { ...this.view, current: false };
+    return true;
+  }
+
+  /**
+   * Whether a navigation holds the probe's frames: one in flight, or one
+   * committed during the hold whose document has not painted. A fence
+   * already up when the hold began (a capture joining a recent commit) does
+   * not: its document has painted or will, and the probe measures it.
+   */
+  private navigationHolds(probe: LayoutProbe): boolean {
+    return (
+      this.outstanding > 0 ||
+      (this.fence !== null && this.fence !== probe.priorFence)
+    );
+  }
+
+  /**
    * The value the next frame, showing `key`, goes out with; `current` when
    * the frame was taken after every move of the page.
    */
@@ -1109,6 +1248,42 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.view = { key, generation, current };
     return generation;
   }
+}
+
+interface ViewportSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+interface LayoutProbe {
+  readonly kind: "probing";
+  readonly size: ViewportSize;
+  latest: ViewportSize;
+  /** The document fence already up when the hold began. */
+  readonly priorFence: DocumentFence | null;
+}
+
+type FrameLayout =
+  | { readonly kind: "shown"; readonly size: ViewportSize }
+  | LayoutProbe
+  | { readonly kind: "fresh" };
+
+/**
+ * Resolves after the guest's second animation frame from now, with whether
+ * its document has shown a first paint.
+ */
+const LAYOUT_COMMIT_PROBE =
+  'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.getEntriesByType("paint").length > 0))))';
+
+/** Whether a `Runtime.evaluate` answer's value is `true`. */
+function readEvaluatedTrue(answer: unknown): boolean {
+  return (
+    isRecord(answer) && isRecord(answer.result) && answer.result.value === true
+  );
+}
+
+function sameViewportSize(left: ViewportSize, right: ViewportSize): boolean {
+  return left.width === right.width && left.height === right.height;
 }
 
 /**
