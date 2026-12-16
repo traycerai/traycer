@@ -66,8 +66,7 @@ export function CanvasAnnotationAction(props: {
     sourceHostId: null,
   });
   const newChat = useCanvasAnnotationNewChat(props.scope);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuClosed = useSendToMenuClosed(setMenuOpen);
+  const menuClosed = useSendToMenuClosed();
   const [attached, setAttached] = useState<{
     chatId: string;
     record: CanvasAnnotationRecord;
@@ -95,7 +94,6 @@ export function CanvasAnnotationAction(props: {
       return { chatId, record };
     },
     onSuccess: (result) => {
-      setMenuOpen(false);
       if (result === null) return;
       setAttached(result);
       revealChat(result.chatId);
@@ -119,7 +117,6 @@ export function CanvasAnnotationAction(props: {
             attached.record.annotationId,
           );
         setAttached({ chatId, record: attached.record });
-        setMenuOpen(false);
         revealChat(chatId);
         return;
       }
@@ -127,7 +124,7 @@ export function CanvasAnnotationAction(props: {
     mutation.mutate(chatId);
   };
   return (
-    <div className="flex max-w-full flex-col gap-1">
+    <div className="flex min-w-0 max-w-full flex-col gap-1">
       <div className="flex min-w-0 items-center gap-1">
         <SendToButton
           epicId={props.scope.epicId}
@@ -139,7 +136,6 @@ export function CanvasAnnotationAction(props: {
           variant="ghost"
           disabled={false}
           pending={mutation.isPending}
-          menuOpen={menuOpen}
           onMenuOpenChange={menuClosed.onOpenChange}
           onMenuClosed={menuClosed.onClosed}
           menuContainer={null}

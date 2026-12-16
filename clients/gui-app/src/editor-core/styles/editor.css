@@ -59,6 +59,14 @@
   gap: 0.125rem;
 }
 
+/*
+ * The actions give up width only when the bar is held to its tile's width:
+ * the Send to button shortens its recipient's name there.
+ */
+.tc-editor-toolbar-group[data-group="actions"] {
+  min-width: 0;
+}
+
 .tc-editor-toolbar-separator {
   width: 1px;
   align-self: stretch;

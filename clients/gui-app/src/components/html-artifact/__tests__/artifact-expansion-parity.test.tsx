@@ -173,7 +173,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => [],
 }));
-// The real draft box runs, with its Send to chat slot. What it asks the open
+// The real draft box runs, with its Send to slot. What it asks the open
 // epic for lies outside it.
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<

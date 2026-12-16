@@ -11,9 +11,10 @@ import {
   preferredRecipient,
   taskRecipients,
   type Recipient,
+  type RecipientsState,
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
-import type { TaskChatCensusState } from "@/lib/bots-in-tasks/task-chat-census";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   chatMascot,
   drawMascotMark,
@@ -42,6 +43,7 @@ export function useAnnotationRoute(input: {
   readonly browserHostId: string;
   readonly driverChatId: string | null;
 }): AnnotationRoute {
+  const sessionHostId = useEpicSessionHostId();
   const task = useMaybeTaskChats();
   const lastUsedChatId = useLastUsedChatId(input.epicId);
   const lastDriverChatId = useLastDriverChatId(
@@ -50,9 +52,11 @@ export function useAnnotationRoute(input: {
   );
   return useMemo(() => {
     if (task === null) return NO_ROUTE;
-    const recipients = taskRecipients(task, input.browserHostId).filter(
-      (recipient) => recipient.canReceive,
-    );
+    const recipients = taskRecipients(
+      task,
+      sessionHostId,
+      input.browserHostId,
+    ).filter((recipient) => recipient.canReceive);
     const sendTo = preferredRecipient(recipients, [
       lastDriverChatId,
       lastDriverChatId === null ? null : botBehindChat(task, lastDriverChatId),
@@ -64,16 +68,23 @@ export function useAnnotationRoute(input: {
       ),
       defaultChatId: sendTo?.chatId ?? null,
     };
-  }, [input.browserHostId, lastDriverChatId, lastUsedChatId, task]);
+  }, [
+    input.browserHostId,
+    lastDriverChatId,
+    lastUsedChatId,
+    sessionHostId,
+    task,
+  ]);
 }
 
 /**
  * The open task's chats, or `null` outside a task: a Start Page browser tab
  * belongs to none, and the tile reads its route there too.
  */
-function useMaybeTaskChats(): TaskChatCensusState | null {
+function useMaybeTaskChats(): RecipientsState | null {
   const handle = useMaybeOpenEpicHandle();
-  const select = useShallow((state: OpenEpicState): TaskChatCensusState => ({
+  const select = useShallow((state: OpenEpicState): RecipientsState => ({
+    epicId: state.epicId,
     chats: state.chats,
     artifacts: state.artifacts,
     deletedArtifacts: state.deletedArtifacts,

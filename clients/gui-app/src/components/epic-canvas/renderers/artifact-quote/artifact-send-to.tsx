@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Editor } from "@tiptap/core";
 import type { MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 
@@ -37,7 +36,6 @@ export function ArtifactSendTo(props: {
     sourceHostId: null,
   });
   const actions = useArtifactQuoteActions(props);
-  const [menuOpen, setMenuOpen] = useState(false);
   const sendSelection = (send: (quote: ArtifactQuoteSnapshot) => void) => {
     if (!canAct()) return;
     readEditorOverlayAnchor(editor, () => {
@@ -62,8 +60,7 @@ export function ArtifactSendTo(props: {
       variant="ghost"
       disabled={false}
       pending={false}
-      menuOpen={menuOpen}
-      onMenuOpenChange={setMenuOpen}
+      onMenuOpenChange={null}
       onMenuClosed={null}
       menuContainer={props.menuContainer}
     />

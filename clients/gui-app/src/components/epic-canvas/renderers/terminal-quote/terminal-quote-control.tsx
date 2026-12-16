@@ -13,7 +13,7 @@ interface TerminalQuoteControlProps {
   readonly recipients: SendToRecipients;
   readonly onSendToChat: (chatId: string) => void;
   readonly onSendToNewChat: () => void;
-  readonly menuOpen: boolean;
+  /** The selection is kept while the list is open. */
   readonly onMenuOpenChange: (open: boolean) => void;
 }
 
@@ -49,7 +49,6 @@ export function TerminalQuoteControl(props: TerminalQuoteControlProps) {
         variant="outline"
         disabled={false}
         pending={false}
-        menuOpen={props.menuOpen}
         onMenuOpenChange={props.onMenuOpenChange}
         onMenuClosed={null}
         menuContainer={null}

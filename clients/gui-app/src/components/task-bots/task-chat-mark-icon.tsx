@@ -76,8 +76,9 @@ export function TaskChatTabIcon(props: {
 
 /**
  * A chat of the open task where a list or a chip names it (the @-menu, a
- * mention chip, a tab's drag chip, the phone's last open tile): a bot's mascot, a thread's mark, an agent's worker mark, the
- * marks its tab wears without the tab's live status. `fallback` is the
+ * mention chip, a tab's drag chip, the phone's last open tile): a bot's
+ * mascot, a thread's mark, an agent's worker mark, the marks its tab wears
+ * without the tab's live status. `fallback` is the
  * surface's own icon, for a chat the task does not place or with no task open.
  */
 export function TaskChatMark(props: {

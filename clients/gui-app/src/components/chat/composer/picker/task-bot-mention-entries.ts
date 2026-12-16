@@ -1,5 +1,8 @@
-import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
-import { taskRecipients } from "@/components/task-bots/recipients";
+import {
+  chatRow,
+  taskPanelBotsAndThreads,
+  threadParentId,
+} from "@/components/task-bots/chat-rows";
 import {
   classifiableChat,
   settledTaskChatRole,
@@ -57,16 +60,16 @@ export function taskBotMentionEntries(input: {
   // Each thread follows its bot in the list, and names it as its description
   // even where the box may not mention the bot itself.
   let botTitle = "";
-  for (const recipient of taskRecipients(state, null)) {
-    if (recipient.kind === "bot") botTitle = recipient.title;
-    if (!chatMentionableInBox(state, recipient.chatId, currentChatId)) continue;
-    const entry = chatMentionEntry(state.chats.byId[recipient.chatId], {
+  for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
+    if (kind === "bot") botTitle = title;
+    if (!chatMentionableInBox(state, chat.id, currentChatId)) continue;
+    const entry = chatMentionEntry(chat, {
       epicId,
       epicTitle,
-      label: recipient.title,
-      description: recipient.kind === "bot" ? epicTitle : botTitle,
+      label: title,
+      description: kind === "bot" ? epicTitle : botTitle,
     });
-    if (recipient.kind === "bot") bots.push(entry);
+    if (kind === "bot") bots.push(entry);
     else threads.push(entry);
   }
   return { bots, threads };

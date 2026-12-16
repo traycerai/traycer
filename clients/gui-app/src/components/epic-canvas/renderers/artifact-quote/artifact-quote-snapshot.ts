@@ -10,7 +10,7 @@ export interface ArtifactQuoteSnapshot {
 }
 
 /**
- * Freezes the editor's current selection into composer-shaped quote blocks.
+ * The editor's current selection as composer-shaped quote blocks.
  *
  * Shaping mirrors the transcript quote (`buildQuoteBlockquote`): a selection
  * wholly inside one code block becomes a single `codeBlock` carrying that

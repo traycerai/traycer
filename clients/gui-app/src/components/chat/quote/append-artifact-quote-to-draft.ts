@@ -27,9 +27,7 @@ export interface ArtifactQuote {
   readonly artifactStatus: number | null;
   /**
    * The excerpt, already shaped for the composer schema: paragraphs per line,
-   * or one `codeBlock` for a selection wholly inside a code block. Frozen when
-   * the user clicked Send to chat, not when they picked a target - the
-   * artifact is collaborative and may have changed in between.
+   * or one `codeBlock` for a selection wholly inside a code block.
    */
   readonly blocks: ReadonlyArray<JsonContent>;
 }

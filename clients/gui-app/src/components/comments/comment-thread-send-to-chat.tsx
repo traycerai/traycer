@@ -31,7 +31,6 @@ export function CommentThreadSendToChat(props: ThreadQuoteProps) {
 function ThreadChatMenu(
   props: ThreadQuoteProps & { readonly viewTabId: string },
 ) {
-  const [menuOpen, setMenuOpen] = useState(false);
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
     epicId: props.epicId,
@@ -39,6 +38,13 @@ function ThreadChatMenu(
     sourceHostId: null,
   });
   const actions = useArtifactQuoteActions(props);
+  // A pick from the list quotes the discussion as it stood when the list
+  // opened: a reply that lands while the person chooses is not what they chose
+  // to send. The one-click part quotes it as it stands at the click.
+  const [quoteAtOpen, setQuoteAtOpen] = useState<Pick<
+    ArtifactQuote,
+    "blocks"
+  > | null>(null);
 
   function quote(): Pick<ArtifactQuote, "blocks"> {
     const text = props.threads
@@ -82,18 +88,17 @@ function ThreadChatMenu(
             : `Send ${props.threads.length} to`
         }
         onSend={(chatId) => {
-          actions.quoteToChat(chatId, quote());
+          actions.quoteToChat(chatId, quoteAtOpen ?? quote());
           props.onQuoted?.();
         }}
         onNewBot={() => {
-          actions.quoteToNewChat(quote());
+          actions.quoteToNewChat(quoteAtOpen ?? quote());
           props.onQuoted?.();
         }}
         variant="ghost"
         disabled={false}
         pending={false}
-        menuOpen={menuOpen}
-        onMenuOpenChange={setMenuOpen}
+        onMenuOpenChange={(open) => setQuoteAtOpen(open ? quote() : null)}
         onMenuClosed={null}
         menuContainer={null}
       />

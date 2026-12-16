@@ -16,7 +16,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { createStore } from "zustand/vanilla";
+import userEvent from "@testing-library/user-event";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import {
@@ -47,14 +47,22 @@ import {
   registryServing,
 } from "./canvas-edit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 
-// The overlay and the annotation action run for real. What is mocked is what lies outside them: which chats exist and which is open,
-// revealing a chat, the host's copy of the source, the window's screenshot
-// bridge, and the composer draft the record is finally attached to.
+// The overlay, the annotation action and the Send to button run for real, over
+// a real open task. What is mocked is what lies outside them: revealing a chat,
+// the host's copy of the source and the window's screenshot bridge.
 
 vi.mock("../use-artboard-edit", async () =>
   (await import("./canvas-edit-test-support")).artboardEditModule(),
@@ -83,30 +91,16 @@ interface Outside {
       captureRegion: Mock<(rect: CanvasBox) => Promise<ArrayBuffer | null>>;
     } | null;
   };
-  /**
-   * The mocked roster's exit animation. With `hold` set, a closed menu stays
-   * mounted and `onClosed` waits until `release` is called, the way Radix
-   * keeps the content until its exit animation ends.
-   */
-  readonly menuExit: { hold: boolean; release: (() => void) | null };
 }
 const outside = vi.hoisted((): Outside => ({
   attach: vi.fn(),
   reveal: vi.fn(),
   source: { current: null },
   capture: { current: null },
-  menuExit: { hold: false, release: null },
 }));
 
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
-}));
 vi.mock("@/components/epic-canvas/renderers/use-reveal-chat-in-tab", () => ({
   useRevealChatInTab: () => outside.reveal,
-}));
-vi.mock("@/stores/epics/canvas/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/stores/epics/canvas/store")>()),
-  useOpenTileContentIds: () => new Set<string>(),
 }));
 vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
   useArtifactObjectTextQuery: () => ({ data: outside.source.current }),
@@ -141,7 +135,23 @@ const readSpan: ArtifactReadSpan = (_hash, offset, length, signal) => {
 /** The stage the action bar portals into: the pane the frame sits in. */
 let stage: HTMLElement | null = null;
 
+/** The main part of the button, which names the one bot the task holds. */
+const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
+const CHOOSE_WHO = { name: "Choose who to send to" };
+
+/** A task holding one bot, the recipient every pick below names. */
+const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
+  chatKind: "bot",
+  title: "Chat one",
+  hostId: SCOPE.hostId,
+});
+
 function mountOverlay() {
+  return mountOverlayOver([CHAT_ONE]);
+}
+
+function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
+  const task = warmSendToTask(SCOPE.epicId, chats);
   const bridge = realBridge();
   vi.spyOn(bridge, "elementBox").mockResolvedValue({
     x: 40,
@@ -192,22 +202,24 @@ function mountOverlay() {
     },
   });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <CanvasEditingOverlay
-        scope={SCOPE}
-        tileId="canvas-tile-1"
-        boardPath={BOARD_PATH}
-        registry={registry}
-        pointerInPage={false}
-        onPick={() => undefined}
-        onRetire={() => undefined}
-        onEscape={() => undefined}
-      />
-    </QueryClientProvider>,
+    <EpicSessionContext.Provider value={task}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <CanvasEditingOverlay
+          scope={SCOPE}
+          tileId="canvas-tile-1"
+          boardPath={BOARD_PATH}
+          registry={registry}
+          pointerInPage={false}
+          onPick={() => undefined}
+          onRetire={() => undefined}
+          onEscape={() => undefined}
+        />
+      </QueryClientProvider>
+    </EpicSessionContext.Provider>,
   );
   return bridge;
 }
@@ -234,23 +246,63 @@ beforeEach(() => {
   outside.reveal.mockReset();
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
-  outside.menuExit.hold = false;
-  outside.menuExit.release = null;
   useCanvasSelectionStore.getState().clear();
   resetNegotiatedManifests();
   useNewConversationModalOpenStore.setState({ request: null });
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
+  useLastFocusedChatStore.setState(
+    useLastFocusedChatStore.getInitialState(),
+    true,
+  );
 });
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   stage?.remove();
   stage = null;
   disposeBridges();
   vi.restoreAllMocks();
   useCanvasSelectionStore.getState().clear();
 });
+
+/**
+ * jsdom runs no animations, and hands Radix a snapshot of the list's style, so
+ * the list would leave the screen at the moment it closes. Report a CSS
+ * animation on the closing list, which Radix then waits out until the
+ * browser's `animationend`, as it does for the real exit.
+ */
+function holdListExitAnimation(): {
+  readonly finish: (list: HTMLElement) => void;
+} {
+  const name = "list-exit";
+  const styleOf = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const style = styleOf(element, pseudo);
+    // Read when Radix asks, not when it took the style: it holds the one
+    // object from the list's mount through its close.
+    const closing = (): boolean =>
+      element.getAttribute("data-slot") === "dropdown-menu-content" &&
+      element.getAttribute("data-state") === "closed";
+    return new Proxy(style, {
+      get: (target, property): unknown => {
+        if (property === "animationName" && closing()) return name;
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+  return {
+    finish: (list) => {
+      const ended = new Event("animationend", { bubbles: true });
+      Object.defineProperty(ended, "animationName", { value: name });
+      act(() => {
+        list.dispatchEvent(ended);
+      });
+    },
+  };
+}
 
 const LITERAL = quotedSelection("Hello big world", 6, 9, {
   tid: "t",
@@ -270,57 +322,49 @@ describe("a selected range's action bar", () => {
   const chatOne = (): HTMLElement | null =>
     screen.queryByRole("menuitem", { name: "Chat one" });
 
-  it("offers Send to agent for a range of source text, with no formatting controls", async () => {
+  it("offers Send to for a range of source text, with no formatting controls", async () => {
     mountOverlay();
     select(LITERAL);
-    expect(
-      await screen.findByRole("button", { name: "Send to agent" }),
-    ).toBeDefined();
+    expect(await screen.findByRole("button", SEND_TO_CHAT_ONE)).toBeDefined();
     expect(formatting()).toBeNull();
     expect(screen.queryByRole("button", { name: "Bold" })).toBeNull();
   });
 
-  it("offers Send to agent, and no formatting, for a range the page generated", async () => {
+  it("offers Send to, and no formatting, for a range the page generated", async () => {
     mountOverlay();
     select(GENERATED);
-    expect(
-      await screen.findByRole("button", { name: "Send to agent" }),
-    ).toBeDefined();
+    expect(await screen.findByRole("button", SEND_TO_CHAT_ONE)).toBeDefined();
     expect(formatting()).toBeNull();
   });
 
   it("sits in the pane around the frame", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to agent" });
+    const button = await screen.findByRole("button", SEND_TO_CHAT_ONE);
     expect(stage?.contains(button)).toBe(true);
   });
 
-  it("lists the chats only in the popover that Send to agent opens", async () => {
+  it("lists the bots only in the list the arrow opens", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     expect(chatOne()).toBeNull();
 
-    fireEvent.click(button);
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
     expect(chatOne()).not.toBeNull();
 
-    fireEvent.click(button);
-    expect(chatOne()).toBeNull();
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    await waitFor(() => {
+      expect(chatOne()).toBeNull();
+    });
   });
 
-  it("attaches nothing until a chat is chosen from the popover", async () => {
+  it("attaches nothing until a recipient is chosen", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to agent" });
-    // An attach started by opening would run through the mutation's promise
-    // chain, so the click is awaited inside act to flush that interaction's work.
-    // The opened roster is the phase observed; this does not bound later
-    // scheduled work.
-    await act(() => {
-      fireEvent.click(button);
-      return Promise.resolve();
-    });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
     expect(
       await screen.findByRole("menuitem", { name: "Chat one" }),
     ).toBeDefined();
@@ -329,7 +373,7 @@ describe("a selected range's action bar", () => {
   });
 
   it("steps aside while a comment draft box is open for the selection, and returns when it closes", async () => {
-    // The box carries Send to chat itself, so the bar beside it would show the
+    // The box carries Send to itself, so the bar beside it would show the
     // same action twice. The bar is painted invisible rather than unmounted:
     // its send remembers which chat it attached to, and the selection outlives
     // the box, so the bar comes back as it was.
@@ -337,7 +381,7 @@ describe("a selected range's action bar", () => {
       document.querySelector("[data-canvas-selection-action]");
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     expect(bar()?.classList.contains("invisible")).toBe(false);
 
     act(() => {
@@ -364,19 +408,19 @@ describe("a selected range's action bar", () => {
       useAnchoredDraftStore.getState().clearDraft(SCOPE.epicId, "draft-1");
     });
     expect(bar()?.classList.contains("invisible")).toBe(false);
-    expect(screen.getByRole("button", { name: "Send to agent" })).toBeDefined();
+    expect(screen.getByRole("button", SEND_TO_CHAT_ONE)).toBeDefined();
   });
 });
 
 describe("attaching a selected range to a chat", () => {
-  function chooseChatOne(): void {
-    fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Chat one" }));
+  async function chooseChatOneFromList(): Promise<void> {
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Chat one" }));
   }
   // A successful attach ends in onSuccess, which reveals the chat and closes
-  // the popover; wait for that outcome, not for elapsed time.
+  // the list; wait for that outcome, not for elapsed time.
   async function addToChat(): Promise<void> {
-    chooseChatOne();
+    await chooseChatOneFromList();
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
@@ -390,7 +434,7 @@ describe("attaching a selected range to a chat", () => {
   it("attaches a record carrying the range, its quote and where it sits in the source", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
 
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
@@ -418,10 +462,10 @@ describe("attaching a selected range to a chat", () => {
     });
   });
 
-  it("reveals the chat it attached to and closes the popover", async () => {
+  it("reveals the chat it attached to and closes the list", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
     expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
@@ -439,7 +483,7 @@ describe("attaching a selected range to a chat", () => {
     });
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
     expect(outside.attach).toHaveBeenCalledOnce();
 
@@ -467,7 +511,7 @@ describe("attaching a selected range to a chat", () => {
       useAnchoredDraftStore.getState().clearDraft(SCOPE.epicId, "draft-1");
     });
 
-    chooseChatOne();
+    await chooseChatOneFromList();
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledTimes(2);
     });
@@ -478,10 +522,10 @@ describe("attaching a selected range to a chat", () => {
     ).toHaveLength(1);
   });
 
-  it("screenshots the window only once the picker is gone and the selection chrome is hidden", async () => {
+  it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
     // What the window looked like at the instant it was photographed. The
-    // crop is cut from the app window as composited, so a picker still
-    // fading out or the outline around the element would be in the picture.
+    // crop is cut from the app window as composited, so a list still fading
+    // out or the outline around the element would be in the picture.
     const seen = {
       menu: true,
       outline: true,
@@ -500,20 +544,21 @@ describe("attaching a selected range to a chat", () => {
         return Promise.resolve(png.buffer.slice(0));
       }),
     };
-    // The picker keeps painting through its exit animation after the pick;
-    // nothing may be photographed until it reports itself gone.
-    outside.menuExit.hold = true;
+    // The list keeps painting through its exit animation after the pick;
+    // nothing may be photographed until the browser reports the animation over.
+    const exitAnimation = holdListExitAnimation();
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     expect(
       document.querySelector("[data-canvas-selection-outline]"),
     ).not.toBeNull();
-    chooseChatOne();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
-    expect(screen.queryByRole("menu")).not.toBeNull();
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+    expect(fading.getAttribute("data-state")).toBe("closed");
     expect(outside.capture.current.captureRegion).not.toHaveBeenCalled();
-    act(() => outside.menuExit.release?.());
+
+    exitAnimation.finish(fading);
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
@@ -538,6 +583,25 @@ describe("attaching a selected range to a chat", () => {
     ).toBe(false);
   });
 
+  it("photographs at once when the main part sends, as no list is on screen", async () => {
+    const png = new Uint8Array([137, 80, 78, 71]);
+    outside.capture.current = {
+      captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
+    };
+    mountOverlay();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(outside.capture.current.captureRegion).toHaveBeenCalledOnce();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({
+      address: epic1Chat("chat-1"),
+      crop: png,
+    });
+  });
+
   it("does not wait on animation frames the window will never paint while hidden", async () => {
     // A hidden window stops requestAnimationFrame entirely (background
     // throttling), so a capture that waited for a frame would hang with the
@@ -549,7 +613,7 @@ describe("attaching a selected range to a chat", () => {
     };
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
 
     expect(outside.capture.current.captureRegion).toHaveBeenCalledOnce();
@@ -560,10 +624,10 @@ describe("attaching a selected range to a chat", () => {
     outside.source.current = null;
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
-    chooseChatOne();
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await chooseChatOneFromList();
 
-    // The refusal never reveals or closes the popover; its completion is the alert.
+    // The refusal never reveals or closes the list; its completion is the alert.
     expect((await screen.findByRole("alert")).textContent).toBe(
       "The artboard source is still loading. Try again.",
     );
@@ -574,7 +638,7 @@ describe("attaching a selected range to a chat", () => {
     outside.source.current = null;
     mountOverlay();
     select(GENERATED);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
 
     const record = attachedRecord();
@@ -596,7 +660,7 @@ describe("attaching a selected range to a chat", () => {
         marker: 0,
       }),
     );
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await addToChat();
     expect(attachedRecord().elements[0]).toMatchObject({
       textRange: { quote: "BIG" },
@@ -618,10 +682,10 @@ describe("the selection bar and its keyboard", () => {
     marker: 3,
   });
 
-  it("offers Send to agent with no Element actions menu beside it", async () => {
+  it("offers Send to with no Element actions menu beside it", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
     expect(
       screen.queryByRole("button", { name: "Element actions" }),
     ).toBeNull();
@@ -633,7 +697,7 @@ describe("the selection bar and its keyboard", () => {
       .spyOn(bridge, "literalAncestor")
       .mockResolvedValue(SECTION);
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
 
     fireEvent.keyDown(shield(), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
@@ -654,7 +718,7 @@ describe("the selection bar and its keyboard", () => {
       canvasElement({ tagName: "body", selector: "body", tid: null }),
     );
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to agent" });
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
 
     fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
     await waitFor(() => {
@@ -663,26 +727,19 @@ describe("the selection bar and its keyboard", () => {
   });
 });
 
-describe("sending a selected range to a new chat", () => {
-  const newChat = (): HTMLElement | null =>
-    screen.queryByRole("menuitem", { name: "New agent" });
+describe("sending a selected range to a new bot", () => {
+  const newBot = (): HTMLElement | null =>
+    screen.queryByRole("menuitem", { name: "New bot" });
 
-  async function openPicker(): Promise<void> {
+  async function openList(): Promise<void> {
     mountOverlay();
     select(LITERAL);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Send to agent" }),
-    );
+    await userEvent.click(await screen.findByRole("button", CHOOSE_WHO));
   }
 
-  it("puts the card in the new-conversation draft and opens the modal once the host takes it", async () => {
-    recordNegotiatedHostManifest(SCOPE.hostId, {
-      "epic.createChat": { major: 1, minor: 5 },
-    });
-    await openPicker();
+  const SUPPORTED = { "epic.createChat": { major: 1, minor: 5 } };
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "New agent" }));
-
+  async function expectCardInNewConversation(): Promise<void> {
     await waitFor(() => {
       expect(useNewConversationModalOpenStore.getState().request).toEqual({
         epicId: SCOPE.epicId,
@@ -699,19 +756,52 @@ describe("sending a selected range to a new chat", () => {
       textRange: { quote: "big" },
     });
     expect(outside.attach).not.toHaveBeenCalled();
+  }
+
+  it("puts the card in the new-conversation draft and opens the modal once the host takes it", async () => {
+    recordNegotiatedHostManifest(SCOPE.hostId, SUPPORTED);
+    await openList();
+
+    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+
+    await expectCardInNewConversation();
+  });
+
+  it("does the same from the main part when the task has no bot", async () => {
+    recordNegotiatedHostManifest(SCOPE.hostId, SUPPORTED);
+    mountOverlayOver([]);
+    select(LITERAL);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "New bot" }),
+    );
+
+    await expectCardInNewConversation();
   });
 
   it.each([
     ["a host below the minor", { major: 1, minor: 4 }],
     ["a host that has not negotiated", null],
-  ])("offers no New agent for %s", async (_name, version) => {
+  ])("offers no New bot for %s", async (_name, version) => {
     if (version !== null)
       recordNegotiatedHostManifest(SCOPE.hostId, {
         "epic.createChat": version,
       });
-    await openPicker();
+    await openList();
 
     expect(screen.getByRole("menuitem", { name: "Chat one" })).toBeDefined();
-    expect(newChat()).toBeNull();
+    expect(newBot()).toBeNull();
+  });
+
+  it("asks the person to create a bot when none can receive and the host cannot start one", async () => {
+    mountOverlayOver([]);
+    select(LITERAL);
+
+    expect(
+      await screen.findByText("Create an agent to attach this selection."),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "New bot" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 });

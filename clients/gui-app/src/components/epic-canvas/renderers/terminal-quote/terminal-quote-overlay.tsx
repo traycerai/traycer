@@ -82,7 +82,6 @@ function TerminalQuoteOverlayLive(props: TerminalQuoteOverlayProps) {
       terminalHostId={props.terminalHostId}
       selectedText={selection.text}
       anchor={selection.anchor}
-      menuOpen={menuOpen}
       onMenuOpenChange={setMenuOpen}
       onDone={dismiss}
     />
@@ -96,11 +95,10 @@ function TerminalQuoteAction(props: {
   readonly terminalHostId: string;
   readonly selectedText: string;
   readonly anchor: TerminalSelectionAnchor;
-  readonly menuOpen: boolean;
   readonly onMenuOpenChange: (open: boolean) => void;
   readonly onDone: () => void;
 }) {
-  const { actions, onDone, onMenuOpenChange, selectedText } = props;
+  const { actions, onDone, selectedText } = props;
   // The terminal is local to its tile's computer, and an agent can read only
   // the terminals on its own.
   const recipients = useSendToRecipients({
@@ -111,16 +109,14 @@ function TerminalQuoteAction(props: {
   const sendToChat = useCallback(
     (chatId: string) => {
       actions.quoteToChat(chatId, selectedText);
-      onMenuOpenChange(false);
       onDone();
     },
-    [actions, onDone, onMenuOpenChange, selectedText],
+    [actions, onDone, selectedText],
   );
   const sendToNewChat = useCallback(() => {
     actions.quoteToNewChat(selectedText);
-    onMenuOpenChange(false);
     onDone();
-  }, [actions, onDone, onMenuOpenChange, selectedText]);
+  }, [actions, onDone, selectedText]);
 
   return (
     <TerminalQuoteControl
@@ -129,7 +125,6 @@ function TerminalQuoteAction(props: {
       recipients={recipients}
       onSendToChat={sendToChat}
       onSendToNewChat={sendToNewChat}
-      menuOpen={props.menuOpen}
       onMenuOpenChange={props.onMenuOpenChange}
     />
   );
