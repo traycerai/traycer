@@ -909,6 +909,10 @@ export class PerWindowState {
     );
   }
 
+  requestWrite(stillWaiting: () => boolean): void {
+    this.store?.requestWrite(stillWaiting);
+  }
+
   capabilities(): PerWindowStateCapabilities {
     return PER_WINDOW_STATE_CAPABILITIES;
   }
