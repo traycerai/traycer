@@ -537,6 +537,10 @@ export class SkillStoreShell {
       }
       case "write":
         return this.onWrite(recordOf(body.operation));
+      case "activity":
+        return answered({ readAt: Date.now(), seenUpTo: null, skills: [] });
+      case "seen":
+        return answered({ seenUpTo: Number(body.upTo) });
     }
   }
 }

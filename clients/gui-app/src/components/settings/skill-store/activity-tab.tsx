@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -11,7 +12,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useSkillSeenMutation } from "@/hooks/skill-store/use-skill-seen-mutation";
-import { useSkillActivityQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillActivityQuery,
+  type SkillActivityAnswer,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   ACTIVITY_PERIODS,
@@ -23,12 +27,11 @@ import {
   noChangesIn,
   type ActivityPeriod,
 } from "@/lib/skill-store/skill-activity";
-import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  ActivitySkill,
+  SkillActivity,
+} from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
-import {
-  acknowledgeSettingsOpenIntent,
-  useSkillActivityAsked,
-} from "@/stores/tabs/settings-open-intent-store";
 import { ActivityChangeDialog } from "./activity-change-dialog";
 import { InfoTip } from "./info-tip";
 import { listedForPick, listedRows } from "./skill-list-model";
@@ -71,102 +74,33 @@ function EnvironmentActivity(props: {
     kind: "hours",
     hours: period.hours,
   });
-  // Decided once per visit, from the first answer read after the tab opened:
-  // one kept from an earlier visit predates the seen moment that visit moved,
-  // and would mark again what was already shown.
-  const [newAfter, setNewAfter] = useState<number | undefined>(undefined);
-  if (
-    newAfter === undefined &&
-    read.isFetchedAfterMount &&
-    read.isSuccess &&
-    read.data !== null
-  )
-    setNewAfter(read.data.seenUpTo ?? NEVER_SEEN);
-  const shown =
-    newAfter === undefined || read.data === undefined || read.data === null
-      ? null
-      : read.data;
-  // Whatever answer is on screen has been looked at, so the seen moment
-  // follows it, and leaving the tab leaves nothing more to mark.
-  const { mutate: markSeen } = useSkillSeenMutation();
-  const shownReadAt = shown?.readAt ?? null;
-  useEffect(() => {
-    if (shownReadAt !== null) markSeen({ environmentId, upTo: shownReadAt });
-  }, [environmentId, markSeen, shownReadAt]);
+  const look = useActivityLook(environmentId, read);
   const [viewing, setViewing] = useState<ActivitySkill | null>(null);
-  const opens = new Map<string, OpenOverList>(
-    props.listing.list === undefined
-      ? []
-      : listedRows(props.listing.list.groups).flatMap((row) =>
-          row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
-        ),
-  );
-  const skills = (shown?.skills ?? [])
-    .filter((skill) => listedForPick(pick, skill.places, skill.owner))
-    .sort((a, b) => b.changes[0].at - a.changes[0].at);
-  const isNew = (skill: ActivitySkill): boolean =>
-    newAfter !== undefined &&
-    skill.changes.some((change) => isNewChange(change, newAfter));
-  const fresh = skills.filter(isNew);
-  const rows = [...fresh, ...skills.filter((skill) => !isNew(skill))];
+  const opens = listedOpens(props.listing);
+  const rows = look.shown === null ? [] : activityRows(pick, look.shown);
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Select
-          value={String(period.hours)}
-          onValueChange={(value) => {
-            const chosen = ACTIVITY_PERIODS.find(
-              (entry) => String(entry.hours) === value,
-            );
-            if (chosen !== undefined) setPeriod(chosen);
-          }}
-        >
-          <SelectTrigger aria-label="Period" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ACTIVITY_PERIODS.map((entry) => (
-              <SelectItem key={entry.hours} value={String(entry.hours)}>
-                {entry.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <InfoTip
-          label="One line per skill, however many times it changed. New ones come first, with a dot."
-          mark="info"
-          side="top"
-        />
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="ms-auto"
-          disabled={shown === null || fresh.length === 0}
-          onClick={() => {
-            if (shown === null) return;
-            setNewAfter(shown.readAt);
-            markSeen({ environmentId, upTo: shown.readAt });
-          }}
-        >
-          Mark all read
-        </Button>
-      </div>
+      <ActivityToolbar
+        period={period}
+        onPeriodChange={setPeriod}
+        anyNew={rows.some((row) => row.isNew)}
+        onMarkAllRead={look.markAllRead}
+      />
       <ActivityBody
         environmentName={pick.environment.name}
         period={period}
-        failed={read.data === null || (shown === null && read.isError)}
-        reading={shown === null}
+        failed={read.data === null || (look.shown === null && read.isError)}
+        reading={look.shown === null}
         onRetry={() => void read.refetch()}
       >
-        {rows.map((skill) => (
+        {rows.map((row) => (
           <ActivityRow
-            key={skill.skillId}
-            skill={skill}
-            isNew={isNew(skill)}
-            opens={opens.get(skill.skillId) ?? null}
+            key={row.skill.skillId}
+            skill={row.skill}
+            isNew={row.isNew}
+            opens={opens.get(row.skill.skillId) ?? null}
             onOpen={props.onOpen}
-            onView={() => setViewing(skill)}
+            onView={() => setViewing(row.skill)}
           />
         ))}
       </ActivityBody>
@@ -180,6 +114,127 @@ function EnvironmentActivity(props: {
           onClose={() => setViewing(null)}
         />
       )}
+    </div>
+  );
+}
+
+/** The answer on screen, and the moment after which a change is new to the person. */
+interface ShownActivity {
+  readonly answer: SkillActivity;
+  readonly newAfter: number;
+}
+
+/**
+ * What the person is looking at: null until an answer read after the tab
+ * opened has decided what is new for this visit. One kept from an earlier
+ * visit predates the seen moment that visit moved, and would mark again what
+ * was already shown. Whatever answer is on screen has been looked at, so the
+ * seen moment follows it, and leaving the tab leaves nothing more to mark.
+ */
+function useActivityLook(
+  environmentId: string,
+  read: UseQueryResult<SkillActivityAnswer>,
+): { readonly shown: ShownActivity | null; readonly markAllRead: () => void } {
+  const [newAfter, setNewAfter] = useState<number | undefined>(undefined);
+  if (
+    newAfter === undefined &&
+    read.isFetchedAfterMount &&
+    read.isSuccess &&
+    read.data !== null
+  )
+    setNewAfter(read.data.seenUpTo ?? NEVER_SEEN);
+  const shown =
+    newAfter === undefined || read.data === undefined || read.data === null
+      ? null
+      : { answer: read.data, newAfter };
+  const { mutate: markSeen } = useSkillSeenMutation();
+  const readAt = shown?.answer.readAt ?? null;
+  useEffect(() => {
+    if (readAt !== null) markSeen({ environmentId, upTo: readAt });
+  }, [environmentId, markSeen, readAt]);
+  return {
+    shown,
+    markAllRead: () => {
+      if (shown === null) return;
+      setNewAfter(shown.answer.readAt);
+      markSeen({ environmentId, upTo: shown.answer.readAt });
+    },
+  };
+}
+
+/** What each skill's name opens: its row on the Skills tab, for the skills the pick lists. */
+function listedOpens(listing: PickListing): ReadonlyMap<string, OpenOverList> {
+  if (listing.list === undefined) return new Map();
+  return new Map(
+    listedRows(listing.list.groups).flatMap((row) =>
+      row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
+    ),
+  );
+}
+
+/** The pick's rows: new ones first, then the rest, each newest first. */
+function activityRows(
+  pick: SkillsPick,
+  shown: ShownActivity,
+): readonly { readonly skill: ActivitySkill; readonly isNew: boolean }[] {
+  return shown.answer.skills
+    .filter((skill) => listedForPick(pick, skill.places, skill.owner))
+    .map((skill) => ({
+      skill,
+      isNew: skill.changes.some((change) =>
+        isNewChange(change, shown.newAfter),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.isNew) - Number(a.isNew) ||
+        b.skill.changes[0].at - a.skill.changes[0].at,
+    );
+}
+
+function ActivityToolbar(props: {
+  readonly period: ActivityPeriod;
+  readonly onPeriodChange: (period: ActivityPeriod) => void;
+  readonly anyNew: boolean;
+  readonly onMarkAllRead: () => void;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <Select
+        value={String(props.period.hours)}
+        onValueChange={(value) => {
+          const chosen = ACTIVITY_PERIODS.find(
+            (entry) => String(entry.hours) === value,
+          );
+          if (chosen !== undefined) props.onPeriodChange(chosen);
+        }}
+      >
+        <SelectTrigger aria-label="Period" size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ACTIVITY_PERIODS.map((entry) => (
+            <SelectItem key={entry.hours} value={String(entry.hours)}>
+              {entry.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <InfoTip
+        label="One line per skill, however many times it changed. New ones come first, with a dot."
+        mark="info"
+        side="top"
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="ms-auto"
+        disabled={!props.anyNew}
+        onClick={props.onMarkAllRead}
+      >
+        Mark all read
+      </Button>
     </div>
   );
 }
@@ -305,24 +360,4 @@ export function ActivityTabDot(props: {
     ) ?? false;
   if (props.activityOpen || !anyNew) return null;
   return <NewDot words="New changes since you last looked" />;
-}
-
-/**
- * The bell's line asking the Skills page showing `environmentId` to open on
- * Activity: `onAsked` runs once for each such open, in the render that brings
- * it, so it wins over a reset to Skills made earlier in that render.
- */
-export function useAskedActivity(
-  environmentId: string,
-  onAsked: () => void,
-): void {
-  const asked = useSkillActivityAsked(environmentId);
-  const [answered, setAnswered] = useState<number | null>(null);
-  if (asked !== null && asked !== answered) {
-    setAnswered(asked);
-    onAsked();
-  }
-  useEffect(() => {
-    if (asked !== null) acknowledgeSettingsOpenIntent(asked);
-  }, [asked]);
 }

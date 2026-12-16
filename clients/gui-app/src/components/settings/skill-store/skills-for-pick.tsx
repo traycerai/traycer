@@ -28,11 +28,7 @@ import {
   useSkillReviewAsked,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
-import {
-  ActivityTab,
-  ActivityTabDot,
-  useAskedActivity,
-} from "./activity-tab";
+import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
@@ -52,6 +48,7 @@ import {
   type ShownOverList,
 } from "./skill-open-selection";
 import { SkillDialog } from "./skill-dialog";
+import { useAskedActivity } from "./use-asked-activity";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
