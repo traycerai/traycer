@@ -3,6 +3,7 @@ import { MessageSquareShare } from "lucide-react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { useCanvasAnnotationChatTargets } from "@/components/canvas-artifact/use-canvas-annotation-chat-targets";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import type { ArtifactQuote } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { useArtifactQuoteActions } from "@/components/epic-canvas/renderers/artifact-quote/use-artifact-quote-actions";
 import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-menu/chat-target-menu";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -32,7 +33,9 @@ export function CommentThreadSendToChat(props: ThreadQuoteProps) {
 function ThreadChatMenu(
   props: ThreadQuoteProps & { readonly viewTabId: string },
 ) {
-  const [open, setOpen] = useState(false);
+  const [quote, setQuote] = useState<Pick<ArtifactQuote, "blocks"> | null>(
+    null,
+  );
   const targets = useCanvasAnnotationChatTargets(props);
   const actions = useArtifactQuoteActions(props);
 
@@ -69,15 +72,17 @@ function ThreadChatMenu(
   return (
     <ChatTargetMenu
       targets={targets}
-      open={open}
-      onOpenChange={setOpen}
+      open={quote !== null}
+      onOpenChange={(open) => setQuote(open ? snapshot() : null)}
       onClosed={null}
       onSelectChat={(chatId) => {
-        actions.quoteToChat(chatId, snapshot());
+        if (quote === null) return;
+        actions.quoteToChat(chatId, quote);
         props.onQuoted?.();
       }}
       onSelectNewChat={() => {
-        actions.quoteToNewChat(snapshot());
+        if (quote === null) return;
+        actions.quoteToNewChat(quote);
         props.onQuoted?.();
       }}
       trigger={

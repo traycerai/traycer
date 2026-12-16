@@ -1888,8 +1888,8 @@ describe("<CommentSidebar /> host scope", () => {
   });
 });
 
-function renderShareableThreads(threads: readonly CommentThreadWire[]) {
-  render(
+function shareableThreads(threads: readonly CommentThreadWire[]) {
+  return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={defaultEpicHandle}>
         <EpicViewTabContext value="tab-1">
@@ -1907,11 +1907,11 @@ function renderShareableThreads(threads: readonly CommentThreadWire[]) {
           />
         </EpicViewTabContext>
       </EpicSessionContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 
-it("quotes a saved HTML thread and its replies into a new agent draft from the sidebar", async () => {
+it("quotes the saved HTML discussion as it was when the agent picker opened", async () => {
   const thread = threadFixture();
   const comments = ["Looks cluttered", "Group the controls"].map(
     (text, index) => ({
@@ -1923,13 +1923,17 @@ it("quotes a saved HTML thread and its replies into a new agent draft from the s
       },
     }),
   );
-  renderShareableThreads([{ ...thread, comments }]);
+  const view = render(shareableThreads([{ ...thread, comments }]));
   fireEvent.click(await screen.findByText(QUOTED_TEXT));
   fireEvent.pointerDown(screen.getByRole("button", { name: "Send to agent" }), {
     button: 0,
     ctrlKey: false,
     pointerType: "mouse",
   });
+  view.rerender(
+    shareableThreads([{ ...thread, comments: comments.slice(0, 1) }]),
+  );
+  expect(screen.queryByText("Group the controls")).toBeNull();
   fireEvent.click(await screen.findByRole("menuitem", { name: "New agent" }));
   expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
     epicId: EPIC_ID,
@@ -1963,11 +1967,13 @@ it("quotes a saved HTML thread and its replies into a new agent draft from the s
 });
 
 it("selects only visible threads and appends the checked discussions together with one citation", async () => {
-  renderShareableThreads([
-    threadFixtureWith("a", "Header"),
-    threadFixtureWith("b", "Navigation"),
-    { ...threadFixtureWith("c", "Footer"), resolved: true },
-  ]);
+  render(
+    shareableThreads([
+      threadFixtureWith("a", "Header"),
+      threadFixtureWith("b", "Navigation"),
+      { ...threadFixtureWith("c", "Footer"), resolved: true },
+    ]),
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Select all" }));
   expect(screen.getByRole("button", { name: "Send 2 to agent" })).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole("tab", { name: "All" }), {
