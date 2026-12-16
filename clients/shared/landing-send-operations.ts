@@ -422,7 +422,15 @@ export function parseMirroredDraftRow(
 export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
   const row = parseMirroredDraftRow(raw);
   if (row === null) return null;
-  const { draftEditId: _edit, ...draft } = row;
+  // The admission hints are consumed by main. They are not changes
+  // to the document or reasons to reset the live generation.
+  const {
+    draftEditId: _edit,
+    pendingReplacement: _replacement,
+    composerMetadataOnly: _metadata,
+    afterProjectedClear: _clear,
+    ...draft
+  } = row;
   return JSON.stringify(draft);
 }
 

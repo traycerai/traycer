@@ -117,8 +117,24 @@ async function launchOverSeededFile(
   ledgerFile: string | null,
   fs: typeof nodeDesktopStateFs,
 ) {
+  return launchOverComposerHistory(seed, ledgerFile, fs, false);
+}
+
+async function launchOverComposerHistory(
+  seed: Seed,
+  ledgerFile: string | null,
+  fs: typeof nodeDesktopStateFs,
+  afterRemoval: boolean,
+) {
   window.localStorage.clear();
   const earlier = await DesktopStateTestMain.create();
+  if (afterRemoval) {
+    await earlier.service.removeItem({
+      requestId: "remove-composer-drafts",
+      clearRevision: 0,
+      id: { key: COMPOSER_KEY, accountId: null },
+    });
+  }
   await earlier.service.setItem({
     requestId: "seed-composer-drafts",
     id: { key: COMPOSER_KEY, accountId: null },
@@ -523,11 +539,12 @@ it.each([
   { lost: false, delayed: false },
   { lost: true, delayed: false },
   { lost: false, delayed: true },
+  { lost: true, delayed: true },
 ])(
   "waits for the composer file before deleting a carried draft (lost $lost, delayed $delayed)",
   async ({ lost, delayed }) => {
     let unreadable = true;
-    const { main, ledger } = await launchOverSeededFile(
+    const { main, ledger } = await launchOverComposerHistory(
       {
         drafts: { [key("other")]: typedRow("other", "keep this") },
         pendingSubmittedDraftDeletes: NO_FENCES,
@@ -545,6 +562,7 @@ it.each([
               )
             : nodeDesktopStateFs.readFile(path),
       },
+      lost && delayed,
     );
     const { editor, bridge } = await openCarryEditor(main, ledger);
     const host = await connectedHost(editor);
@@ -792,11 +810,16 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "allows a second carry after a lost reply and file recovery (same ID %s)",
-  async (sameId) => {
+it.each([
+  { sameId: false, afterRemoval: false },
+  { sameId: true, afterRemoval: false },
+  { sameId: false, afterRemoval: true },
+  { sameId: true, afterRemoval: true },
+])(
+  "allows a second carry after a lost reply and file recovery (same ID $sameId, cutoff $afterRemoval)",
+  async ({ sameId, afterRemoval }) => {
     let unreadable = true;
-    const { main, ledger } = await launchOverSeededFile(
+    const { main, ledger } = await launchOverComposerHistory(
       {
         drafts: { [key(address.chatId)]: typedRow(address.chatId, "on disk") },
         pendingSubmittedDraftDeletes: NO_FENCES,
@@ -812,6 +835,7 @@ it.each([false, true])(
               )
             : nodeDesktopStateFs.readFile(path),
       },
+      afterRemoval,
     );
     const { editor } = await openCarryEditor(main, ledger);
     bindSource(editor);
@@ -1896,3 +1920,129 @@ it("saves a new annotation after a host delete without another keystroke", async
     reader.composer.readComposerDraftSnapshot(address).browserAnnotations,
   ).toMatchObject([{ annotationId: "new-note" }]);
 });
+
+it.each(["caret", "ack"])(
+  "keeps a sibling quote across stale %s metadata before cloning",
+  async (kind) => {
+    const { main, ledger, renderer } = await openChatWithMainAuth(harness);
+    bindSource(renderer);
+    ledger.loseNextReply("w1", "author-draft");
+    const id = authorSource(renderer);
+    await main.flush();
+    const before = renderer.composer.readComposerDraftSnapshot(address);
+    expect(before.draftEditId).toBeDefined();
+    const sibling = await harness.openRenderer(main, ledger, "w2");
+    const quoted = typedDocument("new quote");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    expect(
+      renderer.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(typedDocument("typed"));
+    if (kind === "caret")
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .setSelection(address, { from: 3, to: 3 }, identity.hostId);
+    else
+      renderer.composer.composerDraftRememberSynced(
+        id,
+        1,
+        before.generation,
+        identity.hostId,
+      );
+    await main.flush();
+    await renderer.mirror.submitComposerDraft(address);
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+      quoted,
+    );
+    expect(reader.composer.composerSubmittedDraftDeleteIsPending(id)).toBe(
+      false,
+    );
+  },
+);
+
+it("keeps a quote dirty when an earlier upload finishes after the lost reply projection", async () => {
+  const { main, ledger } = await openChatWithMainAuth(harness);
+  const { editor, bridge } = await openCarryEditor(main, ledger);
+  const host = await connectedHost(editor);
+  bindSource(editor);
+  const pending = host.parkUpsert();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  ledger.loseNextReply("w2", "author-draft");
+  const id = authorSource(editor);
+  const upload = host.session.flush([id]);
+  await pending.sent;
+  await parked;
+  await main.flush();
+  const copier = await harness.openRenderer(main, ledger, "w3");
+  bindSource(copier);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const quoted = typedDocument("typed with a quote");
+  editor.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  await main.flush();
+  await copier.mirror.submitComposerDraft(address);
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
+  pending.finish();
+  await upload;
+  await main.flush();
+  expect(host.upserts).toHaveLength(1);
+  const reader = await harness.openRenderer(main, ledger, "w4");
+  expect(reader.composer.readComposerDraftSnapshot(address).content).toEqual(
+    quoted,
+  );
+  expect(reader.composer.composerDraftIsDirty(id)).toBe(true);
+  await host.session.flush(null);
+  expect(host.upserts.at(-1)).toMatchObject({
+    draftId: id,
+    portable: { content: quoted },
+  });
+});
+
+it.each([true, false])(
+  "keeps a sibling quote during a delayed decline (remove note %s)",
+  async (remove) => {
+    const { main, ledger } = await openSavedSource(nodeDesktopStateFs, false);
+    const sibling = await harness.openRenderer(main, ledger, "w1");
+    const { editor, bridge } = await openCarryEditor(main, ledger);
+    bindSource(editor);
+    const quoted = typedDocument("quoted");
+    sibling.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, quoted, null);
+    await main.flush();
+    bridge.holdReplies = true;
+    const parked = bridge.replyParked();
+    const submitted = editor.mirror.submitComposerDraft(address);
+    await parked;
+    addNote(editor);
+    await main.flush();
+    if (remove) {
+      editor.composer.useComposerDraftStore
+        .getState()
+        .removeBrowserAnnotation(address, "new-note");
+      await main.flush();
+    }
+    bridge.holdReplies = false;
+    bridge.releaseReplies();
+    await submitted;
+    await main.flush();
+    const reader = await harness.openRenderer(main, ledger, "w3");
+    for (const client of [reader, editor]) {
+      const row = client.composer.readComposerDraftSnapshot(address);
+      if (remove) expect(row.browserAnnotations).toHaveLength(0);
+      expect(row.content).toEqual(quoted);
+      if (!remove)
+        expect(row.browserAnnotations).toMatchObject([
+          { annotationId: "new-note" },
+        ]);
+    }
+  },
+);

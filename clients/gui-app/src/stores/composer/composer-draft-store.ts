@@ -87,8 +87,12 @@ export interface DraftSelection {
 export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 
 const hostClearSource = Symbol("hostClearSource");
+const projectedClear = Symbol("projectedClear");
 
 export interface DraftState {
+  readonly [projectedClear]?:
+    | { readonly token: symbol; readonly removed: string | null }
+    | undefined;
   readonly [hostClearSource]?: {
     readonly draftId: string;
     readonly revision: number;
@@ -513,13 +517,39 @@ function rememberReadRows(
   readRows = next;
 }
 
+// Mark only this write. A later content edit may spread the same row.
+function metadataUpdate(draft: DraftState): DraftState {
+  if (draftHome.kind === "desktop" && draft.draftId !== null)
+    savedRows.set(
+      draft,
+      JSON.stringify({
+        ...persistedDraftRow(draft),
+        composerMetadataOnly: true,
+      }),
+    );
+  return draft;
+}
+
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
   if (saved !== undefined) return saved;
   const row = persistedDraftRow(draft);
-  // A new annotation after a host clear is an edit of the empty row.
-  // It must neither require the deleted ID nor overwrite a new draft.
+  // A note entered before main answers is a sidecar change only.
+  // The optimistic empty text must never replace the actual source.
+  if (
+    draftHome.kind === "desktop" &&
+    draft[projectedClear] !== undefined &&
+    draft.draftId === null
+  ) {
+    const serialized = JSON.stringify({
+      ...row,
+      afterProjectedClear: { removed: draft[projectedClear].removed },
+    });
+    savedRows.set(draft, serialized);
+    return serialized;
+  }
+  // An annotation added after a host clear is an edit of the empty row.
   const cleared = draft[hostClearSource];
   const next =
     draftHome.kind === "desktop"
@@ -575,7 +605,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         set((state) => ({
           drafts: {
             ...state.drafts,
-            [key]: { ...current, selection, ...touched },
+            [key]: metadataUpdate({ ...current, selection, ...touched }),
           },
         }));
       },
@@ -626,6 +656,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                ...(current[projectedClear] === undefined
+                  ? {}
+                  : {
+                      [projectedClear]: {
+                        token: current[projectedClear].token,
+                        removed: annotationId,
+                      },
+                    }),
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -794,11 +832,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [key]: {
+              [key]: metadataUpdate({
                 ...current,
                 chatTitle: nextChatTitle,
                 epicTitle: nextEpicTitle,
-              },
+              }),
             },
           };
         });
@@ -972,13 +1010,21 @@ function restoreDeclinedSource(
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = state.drafts[key];
-      if (current === undefined || projectedClears.get(current) !== cleared)
+      if (
+        current === undefined ||
+        current.draftId !== null ||
+        cleared[projectedClear] === undefined ||
+        current[projectedClear]?.token !== cleared[projectedClear].token
+      )
         return state;
       restoredId = row.draftId;
       return {
         drafts: withRowAt(state.drafts, key, {
           ...row,
-          browserAnnotations: [...row.browserAnnotations, ...canvas],
+          browserAnnotations: mergeBrowserAnnotationRecords(
+            [...row.browserAnnotations, ...canvas],
+            current.browserAnnotations,
+          ),
           resetEpoch: Math.max(row.resetEpoch, current.resetEpoch + 1),
         }),
       };
@@ -1399,6 +1445,7 @@ function preserveProjectedClears(
 function clearedProjection(current: DraftState): DraftState {
   const cleared = {
     ...EMPTY_COMPOSER_DRAFT,
+    [projectedClear]: { token: Symbol(), removed: null },
     selection: EMPTY_COMPOSER_SELECTION,
     resetEpoch: current.resetEpoch + 1,
     revision: current.revision + 1,
@@ -1676,7 +1723,7 @@ function draftsWithSync(
     ownerHostId === null ||
     current.ownerHostId === null ||
     current.ownerHostId === ownerHostId;
-  return withRowAt(drafts, found, {
+  const synced: DraftState = {
     ...current,
     // Never backward within a line. This field IS the frontier
     // `applyComposerHostDocument` fences on, so whatever lowers it
@@ -1705,7 +1752,8 @@ function draftsWithSync(
     // The host holds the row (and the retraction debt) from the first
     // ACK on: the one-shot pointer must not ride a later write.
     supersedes: hostRevision > 0 ? null : current.supersedes,
-  });
+  };
+  return withRowAt(drafts, found, metadataUpdate(synced));
 }
 
 /**
@@ -1893,6 +1941,7 @@ function clearComposerDraftLine(key: string, draftId: string): boolean {
   useComposerDraftStore.setState({
     drafts: withRowAt(drafts, key, {
       ...current,
+      [projectedClear]: undefined,
       [hostClearSource]: { draftId, revision: current.revision + 1 },
       content: EMPTY_COMPOSER_CONTENT,
       selection: EMPTY_COMPOSER_SELECTION,

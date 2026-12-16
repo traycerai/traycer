@@ -3083,7 +3083,6 @@ export class DesktopStateService {
   private async rereadRecord(unit: RecordUnit): Promise<boolean> {
     unit.blocked = false;
     unit.rereadOwed = false;
-    const admitted = unit.current.value;
     await this.loadRecord(unit);
     if (unit.rereadOwed) return false;
     if (!unit.checkUnlink) this.noteRecovery(unit, unit.route.key);
@@ -3109,12 +3108,6 @@ export class DesktopStateService {
     ) {
       await this.applyScan(scan.values, scan.requestId);
     }
-    if (
-      unit.route.file === "composer-drafts-by-task" &&
-      !unit.blocked &&
-      admitted !== null
-    )
-      this.restoreAdmittedComposerRows(unit, admitted);
     return true;
   }
 
@@ -3540,7 +3533,9 @@ export class DesktopStateService {
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (this.recordHeld(unit)) return;
     const recoveringComposers =
-      unit.rereadOwed && unit.route.file === "composer-drafts-by-task";
+      (unit.rereadOwed || unit.checkUnlink) &&
+      unit.route.file === "composer-drafts-by-task";
+    const admitted = recoveringComposers ? unit.current.value : null;
     const reconcilingFolders =
       !this.reconcilingWorkspaceFolders &&
       unit.route.file === WORKSPACE_FOLDERS_FILE &&
@@ -3554,6 +3549,10 @@ export class DesktopStateService {
         if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
           return;
       }
+      // Both the normal reread and the cutoff check can install a
+      // recovered file over an edit admitted while reads were blocked.
+      if (admitted !== null && !unit.blocked && !unit.checkUnlink)
+        this.restoreAdmittedComposerRows(unit, admitted);
       this.applyHeldEdits(unit);
       if (recoveringComposers) this.reconcileRecoveredComposerSlots(unit);
     } finally {
@@ -5070,6 +5069,48 @@ export class DesktopStateService {
           kind === null
             ? undefined
             : this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
+        if (kind === "chat-composer" && written.composerMetadataOnly === true) {
+          // A quote or annotation does not change the typing stamp.
+          // Never let a caret, title or upload ACK put an older body back.
+          const { composerMetadataOnly: _hint, ...metadata } = written;
+          if (
+            current === null ||
+            current.draftId !== metadata.draftId ||
+            (current.draftEditId ?? null) !== (metadata.draftEditId ?? null) ||
+            (slot !== undefined &&
+              (slot.draftId !== current.draftId ||
+                (slot.editId !== null &&
+                  slot.editId !== current.draftEditId))) ||
+            retirements.retiredState(current.draftId) === "retired" ||
+            !jsonValuesEqual(current.content, metadata.content) ||
+            !jsonValuesEqual(
+              current.browserAnnotations ?? [],
+              metadata.browserAnnotations ?? [],
+            )
+          )
+            return [];
+          return [{ ...field, value: JSON.stringify(metadata) }];
+        }
+        if (
+          kind === "chat-composer" &&
+          isFieldRecord(written.afterProjectedClear)
+        ) {
+          if (row !== null) return [];
+          const { afterProjectedClear, ...local } = written;
+          const surviving = composerSourceRow(rows?.[key], chatId);
+          if (surviving === null) {
+            if (slot !== undefined) return [];
+            return [{ ...field, value: JSON.stringify(local) }];
+          }
+          const merged = withProjectedNoteChanges(
+            surviving,
+            local.browserAnnotations,
+            afterProjectedClear.removed,
+          );
+          return merged === null
+            ? []
+            : [{ ...field, value: JSON.stringify(merged) }];
+        }
         // A delayed host tombstone can only clear its own source, never
         // a fresh quote installed at the same address without a keystroke.
         if (kind === "chat-composer" && "hostClearSource" in written) {
@@ -5532,6 +5573,40 @@ function composerSourceRow(
   const row = parseMirroredDraftRow(raw);
   if (row === null || chatId === undefined) return null;
   return { ...row, draftId: persistedComposerDraftId(row, chatId) };
+}
+
+// While a clone decision is in flight, a note added in the cleared
+// editor is not a replacement for a sibling's surviving document.
+function withProjectedNoteChanges(
+  row: ComposerSourceRow,
+  incoming: unknown,
+  removed: unknown,
+): ComposerSourceRow | null {
+  if (!Array.isArray(incoming)) return null;
+  const current: readonly unknown[] = Array.isArray(row.browserAnnotations)
+    ? row.browserAnnotations
+    : [];
+  const retained =
+    typeof removed === "string"
+      ? current.filter(
+          (note) => !isFieldRecord(note) || note.annotationId !== removed,
+        )
+      : current;
+  const seen = new Set(
+    retained.filter(isFieldRecord).map((note) => note.annotationId),
+  );
+  const added = incoming.filter(
+    (note: unknown) =>
+      isFieldRecord(note) &&
+      typeof note.annotationId === "string" &&
+      !seen.has(note.annotationId),
+  );
+  if (added.length === 0 && retained.length === current.length) return null;
+  return {
+    ...row,
+    browserAnnotations: [...retained, ...added],
+    revision: (typeof row.revision === "number" ? row.revision : 0) + 1,
+  };
 }
 
 function sameComposerOwnership(
