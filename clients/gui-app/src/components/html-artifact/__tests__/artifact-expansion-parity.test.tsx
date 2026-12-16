@@ -181,9 +181,6 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   >()),
   useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
 }));
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-selection", () => ({
-  useSidebarChatOrder: () => [],
-}));
 vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
   AnchoredDraftSendToChatSlot: () => null,
 }));

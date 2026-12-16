@@ -47,10 +47,35 @@ export interface BrowserAnnotationAttachedIpcEvent extends BrowserViewTileKey {
   readonly pngBytes: Uint8Array<ArrayBuffer>;
 }
 
-export interface BrowserAnnotationTargetOption {
-  readonly chatId: string;
-  readonly label: string;
+/**
+ * A bot's mascot as the page draws it, the drawing the app's own mascots use:
+ * whole-pixel squares, one path per colour. The page cannot run the app's
+ * drawing code, so it is drawn here and sent.
+ */
+export interface BrowserAnnotationMascot {
+  readonly viewBox: string;
+  readonly layers: readonly { readonly fill: string; readonly path: string }[];
 }
+
+/**
+ * A recipient of the note in the page's Send to button and its list: a bot
+ * with its mascot, or a thread, which the page indents under its bot with the
+ * thread mark.
+ */
+export type BrowserAnnotationTargetOption =
+  | {
+      readonly kind: "bot";
+      readonly chatId: string;
+      readonly label: string;
+      readonly lastUsed: boolean;
+      readonly mascot: BrowserAnnotationMascot;
+    }
+  | {
+      readonly kind: "thread";
+      readonly chatId: string;
+      readonly label: string;
+      readonly lastUsed: boolean;
+    };
 
 export interface BrowserAnnotationSetTargetChatLabelInput extends BrowserViewTileKey {
   readonly targets: readonly BrowserAnnotationTargetOption[];
