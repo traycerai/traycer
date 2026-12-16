@@ -31,7 +31,7 @@ import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
-import { BotTabStatesScope } from "@/components/task-bots/bot-tab-state-mark";
+import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 
 interface TileCanvasPaneContextValue {
   readonly epicId: string;

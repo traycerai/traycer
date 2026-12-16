@@ -11,6 +11,7 @@ import {
 } from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 /**
  * Pure mark renderer for surfaces that already resolved the mark from a shared
@@ -56,10 +57,10 @@ export function TaskChatTabIcon(props: {
    */
   readonly mascotSize?: BotMascotSize;
   /**
-   * Whether a bot's live chat tab wears its state on the mascot's corner
-   * ({@link BotTabMascot}): the desktop canvas strip only.
+   * The live chat tile whose bot wears its state on the mascot's corner
+   * ({@link BotTabMascot}), in the desktop canvas strip only; `null` for none.
    */
-  readonly botStateMark: boolean;
+  readonly botStateTile: EpicArtifactRef | null;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
@@ -75,13 +76,8 @@ export function TaskChatTabIcon(props: {
           size={props.mascotSize ?? "xs"}
         />
       );
-      // A published copy names its owner and wears no state.
-      if (!props.botStateMark || props.tab.ownerUserId !== null) return mascot;
-      return (
-        <BotTabMascot chatId={mark.chatId} tabHostId={props.tab.hostId}>
-          {mascot}
-        </BotTabMascot>
-      );
+      if (props.botStateTile === null) return mascot;
+      return <BotTabMascot tile={props.botStateTile}>{mascot}</BotTabMascot>;
     }
     case "agent":
       return props.worker;

@@ -1,4 +1,4 @@
-import { use, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useEpicNodeIconTone } from "@/components/epic-canvas/use-epic-node-icon-tone";
@@ -11,69 +11,25 @@ import {
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useAdmittedChatOpenMember } from "@/lib/chats/chat-open-expectations";
+import { useOpenEpicId } from "@/lib/epic-selectors";
+import {
+  useExistingChatSessionHandle,
+  useTileSessionAddress,
+} from "@/lib/registries/chat-session-registry";
+import {
+  isChatRemoteDeleted,
+  subscribeChatRemoteDeletion,
+} from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { cn } from "@/lib/utils";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   BotTabStatesContext,
-  botTabStates,
-  createBotTabStatesStore,
   sameBotTabState,
   type BotTabMark,
   type BotTabState,
   type BotTabStates,
 } from "./bot-tab-state";
-import { TaskChatIndicatorScope } from "./task-panel/task-chat-indicator-scope";
-import {
-  useOpenTaskBotSummaries,
-  useOpenTaskChatRows,
-} from "./task-panel/use-task-bots";
-
-/**
- * Gives the tab strips of a task's desktop canvas the marks of the task's
- * bots. One reader per canvas derives them from the bots' summaries, under
- * the indicators of the task's chats; a bot's tab selects its own mark, so
- * a change re-renders only the tabs whose mark changed.
- */
-export function BotTabStatesScope(props: {
-  readonly epicId: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const open = useMaybeOpenEpicHandle() !== null;
-  const [store] = useState(createBotTabStatesStore);
-  return (
-    <BotTabStatesContext value={open ? store : null}>
-      {open ? <BotTabStatesReader epicId={props.epicId} store={store} /> : null}
-      {props.children}
-    </BotTabStatesContext>
-  );
-}
-
-function BotTabStatesReader(props: {
-  readonly epicId: string;
-  readonly store: StoreApi<BotTabStates>;
-}): ReactNode {
-  const chats = useOpenTaskChatRows();
-  return (
-    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotTabStatesWriter epicId={props.epicId} store={props.store} />
-    </TaskChatIndicatorScope>
-  );
-}
-
-function BotTabStatesWriter(props: {
-  readonly epicId: string;
-  readonly store: StoreApi<BotTabStates>;
-}): null {
-  const { store } = props;
-  const bots = useOpenTaskBotSummaries(props.epicId);
-  const states = useMemo(() => botTabStates(bots), [bots]);
-  // Before paint, so a tab's mark changes in the frame its row's does.
-  useLayoutEffect(() => {
-    store.setState(states, true);
-  }, [store, states]);
-  return null;
-}
 
 const MARK_LABEL: Readonly<Record<BotTabMark, string>> = {
   failed: "Failed",
@@ -97,9 +53,8 @@ const MARK_TONE: Readonly<
  * one. Outside a desktop canvas the box holds the mascot alone.
  */
 export function BotTabMascot(props: {
-  readonly chatId: string;
-  /** The host the tab is bound to. */
-  readonly tabHostId: string | null;
+  /** The live chat tile the tab shows. */
+  readonly tile: EpicArtifactRef;
   readonly children: ReactNode;
 }): ReactNode {
   const store = use(BotTabStatesContext);
@@ -110,11 +65,7 @@ export function BotTabMascot(props: {
     >
       {props.children}
       {store === null ? null : (
-        <BotTabStateSlot
-          store={store}
-          chatId={props.chatId}
-          tabHostId={props.tabHostId}
-        />
+        <BotTabStateSlot store={store} tile={props.tile} />
       )}
     </span>
   );
@@ -122,41 +73,84 @@ export function BotTabMascot(props: {
 
 function BotTabStateSlot(props: {
   readonly store: StoreApi<BotTabStates>;
-  readonly chatId: string;
-  readonly tabHostId: string | null;
+  readonly tile: EpicArtifactRef;
 }): ReactNode {
-  const { chatId } = props;
+  const chatId = props.tile.id;
   const state = useStoreWithEqualityFn(
     props.store,
     (states): BotTabState | null => states.get(chatId) ?? null,
     sameBotTabState,
   );
   if (state === null) return null;
-  return (
-    <BotTabStateCorner
-      chatId={chatId}
-      state={state}
-      tabHostId={props.tabHostId}
-    />
-  );
+  return <BotTabStateCorner tile={props.tile} state={state} />;
 }
 
 /**
- * The mark, unless the bot's row says why it is read-only or set aside in its
- * place, or the tab shows the chat's copy while the host it is bound to is out
- * of reach.
+ * Whether the tab draws the viewer's own live, steerable chat of the bot
+ * whose row gave `state`, so its mark is never more than the tab shows:
+ *
+ * - the owner the tile is tagged or opened for, when it names one, is the
+ *   bot's own (a live tab of another account's chat under the same id and
+ *   host is another chat);
+ * - the bot's row does not say it is read-only or set aside;
+ * - the session the tile selected, when one is open, is not a read-only pool
+ *   copy and does not know the viewer as anything but the owner (unknown
+ *   access stays neutral);
+ * - the tile has not taken a published copy, a deletion or a revocation
+ *   inline in place of the live chat;
+ * - the host the tab is bound to is in reach, without which the tab shows
+ *   the chat's copy.
  */
+function useTabShowsOwnLiveBot(
+  tile: EpicArtifactRef,
+  state: BotTabState,
+): boolean {
+  const epicId = useOpenEpicId();
+  const admitted = useAdmittedChatOpenMember(
+    { epicId, chatId: tile.id, hostId: tile.hostId },
+    tile.instanceId,
+  );
+  const owner = tile.ownerUserId ?? admitted?.expected.ownerUserId ?? null;
+  const powers = useChatRowPowers(tile.id, state.hostId);
+  // The session the tile last selected; a tile opened for an owner selects
+  // its own, and none is read before it does.
+  const selected = useTileSessionAddress(tile.instanceId);
+  const session = useExistingChatSessionHandle(
+    epicId,
+    selected ?? tile.id,
+    selected === null && owner !== null ? null : tile.hostId,
+  );
+  const subscribeSession = useCallback(
+    (listener: () => void) =>
+      session === null ? () => undefined : session.store.subscribe(listener),
+    [session],
+  );
+  const sessionReadOnly = useSyncExternalStore(subscribeSession, () => {
+    if (session === null) return false;
+    if (session.readOnlyPool === true) return true;
+    const { access } = session.store.getState();
+    return access !== null && access.role !== "owner";
+  });
+  const takenInline = useSyncExternalStore(subscribeChatRemoteDeletion, () =>
+    isChatRemoteDeleted(tile.instanceId),
+  );
+  const reachability = useHostReachability(tile.hostId);
+  return (
+    (owner === null || owner === state.ownerUserId) &&
+    powers === "full" &&
+    !sessionReadOnly &&
+    !takenInline &&
+    reachability.status !== "unreachable"
+  );
+}
+
+/** The mark, where the tab draws the bot's own live chat. */
 function BotTabStateCorner(props: {
-  readonly chatId: string;
+  readonly tile: EpicArtifactRef;
   readonly state: BotTabState;
-  readonly tabHostId: string | null;
 }): ReactNode {
   const { state } = props;
-  const powers = useChatRowPowers(props.chatId, state.hostId);
-  const reachability = useHostReachability(
-    props.tabHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  );
-  if (powers !== "full" || reachability.status === "unreachable") return null;
+  if (!useTabShowsOwnLiveBot(props.tile, state)) return null;
   return (
     <span
       data-testid="bot-tab-state-mark"

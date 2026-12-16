@@ -13,10 +13,14 @@ import type {
  */
 export type BotTabMark = "failed" | "reply" | "approval" | "working";
 
-/** A bot's tab mark, with the host its row reads the bot's powers under. */
+/**
+ * A bot's tab mark, with the host its row reads the bot's powers under and
+ * the account that owns the bot's chat.
+ */
 export interface BotTabState {
   readonly mark: BotTabMark;
   readonly hostId: string | null;
+  readonly ownerUserId: string | null;
 }
 
 /** Each marked bot of a task by its chat id; a bot with no mark is absent. */
@@ -52,7 +56,11 @@ export function botTabStates(
   for (const bot of bots) {
     const mark = botTabMark(bot.state);
     if (mark === null) continue;
-    states.set(bot.chat.id, { mark, hostId: bot.chat.hostId });
+    states.set(bot.chat.id, {
+      mark,
+      hostId: bot.chat.hostId,
+      ownerUserId: bot.chat.userId,
+    });
   }
   return states;
 }
@@ -63,7 +71,11 @@ export function sameBotTabState(
 ): boolean {
   if (left === right) return true;
   if (left === null || right === null) return false;
-  return left.mark === right.mark && left.hostId === right.hostId;
+  return (
+    left.mark === right.mark &&
+    left.hostId === right.hostId &&
+    left.ownerUserId === right.ownerUserId
+  );
 }
 
 const NO_BOT_TAB_STATES: BotTabStates = new Map();

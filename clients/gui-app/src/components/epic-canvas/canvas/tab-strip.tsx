@@ -579,7 +579,7 @@ export function TabItemIcon(props: {
         />
       }
       fallback={icon}
-      botStateMark
+      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }
