@@ -3023,9 +3023,11 @@ describe("BrowserPeekTile", () => {
 
   it("keeps capture geometry when opening and closing the size controls scales the picture", async () => {
     vi.useFakeTimers();
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>();
     renderPeekTile(
       <BrowserSessionsContext.Provider
-        value={peerOwnedNonAgentSessions(vi.fn())}
+        value={{ ...peerOwnedNonAgentSessions(reportViewport), setViewport }}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
@@ -3036,6 +3038,15 @@ describe("BrowserPeekTile", () => {
       name: "Browser screencast controls",
     }).parentElement;
     if (picture === null) throw new Error("expected the painted container");
+    act(() => {
+      emitResize(viewportArea(picture), 373, 632);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(reportViewport).toHaveBeenCalled();
+    expect(framesOfKind(stream, "viewport")).toMatchObject([
+      { width: 373, height: 632 },
+    ]);
+    reportViewport.mockClear();
     stream.sentFrames.length = 0;
 
     fireEvent.click(
@@ -3051,6 +3062,8 @@ describe("BrowserPeekTile", () => {
     emitResize(picture, 373, 632);
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(framesOfKind(stream, "viewport")).toEqual([]);
+    expect(reportViewport).not.toHaveBeenCalled();
+    expect(setViewport).not.toHaveBeenCalled();
   });
 
   it("restates the measured viewport once a stream that was still dialing opens", async () => {
@@ -3592,6 +3605,51 @@ describe("BrowserPeekTile quiet stream status", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(framesOfKind(stream, "goBack")).toMatchObject([{ kind: "goBack" }]);
+  });
+
+  it("holds page input when signaling is parked before the first picture", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    const press = () => {
+      fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+      fireEvent.keyUp(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+    };
+    press();
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    press();
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft" },
+    ]);
+  });
+
+  it("keeps the size of a JPEG decoded during a hold when signaling quietly resumes", () => {
+    showPaintedPicture();
+    const stream = liveStream();
+    const image = screen.getByAltText("Browser screencast");
+    expect(image.style.width).toContain("133.33333333333334cqh");
+    act(() => {
+      stream.emit(
+        {
+          kind: "resized",
+          hasBinaryPayload: false,
+          frameWidth: 600,
+          frameHeight: 800,
+        },
+        null,
+      );
+      emitJpeg(8);
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    fireEvent.load(image);
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(image.style.width).toContain("75cqh");
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(image.style.width).toContain("75cqh");
   });
 
   it("keeps input blocked while signaling is parked even after a fresh picture, until the host continues it", () => {

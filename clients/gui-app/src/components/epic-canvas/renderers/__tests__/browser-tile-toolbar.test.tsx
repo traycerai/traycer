@@ -225,6 +225,35 @@ describe("<BrowserTileToolbar /> capability gating", () => {
     ).toBeNull();
   });
 
+  it("removes the folded external link if navigation leaves the web while More is open", () => {
+    const controller = makeController(
+      PRIMARY_TILE_CHROME_CAPABILITIES,
+      ANNOTATION,
+    );
+    const toolbar = (url: string) => (
+      <TooltipProvider>
+        <BrowserTileToolbar
+          controller={{ ...controller, url }}
+          pictureInPicture={null}
+          loading={false}
+        />
+      </TooltipProvider>
+    );
+    const { rerender } = render(toolbar(controller.url));
+    const external = screen.getByRole("button", {
+      name: "Open in default browser",
+    });
+    if (!external.parentElement)
+      throw new Error("Missing address action group");
+    external.parentElement.style.display = "none";
+    openMoreMenu();
+    const item = { name: "Open in default browser" };
+    expect(screen.getByRole("menuitem", item)).toBeTruthy();
+    rerender(toolbar("about:blank"));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", item)).toBeNull();
+  });
+
   it("opens the current page in the default browser", () => {
     renderToolbar(PRIMARY_TILE_CHROME_CAPABILITIES, ANNOTATION);
 

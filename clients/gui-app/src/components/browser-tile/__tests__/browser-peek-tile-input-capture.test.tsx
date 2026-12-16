@@ -19,6 +19,7 @@ import {
   pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { browserTabId } from "@/lib/browser-tab-identity";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type {
@@ -929,9 +930,10 @@ describe("BrowserPeekTile input capture", () => {
   });
 
   it("releases pointer capture on an explicit Release of an agent's tab", () => {
+    const releaseTab = vi.fn();
     renderPeekTile(
       <BrowserSessionsContext.Provider
-        value={agentOpenedHeldHereSessions(inputCaptureNode, () => undefined)}
+        value={agentOpenedHeldHereSessions(inputCaptureNode, releaseTab)}
       >
         <BrowserPeekTile
           scope={{ kind: "epic", epicId: "epic-1" }}
@@ -962,6 +964,11 @@ describe("BrowserPeekTile input capture", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Release control" }));
 
+    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
+      inputCaptureNode.sessionId,
+      inputCaptureNode.tabId,
+      JSON.stringify([browserTabId(), inputCaptureNode.instanceId]),
+    );
     expect(releasePointerCapture).toHaveBeenCalledWith(1);
     expect(framesOfKind(stream, "disarm")).toContainEqual({
       kind: "disarm",

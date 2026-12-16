@@ -2150,6 +2150,7 @@ describe("BrowserFieldObserver", () => {
   it("goes quiet when a later binding installation fails, and reports again on the next document", async () => {
     const h = setup(69);
     const reader = subscribe(h.observer);
+    let late: SubscribedReader | undefined;
     try {
       await expect(reader.ready).resolves.toBe(true);
       reader.subscription.setEnabled(true, 1);
@@ -2177,6 +2178,8 @@ describe("BrowserFieldObserver", () => {
       expect(reader.samples).toHaveLength(samplesBefore);
       expect(reader.readinessNotifications).toEqual([true, false]);
 
+      late = subscribe(h.observer);
+      await expect(late.ready).resolves.toBe(false);
       h.webContents.debugger.failures.delete("Runtime.addBinding");
       h.webContents.debugger.responses.set("Runtime.evaluate", {
         result: { value: { ...sample, documentToken: "document-2" } },
@@ -2186,7 +2189,9 @@ describe("BrowserFieldObserver", () => {
       h.observer.navigationSettled();
       await reader.waitForSamples(samplesBefore + 1);
       expect(reader.readinessNotifications).toEqual([true, false, true]);
+      expect(late.readinessNotifications).toEqual([false, true]);
     } finally {
+      late?.subscription.release();
       reader.subscription.release();
       h.session.dispose();
     }

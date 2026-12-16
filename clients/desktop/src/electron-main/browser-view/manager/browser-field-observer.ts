@@ -35,7 +35,7 @@ interface FieldSubscriber {
     observationGeneration: number,
   ) => void;
   readonly ready: (supported: boolean) => void;
-  /** `quiet`: announced ready, then not ready until the reader attaches again. */
+  /** `quiet`: not ready until the reader attaches again. */
   readiness: "pending" | "supported" | "quiet" | "unsupported";
   lastDocumentToken: string | null;
   lastSampleSeq: number;
@@ -290,7 +290,14 @@ export class BrowserFieldObserver {
       lease.release();
       return;
     }
-    if (this.quiet) return;
+    if (this.quiet) {
+      for (const subscriber of this.subscribers) {
+        if (subscriber.readiness !== "pending") continue;
+        subscriber.readiness = "quiet";
+        subscriber.ready(false);
+      }
+      return;
+    }
     await lease.ready();
     if (
       generation !== this.generation ||
