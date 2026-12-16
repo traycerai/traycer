@@ -198,8 +198,29 @@ const historyVersionSchema = z.object({
 });
 export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 
+/**
+ * What a skill was drafted as a copy of, History's first entry: a skill's
+ * version, by the name that version has (null once that skill is gone), or a
+ * built-in, by the name and app release it shipped under.
+ */
+const skillDerivationSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("skill"),
+    skillId: z.string(),
+    version: z.string(),
+    name: z.string().nullable(),
+  }),
+  z.object({
+    kind: z.literal("built_in"),
+    name: z.string(),
+    release: z.string(),
+  }),
+]);
+
 /** `history`: one skill's versions, oldest first. Whether it is frozen, and its shared version, come from the list. */
 export const skillHistorySchema = z.object({
+  /** Null for a skill written from scratch, and from a server that does not say. */
+  derivedFrom: skillDerivationSchema.nullable().default(null),
   versions: z.array(historyVersionSchema),
 });
 export type SkillHistory = z.infer<typeof skillHistorySchema>;
