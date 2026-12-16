@@ -486,6 +486,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
   return (
     <>
       <SandboxUsageSummary
+        scope="account"
         summary={!query.isError ? (query.data ?? null) : null}
         loading={loading}
         model={props.model}

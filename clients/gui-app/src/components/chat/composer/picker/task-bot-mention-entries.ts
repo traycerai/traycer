@@ -1,10 +1,9 @@
 import {
   chatRow,
-  taskPanelChatList,
+  taskPanelBotsAndThreads,
   threadParentId,
 } from "@/components/task-bots/chat-rows";
 import {
-  botsForPane,
   classifiableChat,
   settledTaskChatRole,
   type TaskChatCensus,
@@ -66,53 +65,29 @@ export function taskBotMentionEntries(input: {
 }): TaskBotMentionEntries {
   const { state, epicId, epicTitle, currentChatId } = input;
   if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
+  const bots: EpicChatMentionEntry[] = [];
+  const threads: EpicChatMentionEntry[] = [];
+  // Each thread follows its bot in the list, and names it as its description
+  // even where the box may not mention the bot itself.
+  let botTitle = "";
+  for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
+    if (kind === "bot") botTitle = title;
+    if (!chatMentionableInBox(state, chat.id, currentChatId)) continue;
+    const entry = chatMentionEntry(chat, {
+      epicId,
+      epicTitle,
+      label: title,
+      description: kind === "bot" ? epicTitle : botTitle,
+    });
+    if (kind === "bot") bots.push(entry);
+    else threads.push(entry);
+  }
   const census = taskChatCensus(state);
-  const rows = state.chats.allIds.flatMap((id) => {
-    const chat = chatRow(state.chats.byId, id);
-    return chat === null ? [] : [chat];
-  });
-  const botRows = botsForPane(
-    rows.map((chat) => classifiableChat(chat)),
-    census,
-  ).flatMap((bot) => {
-    const chat = chatRow(state.chats.byId, bot.id);
-    return chat === null ? [] : [chat];
-  });
-  const bots = botRows
-    .filter((bot) => chatMentionableInBox(state, bot.id, currentChatId))
-    .map((bot) =>
-      chatMentionEntry(bot, {
-        epicId,
-        epicTitle,
-        label: displayTitle(bot.title, "bot"),
-        description: epicTitle,
-      }),
-    );
-  const threads = botRows.flatMap((bot) =>
-    rows
-      .filter(
-        (chat) =>
-          chatMentionableInBox(state, chat.id, currentChatId) &&
-          threadParentId(chat) === bot.id &&
-          taskPanelChatList(state, chat.id) === "threads" &&
-          threadWasWritten(chat),
-      )
-      .toSorted(newestFirst)
-      .map((thread) =>
-        chatMentionEntry(thread, {
-          epicId,
-          epicTitle,
-          // A thread with no title yet is named by its anchor message in the
-          // panel, which this list does not read: it shows the panel's own
-          // fallback until its first message titles it.
-          label: threadDisplayTitle(thread.title, null),
-          description: displayTitle(bot.title, "bot"),
-        }),
-      ),
-  );
   const listed = new Set([...bots, ...threads].map((entry) => entry.chatId));
-  const unlisted = rows.flatMap((chat) => {
+  const unlisted = state.chats.allIds.flatMap((id) => {
+    const chat = chatRow(state.chats.byId, id);
     if (
+      chat === null ||
       listed.has(chat.id) ||
       !chatMentionableInBox(state, chat.id, currentChatId)
     ) {
@@ -226,22 +201,6 @@ export function owningBotId(
     id = chat.parentId;
   }
   return null;
-}
-
-/**
- * The Bots tab lists a thread someone has written in: one is made untitled
- * and its first message titles it, unless it branched from a message.
- */
-function threadWasWritten(chat: ChatProjection): boolean {
-  return chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0;
-}
-
-function newestFirst(left: ChatProjection, right: ChatProjection): number {
-  if (right.updatedAt !== left.updatedAt)
-    return right.updatedAt - left.updatedAt;
-  if (left.id < right.id) return -1;
-  if (left.id > right.id) return 1;
-  return 0;
 }
 
 /**

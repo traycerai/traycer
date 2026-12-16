@@ -1057,7 +1057,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     submit();
     expect(
       await screen.findByText(
-        "Update the host to start an agent with this capture.",
+        "Update the host to start a bot with this capture.",
       ),
     ).toBeDefined();
 

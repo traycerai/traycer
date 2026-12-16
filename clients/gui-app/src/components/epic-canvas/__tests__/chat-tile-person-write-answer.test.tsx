@@ -256,6 +256,18 @@ describe("a chat of the task's own host that its host says was not checked", () 
     expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
     expect(sendBox()).toBeNull();
   });
+
+  it("reports itself as the kind its tile names it", async () => {
+    await neutralLaneChat();
+
+    hostSays(null, NOT_CHECKED);
+    fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+
+    expect(useDesktopDialogStore.getState().reportIssueContext).toMatchObject({
+      title: "Couldn't finish checking this bot",
+      message: UNCHECKED_NOTICE,
+    });
+  });
 });
 
 describe("a chat its host answers as an agent's", () => {

@@ -5,6 +5,10 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  createEmptyNewConversationContent,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 
 /** Selection text already extracted from the DOM. */
 export interface QuoteTextSnapshot {
@@ -68,6 +72,29 @@ export function appendQuoteToDraft(
     { type: "paragraph" },
   ]);
   useComposerDraftStore.getState().replaceDraft(address, next, null);
+}
+
+/**
+ * Appends `blocks` to the new-conversation modal's draft for the task: the
+ * quote path for a chat that does not exist yet. The modal seeds its composer
+ * from this draft as it mounts, so write it BEFORE opening the modal, or the
+ * composer opens empty.
+ *
+ * The caret is dropped rather than moved: the composer's `autofocus: "end"`
+ * then puts the person straight after what was added. A remembered caret
+ * would drop them wherever they last were in an older draft, above the quote
+ * they just took.
+ */
+export function appendBlocksToNewConversationDraft(
+  epicId: string,
+  blocks: ReadonlyArray<JsonContent>,
+): void {
+  const store = useNewConversationModalStore.getState();
+  const current =
+    store.draftPatchesByEpicId[epicId]?.content ??
+    createEmptyNewConversationContent();
+  store.setContent(epicId, appendBlocks(current, blocks));
+  store.clearSelection(epicId);
 }
 
 function quoteCodeBlockNode(text: string, language: string): JsonContent {

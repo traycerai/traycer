@@ -161,6 +161,29 @@ describe("taskBotMentionEntries bots", () => {
     );
   });
 
+  // Send to offers only the bots whose message box the person can write in;
+  // the @ menu mentions any bot, so it must not read the same list.
+  it("lists a teammate's bot, and its threads, though the person cannot write in it", () => {
+    const teammates = chat("bot-t", "Teammate's", {
+      chatKind: "bot",
+      createdAt: 9,
+      ownedByViewer: false,
+    });
+    const teammatesThread = chat("thread-t", "Their thread", {
+      chatKind: "thread",
+      threadOf: "bot-t",
+      ownedByViewer: false,
+    });
+
+    expect(botIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "bot-a",
+      "bot-t",
+    ]);
+    expect(threadIds([ALPHA, teammates, teammatesThread], null)).toEqual([
+      "thread-t",
+    ]);
+  });
+
   it("does not list a chat whose role rests on a parent the task has not shown", () => {
     const adopted = chat("adopted", "Adopted", { parentId: "not-arrived" });
     expect(botIds([ALPHA, adopted], null)).toEqual(["bot-a"]);
@@ -198,10 +221,12 @@ describe("taskBotMentionEntries own bot", () => {
 });
 
 describe("taskBotMentionEntries threads", () => {
+  // Started after THREAD_OF_BETA, though last written in before it.
   const BETA_NEWER = chat("thread-b2", "Beta newer", {
     chatKind: "thread",
     threadOf: "bot-b",
-    updatedAt: 70,
+    createdAt: 70,
+    updatedAt: 1,
   });
   const ALPHA_THREAD = chat("thread-a", "Alpha thread", {
     chatKind: "thread",
@@ -209,22 +234,43 @@ describe("taskBotMentionEntries threads", () => {
     updatedAt: 5,
   });
 
-  it("groups threads under their bot in the bots order, newest first within a bot", () => {
+  it("groups threads under their bot in the bots order, the newest started first within a bot", () => {
     expect(
       threadIds([BETA, ALPHA, THREAD_OF_BETA, ALPHA_THREAD, BETA_NEWER], null),
     ).toEqual(["thread-a", "thread-b2", "thread-b"]);
   });
 
-  it("breaks an equal update time on the chat id", () => {
+  it("keeps a thread below one started after it when it is written in later", () => {
+    const earlier = chat("thread-earlier", "Earlier", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 10,
+      updatedAt: 900,
+    });
+    const later = chat("thread-later", "Later", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 20,
+      updatedAt: 50,
+    });
+    expect(threadIds([ALPHA, earlier, later], null)).toEqual([
+      "thread-later",
+      "thread-earlier",
+    ]);
+  });
+
+  it("breaks an equal start time on the chat id", () => {
     const first = chat("thread-1", "One", {
       chatKind: "thread",
       threadOf: "bot-a",
-      updatedAt: 9,
+      createdAt: 9,
+      updatedAt: 2,
     });
     const second = chat("thread-2", "Two", {
       chatKind: "thread",
       threadOf: "bot-a",
-      updatedAt: 9,
+      createdAt: 9,
+      updatedAt: 1,
     });
     expect(threadIds([ALPHA, second, first], null)).toEqual([
       "thread-1",

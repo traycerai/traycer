@@ -67,6 +67,8 @@ import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-cont
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { ChatTileErrorNoticeToasts } from "../chat-tile-error-notice-toasts";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatTileRestoreResultToasts } from "../chat-tile-restore-result-toasts";
 import {
   PaneSurfaceActivityContext,
@@ -991,6 +993,38 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     expect(
       JSON.stringify(useDesktopDialogStore.getState().reportIssueContext),
     ).not.toMatch(/alice@example\.com|\/Users\/alice|SECRET_/);
+  });
+
+  it("reports a chat its host could not check as the kind its tile names it", () => {
+    const harness = createHarness();
+    emitSnapshot(harness.callbacks(), [], []);
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+    render(
+      <ChatTitleKindContext value="thread">
+        <ChatTileErrorNoticeToasts handle={harness.handle} />
+      </ChatTitleKindContext>,
+    );
+    act(() => {
+      harness.callbacks().onErrorNotice({
+        kind: "errorNotice",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        notice: {
+          code: CHAT_NOT_CHECKED_CODE,
+          message:
+            "We couldn't finish checking this thread. It's read-only for now.",
+          severity: "warning",
+          clientActionId: "action-1",
+        },
+      });
+    });
+    clickWarningReportAction();
+
+    expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
+      "Couldn't finish checking this thread",
+    );
   });
 
   it("keeps warning notices non-reportable when capability is unavailable", () => {
