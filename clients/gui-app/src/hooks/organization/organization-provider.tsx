@@ -112,7 +112,7 @@ export function OrganizationProvider({
     hostId,
     readProcessHostRpcTierPlan(),
     null,
-    useAppServingDecision(),
+    useAppServingDecision("organization.read"),
     null,
   );
   // The SAME stream the subscription below rides, not the surface's own. In a

@@ -25,15 +25,20 @@ export function readAppServingDecision(): HostServingDecision {
   return readHostServingDecision(findAppHostById);
 }
 
-/** The decision for a render: re-renders when the answering peer may move. */
-export function useAppServingDecision(): HostServingDecision {
+/**
+ * Pass the method when resolving a single RPC's answering peer. Callers
+ * that need the complete decision (including stream routing) pass null.
+ */
+export function useAppServingDecision(
+  method: string | null,
+): HostServingDecision {
   const binding = useHostBinding();
   const findHostById = useCallback(
     (hostId: string): HostDirectoryEntry | null =>
       binding?.hostClient.resolveHostById(hostId) ?? null,
     [binding],
   );
-  return useHostServingDecision(findHostById);
+  return useHostServingDecision(findHostById, method);
 }
 
 /**

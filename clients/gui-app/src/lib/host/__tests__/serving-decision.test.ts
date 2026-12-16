@@ -281,6 +281,65 @@ describe("useHostServingDecision across a stream re-handshake", () => {
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
     resetNegotiatedStreamVersions();
+    resetNegotiatedManifests();
+  });
+
+  it("follows both handshakes after switching from an account read to a stream family", () => {
+    const peer = remoteEntry("personal", null);
+    const plan = createHostRpcTierPlan(pool);
+    useSelectionAuthorityStore.setState({
+      servingPeer: { kind: "computer", hostId: peer.hostId },
+    });
+    let renders = 0;
+    const hook = renderHook(
+      (method: string) => {
+        renders += 1;
+        const serving = useHostServingDecision(() => peer, method);
+        return hostRpcServingTierHostId(
+          method,
+          null,
+          plan,
+          null,
+          serving,
+          null,
+        );
+      },
+      { initialProps: "epic.listTasks" },
+    );
+    const initial = renders;
+    act(() => {
+      recordNegotiatedStreamMethodVersions(
+        peer.hostId,
+        new Map([["organization.subscribe", { major: 1, minor: 1 }]]),
+      );
+    });
+    expect(renders).toBe(initial);
+    hook.rerender("organization.read");
+    expect(hook.result.current).toBe(peer.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, ["organization.read"]);
+    });
+    expect(hook.result.current).toBe(pool.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, [
+        "organization.read",
+        "organization.refresh",
+        "organization.command",
+      ]);
+    });
+    expect(hook.result.current).toBe(peer.hostId);
+    act(() => {
+      recordNegotiatedStreamMethodVersions(peer.hostId, new Map());
+    });
+    expect(hook.result.current).toBe(pool.hostId);
+
+    hook.rerender("epic.listTasks");
+    expect(hook.result.current).toBe(pool.hostId);
+    act(() => {
+      recordNegotiatedHostMethods(peer.hostId, ["epic.listTasks"]);
+    });
+    expect(hook.result.current).toBe(peer.hostId);
+    hook.unmount();
   });
 
   function mountDecision() {
@@ -294,8 +353,9 @@ describe("useHostServingDecision across a stream re-handshake", () => {
     let renders = 0;
     const hook = renderHook(() => {
       renders += 1;
-      return useHostServingDecision((hostId) =>
-        hostId === teamComputer.hostId ? teamComputer : null,
+      return useHostServingDecision(
+        (hostId) => (hostId === teamComputer.hostId ? teamComputer : null),
+        null,
       );
     });
     return { hook, renders: () => renders };
@@ -359,8 +419,9 @@ describe("useHostServingDecision environment query subscriptions", () => {
       const cache = queryClient.getQueryCache();
       const subscribe = vi.spyOn(cache, "subscribe");
       const hook = renderHook(() =>
-        useHostServingDecision((hostId) =>
-          hostId === personal.hostId ? personal : null,
+        useHostServingDecision(
+          (hostId) => (hostId === personal.hostId ? personal : null),
+          null,
         ),
       );
 
@@ -377,8 +438,9 @@ describe("useHostServingDecision environment query subscriptions", () => {
     const cache = queryClient.getQueryCache();
     const findAll = vi.spyOn(cache, "findAll");
     const hook = renderHook(() =>
-      useHostServingDecision((hostId) =>
-        hostId === teamComputer.hostId ? teamComputer : null,
+      useHostServingDecision(
+        (hostId) => (hostId === teamComputer.hostId ? teamComputer : null),
+        null,
       ),
     );
     expect(hook.result.current.servingPeerEnvironmentId).toBeNull();
