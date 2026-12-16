@@ -1409,6 +1409,29 @@ describe("queued wake actions in the terminal palette", () => {
       },
     );
 
+    function publishAwakeHost(awake: SandboxSummary): void {
+      extraHostsMock.options = extraHostsMock.options.map((option) =>
+        option.hostId === QUEUED_HOST_ID
+          ? hostScopeOptionFixture({
+              hostId: QUEUED_HOST_ID,
+              name: "Queued terminal host",
+              isLocalMachine: false,
+              isActive: false,
+              connectable: true,
+              entry: sandboxHostEntryFixture(QUEUED_HOST_ID, "awake", false),
+              kind: "sandbox",
+              sandbox: {
+                state: "awake",
+                frozen: false,
+                summary: awake,
+                ownerKind: "unknown",
+                teamOwned: false,
+              },
+            })
+          : option,
+      );
+    }
+
     /** A page opened on queue A whose host later reads awake and connectable, with the same A listed. */
     async function retainedQueueFindsAwakeA() {
       const { binding, queryClient } = setupQueuedTerminalPalette(
@@ -1419,26 +1442,7 @@ describe("queued wake actions in the terminal palette", () => {
       ).toBeTruthy();
       const awake = awakeRow("operation-A");
       act(() => {
-        extraHostsMock.options = extraHostsMock.options.map((option) =>
-          option.hostId === QUEUED_HOST_ID
-            ? hostScopeOptionFixture({
-                hostId: QUEUED_HOST_ID,
-                name: "Queued terminal host",
-                isLocalMachine: false,
-                isActive: false,
-                connectable: true,
-                entry: sandboxHostEntryFixture(QUEUED_HOST_ID, "awake", false),
-                kind: "sandbox",
-                sandbox: {
-                  state: "awake",
-                  frozen: false,
-                  summary: awake,
-                  ownerKind: "unknown",
-                  teamOwned: false,
-                },
-              })
-            : option,
-        );
+        publishAwakeHost(awake);
         queryClient.setQueryData(
           sandboxQueryKeys.list(binding.auth, VIEWER_ID),
           { sandboxes: [awake] },
@@ -1547,6 +1551,53 @@ describe("queued wake actions in the terminal palette", () => {
 
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
       expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+    });
+
+    it("after a list read fails following acceptance, the matching Awake host and the same Awake A recovering show fresh folders with no second Wake, and one new folder choice opens one launch", async () => {
+      // The press keeps the offered host suspended: only the lost-list path,
+      // which clears the press, lets the Awake offer take over.
+      const { binding, queryClient } = await wake({
+        outcome: { kind: "awake", wakeOperationId: "operation-A" },
+        read: answers(awakeRow("operation-A")),
+      });
+      const stale = await screen.findByRole("option", FOLDER_OPTION);
+      const key = sandboxQueryKeys.list(binding.auth, VIEWER_ID);
+
+      await act(async () => {
+        await queryClient
+          .fetchQuery({
+            queryKey: key,
+            queryFn: () => Promise.reject(new Error("offline")),
+            staleTime: 0,
+            retry: false,
+          })
+          .catch(() => undefined);
+      });
+      fireEvent.click(stale);
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      expect(spies.toastError).toHaveBeenCalledTimes(1);
+
+      // The same A is Awake again, and the host options now say so.
+      const awake = awakeRow("operation-A");
+      act(() => {
+        publishAwakeHost(awake);
+        queryClient.setQueryData(key, { sandboxes: [awake] });
+      });
+      const fresh = await screen.findByRole("option", FOLDER_OPTION);
+      expect(fresh).not.toBe(stale);
+      fireEvent.click(stale);
+
+      // Recovery launches nothing by itself, and wakes nothing again.
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(screen.queryByText("Wake Queued terminal host")).toBeNull();
+
+      fireEvent.click(fresh);
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(launchedTerminalCwd(lastTileOpen().ref)).toBe(FOLDER);
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
     });
 
     it("shows no folders when the account changes while the fresh read is in flight", async () => {
