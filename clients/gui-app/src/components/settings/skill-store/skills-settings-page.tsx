@@ -123,13 +123,12 @@ function SkillsPageShell(props: {
 }
 
 /**
- * The sidebar's Environment picker and the page's follow each other, judged
- * by the environment each shows. When they differ, whichever moved since they
- * last agreed leads: the sidebar's choice moves the page to that environment
- * once the environment is known (a Local row, a computer whose settings have
- * not moved, shows Personal); otherwise the page's pick moves the sidebar,
- * as on opening the page or a pick restored for the account. The person's
- * own picks on the page move both at once (`chooseSkillsPick`).
+ * The sidebar's Environment picker and the page's follow each other. Opening
+ * the page, or a pick restored for the account, moves the sidebar to the
+ * pick's environment; the person's own picks on the page move both at once
+ * (`chooseSkillsPick`). A choice in the sidebar moves the page to that
+ * environment once the environment is known; a Local row there, a computer
+ * whose settings have not moved, shows Personal and is left as chosen.
  */
 function useSidebarFollowsPick(pick: SkillsPick): void {
   const sidebarPick = useEnvironmentPick();
@@ -137,30 +136,37 @@ function useSidebarFollowsPick(pick: SkillsPick): void {
   const environments = useEnvironmentListQuery(true).data?.environments;
   const personalId = usePersonalEnvironment(true).environmentId;
   const pickedId = pick.environment.environmentId;
-  // The sidebar value the page last agreed with; null before the first run.
-  const agreedSidebar = useRef<string | null>(null);
+  const pickValue = environmentPickValue(environmentPickFor(pick.environment));
+  // The sidebar value the page last settled with; null before the first run.
+  const settledSidebar = useRef<string | null>(null);
   const follow = useEffectEvent(() => {
     const shown = environmentShownBy(sidebarPick, personalId, environments);
-    if (shown?.environmentId === pickedId) {
-      agreedSidebar.current = sidebarValue;
+    if (
+      sidebarValue === pickValue ||
+      (settledSidebar.current === sidebarValue &&
+        shown?.environmentId === pickedId)
+    ) {
+      settledSidebar.current = sidebarValue;
       return;
     }
     if (
-      agreedSidebar.current !== null &&
-      agreedSidebar.current !== sidebarValue
+      settledSidebar.current !== null &&
+      settledSidebar.current !== sidebarValue
     ) {
       if (shown === null) return;
-      agreedSidebar.current = sidebarValue;
-      useSkillsPickStore.getState().setPick(environmentPick(shown));
+      settledSidebar.current = sidebarValue;
+      if (shown.environmentId !== pickedId)
+        useSkillsPickStore.getState().setPick(environmentPick(shown));
       return;
     }
-    const led = environmentPickFor(pick.environment);
-    agreedSidebar.current = environmentPickValue(led);
-    useSettingsEnvironmentPickStore.getState().setPickUnprompted(led);
+    settledSidebar.current = pickValue;
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPickUnprompted(environmentPickFor(pick.environment));
   });
   useEffect(() => {
     follow();
-  }, [sidebarValue, pickedId, personalId, environments]);
+  }, [sidebarValue, pickValue, personalId, environments]);
 }
 
 /**
