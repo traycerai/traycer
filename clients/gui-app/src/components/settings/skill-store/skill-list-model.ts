@@ -206,6 +206,17 @@ export function listRows(
   return rows;
 }
 
+/** An owner's following copy with these places is given as the app's own folder (`followsAsShipped`). */
+function givenAsAppFolder(places: readonly SkillPlace[]): boolean {
+  return (
+    places.length > 0 &&
+    places.every(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    )
+  );
+}
+
 /**
  * A following built-in opens its detail. Without a computer to read Traycer's
  * text from, that detail cannot show, so a waiting change opens instead.
@@ -394,22 +405,96 @@ export function pickList(
   const sorted = [...groups.values()].sort(
     (a, b) => a.rank - b.rank || a.sortName.localeCompare(b.sortName),
   );
-  const subGroup = ({
-    key,
-    heading,
-    picks,
-    rows: listed,
-  }: (typeof sorted)[number]) => ({
-    key,
-    heading,
-    picks,
-    rows: byName(listed),
-  });
+  const inside = sorted.filter((group) => group.rank < INSIDE_RANKS);
+  const outside = sorted.filter((group) => group.rank >= INSIDE_RANKS);
+  const forAgent = markedForAgent(pick, [
+    ...own,
+    ...outside.flatMap((group) => group.rows),
+  ]);
+  const subGroup =
+    (mark: (row: ListRow) => ListRow) =>
+    ({ key, heading, picks, rows: listed }: (typeof sorted)[number]) => ({
+      key,
+      heading,
+      picks,
+      rows: byName(listed.map(mark)),
+    });
   return {
-    own: byName(own),
-    inside: sorted.filter((group) => group.rank < INSIDE_RANKS).map(subGroup),
-    outside: sorted.filter((group) => group.rank >= INSIDE_RANKS).map(subGroup),
+    own: byName(own.map(forAgent)),
+    inside: inside.map(subGroup((row) => row)),
+    outside: outside.map(subGroup(forAgent)),
   };
+}
+
+/** How narrowly a skill reaches an agent, narrowest first, as `skill-precedence.ts` ranks them. */
+const AGENT_LEVELS = {
+  bot: 0,
+  factory: 1,
+  environment: 2,
+  all_environments: 3,
+  all_users: 4,
+} as const;
+const APP_FOLDER_LEVEL = 5;
+
+/**
+ * On a task or a bot, a skill listed from further out loses its name to a
+ * same-name one nearer the pick, as the pick's agents are given them: a bot's
+ * own, then its task's, the environment's, every user's, then the app's
+ * folder. Skills at one level keep the service's mark, which settles those.
+ * An environment's agents differ in what reaches them, so its view keeps the
+ * service's marks alone.
+ */
+function markedForAgent(
+  pick: SkillsPick,
+  listed: readonly ListRow[],
+): (row: ListRow) => ListRow {
+  if (pick.kind === "environment") return (row) => row;
+  const nearest = new Map<string, { level: number; row: ListRow }>();
+  for (const row of listed) {
+    const level = levelForAgent(pick, row);
+    const held = nearest.get(row.name);
+    if (held === undefined || level < held.level)
+      nearest.set(row.name, { level, row });
+  }
+  return (row) => {
+    const winner = nearest.get(row.name);
+    if (
+      row.notInUse !== null ||
+      winner === undefined ||
+      levelForAgent(pick, row) <= winner.level
+    )
+      return row;
+    return { ...row, notInUse: { usedInstead: winner.row.skill } };
+  };
+}
+
+function levelForAgent(
+  pick: Exclude<SkillsPick, { kind: "environment" }>,
+  row: ListRow,
+): number {
+  const appFolder =
+    row.skill === null ||
+    (row.builtIn?.customized === false && givenAsAppFolder(row.places));
+  if (appFolder) return APP_FOLDER_LEVEL;
+  return Math.min(
+    ...row.places.map((place) => {
+      switch (place.kind) {
+        // A chat id is unique only within its task; an older service sends no task.
+        case "bot":
+          return pick.kind === "bot" &&
+            place.chatId === pick.chatId &&
+            (place.taskId === null || place.taskId === pick.taskId)
+            ? AGENT_LEVELS.bot
+            : Number.POSITIVE_INFINITY;
+        case "factory":
+          return place.taskId === pick.taskId
+            ? AGENT_LEVELS.factory
+            : Number.POSITIVE_INFINITY;
+        default:
+          return AGENT_LEVELS[place.kind];
+      }
+    }),
+  );
 }
 
 function byName(rows: readonly ListRow[]): readonly ListRow[] {
