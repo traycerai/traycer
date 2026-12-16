@@ -1076,11 +1076,16 @@ export class LandingSendStore {
       )
         return this.confirmTakenDraftDelete(request);
     }
-    if (request.kind === "retirement-view")
+    if (request.kind === "retirement-view") {
+      // List can recover a held ledger. Take the retirement snapshot after
+      // that read so both halves of the startup reply describe the same turn.
+      const list = this.call({ kind: "list" }, windowId, copies).response;
       return unchanged({
         kind: "retirement-view",
         snapshot: this.retirementView,
+        deliveries: list.kind === "listed" ? list.view : null,
       });
+    }
     if (request.kind === "allocate-draft") {
       const draftId = randomUUID();
       this.unpublishedDraftIds.add(draftId);
@@ -1097,6 +1102,15 @@ export class LandingSendStore {
         : this.retirementView.revision;
       return unchanged({ kind: "draft-allocated", draftId, heldRevision });
     }
+    if (request.kind === "check-drafts")
+      return unchanged({
+        kind: "drafts-checked",
+        allowedIds: request.draftIds.filter(
+          (id) =>
+            this.retiredState(id) === "live" &&
+            !this.supersededDraftIds.has(id),
+        ),
+      });
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
       if (state === "live" && this.supersededDraftIds.has(request.draftId))

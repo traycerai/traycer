@@ -1,6 +1,7 @@
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import {
   chatRunSettingsSchema,
@@ -140,6 +141,7 @@ import {
   openRuntimeEventSchemaPrePersonReaction,
   openRuntimeEventSchemaPreExternalReply,
   openRuntimeEventSchemaPreConnectorProposal,
+  openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -196,6 +198,7 @@ import {
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreConnectorProposal,
+  openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -218,6 +221,7 @@ import {
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreExternal,
   openChatTranscriptWindowSchemaPreConnectorProposal,
+  openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9883,7 +9887,29 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
 );
+/** The open server frame `chat.subscribe@1.58` ships: 1.57's frames with the connector proposal, and no next steps. */
 const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreNextSteps,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreNextSteps,
+      runtimeEvent: openRuntimeEventSchemaPreNextSteps,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+/** The open server frame `chat.subscribe@1.59` ships: 1.58's frames with a send's next steps. */
+const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
@@ -10445,6 +10471,28 @@ export const chatSubscribeV158 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV157.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV158,
   clientFrameSchema: chatSubscribeV157.clientFrameSchema,
+});
+
+/**
+ * 1.59: a send to the person's `nextSteps`, the messages it offers the person
+ * to send back with one click, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only. The open request and the
+ * client frames are 1.58's.
+ *
+ * `1.58` and every older line bind the frozen tool block and completed event;
+ * the host strips the key below 1.59
+ * (`CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR`), and a client reading an older
+ * host simply never sees it.
+ */
+export const chatSubscribeV159 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV158.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV159,
+  clientFrameSchema: chatSubscribeV158.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

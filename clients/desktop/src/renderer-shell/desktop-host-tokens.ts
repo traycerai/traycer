@@ -216,12 +216,15 @@ export function createDesktopHostTokenSource(
     // the sign-in main holds now; an unknown key answers as no record.
     lastFailureOf: (userId, owner) => {
       const era = reported.get(userId);
-      const signIn = bridge.signIn(userId);
-      return era === undefined ||
-        signIn === null ||
-        issued(bridge.era(userId)) !== era
-        ? null
-        : records.lastFailureOf(owner, userId, era, signIn);
+      if (era === undefined) return null;
+      return records.lastFailureOf(
+        owner,
+        userId,
+        era,
+        (signIn) =>
+          bridge.signIn(userId) === signIn &&
+          issued(bridge.era(userId)) === era,
+      );
     },
     renew: async (userId, hostIds) => {
       const era = eraOf(userId);

@@ -40,6 +40,9 @@ describe("sandboxEgressRefusalCopyFor", () => {
     expect(description).toContain("PROD_DB");
     expect(description).toContain("db.internal");
     expect(description).toContain("postgres");
+    expect(description).toContain(
+      "Check that it is saved in Secrets and, if it has domain limits, that they include this domain.",
+    );
   });
 
   it("still reads as a sentence on grant_missing with no subject", () => {
@@ -69,6 +72,17 @@ describe("sandboxEgressRefusalCopyFor", () => {
     expect(copy?.asksForGrant).toBe(false);
     expect(copy?.description).toContain("retry shortly");
     expect(copy?.description).toContain("No grant is missing");
+  });
+
+  it("tells the user to move a key out of the URL on placeholder_in_query", () => {
+    expect(
+      sandboxEgressRefusalCopyFor("placeholder_in_query", FULL_SUBJECT),
+    ).toEqual({
+      headline: "Key in a URL",
+      description:
+        "This request put a key in its URL. Keys work only in request headers.",
+      asksForGrant: false,
+    });
   });
 
   it("returns null for a code this build has no copy for", () => {

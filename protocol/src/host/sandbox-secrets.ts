@@ -1,15 +1,15 @@
 /**
  * What the app reads and writes about a sandbox's secrets on the broker
  * (authn), with the signed-in user's bearer: the grants summary a sandbox's
- * card shows, and the decision on an agent's grant request.
+ * card shows.
  *
- * A client holds no secret and no control over one beyond these two calls:
- * the values, their bindings and every other change live on the dashboard.
- * Neither body carries a value, a placeholder or an id beyond a name.
+ * A client holds no secret and no control over one beyond this call: the
+ * values, their bindings and every other change live on the dashboard. The
+ * body carries no value, no placeholder and no id beyond a name.
  *
  * Read tolerantly, as `sandbox-control.ts` is: the broker ships on its own
  * schedule, so a field it adds is ignored, and the open strings below
- * (`kind`, `protocol`, `source`, a request's `status`) are compared
+ * (`kind`, `protocol`, `source`) are compared
  * against the lists here and never rejected for being new.
  */
 import { z } from "zod";
@@ -178,73 +178,5 @@ export const sandboxGrantsSummarySchema: z.ZodType<SandboxGrantsSummary> =
       version: z.number(),
       grants: z.array(sandboxGrantSchema),
       github: sandboxGitHubAccessSchema.nullable().default(null),
-    }),
-  );
-
-// ─── `POST /api/v3/environments/:environmentId/secrets/requests/:id/decide` ─
-
-/**
- * The three answers to an agent's grant request:
- *
- *  - `approve`: this sandbox gets the secret for its lifetime.
- *  - `approve_default`: that, and every future sandbox gets it by default.
- *  - `decline`: nothing is granted and the agent is told.
- */
-export const SECRET_REQUEST_DECISIONS = [
-  "approve",
-  "approve_default",
-  "decline",
-] as const;
-export type SecretRequestDecision = (typeof SECRET_REQUEST_DECISIONS)[number];
-
-/** A grant request's states; `pending` until decided or expired (24 h). */
-export const SECRET_REQUEST_STATUSES = [
-  "pending",
-  "approved",
-  "approved_default",
-  "declined",
-  "expired",
-] as const;
-export type SecretRequestStatus = (typeof SECRET_REQUEST_STATUSES)[number];
-
-/** The status each decision leaves a request in. */
-export const SECRET_REQUEST_STATUS_OF_DECISION: Record<
-  SecretRequestDecision,
-  SecretRequestStatus
-> = {
-  approve: "approved",
-  approve_default: "approved_default",
-  decline: "declined",
-};
-
-/**
- * The `409` code for a request that names only a destination: there is no
- * secret to grant until the user stores one on the dashboard.
- */
-export const SECRET_REQUEST_CODE_SECRET_REQUIRED = "secret_required";
-
-/**
- * The body of a `200` (the request now stands at `status`; repeating the same
- * decision answers the same) and of a `409` (the request stands at `status`
- * and this decision did not change it: it was decided otherwise, it expired,
- * or `code` says what is missing).
- */
-export interface SecretRequestDecideBody {
-  readonly status: string;
-  readonly code: string | null;
-  /**
-   * The display name of the person whose answer settled the request, or
-   * `null` (an expired request, or a broker that does not report it). On a
-   * team request it lets every other admin read who answered.
-   */
-  readonly decidedBy: string | null;
-}
-
-export const secretRequestDecideBodySchema: z.ZodType<SecretRequestDecideBody> =
-  lazySchema(() =>
-    z.object({
-      status: z.string().min(1),
-      code: z.string().nullable().default(null),
-      decidedBy: z.string().min(1).nullable().default(null),
     }),
   );

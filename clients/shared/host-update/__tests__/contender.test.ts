@@ -25,6 +25,7 @@ import type {
   HostUpdateAttemptRecord,
 } from "../record";
 import {
+  __setBeforeRecordRemoveHookForTest,
   __setBeforeRecordRenameHookForTest,
   readUpdateAttemptRecord,
 } from "../store";
@@ -206,6 +207,7 @@ function forgetChild(child: ChildProcessWithoutNullStreams): void {
 
 afterEach(async () => {
   __setBeforeRecordRenameHookForTest(null);
+  __setBeforeRecordRemoveHookForTest(null);
   __resetHeldInProcessForTest();
   for (const pid of supervisedPids.splice(0)) {
     try {
@@ -2603,6 +2605,50 @@ describe("withUpdateExecutorCompletionSegment / ExecutorCompletionSession.comple
       pollIntervalMs: 10,
     };
   }
+
+  describe("authorizeCorruptAttemptRepair", () => {
+    const repair = (hostHomeDir: string) => ({
+      ...executorCompletionOptions(hostHomeDir),
+      authorizeCorruptAttemptRepair: async () => {},
+    });
+
+    it("an unreadable record-shaped entry is refused and left standing", async () => {
+      const hostHomeDir = await freshHome();
+      await mkdir(updateAttemptRecordPath(hostHomeDir), { recursive: true });
+
+      const outcome = await withUpdateExecutorCompletionSegment(
+        repair(hostHomeDir),
+        async () => "must-not-run",
+      );
+
+      expect(outcome).toMatchObject({
+        kind: "record-fail-closed",
+        record: { kind: "unreadable" },
+      });
+      expect(
+        (await stat(updateAttemptRecordPath(hostHomeDir))).isDirectory(),
+      ).toBe(true);
+    });
+
+    it("a successor that replaces the corrupt bytes before the unlink is refused and never deleted", async () => {
+      const hostHomeDir = await freshHome();
+      await writeRecord(hostHomeDir, "{ this is not a v2 attempt record");
+      const successor = `${JSON.stringify(record({ attemptId: "successor" }))}\n`;
+      __setBeforeRecordRemoveHookForTest(async () => {
+        await writeFile(updateAttemptRecordPath(hostHomeDir), successor);
+      });
+
+      const outcome = await withUpdateExecutorCompletionSegment(
+        repair(hostHomeDir),
+        async () => "must-not-run",
+      );
+
+      expect(outcome.kind).toBe("record-fail-closed");
+      expect(await readFile(updateAttemptRecordPath(hostHomeDir), "utf8")).toBe(
+        successor,
+      );
+    });
+  });
 
   it("ExecutorCompletionSession.complete commits with exact matching identity, target, running version, and host-home-bound owner", async () => {
     const hostHomeDir = await freshHome();

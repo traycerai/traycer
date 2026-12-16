@@ -163,7 +163,6 @@ describe("a fresh form", () => {
     expect(form.variables).toEqual([
       { id: 0, name: "DATABASE_URL", dialect: "libpq-url" },
     ]);
-    expect(form.sandboxesByDefault).toBe(true);
     expect(form.plaintextConsent).toBe(false);
   });
 

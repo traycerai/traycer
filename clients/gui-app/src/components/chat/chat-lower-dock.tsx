@@ -22,7 +22,12 @@ import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-pa
 import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import { ChatPullRequestsPanel } from "@/components/chat/chat-pull-requests-panel";
+import type { OwnerPrItem } from "@/hooks/pr/use-owner-pr-references";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -159,6 +164,7 @@ export interface ChatLowerDockProps {
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   /** The sandboxes this chat's agent created, oldest first. */
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
+  readonly pullRequests?: readonly OwnerPrItem[];
   /**
    * One sandbox's row in the Sandboxes panel. The surface's own, because a
    * row's Open and Stop act on a real sandbox in a chat and on nothing in the
@@ -757,7 +763,7 @@ function dockRows(props: {
  * readers of that one fact cannot disagree.
  */
 function dockPanel(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly attached: boolean;
   readonly separated: boolean;
   readonly editing: boolean;
@@ -784,10 +790,14 @@ function dockPanel(props: {
 }
 
 function dockPanelContent(
-  section: ChatDockSection,
+  section: ChatDockPanel,
   separated: boolean,
   dock: ChatLowerDockProps,
 ): ReactNode {
+  if (section === "pullRequests") {
+    if (!dock.pullRequests?.length) return null;
+    return <ChatPullRequestsPanel items={dock.pullRequests} />;
+  }
   if (section === "filesChanged") {
     return (
       <ChatAccumulatedChangesPanel

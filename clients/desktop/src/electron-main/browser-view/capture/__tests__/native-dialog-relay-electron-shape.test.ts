@@ -18,7 +18,7 @@ describe("installed Electron dialog listener shape", () => {
     ) {
       throw new Error(ELECTRON_CHANGED);
     }
-    expect(packageJson.version, ELECTRON_CHANGED).toBe("42.11.12");
+    expect(packageJson.version, ELECTRON_CHANGED).toBe("42.11.18");
 
     const platformBinary =
       process.platform === "darwin"

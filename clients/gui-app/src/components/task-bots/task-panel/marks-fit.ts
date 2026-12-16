@@ -138,6 +138,7 @@ export function nameFloorFor(natural: number): number {
 export function useNameFloor(
   ref: RefObject<HTMLSpanElement | null>,
   title: string,
+  draftSlot: RefObject<HTMLSpanElement | null> | null,
 ): number | null {
   // The floor is kept with the title it was read for: a new title draws with
   // none until it is read, so a shorter name is measured free of the old
@@ -151,22 +152,31 @@ export function useNameFloor(
     if (element === null || typeof ResizeObserver === "undefined") {
       return undefined;
     }
+    const draft = draftSlot?.current ?? null;
     const update = (): void => {
       const natural = element.scrollWidth;
       if (natural === 0) return;
       const next = nameFloorFor(natural);
+      if (draft !== null) {
+        draft.style.setProperty("--task-name-floor", String(next) + "px");
+        return;
+      }
       setRead((previous) =>
         previous !== null && previous.title === title && previous.floor === next
           ? previous
           : { title, floor: next },
       );
     };
-    update();
+    // Task and bot labels fold to fit beside the name during layout.
+    // Drafts have no such labels. Their first observer delivery can set
+    // the floor before paint without a forced layout or second render.
+    if (draft === null) update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => {
       observer.disconnect();
+      draft?.style.removeProperty("--task-name-floor");
     };
-  }, [ref, title]);
+  }, [ref, title, draftSlot]);
   return read !== null && read.title === title ? read.floor : null;
 }

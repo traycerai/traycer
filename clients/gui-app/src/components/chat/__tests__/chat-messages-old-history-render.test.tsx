@@ -16,10 +16,6 @@ import {
   settle,
 } from "./chat-messages-old-history-helpers";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 /**
  * What the list hands its timeline, kept per render: the real timeline, under
  * a wrapper that records. The timeline draws a row through a renderer built

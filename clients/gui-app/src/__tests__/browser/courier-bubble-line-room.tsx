@@ -24,6 +24,7 @@ import {
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 import {
   SandboxSetupTranscriptContext,
   type SandboxSetupTranscript,
@@ -146,6 +147,9 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SCENE = new URLSearchParams(window.location.search).get("scene");
 const SIDE_SCENE = SCENE === "side";
+/** `?greeted=1`: the fixed greeting was drawn at the start of this conversation. */
+const GREETED =
+  new URLSearchParams(window.location.search).get("greeted") === "1";
 /**
  * `?scene=capsule`: screenshot scene for the corner capsule design, with a
  * long bot reply, a reacted bot reply right under it, a short bot reply, an
@@ -1020,7 +1024,7 @@ useAuthStore.setState({
 });
 
 export function CourierBubbleLineRoomFixture(): ReactNode {
-  return (
+  const content = (
     <FixtureProviders
       queryClient={queryClient}
       runnerHost={runnerHost}
@@ -1064,6 +1068,11 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
         </EpicViewTabContext>
       </EpicSessionContext>
     </FixtureProviders>
+  );
+  return GREETED ? (
+    <DrawnGreetingAtContext value={START}>{content}</DrawnGreetingAtContext>
+  ) : (
+    content
   );
 }
 

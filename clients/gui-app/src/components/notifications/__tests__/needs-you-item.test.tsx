@@ -18,7 +18,6 @@ const ROW: MergedNotificationRow = {
   title: "Approval requested",
   body: "Waiting for approval",
   payload: null,
-  secrets: null,
   hostKind: "approval.requested",
   appLocalKind: null,
   globalEntry: null,

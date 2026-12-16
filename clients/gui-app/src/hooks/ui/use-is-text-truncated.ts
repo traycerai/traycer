@@ -1,5 +1,12 @@
 import { useLayoutEffect, useState } from "react";
 
+export function isTextTruncated(element: HTMLElement): boolean {
+  return (
+    element.scrollWidth > element.clientWidth ||
+    element.scrollHeight > element.clientHeight
+  );
+}
+
 export interface UseIsTextTruncatedResult<T extends HTMLElement> {
   /** A callback ref: the element to measure, whichever one is mounted now. */
   readonly ref: (element: T | null) => void;
@@ -30,9 +37,7 @@ export function useIsTextTruncated<T extends HTMLElement>(
     if (element === null) return;
     const el = element;
     function measure(): void {
-      setIsTruncated(
-        el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
-      );
+      setIsTruncated(isTextTruncated(el));
     }
     measure();
     const observer = new ResizeObserver(measure);

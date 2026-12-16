@@ -10,7 +10,12 @@ afterEach(() => {
 function renderPill(state: ScrollToEndPillState) {
   const onClick = vi.fn();
   const result = render(
-    <ScrollToEndPill state={state} onClick={onClick} bottomOffsetPx={84} />,
+    <ScrollToEndPill
+      state={state}
+      onClick={onClick}
+      bottomOffsetPx={84}
+      variant="words"
+    />,
   );
   return { ...result, onClick };
 }

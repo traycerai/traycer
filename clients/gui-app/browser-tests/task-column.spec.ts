@@ -292,26 +292,30 @@ test.describe("collapsed", () => {
       );
     });
   }
+});
 
-  test("shows the Terminals, Browsers and Simulators stack as one icon named for Terminals", async ({
-    page,
-  }) => {
-    await page.evaluate(() => {
-      window.__taskColumnProbe?.showSimulators();
-    });
-    await nextFrames(page, 2);
-
-    const strip = page.getByTestId("epic-sidebar-rail");
-    await expect(strip.getByRole("button", { name: /^Terminals/ })).toHaveCount(
-      1,
-    );
-    await expect(strip.getByRole("button", { name: /^Browsers/ })).toHaveCount(
-      0,
-    );
-    await expect(
-      strip.getByRole("button", { name: /^Mobile simulators/ }),
-    ).toHaveCount(0);
+test("shows Terminals as its own icon, and Browsers with Simulators as one icon named for Browsers", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.showSimulators();
+    window.__taskColumnProbe?.setActivePanel("browsers");
   });
+  await nextFrames(page, 2);
+
+  const strip = page.getByTestId("epic-sidebar-rail");
+  await expect(strip.getByRole("button", { name: /^Terminals/ })).toHaveCount(
+    1,
+  );
+  await expect(strip.getByRole("button", { name: /^Browsers/ })).toHaveCount(1);
+  await expect(
+    strip.getByRole("button", { name: /^Mobile simulators/ }),
+  ).toHaveCount(0);
+  const lit = strip.locator('[aria-current="true"]');
+  await expect(lit).toHaveCount(1);
+  await expect(lit).toHaveAttribute("data-testid", "epic-rail-browsers");
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "browsers");
 });
 
 test.describe("collapsed warning status (dark)", () => {
@@ -489,29 +493,33 @@ test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
   });
 });
 
-test("a three-member stack draws three sections with a resize handle between each", async ({
+test("the Browsers stack draws Browsers and Simulators as two sections with one resize handle", async ({
   page,
 }) => {
   await openColumn(page);
   await page.evaluate(() => {
     window.__taskColumnProbe?.showSimulators();
   });
-  await page.getByTestId("epic-rail-terminals").click();
+  await page.getByTestId("epic-rail-browsers").click();
 
-  for (const id of ["terminals", "browsers", "simulators"]) {
-    await expect(
-      page.getByTestId(`epic-left-panel-section-${id}`),
-    ).toBeVisible();
-  }
-  await expect(page.getByTestId("split-resize-handle")).toHaveCount(2);
-  await shot(page, "three-member-stack");
+  await expect(
+    page.getByTestId("epic-left-panel-section-browsers"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("epic-left-panel-section-simulators"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("epic-left-panel-section-terminals"),
+  ).toHaveCount(0);
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(1);
+  await shot(page, "browsers-stack");
 });
 
 test("Browsers' Search browsers button opens the header search field", async ({
   page,
 }) => {
   await openColumn(page);
-  await page.getByTestId("epic-rail-terminals").click();
+  await page.getByTestId("epic-rail-browsers").click();
 
   await page.getByRole("button", { name: "Search browsers" }).click();
 
