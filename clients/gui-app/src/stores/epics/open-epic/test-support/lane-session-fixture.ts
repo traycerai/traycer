@@ -1,0 +1,437 @@
+/**
+ * The lane-arm stream factories a suite opens an epic session with.
+ *
+ * A session reaches its host through three lanes: `epic.status.subscribe`
+ * (permission, deletion, sync status), `epic.state.subscribe` (artifact rows,
+ * tombstones, comment threads, the task's title) and one `artifact.subscribe`
+ * per open body. The workspace context (repos, folders, `epicLight`) is the
+ * `epic.getWorkspaceContext` unary, and chat rows come from the record list
+ * (`applyChatRecords`), not from any lane. A suite serves a task through the
+ * same seams production reads, so the store under test is the lane-arm store.
+ *
+ * Two forms:
+ *
+ * - {@link silentLaneFactories}: lane support is declared, so the arm installs
+ *   at open, and no lane ever answers. Projection state is exactly what the
+ *   suite writes with `store.setState`.
+ * - {@link createLaneSessionDriver}: the same factories with each lane's latest
+ *   callbacks captured, so a suite serves a task ({@link LaneSessionDriver.serve})
+ *   and moves it on ({@link LaneSessionDriver.deliverStateDelta}).
+ *
+ * The `@1` stream factory these return throws: no suite opens `epic.subscribe`.
+ */
+import {
+  epicArtifactRecordSchema,
+  epicStateSubscribeServerFrameSchemaV17,
+  type EpicArtifactRecord,
+  type EpicCommentThreadRecord,
+  type EpicDeletedArtifactRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type {
+  ArtifactStreamClientFactory,
+  EpicStateStreamClientFactory,
+  EpicStatusStreamClientFactory,
+} from "@traycer-clients/shared/epic-lanes";
+import type {
+  EpicStateDeltaFrame,
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
+  EpicStatusSnapshotFrame,
+  EpicStatusStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type {
+  ChatRecordSummaryV17,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { EpicStreamClientFactory, OpenEpicStoreHandle } from "../store";
+import type {
+  EpicLaneSelectionSources,
+  EpicLaneUnaries,
+} from "../runtime/epic-replica-runtime";
+import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-composition";
+import { absentLaneUnaries } from "./absent-lane-unaries";
+import type { OpenedStoreForTest } from "./open-store-for-test";
+
+const retiredLegacyStreamFactory: EpicStreamClientFactory = () => {
+  throw new Error("epic.subscribe must not open: suites run on the lane arm");
+};
+
+const inertArtifactStreamFactory: ArtifactStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  close: () => undefined,
+});
+
+/** A role the status lane states, or `null` for "not known here". */
+export type LanePermissionRole = "owner" | "editor" | "viewer" | null;
+
+/** What a served task looks like on its status and records lanes. */
+export interface LaneTask {
+  readonly authorityEpoch: string;
+  readonly permissionRole: LanePermissionRole;
+  readonly title: string;
+  readonly artifactRecords: readonly EpicArtifactRecord[];
+  readonly deletedArtifacts: readonly EpicDeletedArtifactRecord[];
+  readonly commentThreads: readonly EpicCommentThreadRecord[];
+}
+
+/** An editor's live, empty task: the ordinary served task. */
+export function laneTask(overrides: Partial<LaneTask>): LaneTask {
+  return {
+    authorityEpoch: "epoch-1",
+    permissionRole: "editor",
+    title: "Lane task",
+    artifactRecords: [],
+    deletedArtifacts: [],
+    commentThreads: [],
+    ...overrides,
+  };
+}
+
+/** What one records-lane commit changes. */
+export interface LaneStateDelta {
+  readonly artifactUpserts: readonly EpicArtifactRecord[];
+  readonly artifactTombstones: readonly EpicDeletedArtifactRecord[];
+  readonly commentThreadUpserts: readonly EpicCommentThreadRecord[];
+  readonly commentThreadRemovals: EpicStateDeltaFrame["commentThreadRemovals"];
+  readonly epicMeta: EpicStateDeltaFrame["epicMeta"];
+}
+
+/** A commit that changes nothing, to spread the one change a case makes into. */
+export const NO_LANE_STATE_CHANGES: LaneStateDelta = {
+  artifactUpserts: [],
+  artifactTombstones: [],
+  commentThreadUpserts: [],
+  commentThreadRemovals: [],
+  epicMeta: null,
+};
+
+interface LaneArtifactSpecBase {
+  readonly id: string;
+  readonly title: string;
+  readonly parentId: string | null;
+  readonly revision: number;
+}
+
+export type LaneArtifactSpec =
+  | (LaneArtifactSpecBase & { readonly kind: "spec" | "review" })
+  | (LaneArtifactSpecBase & {
+      readonly kind: "ticket" | "story";
+      /** Todo 0, in progress 1, complete 2, cancelled 3. */
+      readonly status: 0 | 1 | 2 | 3;
+    });
+
+/** A markdown artifact row, parsed through the records lane's own schema. */
+export function laneArtifactRecord(spec: LaneArtifactSpec): EpicArtifactRecord {
+  const base = {
+    id: spec.id,
+    folderName: spec.id,
+    title: spec.title,
+    createdAt: 1000,
+    updatedAt: 1000,
+    createdManually: false,
+    parentId: spec.parentId,
+    revision: spec.revision,
+  };
+  return epicArtifactRecordSchema.parse(
+    spec.kind === "ticket" || spec.kind === "story"
+      ? { ...base, kind: spec.kind, assignee: "", status: spec.status }
+      : { ...base, kind: spec.kind },
+  );
+}
+
+/** A task's deletion state as the status lane states it. */
+export type LaneTaskDeletion = EpicStatusSnapshotFrame["deletion"];
+
+export const LIVE_TASK: LaneTaskDeletion = { state: "none" };
+
+/** The status lane's snapshot. */
+export function laneStatusSnapshot(input: {
+  readonly authorityEpoch: string;
+  readonly permissionRole: LanePermissionRole;
+  readonly deletion: LaneTaskDeletion;
+  /** The generation an editor's chat migration results belong to, if any. */
+  readonly chatMigrationGeneration: string | null;
+}): EpicStatusSnapshotFrame {
+  const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch: input.authorityEpoch,
+    securityEpoch: 1,
+    permissionRole: input.permissionRole,
+    cloudSyncStatus: "connected",
+    // Stated, because this lane always speaks the durability legs: an omitted
+    // `durability` is the wire's UNKNOWN, and the sync pill refuses its green
+    // claim over that.
+    durability: "cloud",
+    dirty: false,
+    migration: null,
+    deletion: input.deletion,
+    ...(input.chatMigrationGeneration === null
+      ? {}
+      : { chatMigrationGeneration: input.chatMigrationGeneration }),
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a status snapshot, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+/** The records lane's snapshot, every row replaced. */
+export function laneStateSnapshot(input: {
+  readonly authorityEpoch: string;
+  readonly basis: "cold" | "authorityEpochChanged";
+  readonly position: number;
+  readonly title: string;
+  readonly artifactRecords: readonly EpicArtifactRecord[];
+  readonly deletedArtifacts: readonly EpicDeletedArtifactRecord[];
+  readonly commentThreads: readonly EpicCommentThreadRecord[];
+}): EpicStateSnapshotFrame {
+  const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch: input.authorityEpoch,
+    basis: input.basis,
+    position: input.position,
+    reconciledWithCloud: true,
+    artifactRecords: input.artifactRecords,
+    deletedArtifacts: input.deletedArtifacts,
+    commentThreads: input.commentThreads,
+    epicMeta: { revision: 1, meta: { title: input.title, updatedAt: 1000 } },
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a state snapshot, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+export interface ListedChatSpec {
+  readonly chatId: string;
+  readonly title: string;
+  readonly parentChatId: string | null;
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  /** Whether the chat's transcript lives in the task document. */
+  readonly docResident: boolean;
+}
+
+/** A chat row as `epic.listChatRecords` lists it. */
+export function listedChatRecord(spec: ListedChatSpec): ChatRecordSummaryV17 {
+  return {
+    chatId: spec.chatId,
+    ownerUserId: spec.ownerUserId,
+    originHostId: spec.originHostId,
+    title: spec.title,
+    isTitleEditedByUser: false,
+    parentChatId: spec.parentChatId,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: spec.docResident,
+    evicted: false,
+    pendingMove: false,
+    head: null,
+  };
+}
+
+/**
+ * Lists `rows` to the session, through the store entry an `epic.listChatRecords`
+ * answer reaches, and marks the list authoritative.
+ */
+export function listChatRecords(
+  handle: OpenEpicStoreHandle,
+  rows: readonly CompatibleChatRecordSummary[],
+): void {
+  const state = handle.store.getState();
+  state.applyChatRecords(rows, null);
+  state.markChatRecordListAuthoritative();
+}
+
+/**
+ * Lane unaries whose `epic.getWorkspaceContext` answers `context`. The others
+ * reject, as {@link absentLaneUnaries} does.
+ */
+export function answeringWorkspaceContext(
+  context: EarlyMetaEpic,
+): EpicLaneUnaries {
+  return {
+    ...absentLaneUnaries(),
+    getWorkspaceContext: () => Promise.resolve(context),
+  };
+}
+
+/** A workspace context with no repos or folders, naming the task `title`. */
+export function emptyWorkspaceContext(input: {
+  readonly epicId: string;
+  readonly title: string;
+  readonly permissionRole: LanePermissionRole;
+}): EarlyMetaEpic {
+  return {
+    epicLight: {
+      id: input.epicId,
+      title: input.title,
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "lane-session-fixture",
+      version: "1",
+    },
+    permissionRole: input.permissionRole,
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+  };
+}
+
+function laneSelection(
+  unaries: EpicLaneUnaries,
+  statusFactory: EpicStatusStreamClientFactory,
+  stateFactory: EpicStateStreamClientFactory,
+): EpicLaneSelectionSources {
+  return {
+    // Declared, as a local host's resolved manifest declares it: the arm
+    // installs at open rather than through the status-lane probe.
+    support: () => "supported",
+    subscribeSupport: () => () => {},
+    unaries,
+    statusStreamClientFactory: statusFactory,
+    stateStreamClientFactory: stateFactory,
+    artifactStreamClientFactory: inertArtifactStreamFactory,
+  };
+}
+
+/** Lane factories whose lanes never answer. */
+export function silentLaneFactories(): EpicRuntimeStreamFactories {
+  return {
+    streamClientFactory: retiredLegacyStreamFactory,
+    laneSelection: laneSelection(
+      absentLaneUnaries(),
+      () => ({ close: () => undefined }),
+      () => ({ close: () => undefined }),
+    ),
+  };
+}
+
+export interface LaneSessionDriver {
+  readonly factories: EpicRuntimeStreamFactories;
+  /**
+   * Opens the status and records sockets and serves `task` on both: the status
+   * snapshot, then a cold records snapshot at position 0.
+   */
+  serve(task: LaneTask): void;
+  /** One commit on the records lane, at the next position. */
+  deliverStateDelta(delta: LaneStateDelta): void;
+  /** The latest status-lane callbacks; throws before the lane opened. */
+  statusCallbacks(): EpicStatusStreamCallbacks;
+  /** The latest records-lane callbacks; throws before the lane opened. */
+  stateCallbacks(): EpicStateStreamCallbacks;
+}
+
+/** A session opened over a {@link LaneSessionDriver}, with the driver. */
+export interface LaneServedSession {
+  readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
+}
+
+export function createLaneSessionDriver(options: {
+  readonly unaries: EpicLaneUnaries;
+  /**
+   * Called each time the session opens its records lane with the status lane
+   * already open: at the arm's install, and again on every re-dial.
+   */
+  readonly onLanesOpened: ((epicId: string) => void) | null;
+}): LaneSessionDriver {
+  let status: EpicStatusStreamCallbacks | null = null;
+  let state: EpicStateStreamCallbacks | null = null;
+  let authorityEpoch: string | null = null;
+  let position = 0;
+
+  function statusCallbacks(): EpicStatusStreamCallbacks {
+    if (status === null) throw new Error("the status lane has not opened");
+    return status;
+  }
+
+  function stateCallbacks(): EpicStateStreamCallbacks {
+    if (state === null) throw new Error("the records lane has not opened");
+    return state;
+  }
+
+  return {
+    factories: {
+      streamClientFactory: retiredLegacyStreamFactory,
+      laneSelection: laneSelection(
+        options.unaries,
+        (_epicId, callbacks) => {
+          status = callbacks;
+          return { close: () => undefined };
+        },
+        (epicId, callbacks) => {
+          state = callbacks;
+          if (status !== null) options.onLanesOpened?.(epicId);
+          return { close: () => undefined };
+        },
+      ),
+    },
+    serve(task) {
+      const statusLane = statusCallbacks();
+      const stateLane = stateCallbacks();
+      authorityEpoch = task.authorityEpoch;
+      position = 0;
+      statusLane.onConnectionStatus("open", null, null, null);
+      stateLane.onConnectionStatus("open", null, null, null);
+      statusLane.onSnapshot(
+        laneStatusSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          permissionRole: task.permissionRole,
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+        true,
+      );
+      stateLane.onSnapshot(
+        laneStateSnapshot({
+          authorityEpoch: task.authorityEpoch,
+          basis: "cold",
+          position,
+          title: task.title,
+          artifactRecords: task.artifactRecords,
+          deletedArtifacts: task.deletedArtifacts,
+          commentThreads: task.commentThreads,
+        }),
+      );
+    },
+    deliverStateDelta(delta) {
+      if (authorityEpoch === null) throw new Error("no task is served yet");
+      position += 1;
+      const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+        kind: "delta",
+        hasBinaryPayload: false,
+        authorityEpoch,
+        seq: position,
+        ...delta,
+      });
+      if (parsed.kind !== "delta") {
+        throw new Error(`expected a state delta, got ${parsed.kind}`);
+      }
+      stateCallbacks().onDelta(parsed);
+    },
+    statusCallbacks,
+    stateCallbacks,
+  };
+}

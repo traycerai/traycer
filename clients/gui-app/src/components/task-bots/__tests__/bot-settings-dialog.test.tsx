@@ -347,7 +347,7 @@ function mountScenario(scenario: Scenario): Mounted {
       ? { ...withoutDescription, "epic.setChatDescription": describe }
       : withoutDescription,
   );
-  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
   seedTask(epic.store, chats, scenario.notInTree);
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
   // The bot's chat platforms: none connected, so the Channels section adds

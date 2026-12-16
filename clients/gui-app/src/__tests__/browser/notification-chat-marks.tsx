@@ -1,7 +1,6 @@
 import { type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { NotificationRow } from "@/components/notifications/notification-row";
@@ -85,13 +84,8 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("thread", "Side thread", { chatKind: "thread", threadOf: "bot" }),
 ];
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -112,7 +106,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -120,8 +113,7 @@ if (OPEN) {
   const session = openFixtureSession({
     epicId: EPIC_ID,
     userId: OWNER_ID,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(),
   });
   handleHostIds.set(session, HOST_ID);
   session.store.setState({

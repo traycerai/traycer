@@ -33,12 +33,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -312,8 +312,8 @@ describe("/epics/$epicId/$tabId route", () => {
 
   it("adapts an existing tab route without creating another tab body", async () => {
     seedOpenEpicTab();
-    const streams: ControlledTestEpicStream[] = [];
-    installTestLegacyEpicStreamFactory(streams);
+    const sessions: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(sessions);
     const { client, requester } = createNamedComputerRequester();
     routeClient = client;
     installHostConnectionRegistrySource({
@@ -338,9 +338,9 @@ describe("/epics/$epicId/$tabId route", () => {
       openTestEpicTab(TAB_ID, EPIC_ID, "Loop Test Epic");
       controller.attachSurface(EPIC_ID, TAB_ID);
     });
-    await waitFor(() => expect(streams).toHaveLength(1));
-    const stream = streams[0];
-    act(() => deliverTestLegacyEpicSnapshot(stream, "room-route-existing"));
+    await waitFor(() => expect(sessions).toHaveLength(1));
+    const session = sessions[0];
+    act(() => serveTestLaneEpicTask(session));
     await waitFor(() => {
       const snapshot = controller.readTabSnapshot(EPIC_ID, TAB_ID);
       expect(snapshot.presentation).toMatchObject({
@@ -364,10 +364,11 @@ describe("/epics/$epicId/$tabId route", () => {
     expect(state.openTabOrder).toEqual([TAB_ID]);
     expect(Object.keys(state.tabsById)).toEqual([TAB_ID]);
     await waitFor(() => expect(recordViewed).toHaveBeenCalledTimes(1));
+    // The served task states it is durable in the cloud.
     expect(recordViewed).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       isLocalHome: false,
-      refreshAccountHistory: false,
+      refreshAccountHistory: true,
     });
   });
 

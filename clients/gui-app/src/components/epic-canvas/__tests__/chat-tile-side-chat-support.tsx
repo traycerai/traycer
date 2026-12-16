@@ -59,7 +59,7 @@ function chatRow(
     archived: false,
     archivedAt: null,
     runSettingsSummary: "claude",
-    revision: 1,
+    revision: 2,
     visibility: "private",
     origin: "own",
     docResident: false,

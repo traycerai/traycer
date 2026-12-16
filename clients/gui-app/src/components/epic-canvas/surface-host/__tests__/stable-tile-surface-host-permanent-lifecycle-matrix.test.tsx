@@ -23,7 +23,6 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
@@ -56,7 +55,10 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   EpicCanvasState,
@@ -96,7 +98,10 @@ import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/sta
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { getChatsMap } from "@/stores/epics/open-epic/projection-helpers";
+import {
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
@@ -292,9 +297,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "host-test",
 }));
 
-// This matrix uses a live Y.Doc as the local projection. The deletion row
-// additionally needs an answered cloud plane so doc absence is authoritative
-// under the same two-plane gate production uses.
+// The deletion row needs an answered cloud plane so record-list absence is
+// authoritative under the same two-plane gate production uses.
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -401,76 +405,37 @@ const CHAT_RUN_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-function buildChatYMap(chat: EpicCanvasTileRef): Y.Map<unknown> {
-  const name = chat.name;
-  const chatMap = new Y.Map<unknown>();
-  chatMap.set("id", chat.id);
-  chatMap.set("title", name);
-  chatMap.set("parentId", null);
-  chatMap.set("createdAt", 0);
-  chatMap.set("updatedAt", 0);
-  const messages = new Y.Array<unknown>();
-  messages.push([{ role: "user", content: `${name} seed`, timestamp: 1 }]);
-  chatMap.set("messages", messages);
-  return chatMap;
-}
+const CHAT_ROWS = ALL_CHATS.map((chat) =>
+  listedChatRecord({
+    chatId: chat.id,
+    title: chat.name,
+    parentChatId: null,
+    ownerUserId: "owner-1",
+    originHostId: HOST_ID,
+    docResident: true,
+  }),
+);
 
-function seedDocWithChats(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chatsMap = new Y.Map<unknown>();
-  for (const chat of ALL_CHATS) {
-    chatsMap.set(chat.id, buildChatYMap(chat));
-  }
-  epic.set("title", "Lifecycle Matrix Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chatsMap);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Lifecycle Matrix Epic",
+  artifactRecords: [],
+  chats: CHAT_ROWS,
+};
 
-/**
- * Edit the root replica through the root-state PORT.
- *
- * A registry handle is a production handle and has no `Y.Doc` - the replica is
- * on the worker thread. So: decode the current state, mutate the decoded copy,
- * and send back only the DIFF as a local edit. The diff is what keeps the edit
- * on the replica's own lineage; applying a freshly-built document instead
- * would merge a second, independently-created `chats` map beside the real one.
- */
-async function editLiveRootDoc(mutate: (root: Y.Doc) => void): Promise<void> {
+function listChatRows(rows: typeof CHAT_ROWS): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("expected a live epic session handle");
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, await handle.encodeRootState());
-  const before = Y.encodeStateVector(scratch);
-  mutate(scratch);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(scratch, before), true);
-  scratch.destroy();
+  listChatRecords(handle, rows);
 }
 
-/**
- * Mutation-check / row 13 helper: remote-delete a chat by removing its entry
- * from the chats map of the live epic Y.Doc.
- */
-async function deleteChatFromLiveDoc(chatId: string): Promise<void> {
-  await editLiveRootDoc((root) => {
-    const chatsMap = getChatsMap(root);
-    if (chatsMap === null) throw new Error("expected a live chats map");
-    chatsMap.delete(chatId);
-  });
+/** Row 13: the record list answers without the chat, as a remote delete does. */
+function deleteChatFromRecordList(chatId: string): void {
+  listChatRows(CHAT_ROWS.filter((row) => row.chatId !== chatId));
 }
 
-function markChatRecordListAuthoritative(): void {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error("expected a live epic session handle");
-  handle.store.getState().markChatRecordListAuthoritative();
-}
-
-/** Row 13 recovery: re-insert a fresh Y.Map entry for the chat. */
-async function restoreChatToLiveDoc(chat: EpicCanvasTileRef): Promise<void> {
-  await editLiveRootDoc((root) => {
-    const chatsMap = getChatsMap(root);
-    if (chatsMap === null) throw new Error("expected a live chats map");
-    chatsMap.set(chat.id, buildChatYMap(chat));
-  });
+/** Row 13 recovery: the record list answers with the chat again. */
+function restoreChatToRecordList(): void {
+  listChatRows(CHAT_ROWS);
 }
 
 const LEGEND_LIST_HEADER_PX = 40;
@@ -715,7 +680,7 @@ beforeEach(() => {
   chatTileLifecycle.mounts.clear();
   chatTileLifecycle.unmounts.clear();
   resetSurfaceHostModules();
-  epicHarness.install(seedDocWithChats, "editor");
+  epicHarness.install(SEED, "editor");
   chatHarness.install();
 });
 
@@ -2021,11 +1986,10 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(mountCount(CHAT_TRACKED.instanceId)).toBe(1);
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
 
-    await act(async () => {
-      // Cloud absence is the successful empty mock above; answer the local
-      // record plane too before using doc absence as deletion evidence.
-      markChatRecordListAuthoritative();
-      await deleteChatFromLiveDoc(CHAT_TRACKED.id);
+    act(() => {
+      // Cloud absence is the successful empty mock above; the record plane
+      // answers without the chat, which is the deletion evidence.
+      deleteChatFromRecordList(CHAT_TRACKED.id);
     });
 
     await waitFor(() => {
@@ -2036,8 +2000,8 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     });
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(1);
 
-    await act(async () => {
-      await restoreChatToLiveDoc(CHAT_TRACKED);
+    act(() => {
+      restoreChatToRecordList();
     });
 
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);

@@ -324,7 +324,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       [],
     );
 
-  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
   const canvas = useEpicCanvasStore.getState();
   const tabId =
     canvas.resolveTabIdForEpic(TASK_ID) ?? canvas.openEpicTab(TASK_ID, "Task");
