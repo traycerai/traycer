@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   isLeftPanelSwitchedOff,
   useLeftPanelStore,
@@ -57,7 +59,10 @@ function TaskRailBotsScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { epicId, tabId } = props;
-  const sessionHostId = useOpenEpicHandle().hostId;
+  const handle = useMaybeOpenEpicHandle();
+  const handoff = useNewTaskHandoff(epicId);
+  const sessionHostId =
+    handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);

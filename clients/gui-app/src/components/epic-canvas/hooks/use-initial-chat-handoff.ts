@@ -2,7 +2,7 @@ import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
-import { useEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { displayTitle } from "@/lib/display-title";
 import type {
@@ -30,6 +30,7 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
+  selectNewTaskHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
@@ -42,6 +43,7 @@ import {
   type ChatTitleKind,
 } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**
@@ -93,9 +95,12 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     () => ({ hostId: canvasHostId, userId, epicId }),
     [canvasHostId, epicId, userId],
   );
-  const handoff = useInitialChatHandoffStore((state) =>
-    selectInitialChatHandoff(state, scope),
-  );
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handoff = useInitialChatHandoffStore((state) => {
+    return sessionReady
+      ? selectInitialChatHandoff(state, scope)
+      : selectNewTaskHandoff(state, epicId, userId);
+  });
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();
   const connectionStatus = useEpicConnectionStatus();
@@ -149,21 +154,24 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // projects, the task panel's reading of a chat with no parent - which is
   // what a handoff creates - names it. Selected as the kind alone, so a change
   // to another chat of the task re-renders this only when the kind moves.
-  const projectedChatTitleKind = useMaybeEpicStore<ChatTitleKind>((state) => {
-    if (projectedChat !== null)
-      return chatTitleKind(projectedChat, taskChatCensus(state));
-    if (handoffChatId === null) return "chat";
-    return chatTitleKind(
-      {
-        id: handoffChatId,
-        parentId: null,
-        createdAt: 0,
-        updatedAt: 0,
-        archivedAt: null,
-      },
-      taskChatCensus(state),
-    );
-  }, "chat");
+  const projectedChatTitleKind = useMaybeEpicStore<ChatTitleKind>(
+    (state) => {
+      if (projectedChat !== null)
+        return chatTitleKind(projectedChat, taskChatCensus(state));
+      if (handoffChatId === null) return "chat";
+      return chatTitleKind(
+        {
+          id: handoffChatId,
+          parentId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          archivedAt: null,
+        },
+        taskChatCensus(state),
+      );
+    },
+    handoffOpensNewTask ? "bot" : "chat",
+  );
   const adoptableChatId = adoptableChat?.id ?? null;
 
   // Bounded wait for the folded chat to exist at all. The tab is eager-opened
@@ -259,7 +267,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // handoff has a chatId, and mark/unmark `pendingCreateArtifactIds` based
   // on whether the projection has caught up. Single effect so the mark and
   // its inverse can never race within the same commit.
-  useEffect(() => {
+  useLayoutEffect(() => {
     runCanvasHandoffTransition({
       tileHostId: handoffTileHostId,
       handoffChatId,

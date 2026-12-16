@@ -1,3 +1,4 @@
+import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import {
   useCallback,
   useEffect,
@@ -137,20 +138,23 @@ export function SimulatorCreatePicker(props: {
   readonly onOpened: (() => void) | null;
   readonly testId: string;
 }) {
+  const opening = useTaskAwaitingFirstSession(props.epicId);
   const placement = useColumnOverlayPlacement("row");
   const [open, setOpen] = useState(false);
+  const pickerOpen = open && !opening;
   const { onOpened } = props;
   const onPicked = useCallback(() => {
     setOpen(false);
     onOpened?.();
   }, [onOpened]);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={pickerOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           type="button"
           variant="muted"
           size="icon-sm"
+          disabled={opening}
           aria-label="Add simulator"
           data-testid={props.testId}
         >
