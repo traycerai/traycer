@@ -2041,7 +2041,10 @@ export function createScreencastController(options: {
    */
   const retireHeldTyping = (why: TypingRetirement): boolean => {
     if (!isEdge(why)) return false;
-    if (why.kind === "arm" && !why.keepsField)
+    // Before any sample names a field, a key that changes no text names none
+    // either: the edge retires it with the text, or the first sample would
+    // send it to the field it names (`takeKeptInput`).
+    if ((why.kind === "arm" && !why.keepsField) || textField === null)
       return dropHeldTyping(0, false, new Set());
     const drafted = isMirroring()
       ? fieldMirror.draftReads(lastSentEditSeq)
@@ -2901,8 +2904,9 @@ export function createScreencastController(options: {
 
   /**
    * Nothing typed against the field as it was carries into `frame`, its
-   * first sample included: unsent typing is cut, held typing with no
-   * identity retired, and an unbound word refused through its own end.
+   * first sample included, beyond the input `takeKeptInput` took: unsent
+   * typing is cut, held typing with no identity retired, and an unbound word
+   * refused through its own end.
    * Typing that names no field waits on for wherever focus is
    * (`retiresFromGrant`), and a desktop word keeps to its own target.
    * Answers whether typing was dropped.
@@ -2938,16 +2942,36 @@ export function createScreencastController(options: {
    * and navigation held behind them go there too, as themselves, naming no
    * field, and their reads are dropped. Across a reconnect they were made
    * against a field the page never confirmed, and go with it, as they do
-   * when the refusal names another document, target or mode. Answers that
-   * input, taken out of the field's queue.
+   * when the refusal names another document, target or mode.
    */
-  const takeInputPastRefusal = (frame: TextField): HeldFieldAction[] => {
-    if (
-      frame.refusedSeq === null ||
-      fieldTargetChanged(frame) ||
-      fieldMirror.awaitsNewSubscription() ||
-      fieldMirror.dropsTyping(frame, lastSentEditSeq)
-    )
+  const keepsInputPastRefusal = (frame: TextField): boolean =>
+    frame.refusedSeq !== null &&
+    !fieldTargetChanged(frame) &&
+    !fieldMirror.awaitsNewSubscription() &&
+    !fieldMirror.dropsTyping(frame, lastSentEditSeq);
+
+  /**
+   * What was typed into the focused field before the stream's first sample
+   * waits for it (`mirrorReadyToSend`), keys and committed words alike. A
+   * first sample that names a target, with that field still focused under a
+   * live arm on a stream that did not redial, names the field it was typed
+   * for: a navigation, a URL change, a loss of access, a dialog or a lost arm
+   * in between retired it at its own edge, and a press made since waits
+   * behind it in the grant queue. It goes there, in order, as itself, naming
+   * no field. Input held for any other reason is not this.
+   */
+  const keepsInputBeforeFirstSample = (frame: TextField): boolean =>
+    textField === null &&
+    !mirrorReadyToSend &&
+    frame.targetToken !== null &&
+    fieldIsFocused() &&
+    activeArmEpoch !== null &&
+    !typingWaitsForGrant() &&
+    !fieldMirror.awaitsNewSubscription();
+
+  /** Answers the held input that still goes, taken out of the field's queue. */
+  const takeKeptInput = (frame: TextField): HeldFieldAction[] => {
+    if (!keepsInputPastRefusal(frame) && !keepsInputBeforeFirstSample(frame))
       return [];
     const held = heldFieldActions.filter((action) => action.kind === "input");
     heldFieldActions = [];
@@ -2962,7 +2986,7 @@ export function createScreencastController(options: {
     let lost = settleResumeFocus();
     // A refusal leaves the field as the page holds it, like a new target.
     const changed = fieldTargetChanged(frame) || frame.refusedSeq !== null;
-    const keptInput = takeInputPastRefusal(frame);
+    const keptInput = takeKeptInput(frame);
     if (changed) lost = leaveFieldState(frame) || lost;
     else flushFieldSelection();
     // A notice outlives its field only into the first sample after a reset.

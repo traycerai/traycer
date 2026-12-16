@@ -1681,7 +1681,8 @@ const EDGE_PLACES: readonly EdgePlace[] = [
     identity: "unidentified",
     focusedByTap: true,
     // The press waits behind the keys; the first sample that names the field
-    // retires them, and tells then.
+    // sends them as themselves when nothing waits behind a press, and otherwise
+    // retires them and tells then.
     tellsAtEdge: (edge) => edge !== "press",
     build: () => {
       const mounted = unclassifiedPhone();
@@ -1698,6 +1699,18 @@ const EDGE_PLACES: readonly EdgePlace[] = [
       // The reader going away is keys mode, not a new target: the held keys go
       // at once as keys mode types them.
       if (edge === "readerCycle")
+        return {
+          frames: [
+            "key rawKeyDown KeyK",
+            "key char KeyK",
+            "key keyUp KeyK",
+            ...ARROW,
+          ],
+          told: 0,
+        };
+      // The first sample that names a target sends what was typed before it,
+      // in order, naming no field.
+      if (edge === "firstSample")
         return {
           frames: [
             "key rawKeyDown KeyK",
@@ -1963,6 +1976,29 @@ describe("every edge retires the typing a place holds", () => {
       }
     }
   }
+});
+
+describe("typing made before the field's first sample", () => {
+  it("sends a word committed before the first sample as its own text, in order, and tells nothing", () => {
+    const mounted = unclassifiedPhone();
+    fireEvent.compositionStart(mounted.imeInput);
+    mounted.imeInput.value = "hi";
+    fireEvent.compositionEnd(mounted.imeInput, { data: "hi" });
+    expect(traceOf(mounted)).toEqual({ frames: [], told: 0 });
+
+    mounted.controller.noteTextField(FIRST_MIRRORED);
+
+    expect(traceOf(mounted)).toEqual({ frames: ["text hi"], told: 0 });
+  });
+
+  it("drops a key typed before a first sample that names no target, and tells once", () => {
+    const mounted = unclassifiedPhone();
+    physical(mounted, { key: "k", code: "KeyK", value: "k", caret: 1 });
+
+    mounted.controller.noteTextField(NO_TARGET);
+
+    expect(traceOf(mounted)).toEqual(DROPPED);
+  });
 });
 
 describe("the keyboard closing, the text-focus handoff and a key at a non-edge", () => {
