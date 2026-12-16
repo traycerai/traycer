@@ -10,6 +10,9 @@ import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 /**
  * `text`, a message's plain text, with each mention in it read as its name
@@ -22,32 +25,75 @@ export function useMentionNamesInText(
   marks: MentionLineMarks,
 ): string {
   const epicIdsKey = mentionedEpicIds(text).join(" ");
+  const artifactsKey = mentionedArtifacts(text)
+    .map((mention) => `${mention.epicId}${KEY_PART}${mention.artifactId}`)
+    .join(KEY_ENTRY);
   const subscribe = useCallback(
     (listener: () => void): (() => void) => {
       if (epicIdsKey.length === 0) return () => undefined;
       const epicIds = epicIdsKey.split(" ");
-      const registry = getOpenEpicRegistry();
-      let unsubscribeStores: ReadonlyArray<() => void> = [];
-      const bindStores = (): void => {
-        for (const unsubscribe of unsubscribeStores) unsubscribe();
-        unsubscribeStores = epicIds.flatMap((epicId) => {
-          const handle = registry.peek(epicId);
-          return handle === null ? [] : [handle.store.subscribe(listener)];
+      const artifacts = artifactsKey
+        .split(KEY_ENTRY)
+        .filter((entry) => entry.length > 0)
+        .map((entry): ArtifactMention => {
+          const cut = entry.indexOf(KEY_PART);
+          return {
+            epicId: entry.slice(0, cut),
+            artifactId: entry.slice(cut + KEY_PART.length),
+          };
         });
+      const registry = getOpenEpicRegistry();
+      const controller = getEpicSessionController();
+      let boundTo: ReadonlyArray<object | null> = [];
+      let unbindStores: ReadonlyArray<() => void> = [];
+      const bindStores = (): boolean => {
+        const handles = epicIds.map((epicId) => registry.peek(epicId));
+        const indexSessions = epicIds.map((epicId) =>
+          controller.readArtifactIndexSession(epicId),
+        );
+        const next = [...handles, ...indexSessions];
+        if (
+          next.length === boundTo.length &&
+          next.every((bound, index) => bound === boundTo[index])
+        ) {
+          return false;
+        }
+        for (const unbind of unbindStores) unbind();
+        boundTo = next;
+        unbindStores = epicIds.flatMap((epicId, index) => {
+          const handle = handles[index];
+          const bound =
+            handle === null ? [] : [handle.store.subscribe(listener)];
+          // A task read through the index lane names its artifacts from
+          // their pins, held while the text is shown.
+          const indexSession = indexSessions[index];
+          if (indexSession === null) return bound;
+          const pins = artifacts
+            .filter((mention) => mention.epicId === epicId)
+            .map((mention) =>
+              indexSession.acquirePin(mention.artifactId, "row"),
+            );
+          return [...bound, indexSession.store.subscribe(listener), ...pins];
+        });
+        return true;
       };
       bindStores();
-      // A task opened or closed here changes the names without any store
-      // this holds emitting.
+      // A task opened or closed here, or its index session opening, changes
+      // the names without any store this holds emitting.
       const unsubscribeRegistry = registry.subscribe(() => {
         bindStores();
         listener();
       });
+      const unsubscribeController = controller.subscribe(() => {
+        if (bindStores()) listener();
+      });
       return () => {
         unsubscribeRegistry();
-        for (const unsubscribe of unsubscribeStores) unsubscribe();
+        unsubscribeController();
+        for (const unbind of unbindStores) unbind();
       };
     },
-    [epicIdsKey],
+    [epicIdsKey, artifactsKey],
   );
   const getSnapshot = useCallback(
     () => mentionNamesInText(text, OPEN_TASK_NAMES, marks),
@@ -56,8 +102,57 @@ export function useMentionNamesInText(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+/** Separators for the mentions key; no task or artifact id holds them. */
+const KEY_PART = "\u0000";
+const KEY_ENTRY = "\u0001";
+
 function openTask(epicId: string): OpenEpicState | null {
   return getOpenEpicRegistry().peek(epicId)?.store.getState() ?? null;
+}
+
+interface ArtifactMention {
+  readonly epicId: string;
+  readonly artifactId: string;
+}
+
+/** The artifact mentions in `text`, in the order they are read. */
+function mentionedArtifacts(text: string): ReadonlyArray<ArtifactMention> {
+  const found: ArtifactMention[] = [];
+  mentionNamesInText(
+    text,
+    {
+      chatTitle: () => null,
+      artifactTitle: (epicId, artifactId) => {
+        found.push({ epicId, artifactId });
+        return null;
+      },
+      taskTitle: () => null,
+    },
+    "kept",
+  );
+  return found;
+}
+
+/**
+ * An artifact's title from its pin in a task read through the index lane: a
+ * live one's, a deleted one's as it was, or while it waits the last one
+ * heard; `null` for none.
+ */
+function pinnedArtifactTitle(
+  indexSession: ArtifactIndexSession,
+  artifactId: string,
+): string | null {
+  const view = readArtifactPin(indexSession, artifactId, "row");
+  const answer = view.state === "pending" ? view.previous : view;
+  if (answer === null) return null;
+  switch (answer.state) {
+    case "live":
+      return displayTitle(answer.row.artifact.title, answer.row.artifact.kind);
+    case "deleted":
+      return displayTitle(answer.marker.title, answer.marker.kind);
+    case "unknownId":
+      return null;
+  }
 }
 
 /**
@@ -91,7 +186,12 @@ const OPEN_TASK_NAMES: MentionNameLookup = {
   },
   artifactTitle: (epicId, artifactId) => {
     const task = openTask(epicId);
-    return task === null ? null : artifactTitleIn(task, artifactId);
+    if (task === null) return null;
+    const indexSession =
+      getEpicSessionController().readArtifactIndexSession(epicId);
+    return indexSession === null
+      ? artifactTitleIn(task, artifactId)
+      : pinnedArtifactTitle(indexSession, artifactId);
   },
   taskTitle: (epicId) => {
     const task = openTask(epicId);

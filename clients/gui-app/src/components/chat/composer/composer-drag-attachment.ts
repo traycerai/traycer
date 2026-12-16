@@ -21,7 +21,10 @@ import {
   chatMentionableInBox,
   taskChatMentionEntry,
 } from "@/components/chat/composer/picker/task-bot-mention-entries";
-import { currentEpicArtifactMentionEntry } from "@/components/chat/composer/picker/use-mention-items";
+import {
+  currentEpicArtifactMentionEntry,
+  type MentionedArtifact,
+} from "@/components/chat/composer/picker/use-mention-items";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { mentionPathFields } from "@/lib/composer/mentions/search-path-suggestions";
@@ -31,6 +34,13 @@ import type {
   PathKind,
 } from "@/lib/composer/types";
 import { epicTreeRecordForNodeId } from "@/lib/epic-selectors";
+import { displayTitle } from "@/lib/display-title";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  indexArtifactStatus,
+  liveIndexArtifact,
+} from "@/stores/epics/artifact-index/pinned-artifact";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -57,9 +67,9 @@ export interface ComposerMentionDropBox {
 }
 
 /**
- * An artifact the task's store holds, as the @-menu lists it. One it does
- * not hold (a chip in a message, say, for an artifact this window has not
- * loaded) keeps the name the source carries.
+ * An artifact the task holds, as the @-menu lists it. One it does not hold (a
+ * chip in a message, say, for an artifact this window has not loaded) keeps
+ * the name the source carries.
  */
 function artifactMention(
   epicId: string,
@@ -71,13 +81,10 @@ function artifactMention(
 ): MentionAttachment | null {
   const handle = getOpenEpicRegistry().peek(epicId);
   const state = handle === null ? null : handle.store.getState();
-  if (state !== null && Object.hasOwn(state.artifacts.byId, artifact.id)) {
+  const held = state === null ? null : heldArtifact(epicId, state, artifact.id);
+  if (state !== null && held !== null) {
     return mentionAttachmentFromSuggestion(
-      currentEpicArtifactMentionEntry(
-        state.artifacts.byId[artifact.id],
-        epicId,
-        state.epic.title,
-      ),
+      currentEpicArtifactMentionEntry(held, epicId, state.epic.title),
     );
   }
   return {
@@ -101,6 +108,37 @@ function artifactMention(
     botTrunkChatId: null,
     status: null,
   };
+}
+
+/**
+ * The artifact as the task holds it now: its live pin's row where the task is
+ * read through the index lane (a drag reads it at once, so only a pin some
+ * surface already holds answers), else its projection.
+ */
+function heldArtifact(
+  epicId: string,
+  state: OpenEpicState,
+  artifactId: string,
+): MentionedArtifact | null {
+  const indexSession =
+    getEpicSessionController().readArtifactIndexSession(epicId);
+  if (indexSession === null) {
+    return Object.hasOwn(state.artifacts.byId, artifactId)
+      ? state.artifacts.byId[artifactId]
+      : null;
+  }
+  const artifact = liveIndexArtifact(
+    readArtifactPin(indexSession, artifactId, "row"),
+  );
+  return artifact === null
+    ? null
+    : {
+        id: artifact.id,
+        kind: artifact.kind,
+        title: artifact.title,
+        status: indexArtifactStatus(artifact),
+        updatedAt: artifact.updatedAt,
+      };
 }
 
 /**
@@ -200,6 +238,19 @@ function sidebarNodeMention(
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
+  // An artifact row of a task read through the index lane: its pin, held by
+  // whatever shows the row.
+  if (
+    getEpicSessionController().readArtifactIndexSession(source.epicId) !== null
+  ) {
+    const held = heldArtifact(source.epicId, state, source.nodeId);
+    if (held === null || !isEpicArtifactKind(held.kind)) return null;
+    return artifactMention(source.epicId, {
+      id: held.id,
+      type: held.kind,
+      name: displayTitle(held.title, held.kind),
+    });
+  }
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
   if (record === null || record.hostId !== source.hostId) return null;
   if (!isEpicArtifactKind(record.type)) return null;

@@ -45,7 +45,13 @@ import {
   tileIntent,
   type TileOpenGesture,
 } from "@/lib/canvas/tile-open/intent";
-import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import {
+  epicNodeRefForIndexArtifact,
+  epicNodeRefForNodeId,
+} from "@/lib/epic-selectors";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
   highlightSegmentsFromByteRanges,
   type SnippetByteRange,
@@ -70,6 +76,10 @@ import {
   deriveArtifactSearchStatusMessage,
   useArtifactSearchResults,
 } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
+import {
+  READ_STATE_UNAVAILABLE_DESCRIPTION,
+  READ_STATE_UNAVAILABLE_TITLE,
+} from "@/components/epic-canvas/sidebar/read-state-unavailable-copy";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
 import {
   usePanelHeaderSearchOpen,
@@ -246,6 +256,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
+    readFilterUnavailable,
     isFetching,
     refetch,
   } = useArtifactSearchResults({ epicId, debouncedQuery });
@@ -263,28 +274,43 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const { openTile } = useEpicTileNavigation();
   const surface = useArtifactTreeSurface();
   const [staleArtifactId, setStaleArtifactId] = useState<string | null>(null);
+  const indexSession = useArtifactIndexSession();
+  const requestPin = useArtifactPinRequest(indexSession);
 
   const openHit = useCallback(
     (hit: SearchArtifactHit, gesture: TileOpenGesture) => {
-      // Re-resolve the hit against the authoritative Y.Doc projection rather
-      // than the disk mirror it was found in: a stale / deleted hit resolves to
-      // `null` and is reported in place instead of opening anything.
-      const ref = epicNodeRefForNodeId(
-        handle.store.getState(),
-        hit.artifactId,
-        activeHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-      );
-      if (ref === null) {
-        setStaleArtifactId(hit.artifactId);
+      const hostId = activeHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+      const open = (ref: EpicNodeRef | null): void => {
+        if (ref === null) {
+          setStaleArtifactId(hit.artifactId);
+          return;
+        }
+        setStaleArtifactId(null);
+        openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
+        // As a row's tap: the surface gets out of the way, the hit already in
+        // front included.
+        surface?.onRowActivated();
+      };
+      // Re-resolve the hit against the task's own index rather than the disk
+      // mirror it was found in - its pin where the task is read through the
+      // index lane, else the Y.Doc projection: a stale / deleted hit resolves
+      // to nothing and is reported in place instead of opening anything.
+      if (indexSession === null) {
+        open(
+          epicNodeRefForNodeId(handle.store.getState(), hit.artifactId, hostId),
+        );
         return;
       }
-      setStaleArtifactId(null);
-      openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
-      // As a row's tap: the surface gets out of the way, the hit already in
-      // front included.
-      surface?.onRowActivated();
+      void requestPin(hit.artifactId).then((outcome) => {
+        if (outcome.state === "cancelled") return;
+        open(
+          outcome.state === "live"
+            ? epicNodeRefForIndexArtifact(outcome.row.artifact, hostId)
+            : null,
+        );
+      });
     },
-    [handle, activeHostId, openTile, surface, tabId],
+    [handle, activeHostId, indexSession, requestPin, openTile, surface, tabId],
   );
 
   // ── Combobox keyboard navigation ──────────────────────────────────────────
@@ -295,11 +321,23 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   // When the visible result set changes (new query, filter, retained→fresh),
   // reset the active row to the top and clear any stale marker. Done at render
   // time keyed on `results` identity rather than in an effect, so there is no
-  // extra commit/paint cycle.
+  // extra commit/paint cycle. Where the task is read through the index lane,
+  // one response's hits come and go as their pins answer; while they settle,
+  // the active hit stays active.
   const [prevResults, setPrevResults] = useState(results);
+  const [prevResponse, setPrevResponse] = useState(response);
   if (prevResults !== results) {
+    const settling = indexSession !== null && prevResponse === response;
+    const activeId =
+      activeIndex < prevResults.length
+        ? prevResults[activeIndex].artifactId
+        : null;
+    const kept = settling
+      ? results.findIndex((hit) => hit.artifactId === activeId)
+      : -1;
     setPrevResults(results);
-    setActiveIndex(0);
+    setPrevResponse(response);
+    setActiveIndex(Math.max(kept, 0));
     setStaleArtifactId(null);
   }
 
@@ -384,6 +422,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
+    readFilterUnavailable,
     response,
     resultCount,
     staleActive: staleArtifactId !== null,
@@ -430,6 +469,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           computerNeeded={computerNeeded}
           isUnsupported={isUnsupported}
           isError={isError}
+          readFilterUnavailable={readFilterUnavailable}
           isPending={response === null}
           isFetching={isFetching}
           onRetry={refetch}
@@ -451,6 +491,7 @@ interface ArtifactSearchResultsRegionProps {
   readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
+  readonly readFilterUnavailable: boolean;
   readonly isPending: boolean;
   readonly isFetching: boolean;
   readonly onRetry: () => void;
@@ -502,6 +543,17 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
           Retry
         </Button>
       </div>
+    );
+  }
+  if (props.readFilterUnavailable) {
+    return (
+      <SidebarPanelEmptyState
+        icon={SearchX}
+        title={READ_STATE_UNAVAILABLE_TITLE}
+        description={READ_STATE_UNAVAILABLE_DESCRIPTION}
+        action={null}
+        testId="epic-artifact-search-read-filter-unavailable"
+      />
     );
   }
   if (props.isPending) {

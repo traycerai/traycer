@@ -831,6 +831,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
     node: { readonly id: string; readonly hostId?: string | null },
   ) => testState.openTileByIdentity[`${node.id}::${node.hostId ?? ""}`] ?? null,
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
@@ -1043,6 +1047,7 @@ vi.mock("@/lib/epic-selectors", async () => {
           testState.activityTierById.get(id) ?? "turn",
         ]),
       ),
+    useChatById: () => null,
     useEpicArtifact: (artifactId: string | null) => {
       if (artifactId === null) return null;
       const node = testState.tree.nodeById[artifactId];

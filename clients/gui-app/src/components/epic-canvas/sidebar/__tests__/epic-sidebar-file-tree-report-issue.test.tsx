@@ -252,6 +252,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
 vi.mock("@/stores/epics/canvas/store", () => ({
   findOpenArtifactInTab: () => null,
   useActiveEpicArtifactId: () => null,
+  useActiveEpicArtifactRef: () => null,
   useEpicCanvasStore: (selector: (state: unknown) => unknown) =>
     selector({
       closeCanvasTab: vi.fn(),
@@ -309,6 +310,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIds: () => [],
   useEpicActiveAgentIds: () => new Set<string>(),
   useEpicArtifact: () => null,
+  useChatById: () => null,
   useEpicArtifactRecords: () => [],
   useEpicArtifactStatus: () => null,
   useEpicFileArtifactViewer: () => null,

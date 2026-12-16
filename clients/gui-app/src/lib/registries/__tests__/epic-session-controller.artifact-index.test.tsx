@@ -316,3 +316,45 @@ describe("EpicSessionController: the artifact index session", () => {
     expect(snapshotOf("t1").artifactIndexSession).toBe(session);
   });
 });
+
+describe("EpicSessionController.readArtifactIndexSession", () => {
+  it("is null before the task is attached, the session for the published handle, and never the one of a handle it replaced", async () => {
+    const lane = laneRig();
+    const streams: ControlledTestEpicStream[] = [];
+    installTestLegacyEpicStreamFactory(streams);
+    const controller = getEpicSessionController();
+    expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
+
+    openSurface("t1");
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => deliverTestLegacyEpicSnapshot(streams[0], "room-a"));
+    await published("t1");
+    await waitFor(() =>
+      expect(controller.readArtifactIndexSession(EPIC_ID)).not.toBeNull(),
+    );
+    const first = controller.readArtifactIndexSession(EPIC_ID);
+    expect(first).toBe(snapshotOf("t1").artifactIndexSession);
+
+    act(() => {
+      computers?.goCold("host-a");
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => deliverTestLegacyEpicSnapshot(streams[1], "room-b"));
+    await waitFor(() => expect(lane.sessions).toHaveLength(2));
+    await waitFor(() =>
+      expect(controller.readArtifactIndexSession(EPIC_ID)).not.toBe(first),
+    );
+    expect(controller.readArtifactIndexSession(EPIC_ID)).toBe(
+      snapshotOf("t1").artifactIndexSession,
+    );
+  });
+
+  it("is null for a task whose session does not read through the lane", async () => {
+    openSurface("t1");
+    await published("t1");
+
+    expect(
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+    ).toBeNull();
+  });
+});

@@ -81,6 +81,7 @@ import {
   type ArtifactIndexReadMarksPort,
   type MarkAllReadOutcome,
 } from "./artifact-index-read-sync";
+import { artifactPinView, type ArtifactPinView } from "./use-artifact-pin";
 
 /** Rows in one page of a level: the unit a window is covered in. */
 const INDEX_LEVEL_PAGE_SIZE = 100;
@@ -120,6 +121,11 @@ export interface IndexLevelHold {
   release(): void;
 }
 
+/** How {@link ArtifactIndexSession.awaitPinAnswer} ended. */
+export type ArtifactPinOutcome =
+  | Exclude<ArtifactPinView, { readonly state: "pending" }>
+  | { readonly state: "cancelled" };
+
 export type IndexLocateOutcome =
   | { readonly kind: "answer"; readonly answer: EpicIndexLocatedAnswer }
   | { readonly kind: "refused"; readonly reason: EpicIndexRefusalReason }
@@ -144,6 +150,18 @@ export interface ArtifactIndexSession {
   holdLevel(key: EpicIndexLevelKey): IndexLevelHold;
   /** Pin `artifactId` at `grade` until the returned release runs. */
   acquirePin(artifactId: string, grade: EpicIndexPinGrade): () => void;
+  /**
+   * The first answer a holder at `grade` may act on, pinning `artifactId`
+   * until it arrives: for an action on an artifact nothing on screen holds (a
+   * click on a search hit, a chip, a reference). Ends only on that answer,
+   * on `signal` aborting or on the session closing (`cancelled`); a pin that
+   * is only unanswered keeps it waiting.
+   */
+  awaitPinAnswer(
+    artifactId: string,
+    grade: EpicIndexPinGrade,
+    signal: AbortSignal | null,
+  ): Promise<ArtifactPinOutcome>;
   /**
    * Where an artifact is under a sort and filter. A newer `locate` with the
    * same `purpose` cancels the older one.
@@ -278,6 +296,8 @@ export function createArtifactIndexSession(
     }
   >();
   const purposeByRequest = new Map<string, string>();
+  /** Ends every {@link ArtifactIndexSession.awaitPinAnswer} still waiting. */
+  const pinWaits = new Set<() => void>();
   let nextRequestId = 0;
   let flushScheduled = false;
   let disposed = false;
@@ -602,6 +622,41 @@ export function createArtifactIndexSession(
     };
   }
 
+  function awaitPinAnswer(
+    artifactId: string,
+    grade: EpicIndexPinGrade,
+    signal: AbortSignal | null,
+  ): Promise<ArtifactPinOutcome> {
+    if (disposed || signal?.aborted === true) {
+      return Promise.resolve<ArtifactPinOutcome>({ state: "cancelled" });
+    }
+    return new Promise<ArtifactPinOutcome>((resolve) => {
+      const release = acquirePin(artifactId, grade);
+      let unsubscribe: () => void = () => undefined;
+      const settle = (outcome: ArtifactPinOutcome): void => {
+        if (!pinWaits.delete(cancel)) return;
+        unsubscribe();
+        signal?.removeEventListener("abort", cancel);
+        release();
+        resolve(outcome);
+      };
+      function cancel(): void {
+        settle({ state: "cancelled" });
+      }
+      const check = (): void => {
+        const view = artifactPinView(
+          indexPinOf(store.getState(), artifactId),
+          grade,
+        );
+        if (view.state !== "pending") settle(view);
+      };
+      pinWaits.add(cancel);
+      signal?.addEventListener("abort", cancel);
+      unsubscribe = store.subscribe(check);
+      check();
+    });
+  }
+
   // ─── Lane events ────────────────────────────────────────────────────────
 
   function coveredRanges(canonicalKey: string): readonly EpicIndexRange[] {
@@ -845,6 +900,7 @@ export function createArtifactIndexSession(
     store,
     holdLevel,
     acquirePin,
+    awaitPinAnswer,
 
     locate(purpose, artifactId, sort, filter) {
       const previous = locates.get(purpose);
@@ -882,6 +938,7 @@ export function createArtifactIndexSession(
       }
       locates.clear();
       purposeByRequest.clear();
+      for (const cancel of [...pinWaits]) cancel();
     },
   };
 }

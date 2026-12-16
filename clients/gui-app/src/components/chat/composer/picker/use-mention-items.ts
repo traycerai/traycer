@@ -1315,7 +1315,7 @@ function matchesMentionQuery(label: string, normalizedQuery: string): boolean {
  * it, for an artifact dragged onto a message box.
  */
 export function currentEpicArtifactMentionEntry(
-  artifact: ArtifactProjection,
+  artifact: MentionedArtifact,
   currentEpicId: string,
   rawEpicTitle: string,
 ): EpicMentionArtifactSuggestion {
@@ -1327,8 +1327,14 @@ export function currentEpicArtifactMentionEntry(
   );
 }
 
+/** What an artifact suggestion is built from. */
+export type MentionedArtifact = Pick<
+  ArtifactProjection,
+  "id" | "kind" | "title" | "status" | "updatedAt"
+>;
+
 function localArtifactSuggestion(
-  artifact: ArtifactProjection,
+  artifact: MentionedArtifact,
   currentEpicId: string,
   epicTitle: string,
   label: string,

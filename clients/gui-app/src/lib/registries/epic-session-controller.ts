@@ -753,6 +753,14 @@ export interface EpicSessionController {
    * the window has one entry per epic.
    */
   readEpicHostId(epicId: string): string | null;
+  /**
+   * The index lane session of the handle this window publishes for the epic,
+   * or `null`: no published handle, or its session does not read artifacts
+   * through the lane. The by-epic counterpart of a tab snapshot's
+   * `artifactIndexSession`, for surfaces that show an epic's artifacts
+   * outside its tabs, as `registry.peek` is for the handle.
+   */
+  readArtifactIndexSession(epicId: string): ArtifactIndexSession | null;
   installEnvironment(
     environment: EpicSessionControllerEnvironment | null,
   ): void;
@@ -4074,6 +4082,12 @@ function createEpicSessionController(): EpicSessionController {
       const entry = entries.get(epicId);
       if (entry === undefined) return null;
       return registry.peek(epicId)?.hostId ?? readTargetHostId(entry);
+    },
+    readArtifactIndexSession: (epicId) => {
+      const entry = entries.get(epicId);
+      const attached = entry?.artifactIndex ?? null;
+      if (entry === undefined || attached === null) return null;
+      return attached.handle === entry.published ? attached.session : null;
     },
     installEnvironment: (next) => {
       if (next === null) returnPauseLifecycle.dispose();

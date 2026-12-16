@@ -197,6 +197,7 @@ function ReferenceButton(props: { readonly epicId: string }) {
     epicId: props.epicId,
     nodeId: testRefState.testRef.id,
     requiresNode: true,
+    nodeIsArtifact: true,
   });
   const handleClick = useCallback(
     (event: MouseEvent<HTMLButtonElement>): void => {

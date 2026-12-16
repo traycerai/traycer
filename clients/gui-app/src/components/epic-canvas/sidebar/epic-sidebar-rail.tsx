@@ -71,7 +71,7 @@ import {
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
 import { type RailPanelId } from "@/lib/left-panel-ids";
-import { useActiveEpicArtifactId } from "@/stores/epics/canvas/store";
+import { useActiveEpicArtifactRef } from "@/stores/epics/canvas/store";
 import {
   getLeftPanelDefinition,
   isLeftPanelVisible,
@@ -87,7 +87,7 @@ import {
   LEFT_PANEL_RAIL_TILE_CLASS,
   railGroupLabel,
 } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
-import { useEpicArtifact } from "@/lib/epic-selectors";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
@@ -191,12 +191,13 @@ function railItemPanels(
  */
 export function EpicLeftPanelRail(props: EpicLeftPanelRailProps) {
   const { epicId, tabId, orientation } = props;
-  const activeArtifactId = useActiveEpicArtifactId(tabId);
-  const activeArtifact = useEpicArtifact(activeArtifactId);
-  const hasActiveCommentableArtifact =
-    activeArtifact !== null &&
-    "kind" in activeArtifact &&
-    isMarkdownArtifactKind(activeArtifact.kind);
+  const activeArtifactRef = useActiveEpicArtifactRef(tabId);
+  const hasActiveCommentableArtifact = isMarkdownArtifactKind(
+    useArtifactCommentTarget(
+      activeArtifactRef?.id ?? null,
+      activeArtifactRef?.type ?? null,
+    )?.kind,
+  );
 
   return (
     <EpicLeftPanelRailContent

@@ -2,9 +2,7 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { supportsArtifactComments } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -152,10 +150,11 @@ import {
 import {
   findOpenArtifactInTab,
   useActiveEpicArtifactId,
+  useActiveEpicArtifactRef,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  useEpicArtifact,
+  useChatById,
   useAncestorIds,
   useEpicArtifactRecords,
   useEpicConnectionStatus,
@@ -163,11 +162,10 @@ import {
   useEpicSnapshotMeta,
   useEpicTreeIndex,
   useRootIds,
-  type EpicArtifactProjection,
-  type EpicChatProjection,
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
 import { describeTreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -764,12 +762,12 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
   const activePanelId = useActiveLeftPanelId(tabId);
   const rail = useLayoutRail();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
-  const activeArtifactId = useActiveEpicArtifactId(tabId);
-  const activeArtifact = useEpicArtifact(activeArtifactId);
+  const activeArtifactRef = useActiveEpicArtifactRef(tabId);
   const hasActiveCommentableArtifact =
-    activeArtifact !== null &&
-    "kind" in activeArtifact &&
-    supportsArtifactComments(activeArtifact);
+    useArtifactCommentTarget(
+      activeArtifactRef?.id ?? null,
+      activeArtifactRef?.type ?? null,
+    )?.commentable === true;
   // The PR panel records presence under the canvas host.
   const canvasHostId = useCanvasHostId();
   const hasPullRequests = usePrPresenceStore(
@@ -1391,11 +1389,11 @@ function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
-  const activeArtifactId = useActiveEpicArtifactId(props.tabId);
+  const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
   // Normally unreachable - the panel is revealed by an artifact that has
   // comments. Reachable once a user checks Comments in the rail context menu,
   // which keeps the panel there regardless of what the canvas is showing.
-  if (activeArtifactId === null) {
+  if (activeArtifactRef === null) {
     return (
       <SidebarPanelEmptyState
         icon={MessageSquareText}
@@ -1409,7 +1407,8 @@ function CommentsPanelBodyLive(props: {
   return (
     <CommentSidebarPanel
       epicId={props.epicId}
-      activeArtifactId={activeArtifactId}
+      activeArtifactId={activeArtifactRef.id}
+      activeArtifactType={activeArtifactRef.type}
     />
   );
 }
@@ -1565,26 +1564,24 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
   return <SharingPanel epicId={props.epicId} />;
 }
 
-// Display title for a projection: artifacts carry a `kind`; a chat falls back
-// to its kind's untitled name ("New bot", "New thread", "Untitled worker") when
-// its stored title is empty.
-function epicArtifactRecordDisplayTitle(
-  record: EpicArtifactProjection | EpicChatProjection,
-  chatKind: ChatTitleKind,
-): string {
-  if ("kind" in record) return displayTitle(record.title, record.kind);
-  return displayTitle(record.title, chatKind);
-}
-
+// The active tile's display title: an artifact's under its kind; a chat falls
+// back to its kind's untitled name ("New bot", "New thread", "Untitled worker")
+// when its stored title is empty.
 function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
-  const activeArtifactId = useActiveEpicArtifactId(props.tabId);
-  const artifactRecord = useEpicArtifact(activeArtifactId);
-  const chatKind = useChatTitleKind(artifactRecord?.id ?? null);
-  if (artifactRecord === null) return null;
+  const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
+  const activeId = activeArtifactRef?.id ?? null;
+  const artifact = useArtifactCommentTarget(
+    activeId,
+    activeArtifactRef?.type ?? null,
+  );
+  const chat = useChatById(artifact === null ? activeId : null);
+  const chatKind = useChatTitleKind(chat?.id ?? null);
+  let title: string | null = null;
+  if (artifact !== null) title = displayTitle(artifact.title, artifact.kind);
+  else if (chat !== null) title = displayTitle(chat.title, chatKind);
+  if (title === null) return null;
   return (
-    <p className="truncate text-overline text-muted-foreground">
-      {epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
-    </p>
+    <p className="truncate text-overline text-muted-foreground">{title}</p>
   );
 }
 

@@ -135,6 +135,10 @@ vi.mock("@dnd-kit/core", async (importOriginal) => {
 
 vi.mock("@/stores/epics/canvas/store", () => ({
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: (
     selector: (state: typeof browserCanvasState) => unknown,
   ) => selector(browserCanvasState),
@@ -186,6 +190,7 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: () => testState.activeArtifact,
+  useChatById: () => null,
   useEpicChatRecords: () => [],
   useEpicArtifactRecords: () => [],
   useAncestorIds: () => [],

@@ -39,6 +39,7 @@ import type {
   EpicIndexPinnedRow,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import { useArtifactIndexSession } from "./artifact-index-session-context";
+import type { ArtifactIndexSession } from "./artifact-index-session";
 import {
   indexPinOf,
   pinReadToken,
@@ -131,29 +132,69 @@ function retainedFor(
   return pin.retainedContent;
 }
 
+/**
+ * What a holder at `grade` may act on for `artifactId` now, read once: for
+ * code that acts at a click or a command rather than drawing. It pins
+ * nothing, so an id no holder pins reads `pending`.
+ */
+export function readArtifactPin(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  grade: EpicIndexPinGrade,
+): ArtifactPinView {
+  return artifactPinView(
+    indexPinOf(session.store.getState(), artifactId),
+    grade,
+  );
+}
+
 export function useArtifactPin(
   artifactId: string | null,
   grade: EpicIndexPinGrade,
 ): ArtifactPinView | null {
-  const session = useArtifactIndexSession();
+  return useArtifactPinOn(useArtifactIndexSession(), artifactId, grade);
+}
 
-  useEffect(() => {
-    if (session === null || artifactId === null) return undefined;
-    return session.acquirePin(artifactId, grade);
-  }, [session, artifactId, grade]);
-
-  const pin = useSyncExternalStore<IndexPin | null>(
-    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    session === null || artifactId === null
-      ? NO_PIN
-      : () => indexPinOf(session.store.getState(), artifactId),
-  );
-
+/**
+ * {@link useArtifactPin} on a session the caller names: for a surface outside
+ * the task's providers, which reads the session by epic
+ * (`useRegisteredArtifactIndexSession`).
+ */
+export function useArtifactPinOn(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+  grade: EpicIndexPinGrade,
+): ArtifactPinView | null {
+  const pin = useHeldIndexPin(session, artifactId, grade);
   return useMemo(
     () =>
       session === null || artifactId === null
         ? null
         : artifactPinView(pin, grade),
     [session, artifactId, pin, grade],
+  );
+}
+
+/**
+ * Pins `artifactId` at `grade` while mounted and returns the pin as the store
+ * holds it, whatever grade other holders keep it at: for a reader that draws
+ * better from content another holder already pulled (a file's glyph from its
+ * media type) without asking for content itself.
+ */
+export function useHeldIndexPin(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+  grade: EpicIndexPinGrade,
+): IndexPin | null {
+  useEffect(() => {
+    if (session === null || artifactId === null) return undefined;
+    return session.acquirePin(artifactId, grade);
+  }, [session, artifactId, grade]);
+
+  return useSyncExternalStore<IndexPin | null>(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    session === null || artifactId === null
+      ? NO_PIN
+      : () => indexPinOf(session.store.getState(), artifactId),
   );
 }

@@ -9,8 +9,42 @@ import {
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  readArtifactPin,
+  useArtifactPin,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  drawableIndexArtifact,
+  indexArtifactStatus,
+} from "@/stores/epics/artifact-index/pinned-artifact";
 
 type QuoteContent = Pick<ArtifactQuote, "blocks">;
+
+/** What a quote cites of the artifact as it is now. */
+interface QuoteFacts {
+  readonly title: string;
+  readonly status: number | null;
+}
+
+function projectedQuoteFacts(
+  artifacts: ArtifactsSlice,
+  artifactId: string,
+): QuoteFacts | null {
+  return Object.hasOwn(artifacts.byId, artifactId)
+    ? artifacts.byId[artifactId]
+    : null;
+}
+
+function pinnedQuoteFacts(
+  artifact: EpicIndexArtifact | null,
+): QuoteFacts | null {
+  return artifact === null
+    ? null
+    : { title: artifact.title, status: indexArtifactStatus(artifact) };
+}
 
 interface UseArtifactQuoteActionsArgs {
   readonly epicId: string;
@@ -33,7 +67,8 @@ export interface ArtifactQuoteActions {
  * Sends a frozen artifact excerpt into a chat's composer draft and puts that
  * chat in front of the user. Never submits.
  *
- * The artifact's title and status are read at send time from the open-epic
+ * The artifact's title and status are read at send time, from its pin where
+ * the task is read through the index lane, else from the open-epic
  * projection: the chip is a citation of the artifact as it is now, and the
  * title may have changed since the tile was opened.
  */
@@ -47,12 +82,20 @@ export function useArtifactQuoteActions(
   );
   const revealChat = useRevealChatInTab({ epicId, viewTabId });
 
+  // Held while the actions are mounted, so the row is current at send time.
+  const indexSession = useArtifactIndexSession();
+  useArtifactPin(indexSession === null ? null : artifactId, "row");
+
   const buildQuote = useCallback(
     (snapshot: QuoteContent): ArtifactQuote => {
-      const artifacts = handle.store.getState().artifacts;
-      const artifact = Object.hasOwn(artifacts.byId, artifactId)
-        ? artifacts.byId[artifactId]
-        : null;
+      const artifact =
+        indexSession === null
+          ? projectedQuoteFacts(handle.store.getState().artifacts, artifactId)
+          : pinnedQuoteFacts(
+              drawableIndexArtifact(
+                readArtifactPin(indexSession, artifactId, "row"),
+              ),
+            );
       return {
         epicId,
         artifactId,
@@ -62,7 +105,7 @@ export function useArtifactQuoteActions(
         blocks: snapshot.blocks,
       };
     },
-    [artifactId, artifactKind, epicId, handle],
+    [artifactId, artifactKind, epicId, handle, indexSession],
   );
 
   const quoteToChat = useCallback(
