@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
@@ -36,6 +37,19 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 export interface RestoredChatDraft {
   readonly mayEdit: () => boolean;
   readonly onConfirmation?: (confirm: () => void) => () => void;
+  /**
+   * A draft whose chat is not there to take it yet, with what the box needs
+   * meanwhile: a new task's message box before its create is answered.
+   */
+  readonly unsent?: UnsentChatDraft;
+}
+
+/** What an unsent chat's box shows and keeps before the chat exists. */
+export interface UnsentChatDraft {
+  /** The document the box starts from when it mounts meanwhile. */
+  readonly start: JsonContent | null;
+  /** Keeps each edit's document, the box's only copy outside the editor. */
+  readonly hold: (content: JsonContent) => void;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {

@@ -490,6 +490,58 @@ function MinimapInsideItsContainer(): ReactNode {
   );
 }
 
+describe("ChatTurnMinimap at the end of its list", () => {
+  function atEnd(turnCount: number): ReactNode {
+    return (
+      <ChatTurnMinimap
+        bottomInset={0}
+        inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
+        listRef={{ current: null }}
+        atEndRef={{ current: true }}
+        rows={transcriptListRows({
+          window: null,
+          rendered: makeTranscript(turnCount),
+          splitLongTurns: true,
+          oldHistory: null,
+        })}
+        transcriptWindow={null}
+        senderFirst={false}
+        onRailDrawsChange={() => undefined}
+        onSelect={() => undefined}
+        shown
+        side="right"
+        topOffsetAdjustmentRef={{ current: 0 }}
+        viewportRef={{ current: attachedViewport() }}
+      />
+    );
+  }
+
+  function attachedViewport(): HTMLDivElement {
+    const viewport = document.createElement("div");
+    viewport.getBoundingClientRect = () =>
+      ({ width: 1200, height: 600, top: 0, left: 0 }) as DOMRect;
+    document.body.append(viewport);
+    return viewport;
+  }
+
+  function activeIsLast(): boolean {
+    const ticks = screen.getAllByTestId("chat-turn-minimap-tick");
+    return ticks[ticks.length - 1].getAttribute("data-active") === "true";
+  }
+
+  it("marks the last turn at first render with no list attached, and follows a turn added at the end", () => {
+    const view = render(atEnd(3));
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(3);
+    expect(activeIsLast()).toBe(true);
+
+    view.rerender(atEnd(4));
+
+    expect(screen.getAllByTestId("chat-turn-minimap-tick")).toHaveLength(4);
+    expect(activeIsLast()).toBe(true);
+  });
+});
+
 describe("ChatTurnMinimap in the commit that mounts its container", () => {
   it("draws the rail in that commit's frame, which attaches the container after the rail's own effects", async () => {
     render(<MinimapInsideItsContainer />);

@@ -79,8 +79,9 @@ export interface TaskReservationStores {
   /** Makes `typed`, held in the box until the answer, the chat's draft. */
   readonly keepTyped: (task: ReservedTask, typed: JsonContent) => void;
   /**
-   * Moves what was typed in `task` meanwhile to the task under `ids`, whose
-   * record is saved, and withdraws `task`'s record and its names' marks.
+   * Moves the follow-ups queued in `task` meanwhile to the task under `ids`,
+   * whose record is saved, and withdraws `task`'s record and its names' marks.
+   * The box's unfinished text moves with the Send's memory of it.
    */
   readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
   /** Ends the window's "just sent" presentation of the task. */

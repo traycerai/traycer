@@ -30,15 +30,13 @@ import {
 } from "@/components/courier/use-courier-chat";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
-  openingBindingOf,
+  useOpeningBinding,
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useChatSendGateWorkspaceBindingsForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
 import {
   useArrangementValue,
@@ -218,24 +216,15 @@ export function OpeningChatTranscript(props: {
 
 /**
  * The message box's folder chips while a new task's chat is drawn before its
- * task opens: the folders its first message was sent with, from the rows Send
- * seeds for the task, as the live chat shows them until its own binding.
+ * task opens: the folders its first message was sent with, as the live chat
+ * shows them until its own binding.
  */
 export function OpeningWorkspaceControls(props: {
   readonly chat: OpeningChat;
   readonly viewTabId: string;
 }): ReactNode {
   const { chat, viewTabId } = props;
-  const client = useHostClientForHostId(chat.hostId);
-  const seededTaskBindings = useChatSendGateWorkspaceBindingsForClient({
-    client,
-    epicId: chat.epicId,
-    enabled: client !== null,
-  });
-  const binding = useMemo(
-    () => openingBindingOf(seededTaskBindings.data?.rows),
-    [seededTaskBindings.data],
-  );
+  const binding = useOpeningBinding(chat, true);
   return (
     <ChatDockWorkspaceControls
       hostWorkspaceSelector={

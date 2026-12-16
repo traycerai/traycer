@@ -1,20 +1,29 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
 /**
  * A new task's first message is drawn in its chat tile from the press, from
  * the handoff Send saved, and nothing that follows swaps anything under the
  * person's eyes: the create's acknowledgement, the task's session, the chat's
  * own session and its first snapshot. One bubble, one message box, the view
- * eye, the minimap's rail mark and the working line in every frame, none of
- * them moving, no wait text, and the caret stays in the box.
+ * eye, the minimap's rail mark and its active mark, and the working line in
+ * every frame, none of them moving, no wait text, and the caret stays in the
+ * box.
  */
 
 test.use({
   colorScheme: "light",
   deviceScaleFactor: 1,
   viewport: { width: 1280, height: 800 },
+});
+
+let tileCrashes: readonly string[] = [];
+test.beforeEach(({ page }) => {
+  tileCrashes = recordTileCrashes(page);
+});
+test.afterEach(() => {
+  expect(tileCrashes, "a tile crashed").toEqual([]);
 });
 
 const RECT_EPSILON_PX = 1;
@@ -32,6 +41,9 @@ interface FrameSample {
   readonly box: Painted;
   readonly eye: Painted;
   readonly railMark: Painted;
+  readonly activeMark: Painted;
+  /** The rail marks the last turn, the one a list at its end shows. */
+  readonly activeOnLastTurn: boolean;
   readonly workingLine: Painted;
   readonly preContent: boolean;
   readonly waitText: boolean;
@@ -83,6 +95,16 @@ async function recordFrames(page: Page): Promise<void> {
         box: sample("[data-chat-composer]"),
         eye: sample('[data-testid="courier-floating-eye"]'),
         railMark: sample('[data-testid="chat-turn-minimap-tick"]'),
+        activeMark: sample(
+          '[data-testid="chat-turn-minimap-tick"][data-active="true"]',
+        ),
+        activeOnLastTurn:
+          Array.from(
+            document.querySelectorAll('[data-testid="chat-turn-minimap-tick"]'),
+          )
+            .filter(painted)
+            .at(-1)
+            ?.getAttribute("data-active") === "true",
         workingLine: sample('[data-testid="courier-working-status"]'),
         sameBox: boxes.length === 1 && boxes.item(0) === firstBox,
         editorText:
@@ -149,15 +171,25 @@ function framesFromRecord(
   return frames;
 }
 
-const HELD: ReadonlyArray<
-  keyof Pick<FrameSample, "bubble" | "box" | "eye" | "railMark" | "workingLine">
-> = ["bubble", "box", "eye", "railMark", "workingLine"];
+type HeldPart = keyof Pick<
+  FrameSample,
+  "bubble" | "box" | "eye" | "railMark" | "activeMark" | "workingLine"
+>;
+
+const HELD: ReadonlyArray<HeldPart> = [
+  "bubble",
+  "box",
+  "eye",
+  "railMark",
+  "activeMark",
+  "workingLine",
+];
 
 /**
  * Where a part stands. The working line is held by its place: its width is
  * its words', which settle in its first frames.
  */
-function placeOf(part: (typeof HELD)[number], rect: Rect): Rect {
+function placeOf(part: HeldPart, rect: Rect): Rect {
   return part === "workingLine" ? [rect[0], rect[1], 0, rect[3]] : rect;
 }
 
@@ -291,4 +323,56 @@ test("a chat Send started in Detailed view is drawn in it from the press through
   await expect(
     page.locator('[data-testid="courier-detailed-view-toggle"]'),
   ).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a chat first drawn with the task's session already there holds still through its own session and snapshot", async ({
+  page,
+}) => {
+  await recordFrames(page);
+  await openAtPress(page, "&handle=early");
+  await nextFrames(page, 5);
+  await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+  await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+  await nextFrames(page, 5);
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await nextFrames(page, 10);
+
+  expectHeldStill(framesFromRecord(await framesOf(page)));
+});
+
+test("a message queued before the task opens keeps the rail's active mark on its turn as the chat takes over", async ({
+  page,
+}) => {
+  await recordFrames(page);
+  await openAtPress(page, "");
+  const box = page.locator("[data-chat-composer] [contenteditable=true]");
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-user-message-display]")).toHaveCount(2);
+  await nextFrames(page, 5);
+  await openTask(page);
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await nextFrames(page, 10);
+
+  const all = await framesOf(page);
+  const queued = all.findIndex((frame) => frame.bubble.count === 2);
+  expect(queued).toBeGreaterThanOrEqual(0);
+  const frames = all.slice(queued);
+  const settled = frames[frames.length - 1];
+  frames.forEach((frame, index) => {
+    expect(frame.bubble.count, `bubbles in frame ${String(index)}`).toBe(2);
+    expect(
+      frame.activeMark.count,
+      `active mark in frame ${String(index)}`,
+    ).toBe(1);
+    expect(
+      frame.activeOnLastTurn,
+      `active mark off the last turn in frame ${String(index)}`,
+    ).toBe(true);
+    expect(
+      drift(frame.activeMark.rect, settled.activeMark.rect),
+      `active mark moved in frame ${String(index)}`,
+    ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+  });
 });

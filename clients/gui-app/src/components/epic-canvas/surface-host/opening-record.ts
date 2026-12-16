@@ -1,10 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { TranscriptShownListener } from "@/components/chat/transcript-shown-context";
 import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
-import {
-  hasLiveTileEnvironment,
-  type TileSurfaceEnvironment,
-} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -19,20 +16,20 @@ export interface OpeningRecord {
 }
 
 /**
- * The opening this record was first drawn for, kept for the record's life so
- * the dock it placed stays where the live chat finds it; `null` for a record
- * whose task was open when it first drew.
+ * The opening this record draws, kept for the record's life once seen so the
+ * dock it placed stays where the live chat finds it, whether or not the
+ * task's session was there when it first drew; `null` for a record drawn with
+ * no first message of this window's on its way.
  */
 export function useRecordOpening(
   environment: TileSurfaceEnvironment,
 ): OpeningRecord | null {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const [latched, setLatched] = useState<OpeningRecord | null>(null);
-  const preHandle =
+  const candidate =
     latched === null &&
     userId !== null &&
     environment !== null &&
-    !hasLiveTileEnvironment(environment) &&
     environment.identity.tileKind === "chat"
       ? {
           chat: {
@@ -51,10 +48,10 @@ export function useRecordOpening(
       : null;
   const awaited = useInitialChatHandoffStore(
     (state) =>
-      preHandle !== null &&
-      selectOpeningHandoff(state, preHandle.chat) !== null,
+      candidate !== null &&
+      selectOpeningHandoff(state, candidate.chat) !== null,
   );
-  if (preHandle !== null && awaited) setLatched(preHandle);
+  if (candidate !== null && awaited) setLatched(candidate);
   return latched;
 }
 

@@ -241,8 +241,13 @@ describe("a new task's opening rows", () => {
       );
       expect(firstRows(view.result.current)).toHaveLength(1);
 
+      const queueItems = [waitingItem("message-first", "Fix the build")];
       view.rerender({
-        current: inputWith({ queuedPromptMessageIds: queued, opening: null }),
+        current: inputWith({
+          queuedPromptMessageIds: queued,
+          queueItems,
+          opening: null,
+        }),
       });
       expect(firstRows(view.result.current)).toHaveLength(1);
       expect(firstRows(view.result.current)[0]?.content).toBe("Fix the build");
@@ -250,6 +255,7 @@ describe("a new task's opening rows", () => {
       view.rerender({
         current: inputWith({
           queuedPromptMessageIds: queued,
+          queueItems,
           opening: null,
           messages: [storedMessage("message-first", "Fix the build, stored")],
         }),
@@ -257,6 +263,47 @@ describe("a new task's opening rows", () => {
       const rows = firstRows(view.result.current);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.content).toBe("Fix the build, stored");
+    });
+
+    it("shows the queue item's text, edits included, once the handoff is over", () => {
+      const view = render(
+        inputWith({ queuedPromptMessageIds: queued, opening: OPENING }),
+      );
+      view.rerender({
+        current: inputWith({
+          queuedPromptMessageIds: queued,
+          queueItems: [waitingItem("message-first", "Fix the build, queued")],
+          opening: null,
+        }),
+      });
+      expect(firstRows(view.result.current)[0]?.content).toBe(
+        "Fix the build, queued",
+      );
+
+      view.rerender({
+        current: inputWith({
+          queuedPromptMessageIds: queued,
+          queueItems: [waitingItem("message-first", "Fix the build, edited")],
+          opening: null,
+        }),
+      });
+
+      const rows = firstRows(view.result.current);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.content).toBe("Fix the build, edited");
+    });
+
+    it("does not keep a refused first message as sent", () => {
+      const view = render(
+        inputWith({ queuedPromptMessageIds: queued, opening: OPENING }),
+      );
+      expect(firstRows(view.result.current)).toHaveLength(1);
+
+      view.rerender({
+        current: inputWith({ queuedPromptMessageIds: queued, opening: null }),
+      });
+
+      expect(firstRows(view.result.current)).toHaveLength(0);
     });
 
     it("releases the kept opening when its message is withdrawn", () => {

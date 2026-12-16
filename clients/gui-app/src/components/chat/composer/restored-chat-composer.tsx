@@ -132,6 +132,7 @@ export interface LiveRestoredComposerSlot {
 
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
+const noLowerRowsAnswer = () => undefined;
 
 function pendingComposerInput(
   binding: BoundRestoredChatDraft,
@@ -275,6 +276,7 @@ export function RestoredChatComposerOwner(
         }
         onSettled?.(binding.tile.tileInstanceId);
       },
+      lowerRowsDrawn: noLowerRowsAnswer,
     };
   }, [
     binding,
@@ -322,6 +324,7 @@ export type OpeningComposerPreLive = Pick<
   | "workspaceControls"
   | "onSubmitMessage"
   | "topSpacing"
+  | "restoredDraft"
 >;
 
 /**
@@ -345,8 +348,11 @@ export function OpeningChatComposerOwner(props: {
 }): ReactNode {
   const { tile, hostId } = props;
   const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
-  const [liveTookBox, setLiveTookBox] = useState(false);
-  if (live !== null && !liveTookBox) setLiveTookBox(true);
+  // The early box ends for good once the live chat's box takes its place, or
+  // the live chat rules out a person's message: a terminal refusal, or lower
+  // rows drawn with no message box among them (an agent's chat).
+  const [earlyEnded, setEarlyEnded] = useState(false);
+  if (live !== null && !earlyEnded) setEarlyEnded(true);
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const binding = useMemo<BoundRestoredChatDraft>(
@@ -370,7 +376,10 @@ export function OpeningChatComposerOwner(props: {
         setLive((current) => (current?.id === id ? null : current)),
       update: (next) => setLive((previous) => sameLiveSlot(previous, next)),
       refused: false,
-      settle: () => undefined,
+      settle: (writable) => {
+        if (!writable) setEarlyEnded(true);
+      },
+      lowerRowsDrawn: () => setEarlyEnded(true),
     }),
     [binding, dock, dockRows, props.routeMatches],
   );
@@ -384,7 +393,7 @@ export function OpeningChatComposerOwner(props: {
         : {
             ...pendingComposerInput(binding),
             ...preLive,
-            restoredDraft: undefined,
+            restoredDraft: preLive.restoredDraft,
             sendDisabled: false,
             // The first message is on its way, as a running turn: Stop
             // shows, and it acts once the chat can take it.
@@ -392,7 +401,7 @@ export function OpeningChatComposerOwner(props: {
           },
     [binding, preLive],
   );
-  const preLiveInput = liveTookBox ? null : openingInput;
+  const preLiveInput = earlyEnded ? null : openingInput;
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
@@ -698,12 +707,15 @@ function RestoredLowerRows(props: {
   readonly onElement: (element: HTMLDivElement | null) => void;
   readonly children: ReactNode;
 }): ReactNode {
-  const { dock, dockRows } = props.owner;
-  const { onElement, children } = props;
+  const { owner, onElement, children } = props;
+  const { dock, dockRows } = owner;
   useLayoutEffect(() => {
     onElement(dock);
     return () => onElement(null);
   }, [dock, onElement]);
+  useLayoutEffect(() => {
+    if (dockRows !== null) owner.lowerRowsDrawn();
+  }, [owner, dockRows]);
   return dockRows === null ? null : createPortal(children, dockRows);
 }
 

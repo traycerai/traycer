@@ -8,6 +8,8 @@ import type {
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host/worktree-schemas";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import {
   buildAttachmentsFromJSONContent,
   extractPlainTextFromComposerJSONContent,
@@ -103,20 +105,21 @@ export function useChatTileOpening(
 /**
  * Queues a message typed before the chat could take it behind the task's
  * first message, for the handoff's driver to send once the first message is
- * delivered. The queue carries text only: a message with an image, a
- * mention or anything else that is not text stays in the box until the chat
- * can take it. `false` leaves the box as it is.
+ * delivered, as text with the first message's settings after its turn. A
+ * message carrying anything the queue would drop (an image, a mention, an
+ * annotation, a file, other settings, a steer) stays in the box until the
+ * chat can take it. `false` leaves the box as it is.
  */
 export function queueOpeningFollowUp(
   chat: OpeningChat,
-  content: JsonContent,
+  input: ChatComposerSubmitInput,
 ): boolean {
-  if (!isPlainText(content)) return false;
-  const text = extractPlainTextFromComposerJSONContent(content).trim();
-  if (text.length === 0) return false;
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
   if (handoff === null || handoff.messageId === null) return false;
+  if (!queueCarries(input, handoff.settings)) return false;
+  const text = extractPlainTextFromComposerJSONContent(input.content).trim();
+  if (text.length === 0) return false;
   return store.attachFollowUps(
     { hostId: chat.hostId, userId: chat.userId, epicId: chat.epicId },
     chat.chatId,
@@ -125,6 +128,23 @@ export function queueOpeningFollowUp(
       ...(handoff.followUps ?? []),
       { text, messageId: uuidv4(), clientActionId: uuidv4() },
     ],
+  );
+}
+
+/** Whether a queued follow-up would carry all of `input`. */
+function queueCarries(
+  input: ChatComposerSubmitInput,
+  settings: ChatRunSettings,
+): boolean {
+  return (
+    isPlainText(input.content) &&
+    input.attachments.length === 0 &&
+    input.restore.browserAnnotations.length === 0 &&
+    (input.restore.draftDeliveries ?? []).length === 0 &&
+    !input.restartConfirmed &&
+    // An ordinary send waits for the turn; a steer into it is not queued.
+    input.deliveryPolicy !== "after_safe_point" &&
+    jsonValuesEqual(input.settings, settings)
   );
 }
 
@@ -145,11 +165,21 @@ function isPlainText(content: JsonContent): boolean {
 }
 
 /**
- * The folders a new task's first message was sent with, from the rows Send
- * seeds into the task's binding listing, while its chat's own binding has not
- * arrived. `null` when there are none.
+ * The folders a new task's first message was sent with, as Send saved them
+ * with it, while its chat's own binding has not arrived; no host is asked.
+ * `null` when there are none, or `enabled` is false.
  */
-export function openingBindingOf(
+export function useOpeningBinding(
+  chat: OpeningChat,
+  enabled: boolean,
+): WorktreeBinding | null {
+  const rows = useInitialChatHandoffStore((state) =>
+    enabled ? selectOpeningHandoff(state, chat)?.workspaceBindings : undefined,
+  );
+  return useMemo(() => openingBindingOf(rows), [rows]);
+}
+
+function openingBindingOf(
   rows: ReadonlyArray<WorktreeBindingSelectorRowV12> | undefined,
 ): WorktreeBinding | null {
   if (rows === undefined || rows.length === 0) return null;

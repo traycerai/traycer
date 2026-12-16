@@ -8,10 +8,6 @@ import {
   onTestFinished,
 } from "vitest";
 import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectInitialChatHandoff,
@@ -20,6 +16,8 @@ import {
 import {
   PendingTask,
   clearTaskReservations,
+  holdPendingTaskText,
+  pendingTaskText,
   pendingTasks,
   taskReservationsSnapshot,
   type TaskLaunchIds,
@@ -103,13 +101,7 @@ describe("PendingTask's reserved task", () => {
       .attachFollowUps(scope, ids.chatId, ids.messageId, [
         { text: "queued", messageId: "f-1", clientActionId: "fc-1" },
       ]);
-    useComposerDraftStore
-      .getState()
-      .setSnapshot(
-        { epicId: ids.epicId, chatId: ids.chatId },
-        text("unfinished"),
-        null,
-      );
+    holdPendingTaskText(ids.epicId, text("unfinished"));
     const draftAttempt = sendingAttempt(draftId, content);
     pending.attach(draftAttempt, HOST_ID);
 
@@ -122,10 +114,7 @@ describe("PendingTask's reserved task", () => {
     expect(
       selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope),
     ).toBeNull();
-    expect(
-      readComposerDraftSnapshot({ epicId: ids.epicId, chatId: ids.chatId })
-        .content,
-    ).not.toEqual(text("unfinished"));
+    expect(pendingTaskText(ids.epicId)).toBeNull();
     expect(restored).toEqual([
       [
         { type: "paragraph", content: [{ type: "text", text: "queued" }] },

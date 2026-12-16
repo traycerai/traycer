@@ -42,6 +42,9 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 
+/** The current turn of a list at its end, whatever turns it holds. */
+const LAST_TURN = "last";
+
 export interface ChatTurnMinimapProps {
   readonly ref?: Ref<HTMLDivElement>;
   /** Every row of the chat, so the rail lists every turn. On the windowed
@@ -163,7 +166,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     mobileViewport,
     shown,
   });
-  const [currentIndex, setCurrentIndex] = useState(0);
+  // A list opens at its end, on its last turn, and follows a turn added there.
+  const [currentIndex, setCurrentIndex] = useState<number | typeof LAST_TURN>(
+    LAST_TURN,
+  );
   const [cursorIndex, setCursorIndex] = useState(0);
   const [hitStripWidth, setHitStripWidth] = useState<number | null>(null);
   const [maxVisibleItems, setMaxVisibleItems] = useState(2);
@@ -324,7 +330,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   }, [drawsTurns, onRailDrawsChange]);
   useLayoutEffect(() => () => onRailDrawsChange(false), [onRailDrawsChange]);
   const isInert = hitStripWidth === null || hitStripWidth <= 0;
-  const resolvedCurrentIndex = clampIndex(currentIndex, items.length);
+  const resolvedCurrentIndex =
+    currentIndex === LAST_TURN
+      ? Math.max(0, items.length - 1)
+      : clampIndex(currentIndex, items.length);
   const resolvedCursorIndex = clampIndex(cursorIndex, items.length);
 
   const selectByIndex = useCallback(

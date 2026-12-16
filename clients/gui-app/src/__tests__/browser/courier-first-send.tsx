@@ -85,6 +85,9 @@ import "@/index.css";
  *   the stable surface host from the press, as the create is sent;
  *   `acknowledgeCreate()` does what the create's acknowledgement does, and
  *   `deliverEpicHandle()` hands the slot the task's session.
+ * - `&handle=early` (with `surface=1`): the slot has the task's session from
+ *   its first frame; the chat's own session still waits for the create's
+ *   acknowledgement.
  */
 
 interface FirstSendFrameSample {
@@ -146,6 +149,7 @@ const HANDOFF = PARAMS.get("handoff") === "1";
 // `?surface=1`: the chat is drawn by the stable surface host, and the task's
 // session handle reaches the slot only when the page calls `deliverEpicHandle`.
 const SURFACE = PARAMS.get("surface") === "1";
+const HANDLE_EARLY = PARAMS.get("handle") === "early";
 const PROMPT_TEXT = LONG_PROMPT
   ? [
       PROMPT_FIRST_LINE,
@@ -697,7 +701,9 @@ if (SURFACE) {
 let deliverEpicHandle: () => void = () => undefined;
 
 function SurfaceChat(): ReactNode {
-  const [handle, setHandle] = useState<typeof SESSION | null>(null);
+  const [handle, setHandle] = useState<typeof SESSION | null>(
+    HANDLE_EARLY ? SESSION : null,
+  );
   useEffect(() => {
     deliverEpicHandle = () => {
       setHandle(SESSION);

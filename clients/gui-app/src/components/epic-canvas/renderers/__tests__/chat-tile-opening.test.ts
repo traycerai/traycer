@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import {
@@ -44,6 +46,41 @@ function doc(text: string): JsonContent {
   };
 }
 
+/** What the box submits for `content`, as an ordinary send with the handoff's settings. */
+function submit(
+  content: JsonContent,
+  changes: Partial<ChatComposerSubmitInput> | undefined,
+): ChatComposerSubmitInput {
+  return {
+    content,
+    contentText: "",
+    attachments: [],
+    settings: SETTINGS,
+    deliveryPolicy: "auto",
+    restore: { content, browserAnnotations: [] },
+    restartConfirmed: false,
+    ...changes,
+  };
+}
+
+const CANVAS_CARD = canvasAnnotationRecordSchema.parse({
+  kind: "browser-annotation",
+  annotationId: "canvas-ann",
+  source: {
+    kind: "canvas",
+    artifactId: "artifact-1",
+    boardPath: "boards/home.html",
+    canvasPage: null,
+    artifactTitle: "Study",
+  },
+  capturedAt: 1,
+  comment: "canvas note",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [],
+  imageFileName: null,
+  imageHash: null,
+});
+
 function registerOpening(opensNewTask: boolean): void {
   registerInitialChatHandoff({
     ...SCOPE,
@@ -75,10 +112,15 @@ describe("queueOpeningFollowUp", () => {
   it("appends the text, with ids the driver sends it under, behind the ones already queued", () => {
     registerOpening(true);
 
-    expect(queueOpeningFollowUp(CHAT, doc("Then list open PRs"))).toBe(true);
-    expect(queueOpeningFollowUp(CHAT, doc("  And close stale ones "))).toBe(
-      true,
-    );
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
+    ).toBe(true);
+    expect(
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("  And close stale ones "), undefined),
+      ),
+    ).toBe(true);
 
     const queued = followUps();
     expect(queued.map((item) => item.text)).toEqual([
@@ -114,7 +156,9 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, withImage)).toBe(false);
+    expect(queueOpeningFollowUp(CHAT, submit(withImage, undefined))).toBe(
+      false,
+    );
     expect(followUps()).toEqual([]);
   });
 
@@ -135,7 +179,7 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, lines)).toBe(true);
+    expect(queueOpeningFollowUp(CHAT, submit(lines, undefined))).toBe(true);
     expect(followUps()).toHaveLength(1);
   });
 
@@ -164,24 +208,84 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, content)).toBe(false);
+    expect(queueOpeningFollowUp(CHAT, submit(content, undefined))).toBe(false);
     expect(followUps()).toEqual([]);
+  });
+
+  it.each<[string, Partial<ChatComposerSubmitInput>]>([
+    ["an annotation card with no crop", { attachments: [CANVAS_CARD] }],
+    [
+      "an annotation card in the restore",
+      {
+        restore: {
+          content: doc("look"),
+          browserAnnotations: [CANVAS_CARD],
+        },
+      },
+    ],
+    [
+      "a draft delivery",
+      {
+        restore: {
+          content: doc("look"),
+          browserAnnotations: [],
+          draftDeliveries: [
+            {
+              draftId: "draft-1",
+              target: { hostId: CHAT.hostId, accountId: "account-1" },
+            },
+          ],
+        },
+      },
+    ],
+    ["a confirmed restart", { restartConfirmed: true }],
+    ["a steer", { deliveryPolicy: "after_safe_point" }],
+    ["other settings", { settings: { ...SETTINGS, model: "another-model" } }],
+  ])("leaves the box alone for %s", (_name, changes) => {
+    registerOpening(true);
+
+    expect(queueOpeningFollowUp(CHAT, submit(doc("look"), changes))).toBe(
+      false,
+    );
+    expect(followUps()).toEqual([]);
+  });
+
+  it("queues a message sent to run after the turn, with the handoff's own settings", () => {
+    registerOpening(true);
+
+    expect(
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("look"), {
+          deliveryPolicy: "after_turn",
+          settings: { ...SETTINGS },
+        }),
+      ),
+    ).toBe(true);
+    expect(followUps()).toHaveLength(1);
   });
 
   it("leaves the box alone for an empty message", () => {
     registerOpening(true);
 
-    expect(queueOpeningFollowUp(CHAT, doc("   "))).toBe(false);
-    expect(queueOpeningFollowUp(CHAT, doc(""))).toBe(false);
+    expect(queueOpeningFollowUp(CHAT, submit(doc("   "), undefined))).toBe(
+      false,
+    );
+    expect(queueOpeningFollowUp(CHAT, submit(doc(""), undefined))).toBe(false);
     expect(followUps()).toEqual([]);
   });
 
   it("queues nothing when the chat has no opening handoff", () => {
     registerOpening(false);
 
-    expect(queueOpeningFollowUp(CHAT, doc("Then list open PRs"))).toBe(false);
     expect(
-      queueOpeningFollowUp({ ...CHAT, chatId: "chat-2" }, doc("hello")),
+      queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
+    ).toBe(false);
+    expect(
+      queueOpeningFollowUp(
+        { ...CHAT, chatId: "chat-2" },
+        submit(doc("hello"), undefined),
+      ),
     ).toBe(false);
     expect(followUps()).toEqual([]);
   });

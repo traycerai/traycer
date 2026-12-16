@@ -29,6 +29,7 @@ import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
   ChatPendingInterviewState,
+  OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
   ChatRunStatus,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -243,6 +244,12 @@ export interface RenderedMessagesInput {
    * the queue panel used to list it. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
+  /**
+   * The host's queue, as the chat projects it. A new task's first message
+   * the host holds there is drawn from its item once its handoff is over.
+   * Absent: none.
+   */
+  readonly queueItems?: ReadonlyArray<OpenChatQueuedItem>;
   /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
@@ -1601,11 +1608,12 @@ export function useRenderedMessages(
       ),
     [waitingPersonSends, unansweredSendIds, turnRunning, displayContext],
   );
-  const { opening, openingId } = useKeptOpening(
-    input.opening,
-    [persisted, activeTurn, waiting],
+  const { opening, openingId } = useKeptOpening({
+    handed: input.opening,
+    hostRows: [persisted, activeTurn, waiting],
+    queue: input.queueItems,
     withdrawnMessageId,
-  );
+  });
   const pending = useMemo(
     () => renderPendingRows(input.pendingUserMessages, opening, displayContext),
     [input.pendingUserMessages, opening, displayContext],
@@ -4306,27 +4314,80 @@ function senderUserIdField(
 }
 
 /**
- * A new task's opening as the chat draws it: as handed, and once its handoff
- * is consumed, as it last was until the host's own row for its first message
- * is drawn or that message is withdrawn. The handoff can be consumed while
- * the host holds the message in its queue, which Detailed view lists under
- * the box rather than as a row.
+ * A new task's opening as the chat draws it: as handed while its handoff
+ * lives. After that its first message is drawn only while the host holds it
+ * in its queue and draws it nowhere else (Detailed view lists the queue under
+ * the box), from that queue item, so an edit there shows. A first message
+ * that was refused or withdrawn is not drawn as sent.
  */
-function useKeptOpening(
-  handed: OpeningRows | null | undefined,
-  hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>,
-  withdrawnMessageId: string | null,
-): { readonly opening: OpeningRows | null; readonly openingId: string | null } {
-  const [kept, setKept] = useState<OpeningRows | null>(null);
-  const handedRows = handed ?? null;
-  if (handedRows !== null && handedRows !== kept) setKept(handedRows);
-  const opening = handedRows ?? kept;
-  const openingId = opening === null ? null : opening.message.messageId;
+function useKeptOpening(input: {
+  readonly handed: OpeningRows | null | undefined;
+  readonly hostRows: ReadonlyArray<ReadonlyArray<ChatMessageModel>>;
+  readonly queue: ReadonlyArray<OpenChatQueuedItem> | undefined;
+  readonly withdrawnMessageId: string | null;
+}): {
+  readonly opening: OpeningRows | null;
+  readonly openingId: string | null;
+} {
+  const { hostRows, withdrawnMessageId } = input;
+  const handed = input.handed ?? null;
+  const queue = input.queue ?? NO_WAITING_SENDS;
+  const [kept, setKept] = useState<OpeningUserRow | null>(null);
+  if (handed !== null && handed.message !== kept) setKept(handed.message);
+  const first = handed?.message ?? kept;
+  const openingId = first === null ? null : first.messageId;
+  const queued = queuedUserMessage(queue, openingId);
   const drawnElsewhere =
     openingId === withdrawnMessageId ||
     hostRows.some((rows) => rows.some((row) => row.id === openingId));
-  if (handedRows === null && kept !== null && drawnElsewhere) setKept(null);
-  return { opening, openingId };
+  const held = handed === null && queued !== undefined && !drawnElsewhere;
+  if (handed === null && kept !== null && !held) setKept(null);
+  const fromQueue = useMemo(
+    () =>
+      kept === null || queued === undefined
+        ? null
+        : { message: queuedOpeningRow(kept, queued), followUps: [] },
+    [kept, queued],
+  );
+  if (handed !== null) return { opening: handed, openingId };
+  return held
+    ? { opening: fromQueue, openingId }
+    : { opening: null, openingId: null };
+}
+
+type QueuedUserMessage = Extract<
+  OpenChatQueuedPromptItem["message"],
+  { readonly kind: "user" }
+>;
+
+function queuedUserMessage(
+  queue: ReadonlyArray<OpenChatQueuedItem>,
+  messageId: string | null,
+): QueuedUserMessage | undefined {
+  for (const item of queue) {
+    if (
+      item.kind === "prompt" &&
+      item.messageId === messageId &&
+      item.message.kind === "user"
+    )
+      return item.message;
+  }
+  return undefined;
+}
+
+/** A new task's first message as the host's queue item for it now holds it. */
+function queuedOpeningRow(
+  first: OpeningUserRow,
+  message: QueuedUserMessage,
+): OpeningUserRow {
+  return {
+    ...first,
+    content: message.content,
+    attachments: [
+      ...buildAttachmentsFromJSONContent(message.content),
+      ...message.browserAnnotations,
+    ],
+  };
 }
 
 /**

@@ -54,6 +54,7 @@ import {
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
+  OpeningBotContext,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -489,9 +490,9 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
-  openingBindingOf,
   queueOpeningFollowUp,
   useChatTileOpening,
+  useOpeningBinding,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import {
@@ -1356,10 +1357,12 @@ function LiveChatTile(props: ChatTileProps) {
   );
   // A new task's chat is drawn from its first message by the record that
   // hosts it until this tile draws its own (`OpeningChatTranscript`): an
-  // ordinary wait draws nothing over it.
+  // ordinary wait draws nothing over it, and only there.
   const profileUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const recordOpening = use(OpeningBotContext);
   const drawnOpening = useInitialChatHandoffStore(
     (state) =>
+      recordOpening?.chatId === node.id &&
       selectOpeningHandoff(state, {
         userId: profileUserId,
         hostId: tabHostId,
@@ -4516,6 +4519,7 @@ function useChatTileSessionViewModel(
       queuedPromptMessageIds: queuedPromptIds,
       unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
+      queueItems: projectedQueue.items,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
       liveAssistantMessage: transcript.liveAssistantMessage,
@@ -5580,7 +5584,7 @@ function useChatTileSessionViewModel(
       if (profile === null) return false;
       // Before the chat can take a message, it waits behind the first one.
       if (opening !== null && !handle.store.getState().snapshotLoaded)
-        return queueOpeningFollowUp(openingChat, input.content);
+        return queueOpeningFollowUp(openingChat, input);
       if (
         handle.store.getState().access?.role !== "owner" &&
         !canParkCreatorMessage
@@ -6171,18 +6175,10 @@ function useChatTileSessionViewModel(
     empty: transcriptEmpty,
   });
   // Until the chat's own binding arrives, a new task's first message shows
-  // the folders it was sent with: the rows Send seeded for the task.
-  const seededTaskBindings = useChatSendGateWorkspaceBindingsForClient({
-    client: tabHostCatalogClient,
-    epicId: currentEpicId,
-    enabled: drawsOpening && tabHostCatalogClient !== null,
-  });
-  const openingBinding = useMemo(
-    () =>
-      drawsOpening && state.worktreeBinding === null
-        ? openingBindingOf(seededTaskBindings.data?.rows)
-        : null,
-    [drawsOpening, seededTaskBindings.data, state.worktreeBinding],
+  // the folders it was sent with.
+  const openingBinding = useOpeningBinding(
+    openingChat,
+    drawsOpening && state.worktreeBinding === null,
   );
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;

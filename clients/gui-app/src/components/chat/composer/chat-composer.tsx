@@ -58,6 +58,7 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
@@ -955,6 +956,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
+  const {
+    editorStart,
+    submittable: unsentSubmittable,
+    noteEdit: noteUnsentEdit,
+  } = useUnsentDraftBox(restoredDraft, initialContent);
   // Text typed while the window was starting, when this composer is in the
   // tile the window restored. It goes into the draft as it is now: one that
   // arrived while the editor was being built is applied first.
@@ -998,7 +1004,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     hostId: tabHostId,
     focused,
     resting,
-    settingsPending: restoredDraft !== undefined,
+    settingsPending: restoredSettingsPending(restoredDraft),
   });
   const prestartSupport = useHostMethodSupport(
     tabHostId,
@@ -1303,6 +1309,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         } else {
           edit.selection = selection;
         }
+        noteUnsentEdit(content);
         const images = imageAttachmentNodes(content);
         setPendingImages((previous) =>
           replaceEqualDeep(previous, {
@@ -1322,7 +1329,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
       // started is never looked at again this mount - so this costs one scan.
       noteContentImages(content);
     },
-    [authority, handleDocumentChange, restoredDraft, noteContentImages, taskId],
+    [
+      authority,
+      handleDocumentChange,
+      restoredDraft,
+      noteContentImages,
+      taskId,
+      noteUnsentEdit,
+    ],
   );
   const saveEditorSelection = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
@@ -1445,6 +1459,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftHasText,
     draftHasImages,
     draftHasFiles,
+    unsentSubmittable,
   });
   // Sending drops the phone sheet back to the compact card: an empty
   // full-screen editor over a reply that just started is the wrong thing to
@@ -1614,7 +1629,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         ref={editorRef}
                         chatId={taskId}
                         pickerStore={pickerStore}
-                        initialContent={initialContent}
+                        initialContent={editorStart}
                         initialSelection={initialSelection}
                         slashProviderId={harnessId}
                         hasPastedImageBytes={hasPastedImageBytes}
@@ -1722,6 +1737,49 @@ function composerFrame(
   return {
     gutter: "px-4",
     block: COMPOSER_TOP_PADDING[topSpacing],
+  };
+}
+
+/**
+ * A restored draft's toolbar waits for the chat's own settings, unless the
+ * draft is an unsent chat's, whose settings are the ones it was sent with.
+ */
+function restoredSettingsPending(
+  restoredDraft: RestoredChatDraft | undefined,
+): boolean {
+  return restoredDraft !== undefined && restoredDraft.unsent === undefined;
+}
+
+/**
+ * An unsent chat's box (`RestoredChatDraft.unsent`): where it starts, whether
+ * it holds a message, which no stored row says for it, and where its edits
+ * are kept.
+ */
+function useUnsentDraftBox(
+  restoredDraft: RestoredChatDraft | undefined,
+  storedStart: JsonContent,
+): {
+  readonly editorStart: JsonContent;
+  readonly submittable: boolean;
+  readonly noteEdit: (content: JsonContent) => void;
+} {
+  const unsent = restoredDraft?.unsent;
+  const [start] = useState(() => unsent?.start ?? null);
+  const [submittable, setSubmittable] = useState(
+    () => start !== null && contentIsSubmittable(start),
+  );
+  const noteEdit = useCallback(
+    (content: JsonContent): void => {
+      if (unsent === undefined) return;
+      unsent.hold(content);
+      setSubmittable(contentIsSubmittable(content));
+    },
+    [unsent],
+  );
+  return {
+    editorStart: start ?? storedStart,
+    submittable: unsent !== undefined && submittable,
+    noteEdit,
   };
 }
 
@@ -1922,7 +1980,11 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 }
 
 function composerSubmitAvailability(
-  args: CanSubmitDraftArgs & { readonly dispatchBlocked: boolean },
+  args: CanSubmitDraftArgs & {
+    readonly dispatchBlocked: boolean;
+    /** An unsent chat's box holds a message no stored row records. */
+    readonly unsentSubmittable: boolean;
+  },
 ): { readonly canSubmit: boolean; readonly maySubmit: boolean } {
   const canSubmit =
     args.activeTurnStatus !== "stopping" &&
@@ -1931,7 +1993,10 @@ function composerSubmitAvailability(
     !args.workspaceBlocked &&
     !args.imagesUnsupported &&
     !args.attachmentPreparationPending &&
-    (args.draftHasText || args.draftHasImages || args.draftHasFiles);
+    (args.draftHasText ||
+      args.draftHasImages ||
+      args.draftHasFiles ||
+      args.unsentSubmittable);
   return { canSubmit, maySubmit: canSubmit && !args.dispatchBlocked };
 }
 

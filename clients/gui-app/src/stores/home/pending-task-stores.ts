@@ -5,10 +5,7 @@ import {
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   prepareGuardedEpicTab,
   useEpicCanvasStore,
@@ -36,16 +33,13 @@ function addressOf(task: ReservedTask) {
   return { epicId: task.ids.epicId, chatId: task.ids.chatId };
 }
 
-/** Takes the unfinished text out of the task's message box. */
-function takeTyped(
-  task: ReservedTask,
-  held: JsonContent | null,
-): JsonContent[] {
-  const address = addressOf(task);
-  const typed = held ?? readComposerDraftSnapshot(address).content;
-  if (!contentIsSubmittable(typed)) return [];
-  if (held === null) useComposerDraftStore.getState().clearDraft(address);
-  return typed.content ?? [];
+/**
+ * The unfinished text of the task's message box, which the box keeps only in
+ * the Send's memory while the create is out (`holdPendingTaskText`).
+ */
+function typedParagraphs(held: JsonContent | null): JsonContent[] {
+  if (held === null || !contentIsSubmittable(held)) return [];
+  return held.content ?? [];
 }
 
 /** Withdraws the record of a task that does not exist, and its names' marks. */
@@ -86,13 +80,12 @@ export const pendingTaskStores: TaskReservationStores = {
           );
       if (!taskMayExist) forgetTask(task);
     } finally {
-      paragraphs.push(...takeTyped(task, held));
+      paragraphs.push(...typedParagraphs(held));
     }
     return paragraphs;
   },
   moveTask: (task, ids) => {
     const queued = queuedFollowUps(task);
-    const typed = takeTyped(task, null);
     if (queued.length > 0)
       useInitialChatHandoffStore
         .getState()
@@ -101,14 +94,6 @@ export const pendingTaskStores: TaskReservationStores = {
           ids.chatId,
           ids.messageId,
           queued,
-        );
-    if (typed.length > 0)
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(
-          addressOf({ ...task, ids }),
-          { type: "doc", content: typed },
-          null,
         );
     forgetTask(task);
   },
