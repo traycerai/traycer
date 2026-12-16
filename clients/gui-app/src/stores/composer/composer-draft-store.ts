@@ -1003,12 +1003,19 @@ function withProjectedMetadata(
   retained: DraftState,
   incoming: DraftState,
   complete: boolean,
+  remapped: boolean,
 ): DraftState {
+  // A normal, complete projection still carries the saved selection.
+  // Remapping and stripping can both discard it.
+  const editor =
+    complete && !remapped && retained[pendingComposerStamp] === undefined
+      ? incoming
+      : retained;
   return {
     ...incoming,
-    content: retained.content,
-    selection: retained.selection,
-    resetEpoch: retained.resetEpoch,
+    content: editor.content,
+    selection: editor.selection,
+    resetEpoch: editor.resetEpoch,
     // The editor and its in-flight upserts use the live generation.
     // The decoded record starts counting from one on every read.
     generation: retained.generation,
@@ -1049,17 +1056,12 @@ function rowsPreservedOverStaleOwnProjection(
         // A sibling can update metadata on the same document. Accept the
         // update without replaying a stripped document over a live paste.
         const stripped = persistedDraftRow(current).content;
-        if (
-          !remapped &&
-          current[pendingComposerStamp] === undefined &&
-          stripped === current.content
-        )
-          continue;
         if (!jsonValuesEqual(incoming.content, stripped)) continue;
         retained = withProjectedMetadata(
           retained,
           incoming,
           stripped === current.content,
+          remapped,
         );
       }
       readRows.set(key, { raw, draft: retained });

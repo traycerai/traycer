@@ -1149,3 +1149,33 @@ it("keeps a remapped acknowledgement clean after a sibling renumbers the row", a
     content,
   );
 });
+
+it("keeps a later attachment dirty after a sibling retitles a complete draft", async () => {
+  const { main, editor, ledger, release } = await holdFirstRemap(
+    typedDocument("complete"),
+    false,
+    false,
+    true,
+  );
+  const { draftId, generation } =
+    editor.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected typed draft");
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .setComposerDraftTitles(address, "Chat", "Epic");
+  await main.flush();
+  await release();
+  const hashed = imageDocument({ hash: "a".repeat(64) });
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, hashed, { from: 2, to: 2 });
+  editor.composer.composerDraftRememberSynced(
+    draftId,
+    1,
+    generation,
+    identity.hostId,
+  );
+  expect(editor.composer.composerDraftIsDirty(draftId)).toBe(true);
+  await expectUpsert(editor, draftId, hashed);
+});
