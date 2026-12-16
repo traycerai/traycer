@@ -38,6 +38,7 @@ import {
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewFeedId,
   useSkillReviewRequests,
@@ -405,6 +406,7 @@ afterEach(() => {
   __resetDocumentVisibilitySubscribersForTests();
   viewer.current = "";
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   signOut();
 });
 

@@ -32,27 +32,37 @@ export function noChangesIn(period: ActivityPeriod): string {
 }
 
 /**
+ * The period ends with the skill removed: its newest change removed it and
+ * nothing is in use here now. A skill that only stopped applying here has
+ * nothing in use either, but its newest change was not a removal.
+ */
+export function endsRemoved(skill: ActivitySkill): boolean {
+  return skill.changes[0].change.kind === "removed" && skill.now === null;
+}
+
+/**
  * What happened to a skill over the period, one sum however many times it
- * changed: a creation, else a removal it is still under, else its edits, a
- * change of where it applies and a restore.
+ * changed: a removal it is still under, else a creation, else its edits, a
+ * change of where it applies, a removal that did not last and a restore.
  */
 export function activitySummary(skill: ActivitySkill): string {
   const { changes } = skill;
+  if (endsRemoved(skill)) return "Removed";
+  const happened = (kind: ActivityChange["change"]["kind"]): boolean =>
+    changes.some((entry) => entry.change.kind === kind);
   const edits = changes.filter(
     (entry) => entry.change.kind === "changed" && entry.change.text,
   ).length;
-  if (changes.some((entry) => entry.change.kind === "created"))
+  if (happened("created"))
     return edits === 0 ? "Created" : "Created and edited";
-  if (changes[0].change.kind === "removed" && skill.now === null)
-    return "Removed";
   const moved = changes.some(
     (entry) => entry.change.kind === "changed" && entry.change.places,
   );
-  const restored = changes.some((entry) => entry.change.kind === "restored");
   return [
     edits === 0 ? null : editWords(edits),
     moved ? "Applies to changed" : null,
-    restored ? "Restored" : null,
+    happened("removed") ? "Removed" : null,
+    happened("restored") ? "Restored" : null,
   ]
     .filter((words) => words !== null)
     .join(" · ");

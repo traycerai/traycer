@@ -105,7 +105,6 @@ export function SkillsForPick(props: {
     setSearch("");
     setTab("skills");
   }
-  useAskedActivity(environmentId, () => setTab("activity"));
   const {
     open,
     setOpen,
@@ -120,6 +119,12 @@ export function SkillsForPick(props: {
     deletedRefused,
     currentDeleted,
     setTab,
+  });
+  // The bell's line moves to Activity as a press on its tab does.
+  const activityOpen = useAskedActivity(environmentId, () => {
+    setTab("activity");
+    clearReview();
+    setOpen(null);
   });
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
@@ -190,6 +195,7 @@ export function SkillsForPick(props: {
         </TabsContent>
         <TabsContent value="activity">
           <ActivityTab
+            key={activityOpen}
             pick={props.pick}
             listing={listing}
             onOpen={openManually}

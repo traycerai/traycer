@@ -12,6 +12,7 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   activityAuthors,
   activitySummary,
+  endsRemoved,
   type ActivityPeriod,
 } from "@/lib/skill-store/skill-activity";
 import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
@@ -36,11 +37,14 @@ export function ActivityChangeDialog(props: {
   const { skill, opens } = props;
   const age = useCompactRelativeTime(skill.changes[0].at);
   const earliest = skill.changes[skill.changes.length - 1];
+  // Nothing in use here now is a removal only when the period ended with one.
+  // A skill that only stopped applying here keeps its text, so it is compared
+  // with itself and nothing reads as removed.
   const compared = useComparedChange({
     environmentId: props.environmentId,
     skillId: skill.skillId,
     beforeVersion: earliest.before,
-    afterVersion: skill.now,
+    afterVersion: skill.now ?? (endsRemoved(skill) ? null : earliest.before),
     keepPlaces: false,
   });
   return (
