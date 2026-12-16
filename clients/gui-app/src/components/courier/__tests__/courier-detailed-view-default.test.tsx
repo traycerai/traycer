@@ -90,6 +90,7 @@ describe("the view a chat of the open task opens in", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("Missing task");
     handleHostIds.set(handle, HOST);
+    handle.store.setState({ chatRecordListReaders: 1 });
     const { container } = render(
       <EpicSessionContext value={handle}>
         <Probe chatId={id} />
@@ -115,7 +116,7 @@ describe("the view a chat of the open task opens in", () => {
       warmEpic(EPIC_ID, []);
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error("Missing task");
-      handle.store.setState({ [field]: true });
+      handle.store.setState({ chatRecordListReaders: 1, [field]: true });
       const { container } = render(
         <EpicSessionContext value={handle}>
           <Probe chatId="unlisted" />

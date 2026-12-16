@@ -182,6 +182,7 @@ export function useChatViewPending(
   return useMaybeEpicStore(
     (s) =>
       !courierSkin &&
+      s.chatRecordListReaders > 0 &&
       !Object.hasOwn(s.chats.byId, chatId) &&
       !s.chatRecordListAuthoritative &&
       !s.chatRecordListFailed,
