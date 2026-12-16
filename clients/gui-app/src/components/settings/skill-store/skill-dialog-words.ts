@@ -1,4 +1,5 @@
 import type {
+  SkillDerivation,
   SkillWidening,
   SkillWithCopy,
   WaitingChange,
@@ -21,6 +22,15 @@ export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
   before: "Now",
   after: "Proposed",
 };
+
+/**
+ * "Derived from" and the skill it was copied from, in the header and on
+ * History's first entry; null when the source has no name to give, which
+ * leaves both out.
+ */
+export function derivedFromLine(source: SkillDerivation): string | null {
+  return source.name === null ? null : `Derived from ${source.name}`;
+}
 
 export const NO_PREVIEW = "No preview for this file.";
 
