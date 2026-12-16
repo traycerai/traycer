@@ -161,9 +161,6 @@ describe("<ImageGenerationCard /> lifecycle states", () => {
     expect(img.className).toContain("w-auto");
     expect(img.className.split(" ")).not.toContain("w-full");
     expect(img.getAttribute("style")).toContain("min(90vw, 42rem)");
-    expect(
-      screen.queryByRole("button", { name: "Add image to artifact" }),
-    ).toBeNull();
   });
 
   it("keeps a small generated image intrinsic instead of stretching it", () => {

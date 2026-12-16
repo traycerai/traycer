@@ -316,6 +316,13 @@ export interface ComposerMentionProviderContext {
    */
   readonly recentPicks: ReadonlyMap<string, number>;
   /**
+   * This task's artifact rows the serving computer's title search matched for
+   * `query`, by row id, at their place in its answer. The root search counts
+   * them as matched and keeps them in that order. Empty where the task reads
+   * its own artifacts, or while the answer is for an earlier query.
+   */
+  readonly titleSearchRanks: ReadonlyMap<string, number>;
+  /**
    * How many hosts the Hosts category would list. Their rows come from the
    * host directory and `useHostMentionEntries` builds them; the registry only
    * needs the count to offer the category in its place in the root list.
@@ -331,6 +338,8 @@ export interface ComposerMentionProviderContext {
 export interface RootSearchRow {
   readonly entry: MentionMenuEntry;
   readonly path: string | null;
+  /** See `RootSearchCandidate.serverRank`. */
+  readonly serverRank: number | null;
 }
 
 /**
@@ -430,6 +439,7 @@ export abstract class ComposerMentionProvider {
     return this.rootSearchEntries(context).map((entry) => ({
       entry,
       path: null,
+      serverRank: null,
     }));
   }
 
@@ -1133,6 +1143,16 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
     );
   }
 
+  rootSearchRows(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<RootSearchRow> {
+    return this.rootSearchEntries(context).map((entry) => ({
+      entry,
+      path: null,
+      serverRank: context.titleSearchRanks.get(entry.id) ?? null,
+    }));
+  }
+
   rootEpicRequests(
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionEpicRequest> {
@@ -1449,6 +1469,7 @@ class MentionProviderRegistry {
             providerId: provider.id,
             path: row.path,
             pickedAt: context.recentPicks.get(row.entry.id) ?? null,
+            serverRank: row.serverRank,
           })),
         ),
         // Sources match on the raw query - only the ranking string rewrites.
@@ -1618,6 +1639,7 @@ function pathSearchRows(
       ? suggestionEntry(entry).map((menuEntry) => ({
           entry: menuEntry,
           path: entry.relPath,
+          serverRank: null,
         }))
       : [],
   );

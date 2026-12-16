@@ -384,6 +384,7 @@ describe("mention selection", () => {
           now: 0,
         },
         recentPicks: new Map(),
+        titleSearchRanks: new Map(),
         hostCount: source.hosts.length,
       },
     );

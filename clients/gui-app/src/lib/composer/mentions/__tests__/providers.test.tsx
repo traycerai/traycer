@@ -45,6 +45,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 0,
     ...overrides,
   };

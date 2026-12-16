@@ -30,7 +30,6 @@ export const epicMutationKeys = {
     ["epic.chatSharing", viewerUserId] as const,
   prepareArtifactImage: () => ["epic.prepareArtifactImage"] as const,
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
-  addImageToArtifact: () => ["epic.addImageToArtifact"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
