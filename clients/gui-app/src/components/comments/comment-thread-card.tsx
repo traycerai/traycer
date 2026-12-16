@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type ReactNode,
 } from "react";
 import {
   CanvasCommentDraftContext,
@@ -44,6 +45,8 @@ import {
   CommentComposer,
   type CommentComposerHandle,
 } from "./comment-composer";
+import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentContent } from "./comment-content-renderer";
 import "@/lib/composer/tiptap-json-content";
 
@@ -123,21 +126,10 @@ export interface CommentThreadCardProps {
    *  the thread is always permitted regardless of role. */
   readonly canModerate: boolean;
   readonly isExpanded: boolean;
+  readonly selecting?: boolean;
   readonly hasAnchor: boolean;
   readonly onExpandedChange: (next: boolean) => void;
   readonly onActivateAnchor: () => void;
-}
-
-/** What the card quotes: canvas-wide anchors carry a label, not page text. */
-function threadQuotedText(
-  artifactType: CommentArtifactKind,
-  thread: CommentThreadWire,
-): string {
-  if (artifactType !== "canvas") return thread.data.quotedText ?? "";
-  if (thread.data.anchorKind === "artifact") return "Whole canvas";
-  if (thread.data.anchorKind === "canvas-point")
-    return thread.data.label ?? "Pinned on canvas";
-  return thread.data.quotedText ?? "";
 }
 
 /**
@@ -455,6 +447,17 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
           />
 
           <CommentThreadFooter
+            share={
+              props.selecting ? null : (
+                <CommentThreadSendToChat
+                  epicId={epicId}
+                  artifactId={artifactId}
+                  artifactKind={artifactType}
+                  threads={[thread]}
+                  onQuoted={null}
+                />
+              )
+            }
             canManage={canManageThread}
             resolved={thread.resolved}
             resolving={setResolvedMutation.isPending}
@@ -469,6 +472,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
 }
 
 interface ThreadActionsProps {
+  readonly share: ReactNode;
   readonly canManage: boolean;
   readonly resolved: boolean;
   readonly resolving: boolean;
@@ -479,7 +483,8 @@ interface ThreadActionsProps {
 
 function CommentThreadFooter(props: ThreadActionsProps) {
   return (
-    <footer className="flex items-center justify-end gap-2">
+    <footer className="flex flex-wrap items-center justify-end gap-2">
+      {props.share}
       {props.canManage ? (
         <>
           <Button
