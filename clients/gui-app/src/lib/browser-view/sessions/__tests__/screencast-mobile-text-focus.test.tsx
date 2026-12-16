@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
 import {
   armViaGesture,
   fireTap,
   mountController,
   presentedAt,
+  type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
 afterEach(() => {
@@ -1291,5 +1293,136 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       { type: "down", button: "right", asksPage: false },
       { type: "up", button: "right", asksPage: false },
     ]);
+  });
+});
+
+describe("a tap that moves between fields mid-word keeps the keyboard", () => {
+  const ARM_EPOCH = 16;
+
+  function emailField(): Extract<
+    BrowserScreencastServerFrame,
+    { kind: "textField" }
+  > {
+    return {
+      kind: "textField",
+      hasBinaryPayload: false,
+      documentToken: "document-1",
+      targetToken: "field-1",
+      mode: "keys",
+      inputType: "email",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+      multiline: false,
+      text: "",
+      windowStart: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      composingStart: null,
+      composingEnd: null,
+      rect: { x: 100, y: 280, width: 300, height: 40 },
+      caret: null,
+      appliedSeq: 0,
+      refusedSeq: null,
+      sampleSeq: 0,
+    };
+  }
+
+  function lastTapId(mounted: MountedController): number {
+    const release = mounted.sent.findLast(
+      (frame) =>
+        frame.kind === "pointer" &&
+        (frame.type === "up" || frame.type === "touchEnd"),
+    );
+    if (release?.kind !== "pointer" || release.focusTapId === undefined)
+      throw new Error("release did not carry its focus tap id");
+    return release.focusTapId;
+  }
+
+  /** A primary finger's tap: a native contact that is not primary is ignored. */
+  function tapAt(overlay: HTMLElement, clientX: number, clientY: number): void {
+    const finger = {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX,
+      clientY,
+      button: 0,
+    };
+    fireEvent.pointerDown(overlay, { ...finger, buttons: 1 });
+    fireEvent.pointerUp(overlay, { ...finger, buttons: 0 });
+  }
+
+  function answerEditable(mounted: MountedController, tapId: number): void {
+    mounted.controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: ARM_EPOCH,
+      documentRevision: 1,
+      settledTapId: tapId,
+      editable: true,
+    });
+  }
+
+  /** The keyboard up on an email field, with a word "ab" composing on the key input. */
+  function wordOnEmailField(mounted: MountedController): void {
+    const { controller, overlay, imeInput } = mounted;
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    controller.noteTextFocusReady(true);
+    controller.noteTextFieldReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(31));
+    controller.noteArmed(ARM_EPOCH);
+    tapAt(overlay, 200, 300);
+    answerEditable(mounted, lastTapId(mounted));
+    controller.noteTextField(emailField());
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "ab";
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: "ab",
+        isComposing: true,
+      }),
+    );
+  }
+
+  function expectKeyboardKeptAndWordSentOnce(mounted: MountedController): void {
+    const { overlay, imeInput, sent } = mounted;
+    tapAt(overlay, 200, 100);
+    expect(document.activeElement).toBe(imeInput);
+
+    answerEditable(mounted, lastTapId(mounted));
+
+    expect(document.activeElement).toBe(imeInput);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "insertText" ? [frame.text] : [],
+      ),
+    ).toEqual(["ab"]);
+  }
+
+  it("on a click, keeps the key input active at the press and after the second field's answer, sending the word once", () => {
+    const mounted = mountController(undefined);
+    wordOnEmailField(mounted);
+
+    expectKeyboardKeptAndWordSentOnce(mounted);
+  });
+
+  it("on a native touch, keeps the key input active at the press and after the second field's answer, sending the word once", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    wordOnEmailField(mounted);
+
+    expectKeyboardKeptAndWordSentOnce(mounted);
   });
 });

@@ -3981,7 +3981,8 @@ export function createScreencastController(options: {
     } finally {
       restartingImeFocus = false;
     }
-    input.focus();
+    // The input held the keyboard until the blur just above.
+    focusTextKeyboard(input);
   };
 
   const handoffRetiredMirroredInput = (
