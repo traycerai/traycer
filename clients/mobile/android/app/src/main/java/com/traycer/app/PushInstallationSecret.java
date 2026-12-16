@@ -354,7 +354,11 @@ final class PushInstallationSecret {
         try {
             disks.forScope(scope + "-pointer").write(id.getBytes(StandardCharsets.UTF_8));
         } catch (IOException error) {
-            throw new PushBindingStore.BindingException("installation pointer could not be saved");
+            // A directory sync can fail after rename. The durable reader
+            // syncs again before returning the published ID.
+            if (!id.equals(reads.staged) || !id.equals(pointer(scope))) {
+                throw new PushBindingStore.BindingException("installation pointer could not be saved");
+            }
         }
         try {
             reads.clear();

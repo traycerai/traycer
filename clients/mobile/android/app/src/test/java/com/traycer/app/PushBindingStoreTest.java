@@ -54,6 +54,8 @@ public class PushBindingStoreTest {
 
         byte[] bytes;
         int failWrites;
+        /** The next writes replace the bytes, then throw, as a failed directory sync after a rename does. */
+        int failAfterWrites;
         /** Runs once, during the next write. */
         Runnable duringNextWrite;
         int failReads;
@@ -77,6 +79,10 @@ public class PushBindingStoreTest {
                 throw new IOException("disk full");
             }
             bytes = next.clone();
+            if (failAfterWrites > 0) {
+                failAfterWrites--;
+                throw new IOException("directory sync failed");
+            }
         }
 
         JSONObject json() throws JSONException {
@@ -5901,6 +5907,27 @@ public class PushBindingStoreTest {
     @Test
     public void aFailedStateSaveAfterTheConfirmationMakesTheAckThrowYetStillRequestsTheRerun() throws Exception {
         assertPromotionDuringABearerPostRequestsARerun(() -> disk.failWrites = 1, true);
+    }
+
+    @Test
+    public void aDirectorySyncFailureAfterThePointerIsPublishedStillConfirmsAndRequestsTheRerun() throws Exception {
+        assertPromotionDuringABearerPostRequestsARerun(() -> currentSecretPointer().failAfterWrites = 1, false);
+    }
+
+    @Test
+    public void aPointerThatNeverMovesLeavesTheAckFailedTheOldItemPinnedAndTheRemovalsRetained() throws Exception {
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
+        String oldItem = secretDisks.scope(ORIGIN, installationId()) + "-" + new String(staged.pointer, StandardCharsets.UTF_8);
+        currentSecretPointer().failWrites = 1;
+
+        assertThrows(PushBindingStore.BindingException.class, () -> store.ack(staged.requestId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(staged.incarnation, staged.candidateHash))));
+
+        assertTrue(Arrays.equals(staged.pointer, currentSecretPointer().bytes));
+        assertNotNull(secretDisks.byScope.get(oldItem).bytes);
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(2, rowCount());
     }
 
     @Test
