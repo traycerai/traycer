@@ -154,7 +154,6 @@ export function SkillDialog(props: {
       canAct={skill.builtIn === null || props.storeStatus !== "failed"}
       canChange={canChange}
       canRemove={changeable !== null}
-      confirmRemoval={skill.builtIn === null || skill.reviewer}
       removalBase={target.base}
       removeDescription={removeDescription(skill)}
       files={
@@ -220,7 +219,6 @@ type SkillDialogViewProps = {
   readonly canAct: boolean;
   readonly canChange: boolean;
   readonly canRemove: boolean;
-  readonly confirmRemoval: boolean;
   readonly removalBase: string | null;
   readonly removeDescription: string;
   readonly files: ReactNode;
@@ -241,8 +239,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const [removal, setRemoval] = useState<{
     readonly base: string | null;
   } | null>(null);
-  const showRemoval =
-    removal !== null && props.confirmRemoval && props.canAct && props.canRemove;
+  const showRemoval = removal !== null && props.canAct && props.canRemove;
   if (removal !== null && !showRemoval) setRemoval(null);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {
@@ -265,7 +262,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       >
         <div className="flex min-w-0 shrink-0 flex-col gap-1 py-3 ps-4 pe-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
               <DialogTitle className="max-w-full min-w-0 truncate">
                 {props.name}
               </DialogTitle>
@@ -284,11 +281,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
                 canRemove={props.canRemove}
                 disabled={props.pending || !props.canAct || !props.canChange}
                 onReset={props.onReset}
-                onRemove={() => {
-                  if (props.confirmRemoval)
-                    setRemoval({ base: props.removalBase });
-                  else remove(props.removalBase);
-                }}
+                onRemove={() => setRemoval({ base: props.removalBase })}
               />
               <DialogClose asChild>
                 <Button
@@ -348,10 +341,13 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
           align="center"
         >
           {derivedFrom.open === null ? (
-            <Badge variant="muted">{derivedFrom.label}</Badge>
+            <Badge variant="muted" wrap>
+              {derivedFrom.label}
+            </Badge>
           ) : (
             <Badge
               variant="muted"
+              wrap
               asChild
               className="hover:bg-foreground/8 hover:text-foreground"
             >

@@ -3,10 +3,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { decodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import {
-  SKILL_ENTRY_FILE,
-  parseSkillMarkdown,
-} from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
@@ -18,7 +14,11 @@ import type {
   ListedSkill,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { READ_SKILL_FAILED, REMOVE_DESCRIPTION } from "./skill-dialog-words";
+import {
+  READ_SKILL_FAILED,
+  REMOVAL_WAITS,
+  REMOVE_DESCRIPTION,
+} from "./skill-dialog-words";
 import { SkillDialogView } from "./skill-dialog";
 import { SkillHistoryTab } from "./skill-history-tab";
 import type { SkillListsStatus } from "./skill-list-model";
@@ -32,6 +32,8 @@ import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 export function BuiltInFollowingDialog(props: {
   readonly environmentId: string;
   readonly name: string;
+  /** The description the app ships it with. */
+  readonly description: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
   readonly storeStatus: SkillListsStatus;
@@ -70,17 +72,14 @@ export function BuiltInFollowingDialog(props: {
   return (
     <SkillDialogView
       name={props.name}
-      removeDescription={REMOVE_DESCRIPTION}
-      confirmRemoval={props.reviewer}
+      removeDescription={
+        !props.reviewer && frozen ? REMOVAL_WAITS : REMOVE_DESCRIPTION
+      }
       removalBase={props.skill?.shared ?? null}
       reviewer={props.reviewer}
       frozen={frozen}
       waiting={props.skill?.waiting.at(0)}
-      description={
-        read.data?.outcome === "read"
-          ? shippedDescription(read.data.files)
-          : null
-      }
+      description={props.description}
       marks={{ builtIn: "as-shipped", derivedFrom: null }}
       placeChip={null}
       pending={following.writing}
@@ -117,15 +116,6 @@ export function BuiltInFollowingDialog(props: {
       onReset={null}
     />
   );
-}
-
-/** The description in the front matter of the app's `SKILL.md`. */
-function shippedDescription(
-  files: readonly { readonly path: string; readonly content: string }[],
-): string | null {
-  const entry = files.find((file) => file.path === SKILL_ENTRY_FILE);
-  const text = entry === undefined ? null : textOf(decodeBase64(entry.content));
-  return text === null ? null : parseSkillMarkdown(text).description;
 }
 
 function followingHistory(

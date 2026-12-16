@@ -13,8 +13,9 @@ type SplitSkillMarkdown = {
  * renderer with no front matter plugin reads `---` as a thematic break and
  * prints the block as a `<hr>`-delimited paragraph of `key: value` lines.
  *
- * Deliberately narrow: only a block that starts at byte 0, and only `---`
- * (not the `+++`/TOML variant, which the skill format does not use). Anything
+ * Deliberately narrow: only a block that starts at byte 0, opened by `---`,
+ * or `---yaml` / `--- yml` as the store also accepts (not the `+++`/TOML
+ * variant, which the skill format does not use). Anything
  * else is body content and is returned untouched - a skill whose body legitimately
  * opens with a horizontal rule must not lose its first section.
  */
@@ -22,7 +23,7 @@ export function splitSkillFrontmatter(raw: string): SplitSkillMarkdown {
   // Tolerate a UTF-8 BOM and CRLF; neither is exotic in a file a user may have
   // written on Windows, and both would otherwise defeat the open-fence match.
   const text = raw.replace(/^\uFEFF/, "");
-  const opener = /^---[ \t]*\r?\n/.exec(text);
+  const opener = /^---[ \t]*(?:ya?ml)?[ \t]*\r?\n/i.exec(text);
   if (opener === null) return { frontmatter: null, body: raw };
   const closer = /^---[ \t]*$/m.exec(text.slice(opener[0].length));
   if (closer === null) return { frontmatter: null, body: raw };

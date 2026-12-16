@@ -250,6 +250,7 @@ function BuiltInList(props: {
           key={chosen.name}
           environmentId={props.environmentId}
           name={chosen.name}
+          description={chosen.description}
           skill={chosen.skill}
           reviewer={props.list.reviewer}
           storeStatus={props.storeStatus}

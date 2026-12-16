@@ -63,6 +63,7 @@ function openSkillSaveInChat(
         },
         Date.now(),
         { originHostId: chat.hostId, effectiveHostId },
+        true,
       );
     },
     {

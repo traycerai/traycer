@@ -618,6 +618,8 @@ export interface NotificationHostRouteContext {
  * (`context.originHostId`): focuses the chat's tile there or opens one bound
  * to it, and parks the block jump the tile lands on and highlights. Answers
  * whether it reached that host, as {@link routeNotificationForHost} does.
+ * `confirmedChat`: the task's chat list already holds it as a chat, so a
+ * terminal tile of the same id is stale and gives way to it.
  */
 export function routeChatAtBlock(
   navigate: NotificationNavigate,
@@ -628,6 +630,7 @@ export function routeChatAtBlock(
   },
   receivedAt: number,
   context: NotificationHostRouteContext,
+  confirmedChat: boolean,
 ): boolean {
   return routeEpicChatNotification(
     navigate,
@@ -644,7 +647,7 @@ export function routeChatAtBlock(
       effectiveHostId: context.effectiveHostId,
       transcriptTarget: { kind: "block", blockId: target.blockId },
       requiresTargetHost: true,
-      confirmedChat: false,
+      confirmedChat,
     },
   );
 }
@@ -721,7 +724,7 @@ export function routeNotificationForHost(
     // The draft's card is the block itself: open the chat, scroll to it and
     // expand it, on the host that holds the draft.
     case "feedbackDraft":
-      return routeChatAtBlock(navigate, payload, receivedAt, context);
+      return routeChatAtBlock(navigate, payload, receivedAt, context, false);
     case "artifact": {
       if (payload.epicId === undefined) {
         return false;

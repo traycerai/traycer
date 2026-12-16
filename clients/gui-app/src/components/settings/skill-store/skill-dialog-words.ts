@@ -106,6 +106,9 @@ export function removeTitle(name: string): string {
 export const REMOVE_DESCRIPTION =
   "Agents stop using it. It stays under Deleted.";
 
+/** Remove's sentence for a member on a frozen skill, whose removal waits. */
+export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
+
 /**
  * What Remove will do, from the skill as the row shows it: a member's removal
  * of a frozen skill waits whole, and one of an Everywhere skill stops here and
@@ -113,7 +116,7 @@ export const REMOVE_DESCRIPTION =
  */
 export function removeDescription(skill: SkillWithCopy): string {
   if (!skill.reviewer) {
-    if (skill.frozen) return "Sends the removal to an admin for approval.";
+    if (skill.frozen) return REMOVAL_WAITS;
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
       return "Stops on these computers. An admin decides for the rest.";
   }

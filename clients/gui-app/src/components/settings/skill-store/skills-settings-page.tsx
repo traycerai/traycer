@@ -192,9 +192,13 @@ export function SkillsSettingsPage(props: {
           openSource={(source) =>
             sourceOpener(
               list.data?.skills ?? [],
+              removedHere ?? [],
               source,
               openSkill,
-              openManually,
+              (name) => {
+                setTab("built-in");
+                openManually({ kind: "built-in", name });
+              },
             )
           }
         />
@@ -218,21 +222,25 @@ export function SkillsSettingsPage(props: {
  * What opens a copy's source over the list, as its own row opens it: a skill
  * the list holds, or a built-in, which the Built-in tab lists by name even
  * with nothing in the store. A skill the list no longer holds (removed, or
- * not this person's to see) has nothing to open.
+ * not this person's to see), or a built-in removed here, has nothing to open.
  */
 function sourceOpener(
   skills: readonly ListedSkill[],
+  removedHere: readonly DeletedSkill[],
   source: SkillDerivation,
   openSkill: (skill: ListedSkill) => void,
-  openManually: (selection: OpenOverList) => void,
+  openBuiltIn: (name: string) => void,
 ): (() => void) | null {
-  const listed =
-    source.kind === "skill"
-      ? skills.find((skill) => skill.skillId === source.skillId)
-      : skills.find((skill) => skill.builtIn?.name === source.name);
-  if (listed !== undefined) return () => openSkill(listed);
-  if (source.kind === "skill") return null;
-  return () => openManually({ kind: "built-in", name: source.name });
+  if (source.kind === "skill") {
+    const listed = skills.find((skill) => skill.skillId === source.skillId);
+    return listed === undefined ? null : () => openSkill(listed);
+  }
+  if (removedHere.some((skill) => skill.builtIn && skill.name === source.name))
+    return null;
+  const listed = skills.find((skill) => skill.builtIn?.name === source.name);
+  return listed === undefined
+    ? () => openBuiltIn(source.name)
+    : () => openSkill(listed);
 }
 
 function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
