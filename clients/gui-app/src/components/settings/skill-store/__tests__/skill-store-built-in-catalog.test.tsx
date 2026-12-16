@@ -526,43 +526,41 @@ describe("the Built-in tab", () => {
     });
     const user = userEvent.setup();
     await openBuiltIn(user);
+    const builtIn = within(screen.getByRole("tabpanel", { name: "Built-in" }));
     expect(
-      await screen.findByRole("button", { name: /^traycer-new/ }),
+      await builtIn.findByRole("button", { name: /^traycer-new/ }),
     ).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        harness.messenger.calls.filter(
-          (call) => call.method === "environment.builtInSkills.list",
-        ),
-      ).toHaveLength(1);
-    });
+    expect(
+      harness.messenger.calls.filter(
+        (call) => call.method === "environment.builtInSkills.list",
+      ),
+    ).toHaveLength(1);
     const queryKey = hostQueryKey(harness, "environment.builtInSkills.list");
 
     catalog.failed = true;
     await act(async () => {
       await harness.queryClient.refetchQueries({ queryKey, exact: true });
     });
-    await waitFor(() => {
-      expect(harness.queryClient.getQueryState(queryKey)).toMatchObject({
-        status: "error",
-        fetchStatus: "idle",
-      });
+    expect(harness.queryClient.getQueryState(queryKey)).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
     });
-    expect(screen.getByRole("button", { name: /^traycer-new/ })).toBeTruthy();
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(builtIn.getByRole("button", { name: /^traycer-new/ })).toBeTruthy();
+    const retry = await builtIn.findByRole("button", { name: "Retry" });
 
     catalog.failed = false;
     catalog.release = "app-v2";
     catalog.skills = [
-      ...SHIPPED,
+      ...SHIPPED.filter((skill) => skill.name !== "traycer-new"),
       { name: "traycer-later", description: "Added in the next release." },
     ];
     await user.click(retry);
 
     expect(
-      await screen.findByRole("button", { name: /^traycer-later/ }),
+      await builtIn.findByRole("button", { name: /^traycer-later/ }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(builtIn.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
+    expect(builtIn.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("retries an independent failed shipped-file read", async () => {
