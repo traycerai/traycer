@@ -343,6 +343,30 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     };
   }
 
+  it("does not charge a new admission for an old draft's late refusal", async () => {
+    const { accounts, bind, close, windows } = await openReturnWindows(
+      join(tempDir, "desktop-windows.json"),
+    );
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => windows.update("source", patch),
+    });
+    try {
+      await bind("source");
+      const { admissionId } = accounts.current();
+      projection.setLandingAdmission(admissionId + 1);
+      const old = projection.update({ activeLandingDraftId: "old" });
+      projection.setLandingAdmission(null);
+      projection.setLandingAdmission(admissionId);
+      await Promise.all([
+        expect(old).rejects.toThrow("main refused the landing projection"),
+        projection.flush(),
+      ]);
+    } finally {
+      projection.dispose();
+      await close();
+    }
+  });
+
   it.each([
     "original",
     "moved in",
@@ -352,6 +376,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "replacement removed again",
     "busy save",
     "second busy save",
+    "Send during a joined save",
     "marked move after projection",
     "staged removal after projection",
     "marked move joining Send",
@@ -486,6 +511,28 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           const removed = await remove(expected);
           await Promise.all([sending, other]);
           expect(removed).toBe(true);
+        }
+        return;
+      }
+
+      if (lane === "Send during a joined save") {
+        // The removal has one batch to join before it checks the file.
+        const saved = Promise.withResolvers<void>();
+        const stop = store.onWindowFileSaved(() => {
+          if (competing.length > 0) return;
+          queueEdit("destination", { activeRoute: "/" });
+          saved.resolve();
+        });
+        try {
+          const removed = remove(expected);
+          await saved.promise;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          const sending = windows.requestWrite("destination");
+          queueEdit("destination", { activeRoute: "/settings" });
+          await Promise.all([sending, ...competing]);
+          expect(await removed).toBe(true);
+        } finally {
+          stop();
         }
         return;
       }

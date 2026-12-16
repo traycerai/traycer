@@ -129,6 +129,9 @@ export function createDesktopPerWindowProjectionBridge(
     const attempt = target.update(patch).then((acknowledgement) => {
       if (!acknowledgement)
         throw new Error("main did not apply the projection");
+      // Even a landing refusal acknowledges the neutral part of the patch.
+      // The admission and refusal checks below still reject the current draft.
+      lastSaved = Math.max(lastSaved, sent);
       if (
         typeof acknowledgement === "object" &&
         "landingRejected" in acknowledgement &&
@@ -141,7 +144,6 @@ export function createDesktopPerWindowProjectionBridge(
         }
         throw new Error("main refused the landing projection");
       }
-      lastSaved = Math.max(lastSaved, sent);
       settle();
       if (
         (patch.landingAdmissionId ?? null) === landingAdmission &&
@@ -223,7 +225,10 @@ export function createDesktopPerWindowProjectionBridge(
     const observedRefusal = refusalVersion;
     const refusedBeforeFlush = refusalWithoutNewPatch();
     sendPending();
-    const required = inFlight.size > 0 ? sendCount : 0;
+    // Switching accounts drops the old draft debt, but keeps neutral values.
+    let required = 0;
+    for (const entry of owed.values())
+      required = Math.max(required, entry.send);
     let through = sendCount;
     requestPendingWrite();
     await Promise.all(receipts(reason));

@@ -337,6 +337,9 @@ export class DesktopStateStore {
   private inFlight: Promise<void> | null = null;
   private readonly queuedWindows = new Set<string>();
   private writeAfterCurrent = false;
+  // A return or staged removal verifies the entire file after its write.
+  private landingProofs = 0;
+  private batchJoined = false;
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
@@ -1241,8 +1244,13 @@ export class DesktopStateStore {
     windowId: string,
     snapshot: PerWindowSnapshot,
   ): Promise<void> {
-    await this.setWindowSnapshots({ [windowId]: snapshot }, [], null);
-    await this.settleLandingWrite();
+    this.landingProofs += 1;
+    try {
+      await this.setWindowSnapshots({ [windowId]: snapshot }, [], null);
+      await this.settleLandingWrite();
+    } finally {
+      this.landingProofs -= 1;
+    }
   }
 
   /** Only this removal may account for the absence checked after the save. */
@@ -1252,6 +1260,7 @@ export class DesktopStateStore {
   ): Promise<boolean> {
     const proof = Symbol();
     this.stagedRemovals.set(draftId, proof);
+    this.landingProofs += 1;
     try {
       const receipt = await remove();
       if (receipt.landingRejected || this.stagedRemovals.get(draftId) !== proof)
@@ -1259,6 +1268,7 @@ export class DesktopStateStore {
       await this.settleLandingWrite();
       return this.stagedRemovals.get(draftId) === proof;
     } finally {
+      this.landingProofs -= 1;
       if (this.stagedRemovals.get(draftId) === proof)
         this.stagedRemovals.delete(draftId);
     }
@@ -1273,6 +1283,8 @@ export class DesktopStateStore {
     if (this.inFlight === null) {
       const next = this.queued.at(0);
       if (next === undefined) return;
+      // An ordinary drain joining Send can also depend on this batch.
+      this.batchJoined = true;
       await next.promise;
     }
     await this.inFlight;
@@ -1903,11 +1915,18 @@ export class DesktopStateStore {
     void this.scheduleWrite().catch(() => undefined);
   }
 
+  private canExpediteBatch(): boolean {
+    return (
+      this.queuedWindows.size === 1 &&
+      this.landingProofs === 0 &&
+      !this.batchJoined
+    );
+  }
+
   // Another window may need a settled file for a move or staged removal.
   // Starting its batch early could split the edits that establish that proof.
   async requestWrite(windowId: string): Promise<void> {
-    if (this.queuedWindows.size !== 1 || !this.queuedWindows.has(windowId))
-      return;
+    if (!this.canExpediteBatch() || !this.queuedWindows.has(windowId)) return;
     const batch = this.queued.at(0);
     if (batch === undefined) return;
     if (this.inFlight === null) this.startWrite();
@@ -1975,6 +1994,7 @@ export class DesktopStateStore {
     }
     this.cancelRetry();
     this.queuedWindows.clear();
+    this.batchJoined = false;
     const waiters = this.queued.splice(0);
     const publications = [...this.owedPublications.values()];
     const writtenChanges = this.changes;
@@ -2030,7 +2050,7 @@ export class DesktopStateStore {
     void this.inFlight.finally(() => {
       this.inFlight = null;
       // A second window could have joined since the request.
-      const immediate = this.writeAfterCurrent && this.queuedWindows.size === 1;
+      const immediate = this.writeAfterCurrent && this.canExpediteBatch();
       this.writeAfterCurrent = false;
       const unreadable = this.unreadable;
       if (unreadable === null) {
