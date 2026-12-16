@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBindingSchema,
   connectorProviderIdSchema,
+  triggerProposalRuleSchema,
 } from "./connector-bindings";
 
 /**
@@ -23,6 +25,28 @@ export const connectorBotKeySchema = lazySchema(() =>
   }),
 );
 export type ConnectorBotKey = z.infer<typeof connectorBotKeySchema>;
+
+const proposalRef = lazySchema(() => z.string().trim().min(1).max(64));
+
+/** Allow names the card and the install the person selected. The server owns origin. */
+export const connectorBindingAllowRequestSchema = lazySchema(() =>
+  connectorBotKeySchema
+    .extend({
+      proposalRef,
+      installKey: identifier,
+      installSnapshot: triggerInstallSnapshotSchema,
+      ...triggerProposalRuleSchema.shape,
+    })
+    .refine(
+      ({ installKey, installSnapshot }) =>
+        installSnapshot.state === "disconnected" ||
+        installSnapshot.installKeys.includes(installKey),
+      "Choose an installation offered on the card",
+    ),
+);
+export type ConnectorBindingAllowRequest = z.infer<
+  typeof connectorBindingAllowRequestSchema
+>;
 
 export const connectorBindingOptionsQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({
@@ -88,6 +112,7 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
   connectorBindingReaderSchema.extend({
     paused: z.boolean().default(false),
     origin: z.enum(["manual", "chat"]).default("manual"),
+    originRef: proposalRef.nullish(),
   }),
 );
 export type ConnectorBindingDetails = z.infer<

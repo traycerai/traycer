@@ -879,6 +879,7 @@ import {
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
+import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -11632,6 +11633,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: chatConnectorProposalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "chat.triggerProposal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatTriggerProposalV10,
           upgradeFromPreviousVersion: null,
         },
       },

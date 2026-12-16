@@ -661,6 +661,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The sandbox host the person continues a removed sandbox's chat on.
   "chat.continueHere": "target-host",
   "chat.connectorProposal": "target-host",
+  "chat.triggerProposal": "target-host",
   "chat.give": "target-host",
   "chat.prestartRuntime": "target-host",
   "chat.fallback.cancel": "target-host",

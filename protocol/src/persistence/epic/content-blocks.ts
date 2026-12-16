@@ -24,7 +24,10 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { personReactionEmojiWireSchema } from "@traycer/protocol/host/courier/person-reaction";
 import { jsonObjectSchema } from "@traycer/protocol/persistence/chat-sync/json";
-import { connectorProposalStampSchema } from "./connector-proposal";
+import {
+  connectorProposalStampSchema,
+  triggerProposalStampSchema,
+} from "./connector-proposal";
 
 /**
  * Discriminated union of content blocks rendered inside an assistant
@@ -1544,6 +1547,7 @@ export const toolCallBlockSchema = lazySchema(() =>
      * Absent for every other call.
      */
     skillChange: toolCallSkillChangeSchema.optional(),
+    triggerProposal: triggerProposalStampSchema.optional(),
   }),
 );
 
