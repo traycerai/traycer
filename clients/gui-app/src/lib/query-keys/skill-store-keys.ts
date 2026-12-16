@@ -1,3 +1,4 @@
+import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
@@ -20,6 +21,17 @@ export const skillStoreQueryKeys = {
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "history",
       skillId,
+    ] as const,
+  /** What changed after the person's seen moment, or over one of Activity's periods. */
+  activity: (
+    userId: string | null,
+    environmentId: string,
+    since: SkillActivitySince,
+  ) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "activity",
+      since.kind === "seen" ? "seen" : since.hours,
     ] as const,
   /**
    * The list read that confirms one Review press (`reviewId`, the intent's
@@ -103,11 +115,26 @@ export function isSkillListOf(
   );
 }
 
+/** Whether `queryKey` is one of the person's activity reads, in any environment. */
+export function isSkillActivityOf(
+  userId: string | null,
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    queryKey[0] === "skillStore" &&
+    queryKey[1] === userId &&
+    queryKey[3] === "changing" &&
+    queryKey[4] === "activity"
+  );
+}
+
 export const skillStoreMutationKeys = {
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
   onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
+  /** A move of the person's seen moment, in any environment. */
+  seen: () => ["skillStore.seen"] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
   browseBot: (taskId: string, chatId: string) =>
     ["skillStore.browseBot", taskId, chatId] as const,

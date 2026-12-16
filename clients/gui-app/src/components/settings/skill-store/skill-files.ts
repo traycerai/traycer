@@ -20,12 +20,12 @@ export function compareSkillPaths(left: string, right: string): number {
 /**
  * The files that differ between two versions, decided by fingerprint so no
  * file is read to learn it. A file that did not change is not listed. A
- * version that removes the skill has no files; `before` is null where there
- * is nothing before.
+ * version that removes the skill has no files; a side is null where there is
+ * nothing: before a creation, or now for a skill no longer in use here.
  */
 export function changedSkillFiles(
   before: SkillVersion | null,
-  after: SkillVersion,
+  after: SkillVersion | null,
 ): ChangedSkillFile[] {
   const beforeByPath = sidesByPath(before);
   const afterByPath = sidesByPath(after);

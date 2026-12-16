@@ -508,6 +508,19 @@ function byName(rows: readonly ListRow[]): readonly ListRow[] {
   return [...rows].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Whether the Skills tab lists a skill with these places and owner for the
+ * pick. Being a built-in moves a row between groups, never off the list, so
+ * it is not asked.
+ */
+export function listedForPick(
+  pick: SkillsPick,
+  places: readonly SkillPlace[],
+  owner: SkillOwner,
+): boolean {
+  return slotsOf(pick, places, owner, false).length > 0;
+}
+
 /** Where a skill with these places is listed for the pick; nowhere when it reaches no agent of it. */
 function slotsOf(
   pick: SkillsPick,
