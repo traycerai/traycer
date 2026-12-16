@@ -742,8 +742,8 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
-  const nothingToShow =
-    isEmpty && skillRequests.length === 0 && skillChangeLines.length === 0;
+  const skillItemCount = skillRequests.length + skillChangeLines.length;
+  const nothingToShow = isEmpty && skillItemCount === 0;
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 

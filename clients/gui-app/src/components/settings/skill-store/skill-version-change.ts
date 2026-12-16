@@ -87,9 +87,7 @@ function changeBetween(
   const live = before === null || before.gone ? null : before;
   const liveAfter = after === null || after.gone ? null : after;
   const kept =
-    live !== null && liveAfter !== null
-      ? { from: live, to: liveAfter }
-      : null;
+    live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
   return {
     files: changedSkillFiles(before, after),
     gone: liveAfter === null,
