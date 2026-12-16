@@ -3,6 +3,7 @@ import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -57,6 +58,7 @@ import {
   chatSubscribeV157,
   chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeV160,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1369,6 +1371,7 @@ import {
   hostNotificationsSubscribeV10,
   notificationsSubscribeV10,
   notificationsSubscribeV11,
+  notificationsSubscribeV12,
 } from "@traycer/protocol/host/notifications/contracts";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
@@ -16316,18 +16319,17 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   "notifications.subscribe": {
     1: {
-      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
-      // presence on the per-user notification room). @1.0 stays installed and
-      // FROZEN: a client that negotiated it must never receive the new kind -
-      // the emitting resolver MUST gate on the negotiated version rather than
-      // assuming the peer will tolerate an unknown frame.
-      latestMinor: 1,
+      // @1.1 adds awareness. @1.2 adds state vectors on open and snapshot.
+      latestMinor: 2,
       versions: {
         0: {
           contract: notificationsSubscribeV10,
         },
         1: {
           contract: notificationsSubscribeV11,
+        },
+        2: {
+          contract: notificationsSubscribeV12,
         },
       },
     },
@@ -16384,7 +16386,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
  * Combined streaming-RPC registry for the `/stream` WS manifest.
  *
  * One manifest per `/stream` WS: `epic.subscribe@1.1`,
- * `chat.subscribe@1.6`, `notifications.subscribe@1.1`,
+ * `chat.subscribe@1.6`, `notifications.subscribe@1.2`,
  * `terminal.subscribe@1.7`, `git.subscribeStatus@1.3`,
  * `browser.sessions@1.0`, `browser.screencast@1.0`,
  * `resources.subscribe@1.4`, `epic.communicationGraph.subscribe@1.0`, `speech.dictate@1.0`,
@@ -17517,7 +17519,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17778,6 +17780,11 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.59: a send to the person's `nextSteps` (stripped below).
         [CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR]: {
           contract: chatSubscribeV159,
+        },
+        // @1.60: held records on `loadRange`; record tags and omissions on
+        // `range` (a request without `held` gets every record whole).
+        [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
+          contract: chatSubscribeV160,
         },
       },
     },

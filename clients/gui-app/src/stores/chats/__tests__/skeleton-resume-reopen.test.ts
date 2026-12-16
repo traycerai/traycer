@@ -167,6 +167,7 @@ function createHarness(): Harness {
         requestResnapshot: () => {
           resnapshots += 1;
         },
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

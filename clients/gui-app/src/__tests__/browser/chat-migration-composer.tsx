@@ -289,6 +289,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   };
 });

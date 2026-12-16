@@ -420,6 +420,12 @@ export function NotificationsSessionProvider(
   );
 }
 
+interface RoomSubscription {
+  readonly accountId: string | null;
+  readonly snapshotAtOpen: { readonly schemaVersion: string } | null;
+  readonly dispose: () => void;
+}
+
 interface NotificationsSessionBodyProps extends NotificationsSessionProviderProps {
   readonly servingHostEntry: HostDirectoryEntry | null;
   readonly servingStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
@@ -507,7 +513,7 @@ function NotificationsSessionBody(
       });
     }
   }, [replicaFeed, cloudSessionEpoch, userId]);
-  const disposerRef = useRef<(() => void) | null>(null);
+  const roomRef = useRef<RoomSubscription | null>(null);
   const activityDisposerRef = useRef<(() => void) | null>(null);
   /** The host whose lane `activityDisposerRef` holds - the slice a verdict loss clears. */
   const activityStreamHostIdRef = useRef<string | null>(null);
@@ -838,22 +844,13 @@ function NotificationsSessionBody(
 
   const hostConnectionRef = useRef<HostConnectionLease | null>(null);
 
-  const tearDown = useCallback((): void => {
-    openedStreamClientRef.current = null;
-    // Release this host's connection lease LAST-ish but unconditionally: the
-    // lease is ref-counted with a keep-warm linger, so dropping it here lets
-    // the registry retire the host's bookkeeping when nothing else holds it,
-    // while a prompt re-open (a mode flip, a re-mount) adopts it warm.
-    if (hostConnectionRef.current !== null) {
-      const lease = hostConnectionRef.current;
-      hostConnectionRef.current = null;
-      lease.release();
-    }
-    if (disposerRef.current !== null) {
-      const disposer = disposerRef.current;
-      disposerRef.current = null;
-      disposer();
-    }
+  const closeRoom = useCallback((): void => {
+    const room = roomRef.current;
+    roomRef.current = null;
+    room?.dispose();
+  }, []);
+
+  const closeFeedAndActivityStreams = useCallback((): void => {
     if (activityDisposerRef.current !== null) {
       const disposer = activityDisposerRef.current;
       activityDisposerRef.current = null;
@@ -872,6 +869,15 @@ function NotificationsSessionBody(
       disposer();
     }
   }, []);
+
+  const tearDown = useCallback((): void => {
+    openedStreamClientRef.current = null;
+    closeRoom();
+    closeFeedAndActivityStreams();
+    const lease = hostConnectionRef.current;
+    hostConnectionRef.current = null;
+    lease?.release();
+  }, [closeRoom, closeFeedAndActivityStreams]);
 
   // The CLOUD-AUTHORIZED lanes: the per-user Notifications room
   // (collaboration), the cloud feed relay, and the agent-activity stream as it
@@ -892,11 +898,7 @@ function NotificationsSessionBody(
   // session still has every right to, and closing it is the local-first
   // regression this whole ticket exists to prevent.
   const tearDownCloudLanes = useCallback((): void => {
-    if (disposerRef.current !== null) {
-      const disposer = disposerRef.current;
-      disposerRef.current = null;
-      disposer();
-    }
+    closeRoom();
     if (cloudDisposerRef.current !== null) {
       const disposer = cloudDisposerRef.current;
       cloudDisposerRef.current = null;
@@ -921,7 +923,7 @@ function NotificationsSessionBody(
     if (activityHostId !== null) {
       useAgentActivityStore.getState().resetHost(activityHostId);
     }
-  }, []);
+  }, [closeRoom]);
 
   /**
    * Same recovery contract as `EpicSessionProvider`: an `UNAUTHORIZED`
@@ -1423,15 +1425,14 @@ function NotificationsSessionBody(
     legacyNotificationsRoomSupport !== "unsupported";
 
   useEffect(() => {
-    if (opensLegacyNotificationsRoom || disposerRef.current === null) return;
-    disposerRef.current();
-    disposerRef.current = null;
+    if (opensLegacyNotificationsRoom || roomRef.current === null) return;
+    closeRoom();
     useNotificationsStore.getState().reset();
-  }, [opensLegacyNotificationsRoom]);
+  }, [closeRoom, opensLegacyNotificationsRoom]);
 
   const openLegacyNotificationsRoom = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
-      if (!opensLegacyNotificationsRoom || disposerRef.current !== null) return;
+      if (!opensLegacyNotificationsRoom || roomRef.current !== null) return;
       if (!cloudAuthorized || servingHostId === null) return;
       const hostConnection = hostConnectionRef.current;
       if (hostConnection === null) return;
@@ -1465,11 +1466,15 @@ function NotificationsSessionBody(
           callbacks,
         });
       };
-      disposerRef.current = openNotificationsStream(
-        hostConnection.reconnect,
-        createNotificationsStream,
-        onAuthError,
-      );
+      roomRef.current = {
+        accountId: openedAccountId,
+        snapshotAtOpen: useNotificationsStore.getState().snapshotMeta,
+        dispose: openNotificationsStream(
+          hostConnection.reconnect,
+          createNotificationsStream,
+          onAuthError,
+        ),
+      };
     },
     [
       opensLegacyNotificationsRoom,
@@ -1511,7 +1516,8 @@ function NotificationsSessionBody(
       // belongs here: each store constructing its own scheduler was the
       // scattered ownership the consolidation removes. Each store still opens
       // its OWN lane off it, so their backoffs stay independent.
-      const hostConnection = acquireHostConnection(streamHostId);
+      const hostConnection =
+        hostConnectionRef.current ?? acquireHostConnection(streamHostId);
       hostConnectionRef.current = hostConnection;
       const reconnect = hostConnection.reconnect;
       openedStreamClientRef.current = servingStreamClient;
@@ -1537,22 +1543,15 @@ function NotificationsSessionBody(
       // host connection lease already stored on `hostConnectionRef`, which is
       // what that opener reads for its reconnect policy.
       openActivityLane(cloudAuthorized);
-      // Both cloud-lane bail-outs below are `if` bodies rather than early
-      // returns from `openForCurrentUser`, and that is the whole point: the
-      // HOST feed is opened at the bottom of this function, so returning from
-      // a cloud-lane problem left this machine's own notification lane shut
-      // for the rest of the session. Machine notifications do not depend on
-      // cloud access and must survive a cloud lane that cannot open.
+      // The account room can serve in either mode. Its admission is
+      // independent of the host feed's home partition.
+      openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
       if (
         settledFeedMode === "cloud" &&
         cloudAuthorized &&
         openedAccountId !== null &&
         cloudFeedStreamClient !== null
       ) {
-        // Legacy hosts still deliver collaboration events on the per-user
-        // Notifications room, so keep that replica live alongside the cloud
-        // feed whenever the serving host still advertises `notifications.subscribe`.
-        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
         openCloudFeedLane(
           reconnect,
           cloudFeedStreamClient,
@@ -1566,27 +1565,6 @@ function NotificationsSessionBody(
       // unavailable and falls through rather than returning.
       if (settledFeedMode === "upgrade-required") {
         useCloudNotificationsStore.getState().setConnectionState("unavailable");
-      }
-      // Every transport session starts with a baseline snapshot. Keep durable,
-      // bounded receipts for replay bookkeeping, but never treat a row from
-      // this independently ordered feed as causal evidence over a renderer-local
-      // failure.
-      //
-      // LOCAL MODE ONLY. This opens the legacy whole-origin Yjs replica
-      // (`useNotificationsStore`), which mixed mode does not read: there the
-      // local lane comes from the per-host store that `openHostNotificationsStream`
-      // below fills, and `merged-notifications` concatenates that with the cloud
-      // rows. The completion receipts are unaffected - they are recorded in
-      // `onFeedFrame`, which belongs to the host stream and runs in both modes -
-      // so opening this one in mixed mode would be a second subscription whose
-      // rows nothing reads.
-      //
-      // Cloud-authorized in BOTH modes, hence the same gate as the branch
-      // above: the replica it fills is the per-user Notifications room - the
-      // account's server-side collaboration data, not this machine's - which is
-      // why `tearDownCloudLanes` closes this exact ref on a verdict loss.
-      if (settledFeedMode === "local" && cloudAuthorized) {
-        openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
       }
       if (
         hostDisposerRef.current === null &&
@@ -1700,6 +1678,37 @@ function NotificationsSessionBody(
     ],
   );
 
+  const canKeepRoomOnCloudAdmission = useCallback((): boolean => {
+    const room = roomRef.current;
+    if (
+      previousFeedModeRef.current !== "local" ||
+      notificationFeedMode !== "cloud" ||
+      !opensLegacyNotificationsRoom ||
+      !authorizesCloudCapability(status) ||
+      userId === null ||
+      room?.accountId !== userId ||
+      servingStreamClient === null ||
+      openedStreamClientRef.current !== servingStreamClient ||
+      cloudFeedStreamClient === null
+    )
+      return false;
+    // A cold baseline can still be in flight. Existing rows, however, must
+    // have been synchronized by this attachment before they can carry over.
+    const state = useNotificationsStore.getState();
+    return (
+      state.connectionStatus !== "closed" &&
+      state.connectionStatus !== "reconnecting" &&
+      (state.entries.length === 0 || state.snapshotMeta !== room.snapshotAtOpen)
+    );
+  }, [
+    notificationFeedMode,
+    opensLegacyNotificationsRoom,
+    status,
+    userId,
+    servingStreamClient,
+    cloudFeedStreamClient,
+  ]);
+
   // Auth identity transitions own the replica-reset responsibility: sign-out
   // and user-switch both require wiping the prior-user Y.Doc before the next
   // `openForCurrentUser()` lands a fresh snapshot over empty state.
@@ -1782,8 +1791,10 @@ function NotificationsSessionBody(
       // retained across a remount (an offline client whose capability is still
       // pending) is exactly what must survive.
       const projectionChanged = previousFeedModeRef.current !== null;
+      const keepRoom = canKeepRoomOnCloudAdmission();
       previousFeedModeRef.current = notificationFeedMode;
-      tearDown();
+      if (keepRoom) closeFeedAndActivityStreams();
+      else tearDown();
       // The cloud relay is session-owned and must restart across a capability
       // change. The local feed is re-subscribed in both modes, so the STREAM
       // survives the transition - but its accumulated rows and cursors do not.
@@ -1802,14 +1813,13 @@ function NotificationsSessionBody(
       // screen. Renderer-local failure rows survive either direction because
       // no host or cloud feed can reproduce them.
       resetCloudRelaySession();
-      // Entering either cloud-facing state also discards the retained v1 room
-      // replica: the collaboration stream reopens in cloud mode and lands its
-      // own baseline snapshot, and global rows are part of the merged feed's
-      // local lane now - retained pre-transition rows would render as current
-      // until that baseline arrived.
-      if (notificationFeedMode !== "local") {
+      if (!keepRoom && notificationFeedMode !== "local") {
         useNotificationsStore.getState().reset();
       }
+      // The retained room owns the same lease. Explicitly reopen the other
+      // lanes here since the general "any stream open" gate would skip them.
+      openForCurrentUser(notificationFeedMode, isSignedIn);
+      return;
     }
     // A replaced stream client under the SAME host + user (the app-wide
     // liveness rebuild after the client was closed underneath the provider)
@@ -1819,7 +1829,7 @@ function NotificationsSessionBody(
     // Evaluated twice on purpose, not hoisted: the second read must see the
     // effect of the `tearDown()` immediately below it.
     const openStreams = [
-      disposerRef,
+      roomRef,
       activityDisposerRef,
       hostDisposerRef,
       cloudDisposerRef,
@@ -1861,6 +1871,8 @@ function NotificationsSessionBody(
     tearDown,
     settleCloudVerdictEdge,
     reconcileServingHostMove,
+    canKeepRoomOnCloudAdmission,
+    closeFeedAndActivityStreams,
     resetHostProjection,
     retainCloudRelayRows,
     resetCloudRelaySession,
@@ -1915,7 +1927,7 @@ function NotificationsSessionBody(
  * takes ref objects without this module depending on React's ref types.
  */
 function anyStreamOpen(
-  refs: readonly { readonly current: (() => void) | null }[],
+  refs: readonly { readonly current: (() => void) | RoomSubscription | null }[],
 ): boolean {
   return refs.some((ref) => ref.current !== null);
 }

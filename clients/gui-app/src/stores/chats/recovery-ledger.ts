@@ -14,6 +14,7 @@ import {
   assistantRowTurnKey,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type { RangeDeclaration } from "@/stores/chats/range-record-cache";
 
 /**
  * # One recovery ledger: what was asked, what is owed, what may be trusted
@@ -72,6 +73,8 @@ export interface RecoveryRangeEntry {
   readonly indexedBodyRevision: number;
   readonly passiveRead?: PassiveRangeRead | undefined;
   readonly interviewProgress: ReadonlyMap<string, RangeInterviewProgress>;
+  /** The records the request declared it holds; ends with the entry. */
+  readonly declaration: RangeDeclaration | null;
   /**
    * Ordinals whose body a later frame invalidated while the request was
    * outstanding, or `"all"`. Clipped to the request's extent by the caller.
@@ -129,6 +132,7 @@ export interface RecoveryLedger {
     readonly interviewProgress?:
       | RecoveryRangeEntry["interviewProgress"]
       | undefined;
+    readonly declaration: RangeDeclaration | null;
   }) => { readonly capEvicted: readonly RecoveryRangeEntry[] };
   /**
    * Mark ordinals invalidated while requests were outstanding - the existing
@@ -164,6 +168,8 @@ export interface RecoveryLedger {
   }) => void;
   /** The outstanding entry, even after the caller releases its wait. */
   readonly range: (requestId: string) => RecoveryRangeEntry | undefined;
+  /** What the outstanding entries declared they hold. */
+  readonly declarations: () => readonly RangeDeclaration[];
   /** Outstanding reads that may still carry evidence for the same proof. */
   readonly passiveInterviewRanges: (
     epoch: number,
@@ -269,12 +275,26 @@ function rangeMayCarryInterview(
   return false;
 }
 
-export function createRecoveryLedger(): RecoveryLedger {
+/** `declarationsEnded` runs once each time entries carrying a declaration go. */
+export function createRecoveryLedger(
+  declarationsEnded: () => void,
+): RecoveryLedger {
   const ranges = new Map<string, OpenRangeEntry>();
   const indexedBodyRevisions = new Map<string, number>();
   let indexedBodyRevision = 0;
   const recoveries: (ResnapshotEntry | SkeletonCompletionEntry)[] = [];
   let summaryAssembly: SummaryAssemblyEntry | null = null;
+
+  const endDeclarations = (removed: readonly RecoveryRangeEntry[]): void => {
+    if (removed.some(({ declaration }) => declaration !== null))
+      declarationsEnded();
+  };
+  const clearRanges = (): void => {
+    const removed = [...ranges.values()];
+    ranges.clear();
+    indexedBodyRevisions.clear();
+    endDeclarations(removed);
+  };
 
   const openRecovery = <Scope extends "resnapshot" | "skeleton-completion">(
     scope: Scope,
@@ -320,6 +340,7 @@ export function createRecoveryLedger(): RecoveryLedger {
         range: input.range,
         passiveRead: input.passiveRead,
         interviewProgress: new Map(input.interviewProgress),
+        declaration: input.declaration,
         indexedBodyRevision,
         superseded: new Set<number>(),
       });
@@ -339,6 +360,7 @@ export function createRecoveryLedger(): RecoveryLedger {
         }
       }
       retireIndexedBodyRevisions();
+      endDeclarations(capEvicted);
       return { capEvicted };
     },
     markRangesSuperseded: (input) => {
@@ -436,6 +458,10 @@ export function createRecoveryLedger(): RecoveryLedger {
       }
     },
     range: (requestId) => ranges.get(requestId),
+    declarations: () =>
+      [...ranges.values()].flatMap(({ declaration }) =>
+        declaration === null ? [] : [declaration],
+      ),
     passiveInterviewRanges: (epoch, proofId) =>
       [...ranges.values()].filter(
         (entry) =>
@@ -447,12 +473,12 @@ export function createRecoveryLedger(): RecoveryLedger {
       const entry = ranges.get(requestId);
       ranges.delete(requestId);
       retireIndexedBodyRevisions();
+      if (entry !== undefined) endDeclarations([entry]);
       return entry;
     },
     hasOpenRanges: () => ranges.size > 0,
     authorityBoundary: (input) => {
-      ranges.clear();
-      indexedBodyRevisions.clear();
+      clearRanges();
       // The boundary is what the resnapshot asked for - its entries close,
       // whichever epoch asked (an epoch change replaces old-epoch entries by
       // definition, and a same-epoch rebuild answers the same obligation).
@@ -545,8 +571,7 @@ export function createRecoveryLedger(): RecoveryLedger {
       }
     },
     dropAll: () => {
-      ranges.clear();
-      indexedBodyRevisions.clear();
+      clearRanges();
       recoveries.length = 0;
       summaryAssembly = null;
     },

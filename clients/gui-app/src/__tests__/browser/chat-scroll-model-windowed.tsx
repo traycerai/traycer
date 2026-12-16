@@ -1515,6 +1515,7 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
       draftBlobBridgeSupported: () => false,
       requestTranscriptRange: (request) => host.loadRange(request),
       requestResnapshot: () => host.resnapshot(),
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   },

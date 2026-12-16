@@ -240,6 +240,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     });
