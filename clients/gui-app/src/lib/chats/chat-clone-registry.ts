@@ -48,8 +48,8 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Whether a tile of `chatId` can open its clone flow, so the remedy is offered. */
-export function useChatCloneAvailable(chatId: string): boolean {
-  const read = (): boolean => openersByChatId.has(chatId);
+/** Pass null when the surface offers no clone action. */
+export function useChatCloneAvailable(chatId: string | null): boolean {
+  const read = (): boolean => chatId !== null && openersByChatId.has(chatId);
   return useSyncExternalStore(subscribe, read, read);
 }

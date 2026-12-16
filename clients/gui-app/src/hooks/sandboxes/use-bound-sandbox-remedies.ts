@@ -37,7 +37,9 @@ export function useBoundSandboxRemedies(input: {
     input.restingSandbox?.sandbox ??
     list.data?.sandboxes.find((row) => row.hostId === hostId) ??
     null;
-  const cloneAvailable = useChatCloneAvailable(chatId);
+  const cloneAvailable = useChatCloneAvailable(
+    sandbox === null ? null : chatId,
+  );
   const { openTile } = useEpicTileNavigation();
   return useMemo((): SandboxAgentRemedies => {
     if (sandbox === null) return { onCancelMessage };
