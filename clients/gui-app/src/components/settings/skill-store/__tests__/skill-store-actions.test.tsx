@@ -359,7 +359,7 @@ describe("removing and restoring", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     const list = await screen.findByLabelText("Deleted skills");
 
     // The author and the age are separate slots, so a long name truncates
@@ -383,7 +383,7 @@ describe("removing and restoring", () => {
     mountSkillsPage(new SkillStoreShell(), "team", "admin");
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
     expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
   });
@@ -404,7 +404,7 @@ describe("removing and restoring", () => {
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
@@ -540,7 +540,7 @@ describe("every failure is said with what failed and why", () => {
     failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 

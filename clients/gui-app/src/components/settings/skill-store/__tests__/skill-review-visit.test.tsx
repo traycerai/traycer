@@ -55,15 +55,9 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   useIsMobileViewport: () => viewport.phone,
 }));
 
-vi.mock(
-  "@/components/settings/panels/providers-settings-panel",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/settings/panels/providers-settings-panel")
-    >()),
-    SkillsSettingsPanel: () => <SkillsPageAfterConfiguration />,
-  }),
-);
+vi.mock("@/components/settings/skill-store/skills-settings-page", () => ({
+  SkillsSettingsPage: () => <SkillsPageAfterConfiguration />,
+}));
 
 vi.mock("@/components/settings/panels/general-settings-panel", () => ({
   GeneralSettingsPanel: () => <p>General page</p>,

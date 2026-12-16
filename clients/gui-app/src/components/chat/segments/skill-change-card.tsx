@@ -6,7 +6,7 @@ import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/con
 import {
   openSkill,
   openSkillReview,
-} from "@/components/settings/environment/open-environment-page";
+} from "@/components/settings/skill-store/open-skills-page";
 import { Button } from "@/components/ui/button";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -19,13 +19,10 @@ import {
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
-  PERSONAL_CONFIGURATION_ID,
-  type ConfigurationId,
-} from "@/lib/settings-environment-pages";
-import {
   skillName,
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { ObjectCardFrame } from "./artifact-card-segment";
 
 const SKILL_KIND = "Skill";
@@ -43,8 +40,7 @@ interface SkillHome {
    * shared).
    */
   readonly madeIn: boolean;
-  readonly environmentId: string;
-  readonly configurationId: ConfigurationId;
+  readonly environment: SkillsPickEnvironment;
 }
 
 /**
@@ -69,7 +65,7 @@ export function SkillChangeCard(props: {
   // Another home is a fresh start of the card's reads.
   return (
     <SkillChangeCardAt
-      key={home?.environmentId}
+      key={home?.environment.environmentId}
       change={props.change}
       home={home}
       findUnitId={props.findUnitId}
@@ -83,7 +79,9 @@ function SkillChangeCardAt(props: {
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change, home } = props;
-  const skills = useListAnsweredSinceShown(home?.environmentId ?? null);
+  const skills = useListAnsweredSinceShown(
+    home?.environment.environmentId ?? null,
+  );
   const state = skillCardState(change, home, skills);
   if (state.decided && home !== null)
     return (
@@ -122,7 +120,7 @@ function DecidedSkillCard(props: {
 }): ReactNode {
   const { change, state } = props;
   const history = useSkillHistoryQuery(
-    props.home.environmentId,
+    props.home.environment.environmentId,
     change.skillId,
   );
   const entry = history.data?.versions.find(
@@ -166,8 +164,8 @@ function SkillCardFrame(props: {
         home === null || !state.openable
           ? null
           : () =>
-              openSkill(home.configurationId, {
-                environmentId: home.environmentId,
+              openSkill(home.environment, {
+                environmentId: home.environment.environmentId,
                 skillId: change.skillId,
               })
       }
@@ -178,8 +176,8 @@ function SkillCardFrame(props: {
             size="xs"
             className="shrink-0"
             onClick={() =>
-              openSkillReview(home.configurationId, {
-                environmentId: home.environmentId,
+              openSkillReview(home.environment, {
+                environmentId: home.environment.environmentId,
                 skillId: change.skillId,
                 version: change.version,
               })
@@ -229,11 +227,11 @@ function useSkillHome(change: ToolCallSkillChange): SkillHome | null {
 function homeAt(environment: ViewerEnvironment, madeIn: boolean): SkillHome {
   return {
     madeIn,
-    environmentId: environment.environmentId,
-    configurationId:
-      environment.ownerKind === "user"
-        ? PERSONAL_CONFIGURATION_ID
-        : environment.environmentId,
+    environment: {
+      environmentId: environment.environmentId,
+      name: environment.label,
+      personal: environment.ownerKind === "user",
+    },
   };
 }
 
