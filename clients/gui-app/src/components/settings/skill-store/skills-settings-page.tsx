@@ -217,9 +217,10 @@ export function SkillsSettingsPage(props: {
 
 /**
  * What opens a copy's source over the list, as its own row opens it: a skill
- * the list holds, or a built-in, which the Built-in tab lists by name even
- * with nothing in the store. A skill the list no longer holds (removed, or
- * not this person's to see), or a built-in removed here, has nothing to open.
+ * in use here, or a built-in, which the Built-in tab lists by name even with
+ * nothing in the store. A skill not in use here (removed, waiting to be
+ * restored, or not this person's to see), or a built-in removed here, has
+ * nothing to open.
  */
 function sourceOpener(
   skills: readonly ListedSkill[],
@@ -231,7 +232,9 @@ function sourceOpener(
   },
 ): (() => void) | null {
   if (source.kind === "skill") {
-    const listed = skills.find((skill) => skill.skillId === source.skillId);
+    const listed = skills.find(
+      (skill) => skill.skillId === source.skillId && skill.inUse !== null,
+    );
     return listed === undefined ? null : () => open.skill(listed);
   }
   if (removedHere.some((skill) => skill.builtIn && skill.name === source.name))

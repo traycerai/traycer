@@ -83,7 +83,8 @@ function historyEntry(
       ...base,
       ...madeBy(version.settled.by),
       reason: version.settled.reason,
-      approvedBy: authorName(version.by),
+      // The admin who decided, even when their agent carried the decision.
+      approvedBy: version.by.person ?? "Someone",
     };
   }
   return {

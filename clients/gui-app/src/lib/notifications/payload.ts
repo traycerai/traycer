@@ -614,47 +614,6 @@ export interface NotificationHostRouteContext {
 }
 
 /**
- * Opens a chat at one transcript block, on the host that holds the chat
- * (`context.originHostId`): focuses the chat's tile there or opens one bound
- * to it, and parks the block jump the tile lands on and highlights. Answers
- * whether it reached that host, as {@link routeNotificationForHost} does.
- */
-export function routeChatAtBlock(
-  navigate: NotificationNavigate,
-  target: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly blockId: string;
-    /**
-     * The task's chat list already holds it as a chat, so a terminal tile of
-     * the same id is stale and gives way to it.
-     */
-    readonly confirmedChat: boolean;
-  },
-  receivedAt: number,
-  context: NotificationHostRouteContext,
-): boolean {
-  return routeEpicChatNotification(
-    navigate,
-    {
-      kind: "chat",
-      epicId: target.epicId,
-      chatId: target.chatId,
-      messageId: undefined,
-      eventId: undefined,
-    },
-    receivedAt,
-    {
-      targetHostId: context.originHostId,
-      effectiveHostId: context.effectiveHostId,
-      transcriptTarget: { kind: "block", blockId: target.blockId },
-      requiresTargetHost: true,
-      confirmedChat: target.confirmedChat,
-    },
-  );
-}
-
-/**
  * Routes a notification and answers whether it reached the required
  * host-bound target. Approval/interview rows require their feed origin;
  * chat lifecycle rows may name the chat's distinct durable host in payload.
@@ -726,11 +685,23 @@ export function routeNotificationForHost(
     // The draft's card is the block itself: open the chat, scroll to it and
     // expand it, on the host that holds the draft.
     case "feedbackDraft":
-      return routeChatAtBlock(
+      return routeEpicChatNotification(
         navigate,
-        { ...payload, confirmedChat: false },
+        {
+          kind: "chat",
+          epicId: payload.epicId,
+          chatId: payload.chatId,
+          messageId: undefined,
+          eventId: undefined,
+        },
         receivedAt,
-        context,
+        {
+          targetHostId: originHostId,
+          effectiveHostId,
+          transcriptTarget: { kind: "block", blockId: payload.blockId },
+          requiresTargetHost: true,
+          confirmedChat: false,
+        },
       );
     case "artifact": {
       if (payload.epicId === undefined) {

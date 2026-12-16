@@ -1,16 +1,15 @@
 import { useCallback } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import {
-  routeChatAtBlock,
-  type NotificationNavigate,
-} from "@/lib/notifications";
+import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import type { NotificationNavigate } from "@/lib/notifications";
 import type { SavedByAgent } from "@/lib/skill-store/skill-store-answers";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const TASK_TOOK_TOO_LONG =
@@ -23,27 +22,26 @@ const TASK_TOOK_TOO_LONG =
  */
 export function useOpenSkillSaveInChat(): (agent: SavedByAgent) => void {
   const navigate = useNavigate();
-  const effectiveHostId = useEffectiveHostId();
   const { close } = useSystemTabModalActions();
   return useCallback(
     (agent: SavedByAgent) => {
       close();
-      openSkillSaveInChat(navigate, agent, effectiveHostId);
+      openSkillSaveInChat(navigate, agent);
     },
-    [close, effectiveHostId, navigate],
+    [close, navigate],
   );
 }
 
 /**
- * A chat opens, and takes a jump, on the computer it lives on, and the save
- * names only the task, the chat and the block. The task's chat list knows the
- * computer, so the task opens first, and once its list holds the chat, the
- * chat opens on that computer at the save's `tool_call` block.
+ * The save names only the task, the chat and the block, so the task opens
+ * first; once its chat list holds the chat, the chat opens as the task's own
+ * list opens it, and the jump to the save's block is parked for the tile
+ * that shows it: the owner's live tile, or the session host's published copy
+ * when the owner cannot serve it.
  */
 function openSkillSaveInChat(
   navigate: NotificationNavigate,
   agent: SavedByAgent,
-  effectiveHostId: string | null,
 ): void {
   navigateToTabIntent(
     navigate,
@@ -53,24 +51,26 @@ function openSkillSaveInChat(
   whenTaskChatReady(
     agent.taskId,
     agent.chatId,
-    (_handle, chat) => {
-      routeChatAtBlock(
-        navigate,
-        {
-          epicId: agent.taskId,
-          chatId: agent.chatId,
+    (handle, chat) => {
+      if (!openTaskChat(agent.taskId, agent.chatId, null)) return;
+      const tile = taskChatTileRef({
+        taskId: agent.taskId,
+        chatId: agent.chatId,
+        name: chat.title,
+        ownerHostId: chat.hostId,
+        ownerUserId: chat.userId,
+        sessionHostId: handle.hostId,
+      });
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(tile.hostId, agent.chatId, {
+          kind: "block",
           blockId: agent.blockId,
-          confirmedChat: true,
-        },
-        Date.now(),
-        { originHostId: chat.hostId, effectiveHostId },
-      );
+        });
     },
     {
       message: TASK_TOOK_TOO_LONG,
-      retry: () => {
-        openSkillSaveInChat(navigate, agent, effectiveHostId);
-      },
+      retry: () => openSkillSaveInChat(navigate, agent),
     },
   );
 }
