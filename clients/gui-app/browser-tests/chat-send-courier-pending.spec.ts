@@ -759,7 +759,9 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
   });
   await expect(page.getByTestId("queued-message-rows")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /^(Pause|Resume|Keep paused)$/ }),
+    page.getByRole("button", {
+      name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+    }),
   ).toHaveCount(0);
   expect(
     await page.evaluate(() => window.__queueBlockAppearances),

@@ -15712,7 +15712,9 @@ describe("<ChatTile />", () => {
         screen.getByTestId("queued-message-status-badge").textContent,
       ).toBe("Paused");
       expect(
-        screen.queryByRole("button", { name: /^(Pause|Resume|Keep paused)$/ }),
+        screen.queryByRole("button", {
+          name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+        }),
       ).toBeNull();
     }
 
@@ -15722,6 +15724,43 @@ describe("<ChatTile />", () => {
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
       expectHeldQueueRow();
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+    });
+
+    it("hides legacy Resume when a queued prompt exists outside the loaded transcript", async () => {
+      const item = waitingPrompt("legacy", {
+        delivery: "next_turn",
+        status: "paused",
+        targetTurnId: null,
+      });
+      await openWith([item]);
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      act(() => {
+        handle.store.setState({
+          queue: { status: "paused", pausedReason: "user", items: [item] },
+        });
+      });
+      expect(
+        screen.getByRole("button", { name: "Resume queue" }),
+      ).not.toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            rowCount: 1,
+            skeleton: [skeletonEntry("message-legacy")],
+            skeletonComplete: true,
+          },
+        }));
+      });
+
+      expect(screen.getByTestId("queued-message-row")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Resume queue" })).toBeNull();
     });
 
     it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {

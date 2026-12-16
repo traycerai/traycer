@@ -6574,20 +6574,39 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  // Resume acts on the whole queue. Never offer it on a projection that
-  // hides another item or on a prompt already present in the transcript.
-  const persistedUserIds = useMemo(
-    () => new Set(userMessageIds),
-    [userMessageIds],
-  );
+  const legacyPauseSkeleton = useStore(handle.store, (session) => {
+    if (session.queue.pausedReason !== "user") return null;
+    const window = session.transcriptWindow;
+    if (
+      isWindowedTranscript(session) &&
+      (!window.skeletonComplete || window.invalidated)
+    ) {
+      return null;
+    }
+    return window.skeleton;
+  });
+  // A persisted prompt can be outside the loaded transcript. Read the
+  // skeleton only for legacy manual pauses, scanning it once per change.
+  const allLegacyPromptsUnsent = useMemo(() => {
+    if (legacyPauseSkeleton === null) return false;
+    const queuedMessageIds = new Set<string>();
+    for (const item of state.queue.items) {
+      if (item.kind !== "prompt") return false;
+      queuedMessageIds.add(item.messageId);
+    }
+    return (
+      !userMessageIds.some((id) => queuedMessageIds.has(id)) &&
+      !legacyPauseSkeleton.some(
+        (entry) => entry !== undefined && queuedMessageIds.has(entry.rowId),
+      )
+    );
+  }, [legacyPauseSkeleton, state.queue.items, userMessageIds]);
   const legacyResume =
     state.queue.pausedReason === "user" &&
     state.queue.items.length === queueSplit.panel.items.length &&
+    allLegacyPromptsUnsent &&
     !Object.values(state.pendingActions).some(
       (action) => action.action === "resumeQueue",
-    ) &&
-    state.queue.items.every(
-      (item) => item.kind === "prompt" && !persistedUserIds.has(item.messageId),
     )
       ? chatActions.resumeQueue
       : null;

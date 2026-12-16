@@ -68,6 +68,8 @@ test("a paused queue keeps its shell output row in the focused view without manu
   await expect(rows).toHaveCount(1);
   await expect(rows.first().getByText("Shell output")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /^(Pause|Resume|Keep paused)$/ }),
+    page.getByRole("button", {
+      name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+    }),
   ).toHaveCount(0);
 });
