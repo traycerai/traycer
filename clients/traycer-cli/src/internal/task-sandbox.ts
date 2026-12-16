@@ -378,6 +378,7 @@ export async function readyTaskSandbox(
     reported = state;
     reportBoundedWait(`waiting for the sandbox to be ready (${state})`);
   };
+  const canCancel = canCancelSandboxWake();
   const waiting = new AbortController();
   const stoppedBy: { signal: CancelSignal | null } = { signal: null };
   const listeners = CANCEL_SIGNALS.map((signal) => {
@@ -393,7 +394,7 @@ export async function readyTaskSandbox(
     reportWaiting(initial);
     answer = await ensureSandboxAwake({
       initial,
-      supportsCapacityWait: canCancelSandboxWake(),
+      supportsCapacityWait: canCancel,
       onCapacityWait: (sandboxId, operationId) => {
         if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
         reportBoundedWait(
@@ -486,7 +487,9 @@ export async function readyTaskSandbox(
     case "failed":
       if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
         throw sandboxError(
-          "stopped waiting for the sandbox. Check queued starts and resumes with `traycer sandbox waits`.",
+          canCancel
+            ? "stopped waiting for the sandbox. Check queued starts and resumes with `traycer sandbox waits`."
+            : "stopped waiting for the sandbox.",
         );
       }
       throw sandboxError(

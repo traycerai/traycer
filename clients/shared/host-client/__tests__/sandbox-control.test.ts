@@ -35,6 +35,7 @@ import {
   updateSandboxVersionPolicyViaHttp,
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
+  sandboxWakeRenewal,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   type EnsureSandboxAwakeDeps,
   type SandboxDialFacts,
@@ -2621,7 +2622,43 @@ describe("ensureSandboxAwake", () => {
         { verb: "resume", from: "suspended", state: "resuming" },
         { verb: "start", from: "stopped", state: "starting" },
       ] as const)(
-        "keeps an opted-in $verb past 38m29s before the first queue and while waiting for capacity",
+        "stops an opted-in $verb whose unqueued launch outlasts its allowance plus one renewal",
+        async ({ from, state }) => {
+          const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(async () => ok);
+          const base = deps({
+            initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
+            wake,
+            // A healthy queue after the pre-queue time must not rescue it.
+            reads: [
+              ...repeat(Math.ceil((2 * BUDGET_MS) / POLL_MS) + 10, {
+                ...launching,
+                state,
+              }),
+              ...repeat(Math.ceil(HEALTHY_MS / POLL_MS), { ...queued, state }),
+              awake,
+            ],
+          });
+
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base),
+            supportsCapacityWait: true,
+          });
+
+          expect(outcome).toEqual({
+            kind: "failed",
+            detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+          });
+          expect(base.clock.t).toBeGreaterThanOrEqual(BUDGET_MS);
+          expect(base.clock.t).toBeLessThan(2 * BUDGET_MS);
+        },
+      );
+
+      it.each([
+        { verb: "resume", from: "suspended", state: "resuming" },
+        { verb: "start", from: "stopped", state: "starting" },
+      ] as const)(
+        "keeps an opted-in $verb past 38m29s while it waits for capacity",
         async ({ verb, from, state }) => {
           const reply = Promise.withResolvers<SandboxVerbFetchResult>();
           const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(
@@ -2631,11 +2668,7 @@ describe("ensureSandboxAwake", () => {
           const base = deps({
             initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
             wake,
-            reads: [
-              ...repeat(polls, { ...launching, state }),
-              ...repeat(polls, { ...queued, state }),
-              awake,
-            ],
+            reads: [...repeat(polls, { ...queued, state }), awake],
           });
           const onCapacityWait = vi.fn();
           const outcome = await ensureSandboxAwake({
@@ -2646,7 +2679,7 @@ describe("ensureSandboxAwake", () => {
           });
           reply.resolve(ok);
           expect(outcome).toEqual({ kind: "awake" });
-          expect(base.clock.t).toBeGreaterThan(2 * HEALTHY_MS);
+          expect(base.clock.t).toBeGreaterThan(HEALTHY_MS);
           expect(wake).toHaveBeenCalledExactlyOnceWith(
             "sbx_1",
             verb,
@@ -2656,6 +2689,35 @@ describe("ensureSandboxAwake", () => {
           expect(onCapacityWait).toHaveBeenCalledTimes(1);
         },
       );
+
+      describe("which polled rows renew the wait", () => {
+        it.each([
+          {
+            name: "a repeated unqueued supported row does not renew again",
+            rows: [launching, launching, launching],
+            renews: [true, false, false],
+          },
+          {
+            name: "a matching queue keeps renewing",
+            rows: [queued, queued, queued],
+            renews: [true, true, true],
+          },
+          {
+            name: "a claim newer than the queue renews once",
+            rows: [queued, claimed, claimed],
+            renews: [true, true, false],
+          },
+          {
+            name: "a claim replayed after the queue returns does not reset the claim, and the queue keeps renewing",
+            rows: [queued, claimed, parked, claimed, parked],
+            renews: [true, true, true, false, true],
+          },
+        ])("$name", ({ rows, renews }) => {
+          const renew = sandboxWakeRenewal();
+
+          expect(rows.map((row) => renew(row))).toEqual(renews);
+        });
+      });
 
       it("bounds active reads that lack an affirmative reservation", async () => {
         const base = deps({
@@ -2873,14 +2935,13 @@ describe("ensureSandboxAwake", () => {
       });
 
       await entered.promise;
-      // Fallback so a wake that ignores the signal fails instead of hanging.
       controller.abort();
-      controlled.spend();
 
       expect(await pending).toEqual({ kind: "stopped" });
+      controlled.spend();
     });
 
-    it("times out an until-stopped wake queued for capacity whose read is wedged", async () => {
+    it("observes Awake after a single stalled read times out", async () => {
       vi.useFakeTimers();
       try {
         const controller = new AbortController();
@@ -2889,16 +2950,58 @@ describe("ensureSandboxAwake", () => {
           wake: async () => ok,
           reads: [awake],
         });
+        let reads = 0;
         const pending = ensureSandboxAwake({
           ...untilStopped(base, controller.signal),
           supportsCapacityWait: true,
-          readFacts: () =>
-            new Promise<SandboxDialFacts | null>(() => undefined),
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          readFacts: () => {
+            reads += 1;
+            return reads === 1
+              ? new Promise<SandboxDialFacts | null>(() => undefined)
+              : Promise.resolve({
+                  ...awake,
+                  lastTransitionAt: queued.lastTransitionAt + 1,
+                });
+          },
         });
 
-        await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS);
-        // Fallback so a wake with no read timeout fails instead of hanging.
-        controller.abort();
+        await vi.advanceTimersByTimeAsync(
+          LIST_TIMEOUT_MS + 2 * base.pollIntervalMs,
+        );
+
+        expect(await pending).toEqual({ kind: "awake" });
+        expect(reads).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps polling after read timeouts until the wake budget expires", async () => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const base = deps({
+          initial: queued,
+          wake: async () => ok,
+          reads: [awake],
+        });
+        let settled = false;
+        const pending = ensureSandboxAwake({
+          ...untilStopped(base, controller.signal),
+          supportsCapacityWait: true,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          readFacts: () =>
+            new Promise<SandboxDialFacts | null>(() => undefined),
+        }).then((outcome) => {
+          settled = true;
+          return outcome;
+        });
+
+        // One read's 10s timeout is not the wake's limit.
+        await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS * 3);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(SANDBOX_VERB_FETCH_TIMEOUT_MS);
 
         expect(await pending).toEqual({
           kind: "failed",

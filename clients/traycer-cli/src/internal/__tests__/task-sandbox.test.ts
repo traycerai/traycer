@@ -24,6 +24,7 @@ import {
   fetchTraycerModelsViaHttp,
   listSandboxesViaHttpWithSignal,
   runSandboxVerbViaHttpWithSignal,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   type SandboxCreateFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -1053,6 +1054,48 @@ describe("readyTaskSandbox", () => {
 
           expect(verbMock.mock.calls[0]).not.toContain(true);
           expect(messages.join("\n")).not.toContain("Waiting for capacity");
+        });
+
+        it("points a person at the queued-waits listing when the wake times out", async () => {
+          answerRows([supported]);
+          awakeMock.mockResolvedValueOnce({
+            kind: "failed",
+            detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+          });
+
+          const error = await rejection(() =>
+            readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            ),
+          );
+
+          expect(error.message).toContain("stopped waiting for the sandbox.");
+          expect(error.message).toContain("traycer sandbox waits");
+        });
+
+        it("gives an agent session, which cannot run cancel-wake, only the plain timeout line", async () => {
+          vi.stubEnv("TRAYCER_AGENT_SESSION_CAPABILITY", "capability-fixture");
+          answerRows([supported]);
+          awakeMock.mockResolvedValueOnce({
+            kind: "failed",
+            detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+          });
+
+          const error = await rejection(() =>
+            readyTaskSandbox(
+              taskCloud(TASK_CLOUD_EMAIL),
+              supported.hostId,
+              supported,
+              null,
+            ),
+          );
+
+          expect(error.message).toContain("stopped waiting for the sandbox.");
+          expect(error.message).not.toContain("traycer sandbox waits");
+          expect(error.message).not.toContain("Check queued");
         });
 
         it.each([

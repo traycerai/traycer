@@ -2803,6 +2803,59 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it("holds a reloaded message on 'Wake cancelled' when its own saved wait was cancelled while the app was away, never sending it", async () => {
+    mocks.capacityWaitSupported = true;
+    onTestFinished(installImmediateExclusiveLocks());
+    const OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      phase: "creating",
+      created: true,
+    });
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { wakeOperationId: OPERATION_ID });
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "creating",
+      step: "booting",
+      wakeOperationId: OPERATION_ID,
+      failure: null,
+    });
+    const cancelled = {
+      ...rowIn("stopped"),
+      failureCode: "capacity-wait-cancelled",
+      wakeOperationId: OPERATION_ID,
+      capacityWaitSupported: true as const,
+    } satisfies SandboxSummary;
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [cancelled];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([cancelled]));
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() =>
+      expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+        kind: "failed",
+        code: "wake",
+        failureCode: "capacity-wait-cancelled",
+      }),
+    );
+    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-setup-retry")).toBeTruthy();
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      "fix the login bug",
+    );
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    await settleAsyncWork();
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(readStagedSandbox(SURFACE)?.phase).not.toBe("handoff");
+  });
+
   it.each(["suspended", "stopped"] as const)(
     "brings the message back past handoff when a %s sandbox rests, and wakes nothing",
     async (state) => {

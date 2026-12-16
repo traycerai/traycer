@@ -1255,9 +1255,14 @@ export function sandboxWakeRenewal(): (
     latest = row.lastTransitionAt;
     const supported = row.capacityWaitSupported === true;
     if (row.capacityWait === undefined) {
-      if (claimed) return false;
-      if (queuedAt !== undefined) claimed = true;
-      return supported;
+      if (
+        !supported ||
+        claimed ||
+        (queuedAt !== undefined && latest <= queuedAt)
+      )
+        return false;
+      claimed = true;
+      return true;
     }
     const queue = sandboxCapacityWait(row);
     if (!supported || queue === null) return false;
@@ -1368,7 +1373,6 @@ interface WakeWait {
   readonly endedOutcome: SandboxWakeOutcome;
   requestMs(): number;
   renew(): void;
-  expire(): void;
   close(): void;
 }
 
@@ -1411,7 +1415,6 @@ function startWakeWait({ initial, limit }: EnsureSandboxAwakeDeps): WakeWait {
         ? deadline - limit.now()
         : SANDBOX_VERB_FETCH_TIMEOUT_MS,
     renew,
-    expire: stop,
     close: () => {
       cancel();
       limit.signal?.removeEventListener("abort", stop);
@@ -1625,11 +1628,18 @@ async function readWakeFacts(
   if (deps.initial.state === "creating") {
     return untilAborted(deps.readFacts(), wait.signal);
   }
-  const timer = setTimeout(wait.expire, SANDBOX_CONTROL_FETCH_TIMEOUT_MS);
+  const read = composeRequestAbort(
+    wait.signal,
+    SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+  );
   try {
-    return await untilAborted(deps.readFacts(), wait.signal);
+    return await untilAborted(deps.readFacts(), read.signal);
+  } catch (error) {
+    if (wait.signal.aborted) throw wait.signal.reason;
+    if (error === read.signal.reason && read.signal.aborted) return undefined;
+    throw error;
   } finally {
-    clearTimeout(timer);
+    read.clear();
   }
 }
 

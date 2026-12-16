@@ -1067,13 +1067,12 @@ async function settle(
   budgetMs: number,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  const stage = readStagedSandbox(surfaceKey);
+  const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
     : null;
   // A reloaded wake may have already outlasted the original Create deadline.
-  const resumingWake =
-    typeof stage?.wakeOperationId === "string" && renew !== null;
+  const resumingWake = typeof savedWake === "string" && renew !== null;
   let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1082,7 +1081,7 @@ async function settle(
     if (renew?.(row)) {
       deadline = deps.now() + budgetMs;
     }
-    if ((await settleRow(input, row)) === "finished") return;
+    if ((await settleRow(input, row, savedWake)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1131,6 +1130,7 @@ function stageCanWake(surfaceKey: string): boolean {
 async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
+  savedWake: string | null | undefined,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
@@ -1143,7 +1143,18 @@ async function settleRow(
     // and is nobody's gesture: the stage records the rest, its send goes
     // back, and a composer stages it to wake on the next one.
     if (!stageCanWake(surfaceKey)) {
-      fail(surfaceKey, { kind: "rested" });
+      // A wake first observed during this run cannot explain a prior cancellation.
+      const detail = row.failureCode;
+      const cancelled =
+        typeof savedWake === "string" &&
+        row.wakeOperationId === savedWake &&
+        detail === SANDBOX_CAPACITY_WAIT_CANCELLED;
+      fail(
+        surfaceKey,
+        cancelled
+          ? stagedWakeFailure({ kind: "stopped", detail })
+          : { kind: "rested" },
+      );
       return "finished";
     }
     const awake = await wakeCurrentStage(input, started.hostId, deps, null);
