@@ -5,7 +5,6 @@ import {
 } from "@traycer/protocol/host/host-status";
 import { isSandboxAsleep } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   formatPlatform,
   isUnenrolledSandboxOption,
@@ -480,7 +479,7 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  *
  * - `personal`: the user's own machines, the list's first group.
  * - `team-computer`: a physical computer under its owning team.
- * - `sandbox`: a sandbox the user created, in a collapsible group below them.
+ * - `sandbox`: a personal or team sandbox a person can start work on.
  * - `agent-sandbox`: a burst sandbox an agent created for one task. Shown ONLY
  *   by the host list, in a collapsed sub-group; never offered by a picker,
  *   where starting work on it would outlive the task it was made for.
@@ -509,12 +508,6 @@ export type HostPickerGroup =
 export function hostOptionPickerGroup(
   host: HostScopeOption,
   listsAgentSandboxes: boolean,
-  /**
-   * The viewer a composer picker is scoped to, or `null` for every other
-   * list. A composer offers only the sandboxes the viewer started or kept;
-   * the mode adds that `hidden` arm and changes no other.
-   */
-  composerViewer: ComposerPickerViewer | null,
 ): HostPickerGroup {
   if (host.health.state === "removed" || host.entry?.kind === "pool")
     return "hidden";
@@ -528,38 +521,7 @@ export function hostOptionPickerGroup(
   if (summary === null) return listsAgentSandboxes ? "sandbox" : "hidden";
   if (summary.kind === "automation") return "hidden";
   if (summary.burst) return listsAgentSandboxes ? "agent-sandbox" : "hidden";
-  if (
-    composerViewer !== null &&
-    !viewerStartedOrKept(host.sandbox, summary, composerViewer)
-  ) {
-    return "hidden";
-  }
   return "sandbox";
-}
-
-/** Who a composer picker lists sandboxes for. */
-export interface ComposerPickerViewer {
-  /** `null` while signed out: no team sandbox is then the viewer's. */
-  readonly userId: string | null;
-}
-
-/**
- * Whether the viewer started this sandbox or kept it. A personal sandbox is
- * its owner's (the control plane lists only the viewer's own), so it is
- * theirs. On a team sandbox, or while ownership is unknown, the creator or
- * keeper must identify the viewer.
- */
-function viewerStartedOrKept(
-  sandbox: HostScopeSandbox,
-  summary: SandboxSummary,
-  viewer: ComposerPickerViewer,
-): boolean {
-  if (sandbox.ownerKind === "user") return true;
-  if (viewer.userId === null) return false;
-  return (
-    summary.createdBy?.userId === viewer.userId ||
-    summary.keptBy?.userId === viewer.userId
-  );
 }
 
 /**
@@ -614,7 +576,6 @@ interface MutableTeamGroup {
 export function groupHostOptions(
   hosts: readonly HostScopeOption[],
   listsAgentSandboxes: boolean,
-  composerViewer: ComposerPickerViewer | null,
   keepHostId: string | null,
 ): HostPickerGroups {
   const personal: HostScopeOption[] = [];
@@ -622,11 +583,7 @@ export function groupHostOptions(
   const agentSandboxes: HostScopeOption[] = [];
   const teams = new Map<string, MutableTeamGroup>();
   for (const host of hosts) {
-    const group = hostOptionPickerGroup(
-      host,
-      listsAgentSandboxes,
-      composerViewer,
-    );
+    const group = hostOptionPickerGroup(host, listsAgentSandboxes);
     const owner = hostOptionTeamOwner(host);
     let target = { computers: personal, sandboxes, agentSandboxes };
     if (owner !== null) {
@@ -667,45 +624,6 @@ export function groupHostOptions(
 }
 
 /**
- * A composer picker's host groups: `Yours` (the person's computers), team
- * computers under their team names, and `Sandboxes you started` (the viewer's own
- * and the team sandboxes they started or kept, never an agent's), in the
- * list's order. `keepHostId` is the row the composer is pointed at, which is
- * retained while visible (see {@link groupHostOptions}).
- */
-export interface ComposerHostGroups {
-  readonly yours: readonly HostScopeOption[];
-  readonly started: readonly HostScopeOption[];
-  readonly teams: readonly HostTeamGroup[];
-}
-
-export function groupComposerHostOptions(
-  hosts: readonly HostScopeOption[],
-  viewer: ComposerPickerViewer,
-  keepHostId: string | null,
-): ComposerHostGroups {
-  const groups = groupHostOptions(hosts, false, viewer, keepHostId);
-  return {
-    yours: groups.personal,
-    started: [
-      ...groups.sandboxes,
-      ...groups.teams.flatMap((team) => team.sandboxes),
-    ],
-    teams: groups.teams.filter((team) => team.computers.length > 0),
-  };
-}
-
-/** `N awake` beside the collapsed `Sandboxes you started` count. */
-export function awakeSandboxCount(hosts: readonly HostScopeOption[]): number {
-  return hosts.filter(
-    (host) =>
-      host.sandbox !== null &&
-      !host.sandbox.frozen &&
-      host.sandbox.state === "awake",
-  ).length;
-}
-
-/**
  * {@link groupHostOptions} flattened for a surface that draws one flat list
  * (the browser sidebar, a sweep): personal hosts first, then the person's own
  * pickable sandboxes, then each team's in team order, never a burst one.
@@ -714,7 +632,7 @@ export function pickableHostOptions(
   hosts: readonly HostScopeOption[],
   keepHostId: string | null,
 ): readonly HostScopeOption[] {
-  const groups = groupHostOptions(hosts, false, null, keepHostId);
+  const groups = groupHostOptions(hosts, false, keepHostId);
   return [
     ...groups.personal,
     ...groups.sandboxes,

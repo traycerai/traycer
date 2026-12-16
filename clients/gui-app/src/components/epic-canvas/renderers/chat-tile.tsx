@@ -4799,10 +4799,8 @@ function useChatTileSessionViewModel(
     () => refusingPersonWrites(sessionChatActions, inputClosedNow),
     [sessionChatActions, inputClosedNow],
   );
-  // The queued-drain missing-hash arm. Mounted here because this is where the
-  // three things it needs already meet: the chat's durable `events`, its
-  // `queue`, and `resumeQueue`. Scoped to the TAB's host - the chat is bound to
-  // it for life, and the blob tier the re-upload has to land in is that host's.
+  // Restore bytes on the chat's own host. Only that host can tell whether
+  // the original hold still belongs to the repaired message.
   const repairHostId = useTabHostId();
   const repairHostClient = useTabHostClient();
   // Live, hidden or not: a hidden chat's queue waits on this repair.
@@ -4815,11 +4813,7 @@ function useChatTileSessionViewModel(
     client: repairHostClient,
     events: sendFailedEvents,
     queue: state.queue,
-    // The tile's own eligibility. Repairing is an OWNER action - it uploads
-    // into the author's staging tier and resumes the queue - so a read-only
-    // collaborator viewing this chat must not start one.
     canAct,
-    resumeQueue: chatActions.resumeQueue,
   });
   const restoreActionPending = useMemo(
     () =>
@@ -6592,28 +6586,6 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  // A worktree-creating send holds the host's per-chat serializer so the
-  // final workspace binding is established before later queue actions run.
-  // Keep both sides of a reversible resume visible while their action
-  // acknowledgements wait behind serialized host work. A normal pause of a
-  // running queue is not "Keep paused"; the authoritative paused rows make
-  // this specifically the superseding action for a pending resume.
-  const pendingQueueIntent = useMemo(() => {
-    const pendingActions = Object.values(state.pendingActions);
-    const resumeRequested = pendingActions.some(
-      (action) => action.action === "resumeQueue",
-    );
-    const pauseRequested = pendingActions.some(
-      (action) => action.action === "pauseQueue",
-    );
-    return {
-      resumeRequested,
-      keepPausedRequested:
-        pauseRequested &&
-        state.queue.items.some((item) => item.status === "paused"),
-    };
-  }, [state.pendingActions, state.queue.items]);
-
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
@@ -6645,6 +6617,42 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  const legacyPauseSkeleton = useStore(handle.store, (session) => {
+    if (session.queue.pausedReason !== "user") return null;
+    const window = session.transcriptWindow;
+    if (
+      isWindowedTranscript(session) &&
+      (!window.skeletonComplete || window.invalidated)
+    ) {
+      return null;
+    }
+    return window.skeleton;
+  });
+  // A persisted prompt can be outside the loaded transcript. Read the
+  // skeleton only for legacy manual pauses, scanning it once per change.
+  const allLegacyPromptsUnsent = useMemo(() => {
+    if (legacyPauseSkeleton === null) return false;
+    const queuedMessageIds = new Set<string>();
+    for (const item of state.queue.items) {
+      if (item.kind !== "prompt") return false;
+      queuedMessageIds.add(item.messageId);
+    }
+    return (
+      !userMessageIds.some((id) => queuedMessageIds.has(id)) &&
+      !legacyPauseSkeleton.some(
+        (entry) => entry !== undefined && queuedMessageIds.has(entry.rowId),
+      )
+    );
+  }, [legacyPauseSkeleton, state.queue.items, userMessageIds]);
+  const legacyResume =
+    state.queue.pausedReason === "user" &&
+    state.queue.items.length === queueSplit.panel.items.length &&
+    allLegacyPromptsUnsent &&
+    !Object.values(state.pendingActions).some(
+      (action) => action.action === "resumeQueue",
+    )
+      ? chatActions.resumeQueue
+      : null;
   const lowerQueue = useMemo(
     () => ({
       editingItem: editingQueueItem,
@@ -6652,10 +6660,6 @@ function useChatTileSessionViewModel(
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
       value: panelQueue,
-      resumeRequested: pendingQueueIntent.resumeRequested,
-      keepPausedRequested: pendingQueueIntent.keepPausedRequested,
-      onPause: chatActions.pauseQueue,
-      onResume: chatActions.resumeQueue,
       onEdit: editQueuedItem,
       onCancel: cancelQueuedItem,
       onAbortSteer: abortSteerQueuedItem,
@@ -6664,16 +6668,15 @@ function useChatTileSessionViewModel(
       onStopAllBackgroundItems: chatActions.stopAllBackgroundItems,
       onStopBackgroundSession: chatActions.stopBackgroundSession,
       onReorder: reorderQueuedItem,
+      onLegacyResume: legacyResume,
       onSteerNow: steerQueuedItemNow,
     }),
     [
       editingQueueItem,
       activeEditingQueueItemId,
       queueEditWorkspace,
+      legacyResume,
       panelQueue,
-      pendingQueueIntent,
-      chatActions.pauseQueue,
-      chatActions.resumeQueue,
       editQueuedItem,
       cancelQueuedItem,
       abortSteerQueuedItem,
